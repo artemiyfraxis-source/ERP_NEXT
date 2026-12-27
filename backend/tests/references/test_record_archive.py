@@ -139,12 +139,11 @@ def test_the_reason_is_required_and_a_stale_window_gets_409(references_api):  # 
     assert client.post(f"{URL}/{uuid4()}/archive", json={"reason": "x"}).status_code == 404
 
 
-def test_heat_shrink_and_coverings_keep_their_delete_beside_the_archive(references_api):  # noqa: F811
-    """The archive joined 27.12.2026 (REF-W15, test_refs_server_1227.py); the delete of an active row stays for the screen
-    that has no «В архив» yet."""
+def test_heat_shrink_and_coverings_keep_their_delete_and_have_no_archive(references_api):  # noqa: F811
     client = references_api
     tube = _create(client, "heat_shrink", {"Наименование": "ТУТ 4/2 черная"})
-    assert client.delete(f"{URL}/{tube['id']}").status_code == 200
+    assert _archive(client, tube).status_code == 422
+    assert client.delete(f"{URL}/{tube['id']}").status_code == 200  # as on main
     terminal = _create(client, "ter", {"terArticle": "ARC-TEST-003", "Производитель": "Тест", "terSeries": "XH"})
     assert client.delete(f"{URL}/{terminal['id']}").status_code == 422  # never a hard delete here
     operation = _create(client, "op", {"opName": "Резка", "opNum": "CUT_ARC"})

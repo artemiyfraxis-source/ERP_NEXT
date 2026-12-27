@@ -52,16 +52,17 @@ class ExistingRecordError(ReferenceValidationError):
 
 
 class CableMarkInUseError(ReferenceValidationError):
-    """A coax cable whose mark other rows name is not renamed: they find its D1–D3 by that mark."""
+    """A coax cable whose mark somebody names is not renamed: they find its D1–D3 by that mark."""
 
-    def __init__(self, words: str, connectors: Iterable[tuple[UUID, str, str]]) -> None:
+    def __init__(self, words: str, connectors: Iterable[tuple[UUID, str, str]], places: Iterable[str]) -> None:
         self.connectors = tuple(connectors)  # (record id, article, the cable it names)
+        self.places = tuple(places)  # the ETKs, kit sets and drafts, by their names
         super().__init__(words)
 
     @property
     def answer(self) -> dict:
         return {"connectors": [{"id": str(record_id), "article": article, "wire": wire}
-                               for record_id, article, wire in self.connectors]}
+                               for record_id, article, wire in self.connectors], "places": list(self.places)}
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ def maps_changed_words(changes: Iterable[MapChange]) -> str:
     changes = list(changes)
     named = "; ".join(change.words for change in changes[:_CHANGES_NAMED])
     more = f"; и ещё {len(changes) - _CHANGES_NAMED}" if len(changes) > _CHANGES_NAMED else ""
-    return (f"Пока таблица была открыта, её изменили: {named}{more}. Ничего не записано — откройте таблицу заново "
+    return (f"Пока таблица была открыта, её изменили: {named}{more}. Ничего не записано — обновите страницу (F5) "
             "и повторите свою правку")
 
 
@@ -245,10 +246,10 @@ SCREEN_GROUPS: dict[str, str] = {
 CABLE_TABS = (TechOperationTab.CAB_COAX, TechOperationTab.WIRE, TechOperationTab.CAB_MULTI, TechOperationTab.CAB_LAN)
 MATERIAL_TABS = (TechOperationTab.MATERIAL, TechOperationTab.HEAT_SHRINK, TechOperationTab.COVERING)
 MATERIAL_CATALOG_TABS = MATERIAL_TABS[1:]
-# The bases whose mistaken record goes «В архив» (owner 21.12.2026 via L15); «Термоусадка» and «Оболочки» joined
-# 27.12.2026 (REF-W15): their plain delete (`delete_record(catalog_only=True)`) names no reason and checks no use. The
-# operations have their own archive, the equipment its own delete.
-ARCHIVABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS, *MATERIAL_TABS)
+# The bases whose mistaken record goes «В архив» (owner 21.12.2026 via L15); «Термоусадка» and «Оболочки» keep the delete
+# they had (`delete_record(catalog_only=True)`), the operations have their own archive, the equipment its own delete.
+ARCHIVABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS,
+                   TechOperationTab.MATERIAL)
 # The cable kind (`cables.CableKind`, the API's «список кабелей») ↔ its base; the БД.ТЕР kind (contact / lug) ↔ its base.
 CABLE_TAB_BY_KIND: dict[str, TechOperationTab] = dict(zip(("coax", "wire", "multi", "lan"), CABLE_TABS))
 CABLE_KIND_BY_TAB: dict[TechOperationTab, str] = {tab: kind for kind, tab in CABLE_TAB_BY_KIND.items()}

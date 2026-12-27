@@ -7,17 +7,22 @@ from __future__ import annotations
 import threading
 from dataclasses import replace
 from datetime import datetime
+from uuid import uuid4
 
 import pytest
 
 from app.modules.references.application import (
-    CreateRecordCommand, RecordArchiveCommand, ReferencePair, ReplaceMapsCommand, SaveColumnViewCommand, SaveGaugeCommand, ViewColumn,
-    create_record, delete_record, edit_record, EditRecordCommand, FieldEdit, replace_maps, save_column_view, save_gauge, set_record_archived,
-    shown_map,
+    CreateRecordCommand, EditRecordCommand, FieldEdit, NewDiameters, ReferencePair, ReplaceMapsCommand, SaveColumnViewCommand,
+    SaveGaugeCommand, SetCoaxDiametersCommand, ViewColumn, create_record, edit_record, replace_maps, save_column_view, save_gauge,
+    set_coax_diameters, shown_map,
 )
-from app.modules.references.domain import ReferenceKind, ReferenceValidationError, StaleMapsError, TechOperationTab
+from app.modules.references.domain import (
+    CableMarkInUseError, ReferenceKind, ReferenceValidationError, StaleMapsError, StaleRecordError, TechOperationTab,
+)
 from app.modules.references.infrastructure import MapsChangedError, SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
+from app.modules.techcards.infrastructure import ProjectTechcardRow
+from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
 from app.workflows.supplier_directory import ReferencesSupplierDirectory
 from tests.references.test_record_archive_postgres import WAIT, _comes_to_the_lock, _Paused, _run, sessions  # noqa: F401  (fixture)
 
@@ -132,25 +137,73 @@ def test_a_row_removed_meanwhile_does_not_come_back(sessions):  # noqa: F811
     assert _suppliers(sessions) == {"b.ru": "B"}
 
 
-@pytest.mark.parametrize("writer", ["правка", "удаление"])
-def test_a_writer_of_a_tube_waits_for_its_archive_and_is_refused(sessions, writer):  # noqa: F811
-    """«Термоусадка» has no registry row: the lock of the record's id holds instead (`application.hold_catalog`)."""
-    tube = create_record(CreateRecordCommand(tab=TechOperationTab.HEAT_SHRINK, fields={"Наименование": "ТУТ 4/2 черная", "Цвет": "чёрный"},
-                                             actor=ACTOR, now=NOW), SqlAlchemyReferencesUnitOfWork(sessions))
+def _cable(sessions):  # noqa: F811
+    return create_record(CreateRecordCommand(tab=TechOperationTab.CAB_COAX, fields={"Марка": "RG-900"}, actor=ACTOR, now=NOW,
+                                             diameters=NewDiameters({"D1": "0,5"})), SqlAlchemyInstrumentReferencesUnitOfWork(sessions))
+
+
+def _dia_row(sessions):  # noqa: F811
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        [row] = uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10)
+    return row
+
+
+class _PausedAll(_Paused, SqlAlchemyInstrumentReferencesUnitOfWork):
+    """`_Paused` of the unit of work the ERP runs on: it asks the cards about the mark."""
+
+
+@pytest.mark.parametrize("rename_first", [True, False])
+def test_a_rename_and_a_save_of_the_diameters_come_one_after_the_other(sessions, rename_first):  # noqa: F811
+    """Beside each other the save wrote the row it had read — the old name «Кабель» with it — over the rename."""
+    cable, dia = _cable(sessions), _dia_row(sessions)
+
+    def rename(uow):
+        return edit_record(EditRecordCommand(cable.id, (FieldEdit("Марка", "RG-900", "RG-901"),), ACTOR, NOW), uow)
+
+    def save(uow):
+        return set_coax_diameters(SetCoaxDiametersCommand("RG-900", dia.id, {"D1": "0,5"}, {"D1": "0,6"}, ACTOR, NOW), uow)
+
+    slow, quick = (rename, save) if rename_first else (save, rename)
     reached, release, first, second = threading.Event(), threading.Event(), [], []
-    one = _run(lambda: set_record_archived(RecordArchiveCommand(record_id=tube.id, reason="ошибка", actor=ACTOR, now=NOW, archive=True),
-                                           _Paused(sessions, reached, release)), first)
+    one = _run(lambda: slow(_PausedAll(sessions, reached, release)), first)
     assert reached.wait(WAIT)
-    writes = {"правка": lambda: edit_record(EditRecordCommand(tube.id, (FieldEdit("Цвет", "чёрный", "синий"),), ACTOR, NOW),
-                                            SqlAlchemyReferencesUnitOfWork(sessions)),
-              "удаление": lambda: delete_record(tube.id, ACTOR, NOW, SqlAlchemyReferencesUnitOfWork(sessions), catalog_only=True)}
-    two = _run(writes[writer], second)
+    two = _run(lambda: quick(SqlAlchemyInstrumentReferencesUnitOfWork(sessions)), second)
     _comes_to_the_lock(sessions, two, second, release)
     release.set()
     one.join(2 * WAIT), two.join(2 * WAIT)
-    assert not isinstance(first[0], BaseException) and isinstance(second[0], ReferenceValidationError), (first, second)
-    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
-        assert uow.tech_operations.get(tube.id).fields["Цвет"] == "чёрный"
+    assert not isinstance(first[0], BaseException), first
+    if rename_first:
+        assert isinstance(second[0], StaleRecordError), second  # the row is another cable's now: said, not written
+    else:
+        assert not isinstance(second[0], BaseException), second
+    fields = _dia_row(sessions).fields
+    assert (fields["Кабель"], fields["D1"]) == ("RG-901", "0,5" if rename_first else "0,6")
+
+
+def test_two_first_saves_of_the_diameters_give_one_row(sessions):  # noqa: F811
+    def save(uow):
+        return set_coax_diameters(SetCoaxDiametersCommand("RG-900", None, {}, {"D1": "0,6"}, ACTOR, NOW), uow)
+
+    reached, release, first, second = threading.Event(), threading.Event(), [], []
+    one = _run(lambda: save(_PausedAll(sessions, reached, release)), first)
+    assert reached.wait(WAIT)
+    two = _run(lambda: save(SqlAlchemyInstrumentReferencesUnitOfWork(sessions)), second)
+    _comes_to_the_lock(sessions, two, second, release)
+    release.set()
+    one.join(2 * WAIT), two.join(2 * WAIT)
+    assert isinstance(second[0], StaleRecordError) and _dia_row(sessions).fields["D1"] == "0,6", (first, second)
+
+
+def test_a_card_that_names_the_mark_holds_it(sessions):  # noqa: F811
+    cable = _cable(sessions)
+    with sessions() as session:
+        session.add(ProjectTechcardRow(
+            id=uuid4(), version=1, project="713К.4", item_index="КБ1", product_name="Жгут", source_calculation="", status="Выдана",
+            revision=1, document={}, inputs={"coax": {"cableArt": "RG\u2011900"}}, manual_operation_keys=[], created_at=NOW, updated_at=NOW))
+        session.commit()
+    with pytest.raises(CableMarkInUseError, match="ЭТК 713К.4 поз. КБ1, выдана"):
+        edit_record(EditRecordCommand(cable.id, (FieldEdit("Марка", "RG-900", "RG-901"),), ACTOR, NOW),
+                    SqlAlchemyInstrumentReferencesUnitOfWork(sessions))
 
 
 @pytest.mark.parametrize("marks", [("ШВВП 2x0,5", "ШВВП 2×0,5")])

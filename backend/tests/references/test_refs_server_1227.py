@@ -5,14 +5,15 @@ send today: an old request keeps working, an old field of an answer keeps its ty
 import json
 from datetime import datetime
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
 
 from app.main import app
-from app.modules.references.application import create_record, CreateRecordCommand
+from app.modules.references.application import CreateRecordCommand, FieldEdit, _edit_in, create_record
 from app.modules.references.domain import (
+    CableMarkInUseError, ReferenceValidationError,
     ReferenceEntry, ReferenceKind, TechOperationRecord, TechOperationTab, article_twin_key, cable_key, cable_twin_key, checked_values, measure_problem,
     measure_text,
 )
@@ -20,8 +21,14 @@ from app.modules.references.infrastructure import (
     CoaxCableRow, MapsChangedError, ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork,
 )
 from app.modules.references.load_mirror import ACTOR, default_source, read_mirror
+from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
+from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
+from app.modules.techcards.infrastructure import ProjectTechcardRow
+from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.shared.persistence import AuditEventRow
+from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
 from app.workflows.supplier_directory import ReferencesSupplierDirectory
+from app.workflows.techcard_build import enrich_coax_diameters
 from app.workflows.terminal_groups import grouped
 from tests.references.legacy_rows import plant
 from tests.references.test_api import references_api  # noqa: F401  (fixture)
@@ -80,7 +87,7 @@ def test_the_second_save_is_refused_with_the_rows_changed_since_and_writes_nothi
     assert mine.status_code == 409
     answer = mine.json()
     assert isinstance(answer["detail"], str)  # today's screen shows it as it is
-    assert all(words in answer["detail"] for words in ("«a.ru»: было «A», стало «АА»", "добавлено «c.ru» → «C»", "удалено «b.ru»"))
+    assert all(words in answer["detail"] for words in ("«a.ru»: было «A», стало «АА»", "добавлено «c.ru» → «C»", "удалено «b.ru»", "обновите страницу (F5)"))
     assert answer["code"] == "maps_changed" and answer["changed"] == [
         {"map": "supplier", "key": "a.ru", "was": "A", "now": "АА"}, {"map": "supplier", "key": "c.ru", "was": None, "now": "C"},
         {"map": "supplier", "key": "b.ru", "was": "B", "now": None}]
@@ -240,6 +247,7 @@ def test_a_mark_connectors_name_is_not_changed_and_the_answer_lists_them(referen
     references_api.post(f"{URL}/{second['id']}/archive", json={"reason": "ошибка"})  # the ETK build reads it all the same
     refused = _edit(references_api, cable, "Марка", "RG-901")
     assert refused.status_code == 422 and refused.json()["detail"].startswith("Марка: «RG-900» не меняется на «RG-901»")
+    assert "Сначала поправьте марку у разъёмов" in refused.json()["detail"] and refused.json()["places"] == []
     assert {(item["id"], item["article"]) for item in refused.json()["connectors"]} == {(first["id"], "SMA-1"), (second["id"], "SMA-2")}
     assert _dia(references_api) == {"RG-900": "0,5"}
     assert [row["fields"]["Марка"] for row in _records(references_api, "cab_coax")] == ["RG-900"]
@@ -260,6 +268,67 @@ def test_the_makers_card_is_not_left_behind(references_api):  # noqa: F811
         session.commit()
     refused = _edit(references_api, cable, "Марка", "RG-901")
     assert refused.status_code == 422 and "карточка кабеля «RG-900»" in refused.json()["detail"]
+
+
+def _card(session, **parts):
+    session.add(ProjectTechcardRow(**{**dict(
+        id=uuid4(), version=1, project="713К.4", item_index="КБ1", product_name="Жгут", source_calculation="", status="Выдана",
+        revision=1, document={}, manual_operation_keys=[], created_at=NOW, updated_at=NOW), **parts}))
+
+
+COAX = {"coax": {"cableArt": "RG 900", "cableName": "Кабель RG-900"}}
+CARDS = {
+    "ЭТК 713К.4 поз. КБ1, выдана": lambda session: _card(session, inputs=COAX),
+    "ЭТК 713К.4 поз. КБ1, черновик": lambda session: _card(session, status="Черновик", overrides={"rows": [{"name": "Кабель rg900, 2 м"}]}),
+    "набор КБ 713К.4": lambda session: session.add(KitsetRow(
+        project="713К.4", project_key="713к.4", version=1, customer="", calc_source="", created_at=NOW, updated_at=NOW, updated_by="А",
+        assemblies=[{"index": "КБ1", "bom": [{"name": "Кабель RG-900 (чёрный)"}]}])),
+    "черновик генератора ЭТК 713К.4": lambda session: session.add(GeneratorDraftRow(
+        id=uuid4(), user_id=uuid4(), project="713К.4", item_index="КБ1", payload={"config": COAX}, version=1, created_at=NOW, updated_at=NOW)),
+    "черновик сборки ЭТК 713К.4": lambda session: session.add(AssemblyDraftRow(
+        id=uuid4(), project="713К.4", item_index="КБ1", source="manual", author="А", status="draft", draft_config=COAX,
+        created_at=NOW, updated_at=NOW)),
+}
+
+
+@pytest.mark.parametrize("place", list(CARDS))
+def test_a_mark_the_cards_name_is_not_changed_and_the_answer_says_where(references_api, place):  # noqa: F811
+    """`techcard_build.enrich_coax_diameters` finds D1–D3 by the text of the card: the row stays under it."""
+    cable = _coax(references_api, "RG-900", D1="0,5")
+    with _sessions()() as session:
+        CARDS[place](session)
+        session.commit()
+    refused = _edit(references_api, cable, "Марка", "RG-901")
+    assert refused.status_code == 422 and refused.json()["places"] == [place] and refused.json()["connectors"] == []
+    assert place in refused.json()["detail"] and "Заведите новую запись под новой маркой" in refused.json()["detail"]
+    assert _dia(references_api) == {"RG-900": "0,5"}
+    assert [row["fields"]["Марка"] for row in _records(references_api, "cab_coax")] == ["RG-900"]
+    rows = references_api.get("/api/references/coax-dia").json()["records"]
+    assert enrich_coax_diameters({"coax": {**COAX["coax"], "sideA": {}}}, [row["fields"] for row in rows])["coax"]["sideA"] == {"d1": "0,5"}
+    assert _edit(references_api, cable, "Марка", "RG900").status_code == 200  # a respelling is found as before
+
+
+def test_the_excel_file_does_not_rename_past_the_cards(references_api):  # noqa: F811
+    cable = _coax(references_api, "RG-900", D1="0,5")
+    with _sessions()() as session:
+        _card(session, inputs=COAX)
+        session.commit()
+    with SqlAlchemyInstrumentReferencesUnitOfWork(_sessions()) as uow, pytest.raises(CableMarkInUseError):
+        _edit_in(UUID(cable["id"]), (FieldEdit("Марка", "RG-900", "RG-901"),), NOW, uow)  # what a row of the file is written by
+
+
+def test_cards_of_other_cables_do_not_hold_the_mark(references_api):  # noqa: F811
+    cable = _coax(references_api, "RG-900", D1="0,5")
+    with _sessions()() as session:
+        _card(session, inputs={"coax": {"cableArt": "RG-900D"}}, document={"note": "кабель RG-9000, XRG-900"})
+        session.commit()
+    assert _edit(references_api, cable, "Марка", "RG-901").status_code == 200
+
+
+def test_nobody_renames_where_the_cards_cannot_be_asked(references_api):  # noqa: F811
+    cable = _coax(references_api, "RG-900", D1="0,5")
+    with SqlAlchemyReferencesUnitOfWork(_sessions()) as uow, pytest.raises(ReferenceValidationError, match="не проверить"):
+        _edit_in(UUID(cable["id"]), (FieldEdit("Марка", "RG-900", "RG-901"),), NOW, uow)
 
 
 @pytest.mark.parametrize(("there", "code"), [("0.5", 200), ("0,7", 422)])
@@ -431,51 +500,6 @@ def test_a_return_refused_for_a_live_row_carries_that_row(references_api):  # no
 def test_a_refusal_without_a_row_has_the_words_alone(references_api):  # noqa: F811
     refused = references_api.post(URL, json={"tab": "ter", "fields": {**CONTACT, "От AWG": "abc"}})
     assert set(refused.json()) == {"detail"}
-
-
-# --- REF-W15: «Термоусадка» and «Оболочки» go to the archive ---
-
-@pytest.mark.parametrize(("tab", "fields"), [
-    ("heat_shrink", {"Наименование": "ТУТ 4/2 черная"}), ("cov", {"Наименование": "Гофротруба ПВХ 16 мм"})])
-def test_a_tube_and_a_covering_go_to_the_archive_with_a_reason_and_come_back(references_api, tab, fields):  # noqa: F811
-    client = references_api
-    record = _create(client, tab, fields)
-    assert record["tab"] == tab
-    before = client.get("/api/references/bases").json()["tabs"][tab]
-    assert client.post(f"{URL}/{record['id']}/archive", json={"reason": " "}).status_code == 422
-    assert client.get(f"{URL}/{record['id']}/usage").status_code == 200
-    assert client.post(f"{URL}/{record['id']}/archive", json={"reason": "ошибка"}).status_code == 200
-
-    shown = client.get("/api/references/coverings", params={"tab": tab}).json()
-    assert shown["rows"] == [] and shown["archived_count"] == 1 and set(shown["counts"].values()) == {0}
-    [row] = client.get("/api/references/coverings", params={"tab": tab, "include_archived": "true"}).json()["rows"]
-    assert (row["id"], row["archived"], row["archive_reason"]) == (record["id"], True, "ошибка")
-    assert _records(client, tab) == [] and client.get(URL, params={"tab": tab}).json()["archived_count"] == 1
-    assert client.get("/api/references/bases").json()["tabs"][tab] == before - 1
-
-    # an archived one is not changed, deleted or written a second time
-    assert _edit(client, record, "Цвет", "синий").status_code == 422
-    assert client.put(f"/api/references/coverings/{record['id']}/group", json={"group": ""}).status_code == 422
-    assert client.delete(f"{URL}/{record['id']}").status_code == 422
-    assert client.post(URL, json={"tab": tab, "fields": fields}).json()["existing"]["archived"] is True
-
-    assert client.post(f"{URL}/{record['id']}/unarchive", json={"reason": "нашлась", "brought": []}).status_code == 200
-    [row] = client.get("/api/references/coverings", params={"tab": tab}).json()["rows"]
-    assert row["id"] == record["id"] and "archived" not in row
-    assert client.delete(f"{URL}/{record['id']}").status_code == 200  # today's screen still deletes
-
-
-def test_a_reload_neither_deletes_an_archived_tube_nor_brings_a_second_one(references_api):  # noqa: F811
-    client = references_api
-    body = {"schema_version": 14, "source_updated_at": None, "records": [
-        {"tab": "mat", "display_text": name, "source_sheet": "БД.МАТ", "sort_key": name, "fields": {"Наименование": name}}
-        for name in ("ТУТ 4/2 черная", "ТУТ 6/3 черная")]}
-    assert client.put(f"{URL}/snapshot", json=body).status_code == 200
-    tube = next(row for row in _records(client, "heat_shrink") if "4/2" in row["display_text"])
-    assert client.post(f"{URL}/{tube['id']}/archive", json={"reason": "ошибка"}).status_code == 200
-    assert client.put(f"{URL}/snapshot", json=body).status_code == 200
-    rows = client.get(URL, params={"tab": "heat_shrink", "include_archived": "true"}).json()["records"]
-    assert [(row["id"] == tube["id"], row.get("archived", False)) for row in rows] == [(False, False), (True, True)]
 
 
 # --- REF-W20: one grouping of «Терминалы» for everybody ---

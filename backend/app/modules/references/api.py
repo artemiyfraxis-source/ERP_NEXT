@@ -531,10 +531,7 @@ def bases(
         counts = uow.tech_operations.counts()
         gauges = len(uow.cable_structure.gauges())
         shelved = set(archived_record_reasons(uow))
-        tabs = uow.tech_operations.tabs_of(shelved)
-        # «Термоусадка» / «Оболочки» are not in the registry `tabs_of` reads
-        others = (uow.tech_operations.get(record_id) for record_id in shelved - set(tabs))
-        for record_tab in (*tabs.values(), *(item.tab for item in others if item is not None)):  # an archived record counts in no list
+        for record_tab in uow.tech_operations.tabs_of(shelved).values():  # an archived record counts in no list
             if counts.get(record_tab):
                 counts[record_tab] -= 1
     return {
@@ -956,11 +953,9 @@ def coverings(
     _principal: Annotated[Principal, Depends(references_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
     tab: Literal["heat_shrink", "cov"] = "cov",
-    include_archived: bool = False,
 ) -> dict:
-    """One physical material catalog, parsed for its stored groups and ordered by size. The archived records are left out
-    (`archived_count` says how many) unless `include_archived`: then they follow the others, marked with the reason."""
-    return coverings_catalog(uow_factory(), TechOperationTab(tab), include_archived=include_archived)
+    """One physical material catalog, parsed for its stored groups and ordered by size."""
+    return coverings_catalog(uow_factory(), TechOperationTab(tab))
 
 
 class CoveringGroupPayload(BaseModel):

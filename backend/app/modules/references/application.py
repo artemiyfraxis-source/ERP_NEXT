@@ -104,6 +104,12 @@ class OperationTemplateCodes(Protocol):
     def codes(self) -> set[str]: ...
 
 
+class CableMarkPlaces(Protocol):
+    """Port (app/workflows/cable_mark_places.py): the ETKs, kit sets and drafts that name a coax cable by its mark, read in
+    the transaction of the rename. A unit of work without it renames no cable that has D1–D3."""
+    def places(self, mark: str) -> list[str]: ...
+
+
 class UnitOfWork(Protocol):
     references: ReferenceRepository
     tech_operations: TechOperationRepository
@@ -599,7 +605,6 @@ def _editable(record_id: UUID, uow: UnitOfWork, *, primary: bool = True, alone: 
     if primary and record.tab in ARCHIVABLE_TABS:
         if alone:
             hold_records(uow, [record_id])
-            hold_catalog(uow, [record])
         else:
             hold_group(record, uow, edits)
         record = held_record(record_id, uow)
@@ -623,19 +628,6 @@ def hold_records(uow, record_ids) -> None:
         hold(set(record_ids))
 
 
-def hold_catalog(uow, records: Iterable[TechOperationRecord]) -> None:
-    """«Термоусадка» / «Оболочки» have no registry row to hold (`REGISTRY_TABS`): «В архив» and the writers of such a
-    record serialise on a lock of its id, taken until the transaction ends; what was read before the wait is read anew."""
-    ids = sorted({str(record.id) for record in records if record.tab in MATERIAL_CATALOG_TABS})
-    if not ids or not getattr(uow.tech_operations, "locks", False):
-        return
-    uow.tech_operations.wait_briefly()
-    uow.tech_operations.lock_identities("record", ids)
-    if (session := getattr(uow, "session", None)) is not None:
-        session.flush()
-        session.expire_all()
-
-
 def hold_group(record: TechOperationRecord, uow, edits: Sequence[FieldEdit] = ()) -> None:
     """Hold the record and every row its edit writes (`_group_key`): two edits of two colours of one mark, or of two rows
     of one article, take the same rows in the same order; an edit that renames the mark / article (`edits`) — the rows of
@@ -644,8 +636,6 @@ def hold_group(record: TechOperationRecord, uow, edits: Sequence[FieldEdit] = ()
     ops = uow.tech_operations
     if not getattr(ops, "locks", False) or record.id in getattr(ops, "load_held", ()):
         return
-    if record.tab in MATERIAL_CATALOG_TABS:
-        return hold_catalog(uow, [record])
     typed = {**record.fields, **{edit.field: str(edit.value or "").strip() for edit in edits}}
     keys = {_group_key(replace(record, fields=fields))
             for fields in (record.fields, typed, sync_schema_fields(record.tab.value, typed))} - {None}
@@ -671,7 +661,6 @@ def hold_load(uow, records: Sequence[TechOperationRecord], record_ids, marks: It
         if (key := _group_key(record)) in groups:
             groups[key].add(record.id)
     hold_records(uow, wanted.union(*groups.values()))
-    hold_catalog(uow, (record for record in records if record.id in wanted))
     uow.tech_operations.load_held = frozenset(wanted)
     uow.tech_operations.load_groups = groups
 
@@ -893,7 +882,7 @@ def _check_cable_mark(tab: TechOperationTab, fields: Mapping[str, str]) -> None:
         raise ReferenceValidationError(NO_MARK_REASON)
 
 
-_CONNECTORS_NAMED = 5
+_PLACES_NAMED = 5
 
 
 def connectors_of_mark(mark: str, uow: UnitOfWork) -> list[tuple[UUID, str, str]]:
@@ -907,36 +896,55 @@ def connectors_of_mark(mark: str, uow: UnitOfWork) -> list[tuple[UUID, str, str]
     return found
 
 
+def _lock_diameters(uow: UnitOfWork, *keys: str) -> None:
+    """The D rows of these cable keys belong to one writer until the transaction ends — taken before they are read: a
+    rename and a save of D1–D3, or two saves of a cable without a row yet, come one after the other."""
+    uow.tech_operations.lock_identities("diameters", sorted(set(keys)))
+
+
 def _check_mark_kept(before: TechOperationRecord, updated: TechOperationRecord, uow: UnitOfWork) -> None:
     """A cable given another mark. D1–D3, the maker's card and the connectors of a coax cable are joined to it by the
-    mark (`cable_key`: a respelling «RG316» → «RG-316» is found as before), and the ETKs find all of it by that text:
-    - the D row goes along, renamed in the same transaction — unless connectors name the old mark: they would lose the
-      diameters then, so the rename is refused with their list; so is one that leaves the maker's card behind;
-    - the new mark has D1–D3 of its own: the cable has those, when they are the same numbers; other numbers — refused,
-      nobody here can say which are right."""
+    mark (`cable_key`: a respelling «RG316» → «RG-316» is found as before), and so do the cards find them:
+    - the D row goes along, renamed in the same transaction — unless somebody names the old mark: a connector, the
+      maker's card, an ETK, a kit set, a draft (`uow.cable_marks`) would lose the diameters without a word, so the rename
+      is refused with their list; so is one that only leaves the maker's card behind;
+    - the new mark has D1–D3 of its own: the cable has those, when they are the same numbers, and the old row stays for
+      whoever names it; other numbers — refused, nobody here can say which are right."""
     old, new = cable_mark(before), str(updated.fields.get(MARK_FIELD) or "").strip()
     if str(before.fields.get(MARK_FIELD) or "").strip() and not cable_key(new):
         raise ReferenceValidationError(NO_MARK_REASON)
     if before.tab != TechOperationTab.CAB_COAX or not cable_key(new) or cable_key(old) == cable_key(new):
         return
     ops, keys = uow.tech_operations, (cable_key(old), cable_key(new))
+    _lock_diameters(uow, *keys)
     ids = [record.id for record in ops.list(tab=TechOperationTab.KAB_COAX, query="", limit=100_000)
            if cable_key(dia_cable(record)) in keys]
     hold_records(uow, ids)
     rows = [held_record(record_id, uow) for record_id in ids]
     index = diameter_index(rows)
     own, there = (index.get(key) for key in keys)
-    named = connectors_of_mark(old, uow)
+    moves = own is not None and there is None
     cards = {card.name_key: card.name for card in uow.cable_structure.cards()}
-    lost_card = cards.get(keys[0]) if keys[1] not in cards else None
-    if lost_card or (own is not None and there is None and named):
-        articles = list(dict.fromkeys(item[1] for item in named))
-        listed = ", ".join(f"«{article}»" for article in articles[:_CONNECTORS_NAMED])
-        more = f" и ещё {len(articles) - _CONNECTORS_NAMED}" if len(articles) > _CONNECTORS_NAMED else ""
-        by = [*([f"карточка кабеля «{lost_card}»"] if lost_card else []), *([f"разъёмы {listed}{more}"] if named else [])]
+    card = cards.get(keys[0]) if moves or keys[1] not in cards else None
+    named = connectors_of_mark(old, uow) if moves or card else []
+    places: list[str] = []
+    if moves:
+        if (marks := getattr(uow, "cable_marks", None)) is None:
+            raise ReferenceValidationError(f"Марка: где названа «{old}», здесь не проверить — диаметры D1–D3 остались бы без ЭТК")
+        places = marks.places(old)
+    if card or named or places:
+        def listed(names: Iterable[str]) -> str:
+            names = list(dict.fromkeys(names))
+            return ", ".join(names[:_PLACES_NAMED]) + (f" и ещё {len(names) - _PLACES_NAMED}" if len(names) > _PLACES_NAMED else "")
+
+        by = [*([f"карточка кабеля «{card}»"] if card else []),
+              *([f"разъёмы {listed(f'«{article}»' for _id, article, _wire in named)}"] if named else []),
+              *([listed(places)] if places else [])]
+        way = ("Заведите новую запись под новой маркой" if card or places
+               else "Сначала поправьте марку у разъёмов или заведите новую запись под новой маркой")
         raise CableMarkInUseError(
-            f"Марка: «{old}» не меняется на «{new}» — эту марку называют {' и '.join(by)}: после замены они и ЭТК "
-            "с ними не нашли бы кабель и его диаметры D1–D3. Нужен другой кабель — добавьте его новой записью", named)
+            f"Марка: «{old}» не меняется на «{new}» — эту марку называют {', '.join(by)}: после замены они не нашли бы "
+            f"кабель и его диаметры D1–D3. {way}", named, places)
     if own is None:
         return
     if there is not None:
@@ -1438,7 +1446,6 @@ def set_covering_group(command: SetCoveringGroupCommand, uow: UnitOfWork) -> Tec
         if record.tab not in MATERIAL_TABS:
             raise ReferenceValidationError("Раздел оболочек есть только у материалов")
         hold_records(uow, [record.id])
-        hold_catalog(uow, [record])
         record = held_record(record.id, uow)
         refuse_archived(record, uow, fresh=True)
         fields = {**record.fields, OVERRIDE_FIELD: group}
@@ -1452,18 +1459,12 @@ def set_covering_group(command: SetCoveringGroupCommand, uow: UnitOfWork) -> Tec
     return updated
 
 
-def coverings_catalog(uow: UnitOfWork, tab: TechOperationTab = TechOperationTab.COVERING, *,
-                      include_archived: bool = False) -> dict:
-    """The table «Термоусадка» / «Оболочки». An archived record is in no list and no count; `archived_count` — how many
-    there are, `include_archived` — they follow, marked with the reason."""
+def coverings_catalog(uow: UnitOfWork, tab: TechOperationTab = TechOperationTab.COVERING) -> dict:
     from .coverings import build
     if tab not in MATERIAL_CATALOG_TABS:
         raise ReferenceValidationError("Таблица: термоусадка или оболочки")
     with uow:
-        shelved = archived_record_facts(uow)
-        found = uow.tech_operations.list(tab=tab, query="", limit=100_000)
-        records = [item for item in found if item.id not in shelved]
-        archived = [item for item in found if item.id in shelved]
+        records = uow.tech_operations.list(tab=tab, query="", limit=100_000)
         columns = material_columns(tab, uow)
         own = [name for name in custom_columns(tab, uow) if name in columns]
         removed = sorted(removed_columns(tab, uow))
@@ -1473,15 +1474,7 @@ def coverings_catalog(uow: UnitOfWork, tab: TechOperationTab = TechOperationTab.
     for row in result["rows"]:
         row["classification_status"] = status[row["id"]]
         row["material_group"] = row["group"]
-    if include_archived:
-        rows = {row["id"]: row for row in build([(str(item.id), item.fields) for item in archived],
-                                                groups={str(item.id): item.material_group or "other" for item in archived})["rows"]}
-        for item in archived:
-            fact = shelved[item.id]
-            result["rows"].append({**rows[str(item.id)], "classification_status": item.classification_status,
-                                   "material_group": rows[str(item.id)]["group"], "archived": True,
-                                   "archive_reason": fact["reason"], "archive_by": fact["by"], "archive_at": fact["at"]})
-    return {**result, "archived_count": len(archived), "columns": columns, "custom_columns": own, "removed_columns": removed}
+    return {**result, "columns": columns, "custom_columns": own, "removed_columns": removed}
 
 
 def _equipment_rows(uow: UnitOfWork) -> list[tuple[object, dict[str, str]]]:
@@ -2674,7 +2667,13 @@ def set_coax_diameters_in(command: SetCoaxDiametersCommand, uow: UnitOfWork,
     numbers in mm or empty; the old values must match (stale otherwise). The row is marked edited in ERP, so a mirror
     reload keeps it. Inside an open unit of work, nothing committed; `details` go into the audit."""
     key = normalized_cable_key(command.cable)
+    _lock_diameters(uow, key)  # a rename of the cable carries the row away (`_check_mark_kept`)
     current = diameter_index(uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10_000)).get(key)
+    if current is not None:
+        hold_records(uow, [current.id])
+        current = held_record(current.id, uow)
+        if cable_key(dia_cable(current)) != key:
+            raise StaleRecordError("Диаметры этого кабеля уже поменяли — откройте его заново")
     kept = current.fields if current is not None else {}
     # a D value the save does not change stays as stored («—» of the sheet): only what is written is checked (REFA-05)
     values = {name: (str(kept.get(name, "")).strip()
