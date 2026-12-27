@@ -121,8 +121,8 @@ def file_item(file_name: str, *, factory_number: str | None, serial_number: str,
 
 
 def other_item_text(file_name: str, named: str, chosen: str) -> str:
-    return (f"Файл «{file_name}» — замер другого изделия: в имени {named}, а загружаете в {chosen}. Замер не записан. "
-            f"Откройте изделие {named} или выберите файл изделия {chosen}; имя ошибочное — переименуйте файл")
+    return (f"Файл «{file_name}» — замер другого изделия: в имени {named}, а загружаете в {chosen}. "
+            "Выберите файл этого изделия; если имя ошибочное — переименуйте файл")
 
 
 def unnamed_text(file_name: str, chosen: str, named: str = "") -> str:

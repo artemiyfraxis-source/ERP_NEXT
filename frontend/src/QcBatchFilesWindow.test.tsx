@@ -305,7 +305,7 @@ it("calls a sweep that does not cover the band incomplete, not a reject, and doe
   await addFiles(["КБ1.4.csv", "КБ1.5.csv", "КБ1.6.csv"]);
   for (const name of ["КБ1.4", "КБ1.5"]) {
     const row = await screen.findByRole("row", { name: new RegExp(name.replace(".", "\\.")) });
-    await waitFor(() => expect(row).toHaveTextContent(`замер неполный: ${short} — снимите заново`));
+    await waitFor(() => expect(row).toHaveTextContent(/замер неполный: конец А: файл не покрывает полосу 1.000–18.000 МГц — снимите заново/));
     expect(within(row).getByText("неполный")).toBeInTheDocument();
     expect(row).not.toHaveTextContent(/не годно|Брак/);
     expect(within(row).getByRole("checkbox")).not.toBeChecked();

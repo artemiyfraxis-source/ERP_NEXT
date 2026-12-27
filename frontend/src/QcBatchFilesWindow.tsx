@@ -5,7 +5,7 @@ import { isUsable, isVectorAnalyser } from "./instrumentKind";
 import { PageWindow } from "./PageWindow";
 import { qualityApi } from "./qualityApi";
 import { RemeasurePresets } from "./RemeasureReason";
-import { FILE_ACCEPT, isIncomplete, readBase64 } from "./VswrSection";
+import { FILE_ACCEPT, incompleteText, isIncomplete, readBase64 } from "./VswrSection";
 import "./QcBatchFilesWindow.css";
 
 /* «Замеры КСВН партии» (макет 03 обхода ОТК 09.12.2026): несколько файлов ВАЦ разом. Изделие берётся из имени файла
@@ -364,7 +364,7 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
               const preview = row.check.state === "ok" || row.check.state === "recorded" ? row.check.preview : null;
               const twice = duplicate(row);
               const asked = row.check.state === "ok" ? row.check.question : undefined;
-              const partialRow = isIncomplete(preview) ? preview?.verdict_reason || "файл не покрывает полосу нормы" : "";
+              const partialRow = isIncomplete(preview) ? incompleteText(preview?.verdict_reason, preview?.band_mhz) : "";
               let what: string;
               let tone = "";
               if (row.written) { what = "записан"; tone = "tone-ok"; }

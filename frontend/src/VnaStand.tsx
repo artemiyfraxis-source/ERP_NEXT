@@ -291,7 +291,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
       {(choice?.note || cables && !calibrated) && <div className="choice-note" style={at("item", last)}>{choice?.note && <p>{choice.note}</p>}
         {cables && !calibrated && <><p className={cables.notice ? "tone-warn" : "cap"}>{cables.notice || cables.source}</p>{cables.open && <div className="choice-acts"><button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.open}>Поменять кабели местами…</button>
           {cables.notice && <button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.confirm}>Всё верно</button>}</div>}</>}</div>}
-      {fold > 0 && ([1, 2] as const).map((port) => <div key={`more${port}`} className="act" data-side={port} style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label={`Данные кабеля и постоянного перехода порта ${port}`} onClick={() => setParts(true)}>Данные</button></div>)}
+      {known && fold > 0 && ([1, 2] as const).map((port) => <div key={`more${port}`} className="act" data-side={port} style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label={`Данные кабеля и постоянного перехода порта ${port}`} onClick={() => setParts(true)}>Данные</button></div>)}
     </div></div>
     {note && <p className="vb-locked tone-warn" role="status">{note}</p>}
     {lines.length > 0 && <div className="vb-lines">{lines.map((text) => <p key={text}>{text}</p>)}</div>}

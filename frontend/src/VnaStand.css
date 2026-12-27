@@ -108,7 +108,7 @@
 .vb-batch-pick i { width: 10px; height: 10px; border: 1.5px solid var(--chip-box); border-radius: 50%; }
 .vb-batch-pick i[data-tone] { border: 0; background: var(--tone-warn); } .vb-batch-pick i[data-tone="success"] { background: var(--tone-ok); } .vb-batch-pick i[data-tone="danger"] { background: var(--tone-danger); }
 .vb-batch li[data-now] .vb-batch-pick span:nth-of-type(1) { font-weight: 600; color: var(--fg-teal-2); }
-.vb-batch-pick[data-gap] + .vb-batch-end { display: none; } .vb-batch-end { flex: none; width: 4em; font-size: var(--fs-cap); text-align: right; }
+.vb-batch-pick[data-gap] .next { margin-right: calc(var(--fs-cap) * 4 + 8px); } .vb-batch-pick[data-gap] + .vb-batch-end { display: none; } .vb-batch-end { flex: none; width: 4em; font-size: var(--fs-cap); text-align: right; }
 .vb .vb-batch .vb-batch-pick:disabled { opacity: 1; cursor: default; }   /* идёт замер: прошлые итоги читаются как раньше */
 .vb .vb-batch .link-button { color: var(--fg-teal-2); display: inline-flex; align-items: center; min-height: 44px; padding: 0; font-size: var(--fs-cap); }
 .vb table.vb-log { width: 100%; border-collapse: collapse; font-size: var(--fs-row); }
@@ -119,6 +119,7 @@
 .vna-bench.vb .vb-log .n { text-align: right; } .vb-log .no { font-weight: 600; }
 .vna-bench.vb .vb-log :is(th, td):nth-child(2) { width: 100%; }
 .vna-bench.vb .vb-log :is(th, td):nth-child(5) { padding: 0 0 0 var(--gap); } .vna-bench.vb .vb-log td:nth-child(5) { font-weight: 400; line-height: 1.15; }
+@media (min-width: 1600px) { .vb .vb-batch-pick[data-gap] { grid-template-columns: 10px minmax(0, 1fr) 6em; } .vb-batch-pick[data-gap] .next { margin-right: 0; } .vb-batch-pick[data-gap] + .vb-batch-end { display: block; } }
 @media (max-width: 1599px) {
   .vb .vb-batch-pick { gap: 6px; grid-template-columns: 10px minmax(0, 1fr) auto auto; }
   .vb-batch-pick .word.ok { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
@@ -190,7 +191,7 @@
 .vb-cables :is(th, td) { padding: 8px 8px 8px 0; border-bottom: 1px solid var(--sheet-line, var(--border)); text-align: left; white-space: normal; } .vb-cables :is(th, td):last-child { padding-right: 0; }
 .vb-cables-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; } .vb-cables-acts button { min-height: 48px; padding: 4px 20px; white-space: normal; }
 .vb-lines { display: grid; gap: 2px; padding: 6px var(--pad); border-top: 1px solid var(--warn-border); background: var(--warn-soft); font-size: var(--fs-row); }
-.vna-bench.vb .vb-lines p { margin: 0; }
+.vna-bench.vb .vb-lines p { margin: 0; } .vb .vb-lines a { color: var(--fg-teal-2); font-weight: 600; }
 .vna-bench.vb .vb-stand > .error-banner { margin: 0; padding: calc(var(--pad) * .5) var(--pad); border-radius: 0; font-size: var(--fs-body); }
 .vb-locked { padding: 4px var(--pad); color: var(--muted-foreground); font-size: var(--fs-row); } .vb-locked.tone-warn { color: var(--tone-warn); }
 

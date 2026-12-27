@@ -1,6 +1,9 @@
 /* «Замеры КСВН партии» на телефоне: окно по ширине экрана, строка файла — карточка (галочка, файл, изделие, что будет), без прокрутки вбок. */
 .page-window > .qcbf { min-width: 0; }
 .qcbf-table tr.qcbf-incomplete > td { background: var(--warn-soft); }
+.qcbf .qcbf-table td.note { padding-block: 6px; }
+.qcbf .qcbf-table th { height: auto; padding-block: 6px; } .page-window[data-size="table"] .qcbf .qcbf-table th.num { white-space: normal; }
+@media (max-width: 1180px) { .qcbf .qcbf-table col.c-num { width: 88px; } }
 @media (max-width: 700px) {
   .qcbf .qcw-head h2 { flex: 1; min-width: 0; white-space: normal; }
   .qcbf .qcw-head { flex-wrap: wrap; } .qcbf .qcw-sub { order: 3; flex: 1 1 100%; white-space: normal; }
@@ -14,7 +17,7 @@
   .qcbf .qcbf-table tbody tr { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 48px; align-items: center; gap: 4px 8px; padding: 10px 8px; border-bottom: 1px solid var(--sheet-line); }
   .qcbf .qcbf-table tbody tr > td { display: block; width: auto; max-width: none; height: auto; padding: 0; border: 0; background: none; }
   .qcbf .qcbf-table tbody tr:is(.qcbf-foreign, .qcbf-incomplete) { background: var(--warn-soft); }
-  .qcbf .qcbf-table td.cb { grid-area: 1 / 1; } .qcbf .qcbf-table td.file { grid-area: 1 / 2 / auto / 4; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+  .qcbf .qcbf-table td.cb { grid-area: 1 / 1; } .qcbf .qcbf-table td.cb input { width: 28px; height: 28px; } .qcbf .qcbf-table td.file { grid-area: 1 / 2 / auto / 4; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
   .qcbf .qcbf-table td.act { grid-area: 1 / 4; text-align: right; }
   .qcbf .qcbf-table td.item { grid-area: 2 / 2 / auto / 5; }
   .qcbf .qcbf-table td.max { grid-area: 3 / 2; text-align: left; } .qcbf .qcbf-table td.max:not(:empty)::before { content: "КСВН "; color: var(--muted-foreground); }

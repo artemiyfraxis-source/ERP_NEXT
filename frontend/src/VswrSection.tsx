@@ -93,6 +93,15 @@ export const isIncomplete = (measurement: { verdict: string; verdict_reason?: st
   measurement?.verdict === "fail" && (measurement.incomplete ?? (/не покрывает полосу|Не измерен конец|нет точек в требуемой полосе/.test(measurement.verdict_reason ?? "")
     && !/КСВН выше нормы/.test(measurement.verdict_reason ?? "")));
 
+/** Чего не хватает неполному замеру: «файл не покрывает полосу 1 000–3 000 МГц»; оба конца одинаково — одной фразой. */
+export function incompleteText(reason: string | undefined, band: [number | null, number | null] | null | undefined): string {
+  const range = band?.[0] != null && band[1] != null ? ` ${num(band[0], 0)}–${num(band[1], 0)} МГц` : " нормы";
+  const parts = (reason ?? "").split("; ").filter(Boolean).map((part) => part.replace(/файл не покрывает полосу нормы целиком/, `файл не покрывает полосу${range}`));
+  const bare = parts.map((part) => part.replace(/^Конец [АБ]: /, ""));
+  const text = parts.length === 2 && bare[0] === bare[1] ? bare[0] : parts.join("; ") || `файл не покрывает полосу${range}`;
+  return text.replace(/^(Конец|Не)/, (word) => word.toLowerCase());
+}
+
 /** Коды отказа `workflows/vswr_file_name.py`: в имени файла нет номера изделия — запишется, когда человек подтвердит, чей это замер. */
 const UNCONFIRMED = "file_item_unconfirmed";
 
@@ -358,7 +367,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
       {result.remeasure_reason && <p className="vswr-norm">Измерено повторно: {result.remeasure_reason}</p>}
       {result.verdict_manual && <p className="vswr-norm is-undefined">Вердикт назначен контролёром: {result.verdict_reason}</p>}
       {result.decision?.status === "border" && <p className="warning-inline" role="status">{result.decision.text}{result.decision.uncertainty != null ? ` (погрешность ВАЦ ±${num(result.decision.uncertainty, 3)})` : ""}.</p>}
-      {!result.verdict_manual && result.verdict === "fail" && result.verdict_reason && result.decision?.status !== "border" && <p className={incomplete ? "warning-inline" : "danger-text"}>{incomplete ? `${result.verdict_reason}. Это не брак: снимите замер заново на всей полосе.` : result.verdict_reason}</p>}
+      {!result.verdict_manual && result.verdict === "fail" && result.verdict_reason && result.decision?.status !== "border" && <p className={incomplete ? "warning-inline" : "danger-text"}>{incomplete ? `Замер неполный: ${incompleteText(result.verdict_reason, result.band_mhz)} — снимите заново. Это не брак изделия.` : result.verdict_reason}</p>}
       <VswrChart trace={result.trace ?? []} normMax={result.norm_vswr_max} band={result.band_mhz} maxVswr={result.max_vswr} maxMhz={result.max_vswr_mhz} />
       <div className="form-actions">
         {result.verdict === "fail" && !incomplete && canReject && <button className="secondary small" onClick={() => onReject({

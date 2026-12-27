@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi, type ProductionInstrument, type VswrMeasurement, type VswrNorm, type VswrSerialRow } from "./api";
-import { VswrUploadWindow, isIncomplete } from "./VswrSection";
+import { VswrUploadWindow, incompleteText, isIncomplete } from "./VswrSection";
 
 /* «Загрузить файл замера» изделия (обход 26.12.2026): файл FRX.….КБ1.6 записывался в КБ1.3 как «Годен 1,25» и ушёл бы в паспорт. Чей
    замер в файле, решает сервер (`vswr_file_name.py`); окно показывает отказ или спрашивает. Данные выдуманные. */
@@ -68,8 +68,15 @@ it("an incomplete sweep is «Неполный», says what to do and is not offe
   choose("КБ1.3.s2p");
   fireEvent.click(load());
   expect(await screen.findByText("Неполный")).toBeInTheDocument();
-  expect(screen.getByText("Конец А: файл не покрывает полосу нормы целиком. Это не брак: снимите замер заново на всей полосе.")).toBeInTheDocument();
+  expect(screen.getByText(/^Замер неполный: конец А: файл не покрывает полосу 1.000–3.000 МГц — снимите заново\. Это не брак изделия\.$/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "В брак ОТК" })).toBeNull();
+});
+
+it("says what the sweep lacks: the band in numbers, both ends in one phrase", () => {
+  const band: [number, number] = [10, 900], short = "файл не покрывает полосу нормы целиком";
+  expect(incompleteText(`Конец А: ${short}; Конец Б: ${short}`, band)).toBe("файл не покрывает полосу 10–900 МГц");
+  expect(incompleteText("Не измерен конец Б", band)).toBe("не измерен конец Б");
+  expect(incompleteText(undefined, null)).toBe("файл не покрывает полосу нормы");
 });
 
 it("tells an incomplete sweep from a reject by the server's word, on an old answer by its reason", () => {
