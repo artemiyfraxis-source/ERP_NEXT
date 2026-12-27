@@ -4,7 +4,7 @@
    сечение и AWG «от–до» одной колонкой. */
 import type { DataColumn } from "./DataTable";
 import type { TechOperationRecord } from "./api";
-import { headerKey } from "./referenceLabels";
+import { fieldTitle, headerKey } from "./referenceLabels";
 import { compareNames, compareNumbers, firstNumber } from "./refSort";
 
 export const LUG_SORT_HINT = "семейство, затем сечение и артикул";
@@ -37,8 +37,15 @@ export function lugRows(records: TechOperationRecord[]): TechOperationRecord[] {
 
 const range = (from: string, to: string) => (from && to && from !== to ? `${from}–${to}` : from || to);
 
-/** Столбцы «Наконечников»: один «Артикул» со всеми разными значениями, затем «Сечение, мм²» и «AWG» от–до.
-    Исходные поля скрыты в «Колонках»; значения и пути их правки остаются прежними. */
+/** The columns with these captions in the order asked, and the rest as they stood. */
+export function takeColumns<T>(columns: DataColumn<T>[], captions: string[]): [DataColumn<T>[], DataColumn<T>[]] {
+  const taken = captions.flatMap((caption) => columns.filter((column) => headerKey(fieldTitle(column.key)) === caption));
+  return [taken, columns.filter((column) => !taken.includes(column))];
+}
+
+/** Столбцы «Наконечников»: первым — один «Артикул» со всеми разными значениями (REF-W13: он закреплён слева, его и ищут
+    глазами), затем «Сечение, мм²» и «AWG» от–до, аппликатор, зачистка. Производитель и серия — за ними: в семействе
+    бывают строки разных производителей. Исходные поля скрыты в «Колонках»; значения и пути их правки остаются прежними. */
 export function mergeLugColumns<T extends TechOperationRecord>(columns: DataColumn<T>[], fields: string[]): DataColumn<T>[] {
   const [mmFrom, mmTo] = [fieldOf(fields, "от мм2", "mm2from"), fieldOf(fields, "до мм2", "mm2to")];
   const [awgFrom, awgTo] = [fieldOf(fields, "от awg", "awgfrom"), fieldOf(fields, "до awg", "awgto")];
@@ -52,7 +59,6 @@ export function mergeLugColumns<T extends TechOperationRecord>(columns: DataColu
   ];
   const folded = new Set([...articles, mmFrom, mmTo, awgFrom, awgTo].filter(Boolean) as string[]);
   const rest = columns.map((column) => folded.has(column.key) ? { ...column, hidden: true } : column);
-  const anchor = Math.max(-1, ...articles.map((field) => rest.findIndex((column) => column.key === field)));
-  if (!merged.length) return rest;
-  return anchor < 0 ? [...merged, ...rest] : [...rest.slice(0, anchor + 1), ...merged, ...rest.slice(anchor + 1)];
+  const [work, others] = takeColumns(rest, ["аппликатор", "длина зачистки, мм"]);
+  return [...merged, ...work, ...others];
 }
