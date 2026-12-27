@@ -1314,3 +1314,128 @@ def test_a_load_and_a_new_record_of_two_spellings_give_one_row(sessions, table, 
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         [row] = uow.tech_operations.list(tab=tab, query="", limit=10)
     assert {name: row.fields[name] for name in written} == written
+
+
+# --- one row per mark × colour of a монтажный wire: no index says it, the lock of the mark does (27.12.2026) ---
+
+_WHITE = {"Марка": "ПВАМ 3.33", "Цвет": "белый", "Вид кабеля": "wire"}  # the mark of `_wires` in another spelling: a new row for a load
+
+
+def _wire_load(sessions, *rows, uow=None):
+    from app.modules.references.importers import import_rows
+    from app.shared.bulk_import import ImportRowIn
+    return import_rows("prov", uow or SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields=row) for row in rows],
+                       ACTOR, NOW, dry_run=False, limiter=None)
+
+
+def _white_wires(sessions):
+    """The live монтажные rows of the mark in white, whatever its spelling."""
+    from app.modules.references.cables import cable_mark
+    from app.modules.references.domain import wire_twin_key
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        return [row for row in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100)
+                if wire_twin_key(row.fields, cable_mark(row)) == wire_twin_key(_WHITE)]
+
+
+@pytest.mark.parametrize("load_first", [True, False], ids=["загрузка первая", "экран первый"])
+@pytest.mark.parametrize("writer", ["цвет", "марка", "перенос", "перенос окном"])
+def test_a_load_and_a_screen_writer_of_one_mark_and_colour_give_one_row(sessions, writer, load_first):
+    """Whoever writes second waits for the first, reads its row and is refused: no two rows of one mark × colour."""
+    from app.modules.references.application import EditRecordCommand, MoveRecordCommand, edit_record, move_record
+    from app.modules.references.domain import ExistingRecordError
+    new = lambda tab, fields: create_record(CreateRecordCommand(tab=tab, actor=ACTOR, now=NOW, fields=fields),  # noqa: E731
+                                            SqlAlchemyReferencesUnitOfWork(sessions))
+    row = {**_WHITE}
+    if writer == "цвет":
+        _red, blue = _wires(sessions, "красный", "синий")
+        write = lambda uow=None: _edit(sessions, blue.id, "Цвет", "синий", "белый", uow)  # noqa: E731
+    elif writer == "марка":
+        other = new(TechOperationTab.WIRE, {"Марка": "ПВАМ 5,55", "Цвет": "белый"})
+        write = lambda uow=None: _edit(sessions, other.id, "Марка", "ПВАМ 5,55", "ПВАМ 3,33", uow)  # noqa: E731
+    else:  # a cable of another list becomes a монтажный wire (a multicore row names no colour)
+        cable = new(TechOperationTab.CAB_MULTI, {"Марка": "ПВАМ 3,33"})
+        row.pop("Цвет")
+        if writer == "перенос":
+            write = lambda uow=None: move_record(MoveRecordCommand(cable.id, TechOperationTab.WIRE, ACTOR, NOW),  # noqa: E731
+                                                 uow or SqlAlchemyReferencesUnitOfWork(sessions))
+        else:
+            write = lambda uow=None: edit_record(EditRecordCommand(cable.id, (), ACTOR, NOW, move_to=TechOperationTab.WIRE),  # noqa: E731
+                                                 uow or SqlAlchemyReferencesUnitOfWork(sessions))
+    colour = "цвета «белый»" if "Цвет" in row else "без цвета"
+    if load_first:
+        result = _behind(sessions, lambda uow: _wire_load(sessions, row, uow=uow), write)
+        assert isinstance(result, ExistingRecordError), result
+        assert str(result) == (
+            f"В «Монтажных проводах» уже есть «ПВАМ 3.33» {colour} — перенести нельзя: у каждого цвета марки одна строка" if "перенос" in writer
+            else f"Провод «ПВАМ 3.33» {colour} уже есть — у каждого цвета марки одна строка")
+    else:
+        result = _behind(sessions, write, lambda: _wire_load(sessions, row))
+        assert not isinstance(result, Exception), result
+        assert result.created == [] and [item.reason for item in result.refused] == [
+            f"Провод «ПВАМ 3,33» {colour} уже есть — у каждого цвета марки одна строка"]
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        wires = [item for item in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100)
+                 if item.fields["Марка"] in ("ПВАМ 3,33", "ПВАМ 3.33") and item.fields.get("Цвет", "") == row.get("Цвет", "")]
+    assert len(wires) == 1
+    if "Цвет" in row:
+        assert [item.id for item in _white_wires(sessions)] == [wires[0].id]
+
+
+def test_two_edits_to_one_colour_of_a_mark_leave_one_row(sessions):
+    """The mark in two spellings: the rows are held apart (`hold_group` keys them as written), only the mark's lock makes
+    the second edit wait."""
+    from app.modules.references.domain import ExistingRecordError
+    [red] = _wires(sessions, "красный")
+    blue = create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, fields={"Марка": "ПВАМ 3.33", "Цвет": "синий"}, actor=ACTOR, now=NOW),
+                         SqlAlchemyReferencesUnitOfWork(sessions))
+    result = _behind(sessions, lambda uow: _edit(sessions, red.id, "Цвет", "красный", "белый", uow),
+                     lambda: _edit(sessions, blue.id, "Цвет", "синий", "белый"))
+    assert isinstance(result, ExistingRecordError)
+    assert [row.id for row in _white_wires(sessions)] == [red.id]
+
+
+@pytest.mark.parametrize("case", ["новые цвета", "марка другим написанием"])
+def test_a_wires_file_and_a_load_of_the_same_marks_never_wait_for_each_other(sessions, case, monkeypatch):
+    """The file recolours the wires of the marks [B, A], or only respells the marks («1,5» → «1.5»), and stops between the
+    two rows; the load adds [A, B]: with the marks locked row by row each would hold what the other waits for."""
+    import threading
+    from app.modules.references import roundtrip
+    from app.modules.references.roundtrip import import_file
+    for mark in ("МАРКА 1,5", "МАРКА 2,5"):
+        create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, fields={"Марка": mark, "Цвет": "синий"}, actor=ACTOR, now=NOW),
+                      SqlAlchemyReferencesUnitOfWork(sessions))
+
+    def recoloured(data):
+        data[1:] = sorted(data[1:], key=lambda row: row[data[0].index("Марка")], reverse=True)
+        for row in data[1:]:
+            if case == "новые цвета":
+                row[data[0].index("Цвет")] = "белый"
+            else:
+                row[data[0].index("Марка")] = row[data[0].index("Марка")].replace(",", ".")
+    from app.modules.references.roundtrip import export_file
+    from tests.references.test_roundtrip import _edited
+    content = _edited(export_file("prov", lambda: SqlAlchemyReferencesUnitOfWork(sessions), {}, NOW, kind="wire").content, recoloured)
+    reached, release, begun = threading.Event(), threading.Event(), []
+    original = roundtrip._savepoint
+
+    def between_rows(uow):
+        begun.append(uow)
+        if len(begun) == 2:
+            reached.set()
+            assert release.wait(2 * WAIT)
+        return original(uow)
+    monkeypatch.setattr(roundtrip, "_savepoint", between_rows)
+    first, second = [], []
+    ahead = _run(lambda: import_file("prov", lambda: SqlAlchemyReferencesUnitOfWork(sessions), content, ACTOR, NOW, dry_run=False, kind="wire"), first)
+    assert reached.wait(20), first
+    behind = _run(lambda: _wire_load(sessions, *({"Марка": mark, "Цвет": "белый", "Вид кабеля": "wire"} for mark in ("МАРКА 1.5", "МАРКА 2.5"))), second)
+    _comes_to_the_lock(sessions, behind, second, release)
+    release.set()
+    ahead.join(30)
+    behind.join(30)
+    assert not isinstance(first[0], Exception) and not first[0].errors and len(first[0].updated) == 2, first
+    assert not isinstance(second[0], Exception), second
+    if case == "новые цвета":
+        assert not second[0].created and len(second[0].refused) == 2
+    else:  # white is a new colour of the respelled marks
+        assert len(second[0].created) == 2 and not second[0].refused
