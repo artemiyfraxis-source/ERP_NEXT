@@ -33,7 +33,10 @@ from app.modules.operations.domain import ProjectTask, ProjectTaskStatus
 from app.modules.operations.infrastructure import ProjectTaskRow, SqlAlchemyOperationsUnitOfWork
 from app.modules.production.application import LaunchProductionCommand, launch_production
 from app.modules.production.domain import ProductionOperation
+from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import ProductionTaskRow, SqlAlchemyProductionUnitOfWork
+from app.modules.production.quality import DecideQcRejectionCommand, InspectBoxCommand, decide_qc_rejection, inspect_box
+from app.modules.production.traceability import BoxStatus, DefectDisposition, ProductionBox
 from app.modules.shipping.application import (
     AcceptGoodCommand,
     CreateShipmentCommand,
@@ -119,6 +122,30 @@ def set_run(sessions, run, project=PROJECT, now=at(22)):
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         uow.kitsets.save(Kitset(project, "ООО Заказчик", "", (KitAssembly("КБ1", "Жгут", Decimal(run), ()),), now, "Технолог", now))
         uow.commit()
+
+
+def write_off(sessions, job_id, accepted, rejected, now=at(24)):
+    """Коробка последней операции сдана, ОТК принял `accepted` и списал `rejected` — настоящими командами приёмки и решения."""
+    with sessions() as session:
+        if session.get(IdentityUserRow, ACTOR.id) is None:
+            session.add(IdentityUserRow(id=ACTOR.id, login="otk", email="otk@example.test", name=ACTOR.name, department="ОТК",
+                                        role="staff", site="ЦАР", active=True))
+            session.commit()
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        job = uow.production.get(job_id)
+        final = job.final_operation
+        box = ProductionBox(
+            id=uuid4(), number=f"{uuid4().int % 10**6:06d}-1", version=1, task_id=job.id, operation_id=final.id, item=job.item,
+            operation_position=final.position, operator_id=ACTOR.id, quantity=Decimal(accepted + rejected), consumed=Decimal(0),
+            reserved=Decimal(0), status=BoxStatus.OPERATOR_CLOSED, created_at=now, closed_at=now, closed_by=ACTOR.name)
+        uow.boxes.save(box)
+        uow.commit()
+    _box, inspection, _serials = inspect_box(InspectBoxCommand(
+        box_id=box.id, expected_version=1, accepted=accepted, rejected=rejected, defect_character="4.6.16 Маркировка",
+        defect_description="смазана", instrument_ids=(), actor=ACTOR, now=now), SqlAlchemyProductionUnitOfWork(sessions))
+    decide_qc_rejection(DecideQcRejectionCommand(
+        inspection_id=inspection.id, disposition=DefectDisposition.SCRAP, act_reference="Акт 1", actor=ACTOR, now=now,
+    ), SqlAlchemyProductionUnitOfWork(sessions))
 
 
 def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now=at(22), kind=FulfillmentKind.MAIN, kb_quantity=None):

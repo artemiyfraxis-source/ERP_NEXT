@@ -71,7 +71,7 @@ from .domain import (
     add_work_seconds,
     clock_seconds,
 )
-from .launchable import ReadyCard, launch_operations, launch_remainders, operation_code, route_from_document, stage_name
+from .launchable import ReadyCard, launch_facts, launch_operations, launch_remainders, operation_code, route_from_document, stage_name
 from .equipment_catalog import EquipmentCatalog
 from .machine_load import _machine
 from .scheduling import upstream_ids
@@ -175,7 +175,9 @@ def run_of(card: ReadyCard, run: int | None) -> int:
     if run is None:
         return left
     if run < 1 or run > left:
-        limit = "тираж КБ" if not card.launched else f"остаток: тираж КБ {card.quantity}, уже запущено {card.launched}"
+        lost = f", списано ОТК {card.written_off}" if card.written_off else ""
+        limit = ("тираж КБ" if not card.launched and not lost
+                 else f"остаток: тираж КБ {card.quantity}, уже запущено {card.launched + card.written_off}{lost}")
         raise ProductionValidationError(f"{card.project} {card.index}: тираж задания — от 1 до {left} ({limit})")
     return run
 
@@ -188,7 +190,8 @@ def unlaunched_cards(
     в «Записать готовыми» и в автоплане. stored — задания «Запущено»; выполненные читаются здесь (тоже запущены)."""
     done = uow.production.with_status(ProductionStatus.DONE)
     groups: dict[str, list[ReadyCard]] = {}
-    for card in launch_remainders(ready, (*stored, *done)):
+    tasks = (*stored, *done)
+    for card in launch_remainders(ready, tasks, launch_facts(uow, tasks)):
         groups.setdefault(card.key, []).append(card)
     result: list[ReadyCard] = []
     for group in groups.values():
