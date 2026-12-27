@@ -197,6 +197,16 @@ def test_a_cell_of_another_base_that_is_the_name_of_a_record_without_an_article_
 
 
 @TABS
+def test_a_duplicate_of_the_same_name_is_not_a_place_of_use(references_api, tab, fields):  # noqa: F811
+    """One name, two makers: neither names the other — the one nobody uses may be deleted."""
+    client = references_api
+    named = {"Наименование": fields["Наименование"], "Группа": fields["Группа"]}
+    record, _twin = (_create(client, tab, {**named, "Производитель": maker}) for maker in ("КВТ", "Rexant"))
+    assert client.get(f"{URL}/{record['id']}/usage").json() == {"places": [], "total": 0, "complete": True}
+    assert client.delete(f"{URL}/{record['id']}").status_code == 200
+
+
+@TABS
 def test_an_older_version_of_a_drawing_holds_the_covering_it_names(stock_refs, tab, fields):  # noqa: F811
     client, _lot_, _record, sessions = stock_refs
     record, other = _create(client, tab, fields), _create(client, tab, {**fields, "Наименование": "Новая оболочка", "Артикул": "REFW15-NEW"})

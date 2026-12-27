@@ -337,18 +337,39 @@ def _stored_requirements(document: Mapping[str, Any]) -> dict[tuple[str, str], l
     return result
 
 
-def _was_read(row: Mapping[str, Any], stored: Iterable[Mapping[str, Any]]) -> bool:
-    """The card was built from this row: its requirement names the row by id. Several rows of one exact name leave no ids there —
-    then the row's own temperature is among what the requirement says."""
-    evidence = _shrink_evidence(row)
-    for item in stored:
+def _own_archived(found: Sequence[Mapping[str, Any]], archived: Container[str], stored: Iterable[Mapping[str, Any]]) -> set[str]:
+    """Ids of the archived rows among `found` that a stored card was built from: the ones its requirement names by id. Several
+    rows of one exact name left no ids there. Then an archived row is the card's only for what the live ones do not account for:
+    one row for each temperature entry the requirement lists beyond theirs; with one common temperature — while fewer than two
+    live rows are left."""
+    own: set[str] = set()
+    shelved = [row for row in found if row.get("_reference_id") in archived]
+    live = [_shrink_evidence(row) for row in found if row.get("_reference_id") not in archived]
+    for item in stored if shelved else ():
         ids = {str(part["reference_id"]) for part in (item, *(item.get("candidates") or ())) if part.get("reference_id")}
-        temperature = item.get("temperature") or {}
-        if row.get("_reference_id") in ids or not ids and (
-                evidence in (item.get("evidence") or ())
-                or temperature and all(value == "" or evidence.get(key) == value for key, value in temperature.items())):
-            return True
-    return False
+        left, temperature = list(item.get("evidence") or ()), item.get("temperature") or {}
+        if ids:
+            own |= ids
+        elif left:
+            for evidence in live:
+                if evidence in left:
+                    left.remove(evidence)
+            for row in shelved:
+                if (evidence := _shrink_evidence(row)) in left:
+                    left.remove(evidence)
+                    own.add(row["_reference_id"])
+        elif temperature and len(live) < 2:
+            own |= {row["_reference_id"] for row in shelved
+                    if all(value == "" or _shrink_evidence(row).get(key) == value for key, value in temperature.items())}
+    return own
+
+
+def _says_the_same(requirement: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
+    """The two requirements of one tube say the same: the evidence in any order, the archived rows left out aside."""
+    def plain(item: Mapping[str, Any]) -> dict[str, Any]:
+        return {**{key: value for key, value in item.items() if key not in ("material", LEFT_OUT)},
+                "evidence": sorted(json.dumps(part, sort_keys=True, default=str) for part in item.get("evidence") or ())}
+    return plain(requirement) == plain(stored)
 
 
 def _row_name(row: Mapping[str, Any]) -> str:
@@ -372,14 +393,14 @@ def _shrink_match(material: Mapping[str, str], rows: tuple[Mapping[str, Any], ..
     """(`match_shrink_material`, the archived rows left out). An archived tube is not offered: the match is asked again without
     the archived rows it gave, until it gives none. A new card reads one only when it names the tube exactly and no active row
     has that name. `stored` — what the document of a card that is there says of this tube: it leaves out what it was built
-    without, reads an archived row only if it was built from it (`_was_read`), and never takes another one instead."""
+    without, reads an archived row only if it was built from it (`_own_archived`), and never takes another one instead."""
     out = frozenset(record_id for item in stored for record_id in left_out_ids(item))
     first = None
     while True:
         resolution, found = match_shrink_material(material, tuple(row for row in rows if row.get("_reference_id") not in out))
         first = first or (resolution, found)
-        shelved = {row["_reference_id"] for row in found
-                   if row.get("_reference_id") in archived and not (stored and _was_read(row, stored))}
+        own = _own_archived(found, archived, stored)
+        shelved = {row["_reference_id"] for row in found if row.get("_reference_id") in archived} - own
         if not shelved:
             break
         out |= shelved
@@ -406,8 +427,13 @@ def enrich_shrink_temperatures(
     def resolve(material: Mapping[str, str]) -> dict[str, Any]:
         resolution, found, out = match(material)
         result = requirement(material, resolution, found)
+        if not out and not any(row.get("_reference_id") in archived for row in found):
+            return result
+        stored_items = known.get(_material_key(material), ())
+        if (same := next((item for item in stored_items if _says_the_same(result, item)), None)) is not None:
+            return {**deepcopy(dict(same)), "material": dict(material)}  # an archived row is near, the card stays byte for byte
         if out:
-            said = next((item[LEFT_OUT] for item in known.get(_material_key(material), ()) if left_out_ids(item) == out), None)
+            said = next((item[LEFT_OUT] for item in stored_items if left_out_ids(item) == out), None)
             result[LEFT_OUT] = deepcopy(said) or _left_out_note(out, rows, found)
         return result
 

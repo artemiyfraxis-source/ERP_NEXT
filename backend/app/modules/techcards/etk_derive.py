@@ -543,8 +543,9 @@ def _param_changes(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[tuple
             continue
         label = _PARAM_LABELS.get(str(key))
         if key == "shrinkRequirements" and (tube := etk_heat_shrink.left_out_change(left.get(key), right.get(key))):
-            changes.append((TUBE_FIELD, *tube))
-            continue
+            changes.append((TUBE_FIELD, *tube[:2]))
+            if tube[2]:
+                continue
         before, after = _param_value(left.get(key)), _param_value(right.get(key))
         if key == "crimpHeight" and any(notes_text(side.get("crimpEnds")) for side in (left, right)):  # a height that carries a mark is not shown without it
             before, after = (heights_text(side.get(key), side.get("crimpEnds")) for side in (left, right))

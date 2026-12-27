@@ -15,6 +15,7 @@ from app.modules.references.domain import TechOperationTab
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
 from app.modules.references.shrink_temperature import DOCUMENT, KIND, LOWER, UPPER
+from app.modules.techcards.etk_derive import document_diff
 from app.modules.techcards.etk_heat_shrink import left_out_ids, match_shrink_material
 from app.workflows import techcard_build
 from app.workflows.etk_refresh import reissue_preview, run_refresh
@@ -247,7 +248,69 @@ def test_two_rows_of_one_name_without_ids_in_the_card_are_known_by_their_tempera
     document = {"operations": [{"fields": {"shrinkRequirements": [before]}}]}
     assert _requirement_of("ТУТ A", (old, live), {"old"}, article="A", stored=document) == before
     # an archived row the card did not have does not come in
-    assert _requirement_of("ТУТ A", (old, live, other), {"old", "other"}, article="A", stored=document)["evidence"] == before["evidence"]
+    assert _requirement_of("ТУТ A", (old, live, other), {"old", "other"}, article="A", stored=document) == before
+
+
+@pytest.mark.parametrize("lows", [("85", "90"), ("85", "85")])  # they disagree — «проверить»; they agree — one temperature
+@pytest.mark.parametrize("shelved", [{"a"}, {"b"}, {"a", "b"}])
+def test_a_card_of_two_rows_without_ids_stays_byte_for_byte_beside_an_archived_row_it_did_not_have(lows, shelved):
+    """A and B are in the card; X has their name and the temperature of A, it is in the archive and never was in the card."""
+    a, b = ({**row(low=low), "_reference_id": name} for low, name in zip(lows, ("a", "b")))
+    before = _requirement_of("ТУТ A", (a, b), frozenset(), article="A")
+    assert "reference_id" not in before and LEFT_OUT not in before
+    document = {"operations": [{"fields": {"shrinkRequirements": [before]}}]}
+    for note in ("", "Я"):  # X stands before and after A in the order of the base
+        x = {**row(low="85"), "_reference_id": "x", **({"Цвет": note} if note else {})}
+        after = _requirement_of("ТУТ A", (a, b, x), {*shelved, "x"}, article="A", stored=document)
+        assert json.dumps(after, ensure_ascii=False) == json.dumps(before, ensure_ascii=False)
+
+
+def test_such_an_issued_card_is_not_touched_by_a_refresh(base):  # noqa: F811
+    """The same with the refresh itself: A goes to the archive, then X — a copy of it that was never in the card."""
+    a, _b = _tube(base, "85"), _tube(base, "90")
+    _store(base, _derive(base))
+    _settle(base)
+    stored = _row(base).document
+    _set(base, a, True)
+    _set(base, _tube(base, "85"), True)
+    run_refresh(base, now=T2)
+    assert json.dumps(_requirement(_row(base).document), sort_keys=True) == json.dumps(_requirement(stored), sort_keys=True)
+    _unchanged(base, stored)
+
+
+# --- the line of the list of changes ---
+
+def _change(old: list[dict], new: list[dict]) -> list[str]:
+    def document(items: list[dict]) -> dict:
+        return {"operations": [{"code": "HEAT_TYT", "title": "Усадка", "type": "heatTut", "fields": {"shrinkRequirements": items}}]}
+    return [f"{item['field']}: {item['old']} → {item['new']}" for item in document_diff(document(old), document(new)) if "Трубка в архиве" in item["field"]
+            or "температура усадки" in item["field"] or "параметры" in item["field"].lower()]
+
+
+def test_the_list_never_says_that_an_archived_tube_came_back():
+    """X was left out for Y, then Y went to the archive too: a new build reads both by the exact name and leaves out nothing —
+    but X is where it was."""
+    x, y = {**row(low="85"), "_reference_id": "x"}, {**row(low="90"), "_reference_id": "y"}
+    issued = _requirement_of("ТУТ A", (x, y), {"x"}, article="A")
+    rebuilt = _requirement_of("ТУТ A", (x, y), {"x", "y"}, article="A")
+    assert left_out_ids(issued) == {"x"} and LEFT_OUT not in rebuilt
+    [line] = _change([issued], [rebuilt])
+    assert line == ("Трубка в архиве: трубка «ТУТ A» (арт. A) в архиве — взята «ТУТ A» (арт. A) → "
+                    "подбор трубки по справочнику теперь другой; температура усадки: не задано — проверить")
+    assert "не в архиве" not in line
+
+
+def test_another_tube_in_the_operation_is_an_ordinary_change():
+    x, y, other = {**row(low="85"), "_reference_id": "x"}, {**row(low="90"), "_reference_id": "y"}, {**row("B"), "_reference_id": "b"}
+    issued = _requirement_of("ТУТ A", (x, y, other), {"x"}, article="A")
+    swapped = _requirement_of("ТУТ B", (x, y, other), {"x"}, article="B")
+    lines = _change([issued], [swapped])
+    assert lines and not any("Трубка в архиве" in line or "не в архиве" in line for line in lines)
+    # beside a tube left out, the change of the other one is not swallowed
+    plain = _requirement_of("ТУТ A", (x, y, other), frozenset(), article="A")
+    warmer = _requirement_of("ТУТ B", ({**row("B", low="99"), "_reference_id": "b"},), frozenset(), article="B")
+    both = _change([plain, swapped], [issued, warmer])
+    assert len(both) == 2 and any("Трубка в архиве" in line for line in both)
 
 
 def test_a_tube_the_stored_card_does_not_know_is_read_as_in_a_new_card():

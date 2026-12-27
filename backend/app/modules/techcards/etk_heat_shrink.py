@@ -24,15 +24,27 @@ def left_out_ids(requirement: Mapping[str, Any]) -> frozenset[str]:
     return frozenset((requirement.get(LEFT_OUT) or {}).get("ids") or ())
 
 
-def left_out_change(old: object, new: object) -> tuple[str, str] | None:
-    """(before, after) in words when a rebuild leaves out an archived tube the card was built from, or takes it back; None —
-    nothing of the kind."""
-    was, now = ({text: item for item in _items(value) if (text := (item.get(LEFT_OUT) or {}).get("text"))} for value in (old, new))
-    if came := [text for text in now if text not in was]:
-        return "", "; ".join(f"{text}; температура усадки: {requirement_summary(now[text])}" for text in came)
-    if gone := [text for text in was if text not in now]:
-        return "; ".join(gone), "трубка снова не в архиве — прочитана вместе с действующими"
-    return None
+def left_out_change(old: object, new: object) -> tuple[str, str, bool] | None:
+    """(before, after, whether that is the whole difference) in words when a rebuild leaves out an archived tube of the SAME material,
+    or no longer does; None — nothing of the kind, the ordinary line says it (another tube in the operation among it). That a
+    tube came back is never said: the document does not know what is in the archive now, only what the card read."""
+    def by_material(value: object) -> dict[tuple[str, str], Mapping[str, Any]]:
+        return {(_text((item.get("material") or {}).get("article")), _text((item.get("material") or {}).get("name"))): item for item in _items(value)}
+
+    def said(item: Mapping[str, Any]) -> str:
+        return _text((item.get(LEFT_OUT) or {}).get("text"))
+    was, now = by_material(old), by_material(new)
+    before, after = [], []
+    named = {material for material in now if material in was and said(now[material]) != said(was[material])}
+    named |= {material for material in now if material not in was and said(now[material])}
+    for material in (material for material in now if material in named):
+        text = said(now[material])
+        before += [said(was[material])] if material in was and said(was[material]) else []
+        after.append(f"{text or 'подбор трубки по справочнику теперь другой'}; температура усадки: {requirement_summary(now[material])}")
+    if not named:
+        return None
+    rest = [{material: item for material, item in side.items() if material not in named} for side in (was, now)]
+    return "; ".join(dict.fromkeys(before)), "; ".join(dict.fromkeys(after)), rest[0] == rest[1]
 
 
 def _text(value: object) -> str:

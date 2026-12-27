@@ -230,7 +230,8 @@ def _scan(session, reader, ids: set[str], names: set[str], deadline: float) -> I
 def _other_bases(session, record: TechOperationRecord, ids: set[str], names: set[str], deadline: float) -> Iterator[str]:
     """Cells of the other bases' records that name an article or a mark of this record (a connector «под кабель», a row of
     the cable Ø table, an equipment cell). `names` — of a heat-shrink or a covering: a cell, or an item of its list, that is the
-    record's name; such a record often has no article."""
+    record's name; such a record often has no article. The «Наименование» of a row of these two tables is that row's own name,
+    not a use of this one: a duplicate names nobody."""
     tables = {**RECORD_ROWS, **MATERIAL_ROWS, **EQUIPMENT_ROWS, "op": TechOperationRecordRow}
     for name, model in tables.items():
         statement = select(model.id, model.display_text, model.fields)
@@ -239,7 +240,7 @@ def _other_bases(session, record: TechOperationRecord, ids: set[str], names: set
         for row in _rows(session, statement, deadline):
             if row.id != record.id and isinstance(row.fields, dict) and any(
                     isinstance(value, str) and (_hit(value, ids, names, False) or names and any(canonical_key(item) in names for item in _ITEMS.split(value)))
-                    for value in row.fields.values()):
+                    for cell, value in row.fields.items() if not (names and name in MATERIAL_ROWS and cell == "Наименование")):
                 yield f"таблица «{TAB_TITLES.get(name, name)}»: {row.display_text}"
 
 
