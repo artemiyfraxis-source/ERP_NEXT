@@ -10,17 +10,18 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, shipping_view_principal
 
 from .customers import CustomerSummary, OldValue, Usage
 from .customers_application import (
-    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, DismissedName, LooseName, add_record, archive_customer, archive_record,
+    ADDED, ADDRESS, CONTACT, HIDDEN, RECORD_EVENTS, SAME, VALUE_EVENTS, By, Decision, DismissedName, LooseName, add_record, archive_customer, archive_record,
     claim_customer_name, create_customer, create_from_name, customer_of_project, dismiss_name, edit_customer, edit_record, loose_and_dismissed,
-    release_customer_name, reopen_name, return_value, set_main_record, similar_customers, sort_value,
+    release_customer_name, reopen_name, return_value, set_main_record, similar_customers, sort_value, sort_values,
 )
+from .customers_proposals import Proposal, proposals
 from .domain import DeliveryTerms
 
 HISTORY_LIMIT = 200
@@ -117,6 +118,40 @@ class SameValuePayload(Version):
     record_id: UUID
 
 
+class DecisionPayload(AddValuePayload):
+    """Решение об одном значении. `same` — с записью справочника (`record_id`) или со значением, которое добавляют этим же
+    сохранением (`as_value`)."""
+
+    value_id: UUID
+    decision: Literal["added", "same", "hidden"]
+    record_id: UUID | None = None
+    as_value: UUID | None = None
+
+    @model_validator(mode="after")
+    def _fits(self) -> "DecisionPayload":
+        if self.decision == SAME and (self.record_id is None) == (self.as_value is None):
+            raise ValueError("Укажите, к какой записи отнести значение")
+        if self.decision != SAME and (self.record_id or self.as_value) or self.decision != ADDED and (self.address or self.contact):
+            raise ValueError("Лишнее поле у решения о значении")
+        return self
+
+
+class SortPayload(_Payload):
+    decisions: list[DecisionPayload] = Field(min_length=1, max_length=1000)
+
+
+class ArchiveRecordPayload(Version):
+    """`next_main` — кто станет основным вместо убранного основного."""
+
+    next_main: UUID | None = None
+
+
+def _fixes(payload: AddValuePayload) -> dict:
+    if payload.address is not None and payload.contact is not None:
+        raise HTTPException(status_code=422, detail="Поправки — либо к адресу, либо к получателю, не к обоим сразу")
+    return _sent(payload.address or payload.contact) if payload.address or payload.contact else {}
+
+
 def _sent(payload: BaseModel) -> dict:
     return payload.model_dump(exclude_unset=True, exclude={"version"})
 
@@ -135,6 +170,10 @@ def _value_result(item: OldValue) -> dict:
             "decided_at": _moment(item.decided_at), "decided_by": item.decided_by, "version": item.version}
 
 
+def _proposal_result(item: Proposal | None) -> dict | None:
+    return None if item is None else {"decision": item.decision, "why": item.why, "record_id": item.record_id, "value_id": item.value_id}
+
+
 def _loose_result(item: LooseName) -> dict:
     return {"name": item.name, "projects": list(item.projects), "shipments": item.shipments, "last_used_at": _moment(item.last_used_at),
             "reason": item.reason, "candidates": _named(item.candidates), "similar": _named(item.similar)}
@@ -150,6 +189,7 @@ def _dismissed_result(item: DismissedName) -> dict:
 
 
 def customer_result(row: CustomerSummary) -> dict:
+    proposed = proposals(row)
     return {
         # Прежние поля окна «Заказчики»: накопленные значения с числом применений.
         "id": row.id, "name": row.name, "inn": row.inn, "last_project": row.last_project, "upd_type": row.upd_type,
@@ -161,6 +201,8 @@ def customer_result(row: CustomerSummary) -> dict:
         "version": row.version, "kpp": row.kpp, "comment": row.comment, "default_terms": row.default_terms,
         "default_carrier": row.default_carrier, "verified_at": _moment(row.verified_at), "verified_by": row.verified_by,
         "archived_at": _moment(row.archived_at), "names": list(row.names),
+        # Кроме нынешнего; у каждого — проекты заказчика, где написано именно так: их уведёт `names/remove`.
+        "former_names": [{"name": item.name, "projects": list(item.projects)} for item in row.former_names],
         "shipments_count": row.shipments_count, "last_shipped_at": _moment(row.last_shipped_at),
         # Сами отправки — у карточки и в ответах команд; в списке заказчиков их нет.
         **({} if row.shipments is None else {"shipments": [{
@@ -174,8 +216,8 @@ def customer_result(row: CustomerSummary) -> dict:
             "archived_at": _moment(item.archived_at), "version": item.version} for item in row.contact_records],
         # Стоят у него, пока записаны за архивным: отдать насовсем — «это тот же, что …» с `source` и `projects`.
         "lent": [{"customer_id": item.customer_id, "name": item.name, "source": item.source, "projects": list(item.projects)} for item in row.lent],
-        # «Не разобрано» и то, что человек уже разобрал (решение можно отменить).
-        "unsorted": [_value_result(item) for item in row.values if item.decision is None],
+        # «Не разобрано» с предложением, что с ним сделать, и то, что человек уже разобрал (решение можно отменить).
+        "unsorted": [{**_value_result(item), "proposal": _proposal_result(proposed.get(item.id))} for item in row.values if item.decision is None],
         "sorted": [_value_result(item) for item in row.values if item.decision is not None],
     }
 
@@ -222,6 +264,12 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         """Действующие с похожим названием — форме «Завести заказчика», до того как заведут второго."""
         with uow() as opened: found = run(lambda: similar_customers(opened, name))
         return {"customers": _named(found)}
+
+    @router.get("/customers/unsorted")
+    def unsorted(_principal: Reader, uow: Uow) -> dict:
+        """У кого из действующих есть неразобранное — по порядку реестра: карточка открывает следующего."""
+        with uow() as opened: total, rows = run(lambda: opened.customers.waiting())
+        return {"total": total, "customers": [{"id": str(identifier), "name": name, "unsorted": count} for identifier, name, count in rows]}
 
     @router.get("/customers/of-project")
     def project_owner(
@@ -291,10 +339,10 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
             return answer(lambda: set_main_record(kind, customer_id, record_id, payload.version, payload.main, By(principal.actor, now), uow()))
 
         @router.post(f"/customers/{{customer_id}}/{path}/{{record_id}}/{{action}}", name=f"archive_{kind}")
-        def archive_one(customer_id: UUID, record_id: UUID, action: Literal["archive", "restore"], payload: Version, principal: Editor,
-                        now: Now, uow: Uow) -> dict:
+        def archive_one(customer_id: UUID, record_id: UUID, action: Literal["archive", "restore"], payload: ArchiveRecordPayload,
+                        principal: Editor, now: Now, uow: Uow) -> dict:
             return answer(lambda: archive_record(kind, customer_id, record_id, payload.version, action == "archive",
-                                                 By(principal.actor, now), uow()))
+                                                 By(principal.actor, now), uow(), payload.next_main))
 
     records(ADDRESS, "addresses", NewAddress, AddressPatch)
     records(CONTACT, "contacts", NewContact, ContactPatch)
@@ -302,10 +350,14 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
     @router.post("/customers/{customer_id}/values/{value_id}/add")
     def add_value(customer_id: UUID, value_id: UUID, payload: AddValuePayload, principal: Editor, now: Now, uow: Uow) -> dict:
         """«Добавить в справочник»: запись из накопленного значения; у ТК — ТК заказчика по умолчанию."""
-        if payload.address is not None and payload.contact is not None:
-            raise HTTPException(status_code=422, detail="Поправки — либо к адресу, либо к получателю, не к обоим сразу")
-        fixes = _sent(payload.address or payload.contact) if payload.address or payload.contact else {}
+        fixes = _fixes(payload)
         return answer(lambda: sort_value(customer_id, value_id, payload.version, ADDED, By(principal.actor, now), uow(), fields=fixes))
+
+    @router.post("/customers/{customer_id}/values/sort")
+    def sort_many(customer_id: UUID, payload: SortPayload, principal: Editor, now: Now, uow: Uow) -> dict:
+        """«Сохранить разбор»: решения о нескольких значениях одной операцией — отказано в одном, не записано ни одного."""
+        decisions = [Decision(item.value_id, item.version, item.decision, item.record_id, item.as_value, _fixes(item)) for item in payload.decisions]
+        return answer(lambda: sort_values(customer_id, decisions, By(principal.actor, now), uow()))
 
     @router.post("/customers/{customer_id}/values/{value_id}/same")
     def same_value(customer_id: UUID, value_id: UUID, payload: SameValuePayload, principal: Editor, now: Now, uow: Uow) -> dict:

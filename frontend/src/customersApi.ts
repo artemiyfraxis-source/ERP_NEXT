@@ -12,7 +12,18 @@ export type ValueDecision = "added" | "same" | "hidden";
 export interface CustomerValue {
   id: string; kind: ValueKind; value: string; extra: string; uses: number; last_project: string; last_used_at: string | null;
   decision: ValueDecision | null; record_id: string | null; decided_at: string | null; decided_by: string; version: number;
+  /** Что ERP предлагает сделать с неразобранным; прежний сервер не предлагает ничего. */
+  proposal?: ValueProposal | null;
 }
+/** `decision` нет — решает человек, `why` говорит, что проверить; `record_id` / `value_id` — на какую запись (или значение, которое
+ *  добавят этим же сохранением) похоже. */
+export interface ValueProposal { decision: ValueDecision | null; why: string; record_id: string | null; value_id: string | null }
+/** Решение о значении в общем сохранении: у «то же, что» — запись справочника или значение, которое добавляют тем же сохранением. */
+export interface SortDecision {
+  value_id: string; version: number; decision: ValueDecision; record_id?: string; as_value?: string; address?: Fields; contact?: Fields;
+}
+/** У кого из действующих есть неразобранное — по порядку реестра; `total` — всего действующих. */
+export interface UnsortedQueue { total: number; customers: Array<{ id: string; name: string; unsorted: number }> }
 interface CustomerRecord { id: string; main: boolean; archived_at: string | null; version: number }
 export interface CustomerAddress extends CustomerRecord { text: string; consignee: string; comment: string }
 export interface CustomerContact extends CustomerRecord { person: string; phone: string; address_id: string | null }
@@ -22,6 +33,8 @@ export interface Customer {
   id: string; version: number; name: string; inn: string | null; kpp: string | null; comment: string;
   default_terms: "САМОВЫВОЗ" | "ДОСТАВКА ТК" | null; default_carrier: string;
   verified_at: string | null; verified_by: string; archived_at: string | null; names: string[]; projects: string[];
+  /** Как называют или называли, кроме нынешнего, и проекты с этим написанием; null — прежний сервер. */
+  former_names: Array<{ name: string; projects: string[] }> | null;
   /** Сервер без этих полей (прежний ответ) — null: на экране «—», а не ноль. */
   shipments_count: number | null; last_shipped_at: string | null;
   /** Сами отправки приходят с карточкой и ответами команд; в списке их нет — null. */
@@ -56,12 +69,13 @@ export type Fields = Record<string, string | boolean | null>;
 
 const EMPTY = {
   version: 1, inn: null, kpp: null, comment: "", default_terms: null, default_carrier: "", verified_at: null, verified_by: "", archived_at: null,
-  names: [], projects: [], shipments_count: null, last_shipped_at: null, shipments: null, address_records: [], contact_records: [], unsorted: [], sorted: [], lent: [],
+  names: [], former_names: null, projects: [], shipments_count: null, last_shipped_at: null, shipments: null, address_records: [], contact_records: [], unsorted: [], sorted: [], lent: [],
 };
 /** Номера проектов по порядку: 950К.2 раньше 950К.10. */
 const inOrder = (projects: string[] | undefined) => [...(projects ?? [])].sort((a, b) => a.localeCompare(b, "ru", { numeric: true }));
 /** Ответ сервера любой прошлой версии: недостающие поля — пустые. */
-const read = (raw: Partial<Customer> & { id: string; name: string }): Customer => ({ ...EMPTY, ...raw,
+const read = (raw: Partial<Customer> & { id: string; name: string }): Customer => ({ ...EMPTY, ...raw, projects: inOrder(raw.projects),
+  former_names: raw.former_names?.map((item) => ({ ...item, projects: inOrder(item.projects) })) ?? null,
   lent: (raw.lent ?? []).map((item) => ({ ...item, projects: inOrder(item.projects) })) });
 
 const URL = "/api/shipping/customers";
@@ -123,14 +137,18 @@ export const customersApi = {
     command(`${at(customer.id)}/${PATHS[kind]}/${record.id}`, { version: record.version, ...fields }, "PUT"),
   mainRecord: (customer: Customer, kind: RecordKind, record: CustomerRecord) =>
     command(`${at(customer.id)}/${PATHS[kind]}/${record.id}/main`, { version: record.version, main: true }),
-  archiveRecord: (customer: Customer, kind: RecordKind, record: CustomerRecord, archived: boolean) =>
-    command(`${at(customer.id)}/${PATHS[kind]}/${record.id}/${archived ? "archive" : "restore"}`, { version: record.version }),
-  /** «Добавить в справочник» (у ТК — ТК заказчика по умолчанию). `main` действует, только пока основного нет. */
-  addValue: (customer: Customer, value: CustomerValue, fields: Fields = {}) =>
-    command(`${at(customer.id)}/values/${value.id}/add`, { version: value.version, ...(value.kind === "carrier" ? {} : { [value.kind]: { main: true, ...fields } }) }),
-  sameValue: (customer: Customer, value: CustomerValue, record: string) =>
-    command(`${at(customer.id)}/values/${value.id}/same`, { version: value.version, record_id: record }),
-  hideValue: (customer: Customer, value: CustomerValue) => command(`${at(customer.id)}/values/${value.id}/hide`, { version: value.version }),
+  /** `nextMain` — кто станет основным вместо убираемого основного. */
+  archiveRecord: (customer: Customer, kind: RecordKind, record: CustomerRecord, archived: boolean, nextMain?: string) =>
+    command(`${at(customer.id)}/${PATHS[kind]}/${record.id}/${archived ? "archive" : "restore"}`, { version: record.version, ...(nextMain ? { next_main: nextMain } : {}) }),
+  /** «Сохранить разбор»: все решения одной операцией — отказано в одном, не записано ни одного. */
+  sortValues: (customer: Customer, decisions: SortDecision[]) => command(`${at(customer.id)}/values/sort`, { decisions }),
+  /** Следующий неразобранный — подсказка: сервер её не знает или не ответил — null. */
+  unsorted: async (): Promise<UnsortedQueue | null> => {
+    try {
+      const answer = await api<Partial<UnsortedQueue>>(`${URL}/unsorted`);
+      return answer.customers ? { total: answer.total ?? 0, customers: answer.customers } : null;
+    } catch { return null; }
+  },
   returnValue: (customer: Customer, value: CustomerValue) => command(`${at(customer.id)}/values/${value.id}/return`, { version: value.version }),
 };
 
