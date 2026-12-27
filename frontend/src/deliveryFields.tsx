@@ -42,7 +42,7 @@ const Mark = ({ inherited = false }: { inherited?: boolean }) => <span className
 
 /* Самовывоз: адрес доставки скрыт во всех формах. Набранное остаётся в черновике (вернётся при смене способа до сохранения), но
    формы скрытого не шлют, а сервер его не хранит. */
-export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, updLocked, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, unset = "не выбран", errors, own, directory }: {
+export function DeliveryFields({ values, stored, onChange, readOnly = false, disabled = false, mixed, required, showDash = false, noUpd = false, suffix = "", hide = [], className, onFieldBlur, hints, placeholders, unset = "не выбран", errors, own, directory }: {
   values: DeliveryDraft;
   stored?: Partial<DeliveryDraft>;
   /** Одно или несколько полей сразу (смена способа доставки меняет и перевозчика). `prefilled` — подставила сама форма. */
@@ -56,8 +56,6 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
   /** У пустого поля — ссылка «нет данных» (ставит «—»: отправляем без них), у типа УПД — «без УПД». */
   showDash?: boolean;
   noUpd?: boolean;
-  /** Тип УПД правится отдельно от шапки (после отгрузки УПД дополняют): по умолчанию — как всё остальное. */
-  updLocked?: boolean;
   /** К подписям для чтения с экрана, когда форм несколько. */
   suffix?: string;
   hide?: DeliveryKey[];
@@ -168,11 +166,11 @@ export function DeliveryFields({ values, stored, onChange, readOnly = false, dis
       {CARRIER_CHOICES.map((name) => <option key={name} value={name}>{name}</option>)}
       {legacyCarrier && <option value={legacyCarrier}>{legacyCarrier} (прежнее)</option>}</select>)}
     {visible("upd_type") && wrap("upd_type",
-      <select id={`${id}-upd_type`} aria-label={`${typeLabel}${suffix}`} value={values.upd_type} disabled={updLocked ?? inactive} onChange={(event) => set("upd_type", event.target.value)}>
+      <select id={`${id}-upd_type`} aria-label={`${typeLabel}${suffix}`} value={values.upd_type} disabled={inactive} onChange={(event) => set("upd_type", event.target.value)}>
         <option value="">{mixed?.upd_type && !values.upd_type ? "разные" : unset}</option>
         {UPD_TYPES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         {noUpd && <option value="БЕЗ УПД">Без УПД</option>}</select>, false, false,
-      showDash && !(updLocked ?? inactive) && !values.upd_type && <button type="button" className="link-button" title="УПД нет — отправляем без него"
+      showDash && !inactive && !values.upd_type && <button type="button" className="link-button" title="УПД нет — отправляем без него"
         onMouseDown={(event) => event.preventDefault()} onClick={() => set("upd_type", "БЕЗ УПД")}>без УПД</button>)}
   </div>;
 }

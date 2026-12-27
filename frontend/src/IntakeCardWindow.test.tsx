@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasUnsaved, useUnsavedGuard } from "./EditSection";
+import { useOutcomes, type Outcomes } from "./actionOutcomes";
 import { IntakeCardWindow } from "./IntakeCardWindow";
 import { setRightsPrincipal } from "./rights";
 
@@ -48,9 +49,9 @@ const FULL = { canEdit: true, canHistory: true, canWarehouse: true, canRollback:
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
 type Rights = typeof FULL & { canManage?: boolean; viewing?: boolean };
-function ShipHost({ value, rights = FULL, onReload = vi.fn(), freeOf, close = vi.fn(), page, onOwnAction, action = null }: { value: Record<string, unknown>; rights?: Rights; onReload?: () => void; freeOf?: () => number | null; close?: () => void;
-  page?: { error: string; result: { done: string; said: string[] } }; onOwnAction?: () => void; action?: unknown }) {
-  return <IntakeCardWindow card={{ ...(shipCard(value) as object), action } as never} rights={rights} page={page} onOwnAction={onOwnAction} focus={null} busy={false} docLink={() => null} piecesReady={() => 0}
+function ShipHost({ value, rights = FULL, onReload = vi.fn(), freeOf, close = vi.fn(), outcomes, action = null }: { value: Record<string, unknown>; rights?: Rights; onReload?: () => void; freeOf?: () => number | null; close?: () => void;
+  outcomes?: Outcomes; action?: unknown }) {
+  return <IntakeCardWindow card={{ ...(shipCard(value) as object), action } as never} rights={rights} outcomes={outcomes} focus={null} busy={false} docLink={() => null} piecesReady={() => 0}
     onAccept={vi.fn()} shares={() => []} onAction={vi.fn()} onShipment={vi.fn()} onConflict={vi.fn()} onDelivery={vi.fn()}
     onReload={onReload} onRollback={vi.fn()} onPrintLabel={vi.fn()} freeOf={freeOf} close={close} />;
 }
@@ -367,7 +368,7 @@ it("«Заказано»: Enter и уход из поля — один запр�
   fireEvent.blur(input);
   fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
   expect(screen.queryByRole("dialog", { name: /^Вернуть на склад/ })).toBeNull();
-  expect(await screen.findByText(/Подождите: сохраняется «Заказано»/)).toBeInTheDocument();
+  expect(await screen.findByText(/КБ2: подождите — сохраняется «Заказано»/)).toHaveTextContent(/^Вернуть на склад: /);
   expect(writes().map((call) => call.url)).toEqual(["/api/shipping/shipments/s1/lines/l1"]);
   finish(json({ shipment: shipment() }));
   expect(await screen.findByText(/Заказанное количество сохранено/)).toBeInTheDocument();
@@ -586,61 +587,57 @@ it("№ → причина → новый файл: причины больше 
 
 /* ── Одна отправка — одна карточка, одно слово, итог в том же окне (обход 26.12.2026) ── */
 
-it("INT-06: отказ и успех действия экрана видны в самом окне; своё действие карточки снимает прежний итог", async () => {
-  const clear = vi.fn();
-  const view = render(<ShipHost value={shipment()} page={{ error: "900К.1 · КБ2: Отгрузка изменилась", result: { done: "", said: [] } }} onOwnAction={clear} />);
+/** Карточка на странице: итоги — в хранилище страницы, оно живёт дольше карточки. */
+function OnPage({ value, tell }: { value: Record<string, unknown>; tell: (outcomes: Outcomes) => void }) {
+  const outcomes = useOutcomes();
+  return <><button type="button" onClick={() => tell(outcomes)}>ответ экрану</button><ShipHost value={value} outcomes={outcomes} rights={{ ...FULL, canManage: true }} /></>;
+}
+const alerts = () => screen.queryAllByRole("alert").map((item) => item.textContent);
+const S1 = { id: "s1", title: "900К.1 · КБ2 · PL900К.1-1" };
+
+it("INT-06: отказ и успех действия экрана видны в самой карточке", () => {
+  let next: Parameters<Outcomes["tell"]>[2] = { error: "Отгрузка изменилась" };
+  render(<OnPage value={shipment()} tell={({ tell }) => tell("ship:s1", S1, next)} />);
   const dialog = within(screen.getByRole("dialog"));
-  expect(dialog.getByRole("alert")).toHaveTextContent("Отгрузка изменилась");
-  view.rerender(<ShipHost value={shipment()} page={{ error: "", result: { done: "Отгружена 1 отправка", said: ["перепечатайте DN"] } }} onOwnAction={clear} />);
+  fireEvent.click(screen.getByRole("button", { name: "ответ экрану", hidden: true }));
+  expect(dialog.getByRole("alert")).toHaveTextContent("Отгрузить: Отгрузка изменилась");
+  next = { done: "Отгружена 1 отправка", said: ["перепечатайте DN"] };
+  fireEvent.click(screen.getByRole("button", { name: "ответ экрану", hidden: true }));
   expect(dialog.queryByRole("alert")).toBeNull();
-  expect(dialog.getByText("Отгружена 1 отправка")).toHaveClass("success-banner");
+  expect(dialog.getByText(/Отгружена 1 отправка/)).toHaveClass("success-banner");
   expect(dialog.getByText("перепечатайте DN").closest(".warning-inline")).toBeInTheDocument();
-  openMenu();
-  fireEvent.click(screen.getByRole("menuitem", { name: "Откатить отгрузку…" }));
-  fireEvent.change(screen.getByLabelText(/^Причина отката /), { target: { value: "ошибка" } });
-  expect(clear).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Откатить в «Упаковано»" }));
-  expect(clear).toHaveBeenCalledOnce();
-  await waitFor(() => expect(writes()).toHaveLength(1));
 });
 
-it("INT-06: правка на месте снимает прежний итог — «Не отгружена…» после исправления не висит", async () => {
-  const clear = vi.fn();
+it("INT-06: отказ стоит, пока своё действие не удастся или его не закроют: ни правка на месте, ни чужое действие его не снимают", async () => {
   const packed = shipment({ status: "Упакована", shipped_at: null, track_number: "", missing_ship: ["трек-номер"], missing_ship_codes: ["track_number"], ready_for_track: true });
-  render(<ShipHost value={packed} onOwnAction={clear} rights={{ ...FULL, canManage: true }} />);
-  // Свой прежний отказ карточки…
+  render(<OnPage value={packed} tell={({ tell }) => tell("ship:s1", S1, { error: "Отгрузка изменилась" })} />);
   fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input).endsWith("/cancel") ? json({ detail: "Заявку уже отгружают" }, 409) : json({ shipment: { ...packed, version: 6, track_number: "1048822031" } }));
+  fireEvent.click(screen.getByRole("button", { name: "ответ экрану", hidden: true }));
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
   fireEvent.click(screen.getByRole("button", { name: "Отменить заявку" }));
-  expect(await screen.findByText("Заявку уже отгружают")).toBeInTheDocument();
-  clear.mockClear();
-  // …и итог экрана уходят, когда поле сохранено.
+  const both = ["Отгрузить: Отгрузка изменилась", "Отменить заявку: Заявку уже отгружают"];
+  await waitFor(() => expect(alerts()).toEqual(both));
   fireEvent.click(screen.getByRole("button", { name: /^внести: Трек-номер/ }));
   const input = screen.getByRole("textbox", { name: "Трек-номер" });
   fireEvent.change(input, { target: { value: "1048822031" } });
   fireEvent.keyDown(input, { key: "Enter" });
-  await waitFor(() => expect(screen.queryByText("Заявку уже отгружают")).toBeNull());
-  expect(clear).toHaveBeenCalledOnce();
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Трек-номер" })).toBeNull());
+  expect(alerts()).toEqual(both);
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть сообщение: Отгрузить" }));
+  expect(alerts()).toEqual([both[1]]);
 });
 
-it("INT-06: «Подождите: сохраняется…» виден и поверх итога экрана — тот снимается", async () => {
+it("ожидание отказывает своим действием и чужого отказа не закрывает", async () => {
   fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input).includes("/lines/") ? new Promise<Response>(() => undefined) : json({ shipment: shipment() }));
-  function Live() {
-    const [page, setPage] = useState({ error: "", result: { done: "", said: [] as string[] } });
-    return <><button type="button" onClick={() => setPage({ error: "Не отгружена 900К.1", result: { done: "", said: [] } })}>отказ экрана</button>
-      <ShipHost value={short({ lines: [line({ requested: "15", picked: "5", shortage: "10" })] })} page={page} onOwnAction={() => setPage({ error: "", result: { done: "", said: [] } })} /></>;
-  }
-  render(<Live />);
+  render(<OnPage value={short({ lines: [line({ requested: "15", picked: "5", shortage: "10" })] })} tell={({ tell }) => tell("ship:s1", S1, { error: "Отгрузка изменилась" })} />);
   fireEvent.click(screen.getByRole("button", { name: "Изменить: Заказано КБ2" }));
   const input = screen.getByLabelText("Заказано КБ2");
   fireEvent.change(input, { target: { value: "20" } });
   fireEvent.keyDown(input, { key: "Enter" });
-  fireEvent.click(screen.getByRole("button", { name: "отказ экрана", hidden: true }));
-  expect(screen.getByRole("alert")).toHaveTextContent("Не отгружена 900К.1");
+  fireEvent.click(screen.getByRole("button", { name: "ответ экрану", hidden: true }));
   fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
-  expect(await screen.findByText(/Подождите: сохраняется «Заказано»/)).toBeInTheDocument();
-  expect(screen.queryByText("Не отгружена 900К.1")).toBeNull();
+  await waitFor(() => expect(alerts()).toEqual(["Отгрузить: Отгрузка изменилась", "Вернуть на склад: КБ2: подождите — сохраняется «Заказано»; повторите после него"]));
 });
 
 it("INT-07: отмена заявки говорит, какая отправка отменена", async () => {

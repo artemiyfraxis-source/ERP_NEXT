@@ -1717,9 +1717,9 @@ def operation_grade_problem(value: object) -> str:
 # `parseDecimal` reads it (a decimal comma or point, digit groups «1 000»), stored the way the sheets keep numbers: a
 # decimal comma, no digit groups, no «+» («2.5» → «2,5»); every reader takes a comma (`_decimal`, `nt`, `number`).
 # Only the cells a write changes are checked: a stored legacy value stays readable, and a row with one in ANOTHER cell
-# still saves. Not here on purpose: «Шаг» («3 / 2», «3,96 (5,08)»), heights and forces of crimp profiles, a cable's
-# «Число жил» («8 (4 пары)») and «Наружный диаметр» («6×4 (овал)») — text by design; D1–D3 (`cables.clean_diameter`)
-# and the wire structure (`HookupWire.create`) have own checks.
+# still saves. Not here on purpose: «Шаг» («3 / 2», «3,96 (5,08)»), heights and forces of crimp profiles; D1–D3
+# (`cables.clean_diameter`) and the wire structure (`HookupWire.create`) have own checks. The cable bases have rules of
+# their own (`CABLE_NUMBERS`); they rewrite one thing, the datasheet's minus of a temperature.
 WHOLE, POSITIVE, NON_NEGATIVE, STRIP, AWG = "whole", "positive", "non-negative", "strip", "awg"
 NUMBER_EXPECTED = {
     WHOLE: "целое число не меньше нуля",
@@ -1827,11 +1827,89 @@ def _number_groups(tab: str, after: Mapping[str, str]) -> list[tuple[str, tuple[
             for title, keys, kind in NUMBER_FIELDS.get(tab, ())]
 
 
+# The numeric cells of the cable bases, sheet column → (the value reads, the words of the refusal). The same rules as the
+# record window's (`frontend/src/cableNumbers.ts` `RULES`); one table of cases holds both sides to them
+# (`tests/references/fixtures/cable-number-cases.json`). Lenient by what the base really holds: «4,8×2,34», «4,8±0,2»,
+# «100 (AC) / 150 (DC)», «8 (4 пары)», «6×4 (овал)». `[0-9]`, not `\d`: the screen reads ASCII digits only.
+_CABLE_NUMBER = r"[0-9]+(?:[.,][0-9]+)?"
+_CABLE_OUTER = re.compile(rf"({_CABLE_NUMBER})(?:\s*[×xх*]\s*({_CABLE_NUMBER}))?(?:\s*±\s*{_CABLE_NUMBER})?(?:\s*\(.*\))?",
+                          re.IGNORECASE)
+_DATASHEET_MINUS = re.compile(r"^\s*[−–]\s?(?=[0-9])")
+
+
+def _above_zero(number: str) -> bool:
+    return float(number.replace(",", ".")) > 0
+
+
+def _cable_positive(text: str) -> bool:
+    return re.fullmatch(_CABLE_NUMBER, text) is not None and _above_zero(text)
+
+
+def _cable_awg(text: str) -> bool:
+    return re.fullmatch(r"[0-9]{1,2}|[1-4]/0", text) is not None
+
+
+def _cable_outer(text: str) -> bool:
+    match = _CABLE_OUTER.fullmatch(text)
+    return match is not None and all(part is None or _above_zero(part) for part in match.groups())
+
+
+def _cable_degrees(text: str) -> bool:
+    return re.fullmatch(rf"[+-]?{_CABLE_NUMBER}", text) is not None
+
+
+def _cable_leading(text: str) -> bool:
+    """A number with its condition: «100 (AC) / 150 (DC)», «8 (4 пары)», «50 ±2»."""
+    match = re.match(_CABLE_NUMBER, text)
+    return match is not None and _above_zero(match[0])
+
+
+_TEMPERATURE = (_cable_degrees, "укажите число, например -60")
+_LEADING = (_cable_leading, "начните с числа больше нуля")
+CABLE_NUMBERS: dict[str, tuple[Callable[[str], bool], str]] = {
+    "AWG": (_cable_awg, "укажите номер AWG — 22 или 1/0…4/0"),
+    "Сечение, мм2": (_cable_positive, "укажите число больше нуля"),
+    "Наружный диаметр, мм": (_cable_outer, "укажите число больше нуля, у плоского кабеля — «4,8×2,3»"),
+    "Масса, г/м": (_cable_positive, "укажите число больше нуля"),
+    "Темп. от, °C": _TEMPERATURE, "Темп. до, °C": _TEMPERATURE,
+    **{name: _LEADING for name in (
+        "Напряжение, В", "Волновое сопротивление, Ом", "Погонная ёмкость, пФ/м", "Частота до, ГГц",
+        "Радиус изгиба неподвижно, мм", "Радиус изгиба многократно, мм", "Число жил", "Число пар")},
+}
+_CABLE_NUMBER_TABS = frozenset({"prov", "cab_coax", "cab_multi", "cab_lan"})  # `domain.CABLE_TABS` by value
+
+
+def plain_minus(name: str, text: str) -> str:
+    """A temperature cell with a datasheet's minus («−55», a dash before the digit) written with «-», as the record window
+    sends it: `leading_int` and `ru_number` read no other one. Any other cell — as given."""
+    return _DATASHEET_MINUS.sub("-", text) if CABLE_NUMBERS.get(name, (None,))[0] is _cable_degrees else text
+
+
+def _cable_numbers(before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The numeric cable cells the write CHANGES: the temperatures to store with a plain «-» (`plain_minus`; a stored
+    text the write leaves is never rewritten) and a reason per cell its rule does not read, worded as the record window
+    words it."""
+    written, problems = {}, []
+    for name, (reads, expected) in CABLE_NUMBERS.items():
+        text = str(after.get(name) or "").strip()
+        if not text or text == str(before.get(name) or "").strip():
+            continue
+        plain = plain_minus(name, text)
+        if not reads(plain):
+            quoted = " ".join(plain.replace(";", ",").split())  # one line, no «;»: the window splits reasons by «; »
+            problems.append(f"{name}: {expected}, а не «{quoted}»")
+        elif plain != text:
+            written[name] = plain
+    return written, problems
+
+
 def checked_numbers(tab: str, before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
     """The numbers of a write: each field of `NUMBER_FIELDS[tab]` (БД.ОП: `OPERATION_NUMBERS`) changed from `before` to
     `after` must be empty or a number of its kind — one reason per field, naming it and the expected form. Returns
-    `after` with the changed numbers written the sheets' way (`_comma_text`) and the reasons."""
-    fields, problems = dict(after), []
+    `after` with the changed numbers written the sheets' way (`_comma_text`) and the reasons. A cable base: the reasons
+    of its own rules (`CABLE_NUMBERS`), a changed temperature written with a plain «-»."""
+    written, problems = _cable_numbers(before, after) if tab in _CABLE_NUMBER_TABS else ({}, [])
+    fields = {**after, **written}
     for title, names, kind in _number_groups(tab, after):
         changed = [name for name in names
                    if (text := str(after.get(name) or "").strip()) and text != str(before.get(name) or "").strip()]

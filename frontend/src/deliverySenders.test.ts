@@ -16,7 +16,7 @@ const PICKER = "компонент";
 const SENDERS: Record<string, Array<[call: string, times: number, why: string]>> = {
   "DispatchCard.tsx": [["saveDispatch", 1, PICKER], ["saveAddressee", 1, "только файл и тип УПД"]],
   "ProjectData.tsx": [["saveAddressee", 1, PICKER], ["saveItemAddressee", 1, PICKER], ["saveItemAddressees", 1, PICKER]],
-  "ShipmentData.tsx": [["head", 2, PICKER], ["correctHistory", 1, "исправление истории уехавшего: текст бумаг, а не новая доставка"]],
+  "ShipmentData.tsx": [["correctHistory", 1, "исправление истории уехавшего: текст бумаг, а не новая доставка"]],
   "PackWindow.tsx": [["saveShipment", 2, PICKER], ["projectShip", 1, "полей доставки не шлёт: они идут следом через saveShipment"]],
   "IntakeShipmentInfo.tsx": [["saveShipment", 1, PICKER]],
   "ShipmentRequestWindow.tsx": [["create", 1, PICKER]],
@@ -69,7 +69,7 @@ it.each(Object.entries(SENDERS).filter(([, calls]) => calls.some(([, , why]) => 
 
 it("поля проекта (`DispatchFields`) и общие поля без справочника не рисует никто", () => {
   const drawn = Object.entries(files).flatMap(([name, text]) => (body(text).match(/<(?:DispatchFields|DeliveryFields)\b[\s\S]*?\/>/g) ?? []).map((tag) => [name, tag.includes("directory={directory}")]));
-  expect(drawn).toEqual(["DispatchCard.tsx", "DispatchCard.tsx", "IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProjectData.tsx", "ProjectData.tsx", "ShipmentData.tsx", "ShipmentRequestWindow.tsx"].map((name) => [name, true]));
+  expect(drawn).toEqual(["DispatchCard.tsx", "DispatchCard.tsx", "IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProjectData.tsx", "ProjectData.tsx", "ShipmentRequestWindow.tsx"].map((name) => [name, true]));
 });
 
 it("свои поля доставки вне общего компонента не рисует никто", () => {

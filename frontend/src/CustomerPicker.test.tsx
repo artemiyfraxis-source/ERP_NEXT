@@ -7,7 +7,6 @@ import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { PackWindow } from "./PackWindow";
 import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
-import { ShipmentDataWindow } from "./ShipmentData";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 
 /* Адрес и получатель доставки — из справочника заказчика, одним полем во всех окнах. Организации, адреса и люди выдуманы. */
@@ -75,12 +74,11 @@ const FORMS: Record<string, Form> = {
   "Данные отправки (приёмка)": { open: () => render(<DispatchCard project={PROJECT} canEdit close={vi.fn()} />), save: () => press("Сохранить"), sent: () => writes()[0]?.body },
   "Данные отправки проекта": { open: () => render(<ProjectDataWindow project={PROJECT} customer="ООО «Ромашка»" stored={card(values)} canManage close={vi.fn()} onSaved={vi.fn()} />), save: () => press("Сохранить"), sent: () => writes()[0]?.body },
   "Доставка КБ": { open: () => render(<ItemDeliveryWindow project={PROJECT} items={[item(values)]} close={vi.fn()} onSaved={vi.fn()} />), save: () => press("Сохранить доставку"), sent: () => writes()[0]?.body.fields },
-  "Данные отправки": { open: () => render(<ShipmentDataWindow shipment={shipment(values)} close={vi.fn()} onSaved={vi.fn()} />), save: () => press("Сохранить"), sent: () => writes().find((call) => call.url.endsWith("/head"))?.body },
   "Карточка отправки на доске": { open: () => { render(<IntakeShipmentInfo shipment={shipment(values) as DispatchShipment} rights={{ canEdit: true, canHistory: false }} pl="" dn="" onShipment={vi.fn()} onHistory={vi.fn()} onConflict={vi.fn()} />); press("Редактировать: Получатель"); },
     save: () => press("Сохранить"), sent: () => writes().find((call) => call.url.endsWith("/head"))?.body, noTerms: true },
   "Заявка на отгрузку": { open: async () => { render(<ShipmentRequestWindow initialProject={PROJECT} close={vi.fn()} reload={vi.fn()} />);
     fireEvent.change(await screen.findByLabelText("Отгрузить КБ1"), { target: { value: "5" } }); }, save: () => press(/^Создать заявку/), sent: () => writes().find((call) => call.url.endsWith("/shipments"))?.body, created: true },
-  "Упаковка": { open: () => { render(<PackWindow project={PROJECT} rows={[row]} shipments={[] as DispatchShipment[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={vi.fn()} close={vi.fn()} />);
+  "Упаковка": { open: () => { render(<PackWindow onOpenShipment={vi.fn()} project={PROJECT} rows={[row]} shipments={[] as DispatchShipment[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={vi.fn()} close={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } }); }, save: () => press(/^Упаковать 5 шт/), again: () => press(/^Повторить/), sent: () => writes().find((call) => call.url.endsWith("/head"))?.body },
 };
 const NAMES = Object.keys(FORMS);
@@ -223,15 +221,6 @@ describe("слова сервера не теряются", () => {
     expect(await screen.findByText(/^Упаковано: 901К\.2 · PL-1$/)).toHaveClass("success-banner");
     expect(screen.getByText(kept).closest(".warning-inline")).toBeInTheDocument();
   });
-
-  it.each([["слова сервера", { warnings: ["Перепечатайте PL-1", "Трек X записан по прежним данным: проверьте его"] }, ["Перепечатайте PL-1", "Трек X записан по прежним данным: проверьте его"]], ["прежний сервер", {}, ["Перепечатайте этикетки и документы"]]])("«Взять данные КБ»: %s", async (_name, more, said) => {
-    values = { ...FULL };
-    answer = (call) => call.body.refresh_delivery ? json({ shipment: { ...shipment(values), version: 5 }, ...more }) : undefined;
-    FORMS["Данные отправки"].open();
-    press("Взять данные КБ");
-    expect(await screen.findByText("Доставка обновлена")).toHaveClass("success-banner");
-    for (const text of said) expect(screen.getByText(text).closest(".warning-inline")).toBeInTheDocument();
-  });
 });
 
 describe("упаковка: «Повторить» шлёт то, что собрано при первом нажатии", () => {
@@ -239,7 +228,7 @@ describe("упаковка: «Повторить» шлёт то, что соб�
   /** Экран перечитывает строки: КБ1 упакована целиком и из выбора ушла; `left` — что осталось. */
   function Host({ left }: { left: IntakeRow[] }) {
     const [rows, setRows] = useState<IntakeRow[]>([row, second]);
-    return <PackWindow project={PROJECT} rows={rows} shipments={[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={async () => setRows(left)} close={vi.fn()} />;
+    return <PackWindow onOpenShipment={vi.fn()} project={PROJECT} rows={rows} shipments={[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={async () => setRows(left)} close={vi.fn()} />;
   }
   const own = { ...FULL, terms: "САМОВЫВОЗ", carrier: "", shipping_point: "" };
   const headOf = (call: Call) => { const { version: _version, ...fields } = call.body; return fields; };
@@ -294,7 +283,7 @@ describe("упаковка: «Повторить» шлёт то, что соб�
 describe("сохранили, сервер сказал слово, окно осталось открытым", () => {
   const said = ["Данные доставки изменены: перепечатайте PL901К.2-1"];
   const moved = "г. Калуга, ул. Садовая, д. 24, корп. 2";
-  it.each(["Данные отправки", "Данные отправки проекта"])("%s: поля — из ответа, следующее сохранение прежний адрес не вернёт", async (name) => {
+  it.each(["Данные отправки проекта"])("%s: поля — из ответа, следующее сохранение прежний адрес не вернёт", async (name) => {
     const form = FORMS[name];
     values = { ...FULL };
     await form.open();
@@ -308,7 +297,7 @@ describe("сохранили, сервер сказал слово, окно о�
     const before = writes().length;
     form.save();
     await waitFor(() => expect(writes().length).toBe(before + 1));
-    expect(writes().at(-1)!.body).toEqual({ version: 5, receiver: "ООО «Другая»", ...(name === "Данные отправки проекта" ? { project: PROJECT } : {}) });
+    expect(writes().at(-1)!.body).toEqual({ version: 5, receiver: "ООО «Другая»", project: PROJECT });
   });
 });
 
@@ -508,7 +497,7 @@ describe("подставляется и показывается", () => {
   });
 
   const reprint = "Данные доставки изменены: перепечатайте PL901К.2-1, DN901К.2-1";
-  it.each(["Данные отправки", "Данные отправки (приёмка)", "Данные отправки проекта", "Упаковка", "Карточка отправки на доске"])("слова сервера о бумагах видны: %s", async (name) => {
+  it.each(["Данные отправки (приёмка)", "Данные отправки проекта", "Упаковка", "Карточка отправки на доске"])("слова сервера о бумагах видны: %s", async (name) => {
     FORMS[name].open();
     await choose("Адрес доставки", /Калуга/);
     answer = (call) => call.method === "PUT" && "address_id" in call.body ? json({ shipment: { ...shipment(BLANK), version: 9, status: "Упакована", pl_number: "PL901К.2-1", dn_number: "DN901К.2-1" }, addressee: card(BLANK), warnings: [reprint] }) : undefined;
@@ -539,7 +528,7 @@ describe("подставляется и показывается", () => {
 
   it("окно упаковки с подставленными способом и ТК закрывается без вопроса", async () => {
     const close = vi.fn();
-    render(<PackWindow project={PROJECT} rows={[row]} shipments={[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={vi.fn()} close={close} />);
+    render(<PackWindow onOpenShipment={vi.fn()} project={PROJECT} rows={[row]} shipments={[]} rights={{ canEdit: true, canManage: false, canWarehouse: true, canUnship: false }} reload={vi.fn()} close={close} />);
     await settled();
     await waitFor(() => expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК"));
     fireEvent.click(screen.getByRole("button", { name: /Закрыть/ }));

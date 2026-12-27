@@ -1269,3 +1269,41 @@ def test_two_returns_of_one_article_leave_one_live_record(sessions):
     assert isinstance(outcome[0], ExistingRecordError) and outcome[0].existing.id == first.id
     with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
         assert set(archived_record_reasons(uow)) == {second.id}
+
+
+# --- «2x0,5» and «2×0,5» are one article: the load API and the record window (27.12.2026) ---
+
+_TWO_SPELLINGS = {
+    "cab_multi": (TechOperationTab.CAB_MULTI, {"Марка": "ШВВП 2x0,5"}, {"Марка": "ШВВП 2×0,5"}),
+    "coax": (TechOperationTab.COAX, {"coaxArticle": "SMA-female 2x1", "coaxWire": "RG-316"},
+             {"coaxArticle": "SMA female 2×1", "coaxWire": "RG 316"}),
+}
+
+
+@pytest.mark.parametrize("table", _TWO_SPELLINGS)
+@pytest.mark.parametrize("load_first", [True, False])
+def test_a_load_and_a_new_record_of_two_spellings_give_one_row(sessions, table, load_first):
+    """Whoever writes second waits for the first and is refused."""
+    from app.modules.references.domain import ReferenceValidationError
+    from app.modules.references.importers import import_rows
+    from app.shared.bulk_import import ImportRowIn
+    tab, written, respelled = _TWO_SPELLINGS[table]
+
+    def load(fields, uow=None):
+        return import_rows(table, uow or SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields=fields)],
+                           ACTOR, NOW, dry_run=False, limiter=None)
+
+    def create(fields, uow=None):
+        return create_record(CreateRecordCommand(tab=tab, fields=fields, actor=ACTOR, now=NOW),
+                             uow or SqlAlchemyReferencesUnitOfWork(sessions))
+
+    if load_first:
+        result = _behind(sessions, lambda uow: load(written, uow), lambda: create(respelled))
+        assert isinstance(result, ReferenceValidationError) and "уже есть в базе" in str(result)
+    else:
+        result = _behind(sessions, lambda uow: create(written, uow), lambda: load(respelled))
+        assert not isinstance(result, Exception), result
+        assert result.created == [] and result.refused[0].existing["article"] == next(iter(written.values()))
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:
+        [row] = uow.tech_operations.list(tab=tab, query="", limit=10)
+    assert {name: row.fields[name] for name in written} == written

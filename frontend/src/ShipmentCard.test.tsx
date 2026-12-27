@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Shipment } from "./api";
 import type { DispatchShipment } from "./productionIntakeApi";
@@ -25,8 +26,7 @@ const gappy: DispatchShipment = {
 
 /** INT-10: одно название «Отметить отгруженной без данных» в заголовке и кнопке; разрешение без УПД — предупреждением над кнопкой. */
 function Bare({ value }: { value: DispatchShipment }) {
-  const { mutate } = useMutate(vi.fn());
-  return <ShipWithoutDataWindow shipment={value} gaps={value.missing_ship} mutate={mutate} close={vi.fn()} />;
+  return <ShipWithoutDataWindow shipment={value} gaps={value.missing_ship} report={vi.fn()} close={vi.fn()} />;
 }
 
 it("«Отметить отгруженной без данных»: причина обязательна, затем уходят missing_reason и дата отгрузки", async () => {
@@ -57,7 +57,7 @@ it("«Отметить отгруженной без данных» не гов�
 it("окно «Отгрузить без УПД» не предлагает человека без разрешительного ПИН и говорит об этом", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ approvers: [] }))));
   const { NoUpdWindow } = await import("./ShipmentCard");
-  render(<NoUpdWindow shipment={gappy} close={vi.fn()} mutate={vi.fn()} />);
+  render(<NoUpdWindow shipment={gappy} close={vi.fn()} report={vi.fn()} />);
   expect(await screen.findByText(/ни у одного уполномоченного не задан разрешительный ПИН/)).toBeInTheDocument();
   // Разрешить некому — формы ПИН нет вовсе.
   expect(screen.queryByRole("button", { name: "Разрешить отгрузку без УПД" })).toBeNull();
@@ -101,19 +101,18 @@ it("перевыпуск коробов: «брутто меньше нетто�
   yellow(word);
 });
 
-it("уехала, но не закрылась: причина сервера рядом с «Отмечена отгруженной»", async () => {
-  const word = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО";
+it("уехала, но не закрылась: причина сервера уходит вместе с итогом", async () => {
+  const word = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО", report = vi.fn();
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ shipment: { ...gappy, status: "Отгружена", not_closed_why: word }, closed: false }))));
-  render(<Window value={gappy}>{(mutate) => <ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} mutate={mutate} close={vi.fn()} />}</Window>);
+  render(<ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} report={report} close={vi.fn()} />);
   fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
   fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
-  await screen.findByText(/^Отмечена отгруженной без данных/);
-  yellow(word);
+  await waitFor(() => expect(report).toHaveBeenCalledWith({ done: expect.stringMatching(/^Отмечена отгруженной без данных: .* Не заполнено: трек-номер$/), said: [word] }));
 });
 
 it("INT-08: «без данных» с набранной причиной и раскладка с правкой спрашивают перед закрытием, нетронутые — нет", async () => {
   const close = vi.fn(), onDone = vi.fn();
-  const view = render(<ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} mutate={vi.fn()} close={close} />);
+  const view = render(<ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} report={vi.fn()} close={close} />);
   fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
   fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
   expect(close).not.toHaveBeenCalled();
@@ -143,4 +142,49 @@ it("перевыпуск: дробь, записанная до правила, 
   fireEvent.change(screen.getByLabelText("КБ1 в месте 2"), { target: { value: "3,5" } });
   expect(screen.getAllByText("штуки — только целым числом")).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Сформировать" })).toBeDisabled();
+});
+
+it("отказ «Отметить отгруженной без данных» — в самом окне: набранное цело, 409 перечитывает отправку, повтор — со свежей версией", async () => {
+  const close = vi.fn(), outer = vi.fn(), onStale = vi.fn();
+  let answer = () => new Response(JSON.stringify({ detail: "Отгрузка изменилась после загрузки формы" }), { status: 409 });
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => answer());
+  vi.stubGlobal("fetch", fetcher);
+  const view = (value: DispatchShipment) => <ShipWithoutDataWindow shipment={value} gaps={["трек-номер"]} report={outer} close={close} onStale={onStale} />;
+  const { rerender } = render(view(gappy));
+  const press = () => fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+  fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+  press();
+  const dialog = within(screen.getByRole("dialog"));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Отгрузка изменилась — данные обновлены, проверьте и повторите");
+  expect(onStale).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("Почему без данных")).toHaveValue("позже");
+  expect([close.mock.calls.length, outer.mock.calls.length]).toEqual([0, 0]);
+  answer = () => new Response(JSON.stringify({ detail: "Дата отгрузки позже сегодняшней" }), { status: 422 });
+  rerender(view({ ...gappy, version: 9 }));
+  press();
+  await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent("Дата отгрузки позже сегодняшней"));
+  expect(onStale).toHaveBeenCalledOnce();
+  answer = () => new Response(JSON.stringify({ shipment: gappy, closed: false }));
+  press();
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(outer).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).version)).toEqual([3, 9, 9]);
+});
+
+it("окно сменили другим, пока ждали ответа: чужое окно не закрывается (итоги — перебором в actionOutcomes.test.tsx)", async () => {
+  let finish: (value: Response) => void = () => undefined;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+  const report = vi.fn();
+  function Host() {
+    const [open, setOpen] = useState("bare");
+    return <><p data-testid="open">{open}</p><button type="button" onClick={() => setOpen("упаковка")}>другое окно</button>
+      {open === "bare" && <ShipWithoutDataWindow shipment={gappy} gaps={[]} report={report} close={() => setOpen("")} />}</>;
+  }
+  render(<Host />);
+  fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+  fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+  fireEvent.click(screen.getByRole("button", { name: "другое окно", hidden: true }));
+  finish(new Response(JSON.stringify({ shipment: gappy, closed: false })));
+  await waitFor(() => expect(report).toHaveBeenCalledOnce());
+  expect(screen.getByTestId("open")).toHaveTextContent("упаковка");
 });
