@@ -898,7 +898,10 @@ def connectors_of_mark(mark: str, uow: UnitOfWork) -> list[tuple[UUID, str, str]
 
 def _lock_diameters(uow: UnitOfWork, *keys: str) -> None:
     """The D rows of these cable keys belong to one writer until the transaction ends — taken before they are read: a
-    rename and a save of D1–D3, or two saves of a cable without a row yet, come one after the other."""
+    rename and a save of D1–D3, or two saves of a cable without a row yet, come one after the other. A rename reads every
+    card under this lock, so the wait has its limit (`LOCK_WAIT`): «запись занята», not a hang."""
+    if getattr(uow.tech_operations, "locks", False):
+        uow.tech_operations.wait_briefly()
     uow.tech_operations.lock_identities("diameters", sorted(set(keys)))
 
 

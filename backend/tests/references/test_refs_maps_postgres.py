@@ -5,11 +5,13 @@ the maps before the first commits, waits for the row the first one changes and t
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import replace
 from datetime import datetime
 from uuid import uuid4
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from app.modules.references.application import (
     CreateRecordCommand, EditRecordCommand, FieldEdit, NewDiameters, ReferencePair, ReplaceMapsCommand, SaveColumnViewCommand,
@@ -19,7 +21,7 @@ from app.modules.references.application import (
 from app.modules.references.domain import (
     CableMarkInUseError, ReferenceKind, ReferenceValidationError, StaleMapsError, StaleRecordError, TechOperationTab,
 )
-from app.modules.references.infrastructure import MapsChangedError, SqlAlchemyReferencesUnitOfWork
+from app.modules.references.infrastructure import MapsChangedError, SqlAlchemyReferencesUnitOfWork, lock_busy
 from app.modules.references.load_mirror import ACTOR
 from app.modules.techcards.infrastructure import ProjectTechcardRow
 from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
@@ -178,6 +180,28 @@ def test_a_rename_and_a_save_of_the_diameters_come_one_after_the_other(sessions,
         assert not isinstance(second[0], BaseException), second
     fields = _dia_row(sessions).fields
     assert (fields["Кабель"], fields["D1"]) == ("RG-901", "0,5" if rename_first else "0,6")
+
+
+def test_a_save_of_the_diameters_does_not_wait_out_a_long_rename(sessions):  # noqa: F811
+    """The rename reads every card under the lock: past `LOCK_WAIT` the save is told «запись занята» and writes nothing."""
+    cable, dia = _cable(sessions), _dia_row(sessions)
+    reached, release, first, second = threading.Event(), threading.Event(), [], []
+    one = _run(lambda: edit_record(EditRecordCommand(cable.id, (FieldEdit("Марка", "RG-900", "RG-901"),), ACTOR, NOW),
+                                   _PausedAll(sessions, reached, release)), first)
+    assert reached.wait(WAIT)
+    started = time.monotonic()
+    two = _run(lambda: set_coax_diameters(SetCoaxDiametersCommand("RG-900", dia.id, {"D1": "0,5"}, {"D1": "0,6"}, ACTOR, NOW),
+                                          SqlAlchemyInstrumentReferencesUnitOfWork(sessions)), second)
+    two.join(WAIT)
+    waited, hangs = time.monotonic() - started, two.is_alive()
+    release.set()  # whatever came of it, the rename goes on
+    one.join(2 * WAIT), two.join(2 * WAIT)
+    assert not hangs and isinstance(second[0], DBAPIError) and lock_busy(second[0]), second  # 409 `BUSY_REASON` (api `_run`)
+    # the lock timeout of the test's own connection is 10 s: under it the limit is the command's
+    assert 4 <= waited < 9.5, waited
+    assert not isinstance(first[0], BaseException), first
+    fields = _dia_row(sessions).fields
+    assert (fields["Кабель"], fields["D1"]) == ("RG-901", "0,5")
 
 
 def test_two_first_saves_of_the_diameters_give_one_row(sessions):  # noqa: F811
