@@ -85,11 +85,11 @@ export function batchOffer(card: QcBatchAcceptCard): { n: number; m: number; why
   const gaps = card.items.filter((item) => !item.blocked && item.vswr_gap).length;
   const closed = blocked.length === m;
   if (card.etk_unread) return { n: 0, m, closed, why: m ? "принять нельзя: ЭТК не прочитана" : "" };
-  const reasons = new Map<string, number>();
-  for (const item of blocked) reasons.set(item.blocked!, (reasons.get(item.blocked!) ?? 0) + 1);
-  const why = [gaps ? `${gaps} шт без годного замера КСВН — измерьте или отсейте` : "",
-    ...[...reasons].map(([reason, count]) => `${count} шт принять нельзя: ${reason}`)].filter(Boolean).join("; ");
   const n = m - blocked.length - gaps;
+  // Окно не открыть — причины здесь же, словами сервера; иначе они стоят в окне у каждого изделия.
+  if (closed) return { n, m, closed, why: m ? `принимать нечего: ${[...new Set(blocked.map((item) => item.blocked))].join("; ")}` : "" };
+  const why = [gaps ? `${gaps} шт без годного замера КСВН — измерьте или отсейте` : "",
+    blocked.length ? `${blocked.length} шт принять нельзя — отсеяны, причина в окне` : ""].filter(Boolean).join(" · ");
   return { n, m, closed, why: why && n === 0 ? `принимать нечего: ${why}` : why };
 }
 
@@ -272,9 +272,11 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (taskId === kbTask) return;
     setKbTask(taskId); setTools({}); setLengths({}); setLocalNotice(""); setScanNote("");
   }
+  // Поздний ответ скана не уводит с изделия, которое контролёр успел выбрать сам.
+  const pickRun = useRef(0);
   /** Выбор самим контролёром (строка, скан): итог прошлого дела уходит. */
   function userPick(next: Picked | null) {
-    setPicked(next); setLocalNotice(""); setSoughtDone(highlightBox); onPick?.();
+    pickRun.current += 1; setPicked(next); setLocalNotice(""); setSoughtDone(highlightBox); onPick?.();
   }
 
   // Новый скан на доске при открытом окне — сразу его КБ и изделие.
@@ -367,15 +369,17 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     const box = waitingBoxes.find((group) => group.box && (boxMatches(group.box, typed) || boxMatches(group.box, text)));
     if (box) { userPick({ kind: "box", key: box.key }); setScan(""); return; }
     setScanning(true);
+    const run = pickRun.current;
     try {
       const search = async (value: string) => (await qualityApi.scan(value)).items.filter((match) => project.kbs.some((entry) => entry.task_id === match.task_id));
       let found = await search(typed);
       if (!found.length && typed !== text) found = await search(text);
+      if (run !== pickRun.current) return;
       if (found.length === 1) {
         enterKb(found[0].task_id); userPick({ kind: "serial", id: found[0].serial_id }); setScan("");
       } else setScanNote(found.length ? `«${text}» — несколько изделий, уточните номер` : `«${text}» — в проекте ${projectLabel(project.project)} такого изделия нет`);
     } catch (reason) {
-      setScanNote(reason instanceof Error ? reason.message : "Поиск изделия не выполнен");
+      if (run === pickRun.current) setScanNote(reason instanceof Error ? reason.message : "Поиск изделия не выполнен");
     } finally {
       setScanning(false);
     }
@@ -407,7 +411,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     ? <div className="qcwp-decision" aria-label="Решение по изделию">
       {pickedItem.inspector && <span>Проверил <b>{pickedItem.inspector}</b></span>}
       {pickedItem.decided_at && <span className="tabular">{formatMoment(pickedItem.decided_at)}</span>}
-      {pickedNote && <span className={pickedItem.state === "rejected" ? "tone-danger" : pickedItem.state === "rework" ? "tone-warn" : undefined}>Замечание: {pickedNote}</span>}
+      {pickedNote && <span className={pickedItem.state === "rejected" ? "tone-danger" : pickedItem.state === "rework" ? "tone-warn" : undefined}>{pickedItem.state === "accepted" ? "" : "Замечание: "}{pickedNote}</span>}
     </div> : null;
   // Ничего не сдано — это уже сказано слева на месте списка, второй раз не повторяем.
   let pane: ReactNode = allIdle ? null : <p className="empty qcwp-hint">{kb?.batch && kb.counts.without_qc ? `${WITHOUT_QC}: ${kb.counts.without_qc} шт`
@@ -494,10 +498,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
               onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
             {canBatch && <button type="button" className="secondary" disabled={offer?.closed} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
               onClick={() => setAcceptTask(kb.task_id)}>{offer ? `Принять партию · ${offer.n} из ${offer.m}` : `Принять партию · ждут ${waiting} шт`}</button>}
-            {acceptWhy && <span className="qcwp-accept-why" id="qcwp-accept-why">{acceptWhy}</span>}
             {settled && <span className="qcwp-accept-why">{settled}</span>}
             {batchBlocked && <span className="qcwp-accept-why">партией не принять: есть отгруженные без решения</span>}
             <button type="button" className="link-button qcwp-task" onClick={() => onOpenTask(kb.task_id)}>Карточка задания {kb.kb}</button>
+            {acceptWhy && <span className="qcwp-accept-why line" id="qcwp-accept-why">{acceptWhy}</span>}
           </div>
           {filesRefusal && <details className="warning-inline qcwp-files-why" id="qcwp-files-why">
             <summary>{card?.norm && card.norm.status !== "ok" ? "Норма КСВН в ЭТК не задана" : "В норме КСВН нет полосы замера"} — замер по одному изделию ·{" "}

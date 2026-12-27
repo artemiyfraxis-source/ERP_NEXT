@@ -833,8 +833,8 @@ const rejected = (extra: Partial<QcItemCard["item"]> = {}) => card({}, { state: 
 it("shows the number, the defect and «Решение…» of a rejected item and records the decision", async () => {
   vi.spyOn(qualityApi, "item").mockResolvedValue(rejected());
   const dispose = vi.spyOn(qualityApi, "dispose").mockResolvedValue({ disposition: "Списание", box_id: null });
-  const onDecided = vi.fn();
-  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} onDecided={onDecided} />);
+  const onDecided = vi.fn(), onNavigate = vi.fn();
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} onDecided={onDecided} onNavigate={onNavigate} />);
   expect(await screen.findByLabelText("Брак изделия")).toHaveTextContent("Б-000009-1 5.8.1 КСВН вне нормы — разъём А, непропай");
   const button = screen.getByRole("button", { name: "Решение…" });
   expect(button.closest(".qci-pane-foot")).not.toBeNull();
@@ -845,6 +845,7 @@ it("shows the number, the defect and «Решение…» of a rejected item an
   fireEvent.click(within(window).getByRole("button", { name: "Принять решение" }));
   await waitFor(() => expect(dispose).toHaveBeenCalledWith("s3", 5, "Списание", "акт 7"));
   await waitFor(() => expect(onDecided).toHaveBeenCalledWith("КБ1.3 — решение по Б-000009-1 записано: Списание"));
+  expect(onNavigate).toHaveBeenCalledWith("s3");   // окно проекта ставит фокус на строку решённого изделия
   expect(screen.queryByRole("dialog", { name: /Решение по браку/ })).not.toBeInTheDocument();
 });
 
@@ -885,4 +886,15 @@ it("sends a label scanned in the Russian layout as the scanner printed it, and l
   fireEvent.change(old, { target: { value: "ПЗ-0412-0003" } });
   fireEvent.keyDown(old, { key: "Enter" });
   await waitFor(() => expect(posted).toHaveBeenLastCalledWith("s3", 3, { version: 0, result: null, value: "ПЗ-0412-0003", instrument_id: null }));
+});
+
+it("keeps the number and the decision of a former reject: «как есть» and an item handed in after the rework", async () => {
+  open(rejected({ state: "accepted", state_name: "Годен", disposition: "Использовать как есть", act_reference: "акт 7" }));
+  const line = await screen.findByLabelText("Брак изделия");
+  expect(line).toHaveTextContent("Б-000009-1 5.8.1 КСВН вне нормы — разъём А, непропай решение: Использовать как есть, акт 7");
+  expect(line).not.toHaveClass("bad");
+  expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
+  cleanup();
+  open(rejected({ state: "waiting", state_name: "Ждёт ОТК", can_check: true, disposition: "Доработка" }));
+  expect(await screen.findByLabelText("Брак изделия")).toHaveTextContent("До доработки: Б-000009-1");
 });

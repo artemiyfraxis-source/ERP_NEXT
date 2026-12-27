@@ -318,6 +318,11 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_refuses_an_item_without_the_v
     assert set(passport["numbers"]["list"]) == {first["number"], third["number"]}
     assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"], third["number"]]
     assert _card(client, third["serial_id"])["item"]["vswr_missing"] is False
+    # Обход 26.12: окно изделия узнаёт «принято партией, не измерялось» по этим словам строки, а КСВН берёт из замера.
+    accepted = _card(client, third["serial_id"])
+    assert {(check["value"], check["result"], check["required"]) for check in accepted["checks"] if check["kind"] not in ("vswr", "passport")} == {
+        ("партией", None, False)}
+    assert (accepted["measurements"][0]["max_vswr"], accepted["measurements"][0]["verdict"]) == (1.3, "pass")
     # Паспорт изделия, принятого партией, — паспорт на партию (и PDF, и электронный паспорт по QR).
     own = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport")
     assert own.status_code == 200 and own.json()["kind"] == "batch" and own.json()["item"]["in_batch"] is True

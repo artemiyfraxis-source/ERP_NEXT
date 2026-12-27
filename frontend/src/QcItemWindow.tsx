@@ -349,6 +349,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   // «Без проверки», но ЭТК велит мерить КСВН этого изделия (координатор 03.12.2026): без замера партию не принять.
   const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_missing);
   const accepted = item?.state === "accepted";
+  // Номер брака остаётся за изделием и после решения (доработка, «как есть»): красным — только пока оно брак.
+  const inReject = item?.state === "rejected" || item?.state === "scrapped";
   const awaitsDecision = item?.state === "rejected" && !item.disposition;
   // Начатая попытка (`review_version`) — уже проверка: её показываем как обычно.
   const blind = Boolean(shippedWithoutQc && item && !item.review_version && !accepted);
@@ -428,7 +430,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
     const text = `${shortName(card.item) || itemNumber(card.item)} — решение по ${card.item.defect_number || "браку"} записано: ${disposition}`;
     let done = false;
     await write(() => qualityApi.dispose(serialId, card.item.review_version, disposition, act), () => { setDisposing(false); done = true; });
-    if (done) { if (onDecided) onDecided(text); else setNotice(text); }
+    if (!done) return;
+    if (onDecided) onDecided(text); else setNotice(text);
+    // Кнопка «Решение…» исчезла — фокус на строку этого же изделия, а не в никуда (Esc оттуда закрыл бы всё рабочее место).
+    if (workplace) onNavigate?.(serialId);
   }
 
   // Предложенные дефекты — из каждой проверки «не годно» с измеренным значением: КСВН, затем «Размеры».
@@ -468,9 +473,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           </span>}
           {close && <button type="button" className="secondary small qci-close" aria-label="Закрыть" onClick={close}>Закрыть</button>}
         </div>
-        {(item.state === "rejected" || item.state === "scrapped") && (item.defect_number || rejectText(item)) && <p className="qci-defect" aria-label="Брак изделия">
+        {(item.defect_number || (inReject && rejectText(item))) && <p className={`qci-defect${inReject ? " bad" : ""}`} role="note" aria-label="Брак изделия">
+          {(item.state === "waiting" || item.state === "open") && <><span className="muted">До доработки:</span>{" "}</>}
           {item.defect_number && <b className="tabular">{item.defect_number}</b>} <span>{rejectText(item)}</span>
-          {item.disposition && <span className="muted">решение: {item.disposition}{item.act_reference ? `, ${item.act_reference}` : ""}</span>}</p>}
+          {item.disposition && <>{" "}<span className="muted">решение: {item.disposition}{item.act_reference ? `, ${item.act_reference}` : ""}</span></>}</p>}
         {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
         {folded ? <>
           {error && <div className="error-banner" role="alert">{error}</div>}

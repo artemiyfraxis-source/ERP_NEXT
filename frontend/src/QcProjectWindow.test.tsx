@@ -685,9 +685,9 @@ it.each([
   ["only good ones", [batchItem(1), batchItem(2)], {}, { n: 2, m: 2, closed: false, why: "" }],
   ["unmeasured", [batchItem(1), batchItem(2, GAP), batchItem(3, GAP)], {}, { n: 1, m: 3, closed: false, why: "2 шт без годного замера КСВН — измерьте или отсейте" }],
   ["incomplete and bad", [batchItem(1), batchItem(2, { blocked: "последний замер КСВН неполный — нужен новый замер" }), batchItem(3, { blocked: "последний замер КСВН негоден" })], {},
-    { n: 1, m: 3, closed: false, why: "1 шт принять нельзя: последний замер КСВН неполный — нужен новый замер; 1 шт принять нельзя: последний замер КСВН негоден" }],
+    { n: 1, m: 3, closed: false, why: "2 шт принять нельзя — отсеяны, причина в окне" }],
   ["nobody measured", [batchItem(1, GAP), batchItem(2, GAP)], {}, { n: 0, m: 2, closed: false, why: "принимать нечего: 2 шт без годного замера КСВН — измерьте или отсейте" }],
-  ["everything blocked", [batchItem(1, { blocked: "«Размеры» — не годно" })], {}, { n: 0, m: 1, closed: true, why: "принимать нечего: 1 шт принять нельзя: «Размеры» — не годно" }],
+  ["everything blocked", [batchItem(1, { blocked: "«Размеры» — не годно" })], {}, { n: 0, m: 1, closed: true, why: "принимать нечего: «Размеры» — не годно" }],
   ["an unread ETK", [batchItem(1), batchItem(2)], { etk_unread: "ЭТК не прочитана" }, { n: 0, m: 2, closed: false, why: "принять нельзя: ЭТК не прочитана" }],
   ["an empty list", [], {}, { n: 0, m: 0, closed: true, why: "" }],
   ["an old answer without `vswr_gap`", [{ ...batchItem(1), vswr_gap: undefined }], {}, { n: 1, m: 1, closed: false, why: "" }],
@@ -785,4 +785,17 @@ it("names the defect and its number for a rejected box: from the board while it 
   await waitFor(() => expect(pane()).toHaveTextContent("ЗамечаниеБ-000001-9 · 4.1.1 Длина — ветвь X2"));
   expect(pane()).not.toHaveTextContent("Б-000001-1");
   expect(boxRejects(pastReject, [], [])).toEqual([]);
+});
+
+it("ignores a late scan answer once the inspector has picked another item", async () => {
+  let give: (value: { items: never[] }) => void = () => undefined;
+  vi.spyOn(qualityApi, "scan").mockReturnValue(new Promise((resolve) => { give = resolve; }));
+  show();
+  await table();
+  const field = screen.getByRole("searchbox", { name: "Скан или номер в проекте" });
+  fireEvent.change(field, { target: { value: "FRX.831К.КБ4.5" } });
+  fireEvent.submit(field);
+  fireEvent.click(rowOf(1));
+  await act(async () => { give({ items: [{ serial_id: "s5", task_id: "t4" }] as never[] }); });
+  expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1");
 });

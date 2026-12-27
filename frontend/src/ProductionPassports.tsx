@@ -89,7 +89,7 @@ export function PassportProjectView({ project, close }: { project: string; close
 
   async function reissue(item: { pdf_url: string }, name: string) { setReissuing({ pdf_url: item.pdf_url, name }); }
 
-  return <section className="panel passport-card">
+  return <section className="panel passport-card passport-fit">
     <div className="passport-window-head">
       <h2>Паспорта — проект {project}</h2>
       <button type="button" className="secondary" onClick={close}>Закрыть</button>
