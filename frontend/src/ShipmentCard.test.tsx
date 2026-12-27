@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Shipment } from "./api";
 import type { DispatchShipment } from "./productionIntakeApi";
@@ -143,4 +144,48 @@ it("перевыпуск: дробь, записанная до правила, 
   fireEvent.change(screen.getByLabelText("КБ1 в месте 2"), { target: { value: "3,5" } });
   expect(screen.getAllByText("штуки — только целым числом")).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Сформировать" })).toBeDisabled();
+});
+
+it("отказ «Отметить отгруженной без данных» — в самом окне: набранное цело, 409 перечитывает отправку, повтор — со свежей версией", async () => {
+  const close = vi.fn(), outer = vi.fn(), onStale = vi.fn();
+  let answer = () => new Response(JSON.stringify({ detail: "Отгрузка изменилась после загрузки формы" }), { status: 409 });
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => answer());
+  vi.stubGlobal("fetch", fetcher);
+  const view = (value: DispatchShipment) => <ShipWithoutDataWindow shipment={value} gaps={["трек-номер"]} mutate={outer} close={close} onStale={onStale} />;
+  const { rerender } = render(view(gappy));
+  const press = () => fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+  fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+  press();
+  const dialog = within(screen.getByRole("dialog"));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("Отгрузка изменилась — данные обновлены, проверьте и повторите");
+  expect(onStale).toHaveBeenCalledOnce();
+  expect(screen.getByLabelText("Почему без данных")).toHaveValue("позже");
+  expect([close.mock.calls.length, outer.mock.calls.length]).toEqual([0, 0]);
+  answer = () => new Response(JSON.stringify({ detail: "Дата отгрузки позже сегодняшней" }), { status: 422 });
+  rerender(view({ ...gappy, version: 9 }));
+  press();
+  await waitFor(() => expect(dialog.getByRole("alert")).toHaveTextContent("Дата отгрузки позже сегодняшней"));
+  expect(onStale).toHaveBeenCalledOnce();
+  answer = () => new Response(JSON.stringify({ shipment: gappy, closed: false }));
+  press();
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(outer).toHaveBeenCalledOnce();
+  expect(fetcher.mock.calls.map(([, init]) => JSON.parse(String(init!.body)).version)).toEqual([3, 9, 9]);
+});
+
+it("окно закрыли, пока ждали ответа: отказ говорит тот, кто его открыл", async () => {
+  let finish: (value: Response) => void = () => undefined;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+  function Host() {
+    const { error, notice, said, mutate } = useMutate(vi.fn());
+    const [open, setOpen] = useState(true);
+    return <><Banners error={error} notice={notice} said={said} /><button type="button" onClick={() => setOpen(false)}>убрать</button>
+      {open && <ShipWithoutDataWindow shipment={gappy} gaps={[]} mutate={mutate} close={() => setOpen(false)} />}</>;
+  }
+  render(<Host />);
+  fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+  fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+  fireEvent.click(screen.getByRole("button", { name: "убрать", hidden: true }));
+  finish(new Response(JSON.stringify({ detail: "Отправка уже уехала" }), { status: 422 }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Отправка уже уехала");
 });

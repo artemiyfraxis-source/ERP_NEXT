@@ -2,7 +2,8 @@ import { shipmentTitle } from "./shipmentTitle";
 import { useState } from "react";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchShipment } from "./productionIntakeApi";
-import { Banners, readyForTrack, ShipStatus, useMutate } from "./ShipmentCard";
+import { Banners, readyForTrack, useMutate } from "./ShipmentCard";
+import { ShipmentStageChip } from "./ShipmentStageChip";
 import { Readiness } from "./ShipmentData";
 import { compareShipments, shipmentDateKind, shipmentDay } from "./shipmentOrder";
 import { formatDay } from "./format";
@@ -28,7 +29,7 @@ export function TrackWindow({ title, shipments, reload, close }: {
         const problem = value.trim() && value.trim() !== shipment.track_number ? trackProblem(value) : "";
         const clean = canonicalTrack(value) ?? value.trim();
         return <div key={shipment.id} className="intake-track-row" role="group" aria-label={`Трек ${shipmentTitle(shipment)}`}>
-          <div className="intake-track-head"><strong>{shipmentTitle(shipment)}</strong><ShipStatus status={shipment.status} />
+          <div className="intake-track-head"><strong>{shipmentTitle(shipment)}</strong><ShipmentStageChip shipment={shipment} />
             <span>{formatDay(shipmentDay(shipment))} · {shipmentDateKind(shipment)}</span>
             {shipment.carrier && <span className="muted">{shipment.carrier}</span>}
             <Readiness source={shipment} gaps={shipment.missing_ship} withTrack /></div>

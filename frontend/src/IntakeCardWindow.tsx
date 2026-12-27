@@ -249,7 +249,7 @@ function Step({ index, title, done, value, button, warn = "" }: { index: number;
   </li>;
 }
 
-export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onConflict, onDelivery, page, onOwnAction, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, freeOf, close }: {
+export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onConflict, onDelivery, page, onOwnAction, stageOf, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, freeOf, close }: {
   card: BoardCard; rights: WindowRights; focus: FocusField | null; busy: boolean;
   docLink: (shipment: DispatchShipment, document: "pl" | "dn") => ReactNode;
   /** Сколько сдал цех по КБ и ещё не принято. */
@@ -265,6 +265,8 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   page?: { error: string; result: Result };
   /** Начато действие самой карточки: прежний итог экрана больше не о том. */
   onOwnAction?: () => void;
+  /** Слово этапа любой отправки экрана — для мест в «Исправить позицию…». */
+  stageOf?: (shipmentId: string) => string | undefined;
   onConflict: () => Promise<void> | void;
   /** «Доставка КБ»: окно доставки; `only` — только КБ одной группы. */
   onDelivery: (card: BoardCard, only?: string[]) => void;
@@ -378,7 +380,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id);
   const fixWindows = <>
     {confirmWindow}
-    {fixing && <ItemCorrectionWindow {...fixing} shipmentId={shipment?.id} close={() => setFixing(null)} onDone={fixed} />}
+    {fixing && <ItemCorrectionWindow {...fixing} shipmentId={shipment?.id} stageOf={stageOf} close={() => setFixing(null)} onDone={fixed} />}
     {undoing && <UndoCorrectionWindow note={undoing} close={() => setUndoingId("")} onDone={fixed} onStale={onReload} />}
   </>;
   const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id) : undefined}
@@ -493,8 +495,8 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     {banners(notUpd)}
     {closing.length > 0 && <p className="warning-inline icw-not-closed">Не закрыта: нет {closing.map((gap) => NO_WORDS[gap] ?? gap).join(", ")}</p>}
     {fixWindows}
-    {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} />}
-    {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}
+    {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} onStale={onReload} />}
+    {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} onStale={onReload} />}
     {rare === "scan" && <ShipmentUpdScan shipment={shipment} close={() => { closeRare(); void onReload?.(); }} onApplied={(next) => edited(next as DispatchShipment)}
       onStale={async () => { await onReload?.(); }} onLate={(outcome) => { if ("error" in outcome) refuse(outcome.error); else void mutate("upd-late", async () => null, () => outcome); }} />}
     {rare === "rollback" && <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}

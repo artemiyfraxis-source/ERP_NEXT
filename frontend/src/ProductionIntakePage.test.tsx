@@ -886,4 +886,69 @@ describe("карточка отправки с любого вида и итог
     expect(cardsIn("Отгружено")).toHaveLength(1);
     expect(cardsIn("На отгрузку")).toHaveLength(0);
   });
+
+  /** Две открытые отправки одного проекта: `s1` — старая, `s7` — новее, а принятого и не упакованного — 6 шт КБ1. */
+  const pair = () => [shipment({ lines: [line({ project: "591К.3", item_index: "КБ1" })], pl_number: "PL591К.3-1" }),
+    shipment({ id: "s7", created_at: "2026-11-08T09:00:00", pl_number: "PL591К.3-2", lines: [line({ id: "l7", project: "591К.3", item_index: "КБ1" })] })];
+  const packWindow = () => screen.findByRole("dialog", { name: "Упаковка 591К.3" });
+
+  it("«Изменить упаковку…» из меню отправки — в эту отправку, а не в новейшую, и ничего не отмечено", async () => {
+    shipments = pair();
+    await load(both);
+    const own = cardsIn("Упаковано").find((card) => card.textContent!.includes("PL591К.3-1"))!;
+    fireEvent.click(within(own).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Изменить упаковку…" }));
+    const pack = within(await packWindow());
+    expect(await pack.findByLabelText("Куда упаковать")).toHaveValue("s1");
+    expect(pack.getByRole("checkbox", { name: "Упаковать КБ1" })).not.toBeChecked();
+  });
+
+  it("«Открыть упаковку…» пустой заявки — в неё саму", async () => {
+    shipments = [...pair(), shipment({ id: "s8", status: "Новая", pl_number: "", dn_number: "", lines: [line({ id: "l8", project: "591К.3", item_index: "КБ1", picked: "0", shortage: "45" })] })];
+    await load(warehouse);
+    fireEvent.click(within(cardsIn("Принято").find((card) => within(card).queryByRole("button", { name: "Открыть упаковку…" }))!).getByRole("button", { name: "Открыть упаковку…" }));
+    const pack = within(await packWindow());
+    expect(await pack.findByLabelText("Куда упаковать")).toHaveValue("s8");
+    expect(pack.getByRole("checkbox", { name: "Упаковать КБ1" })).not.toBeChecked();
+  });
+
+  it("PL в окне упаковки — та же карточка поверх него, и когда она уже лежала под ним; «Открыть упаковку…» с неё возвращает к набранному", async () => {
+    shipments = [shipment({ id: "s8", status: "Новая", pl_number: "", dn_number: "", lines: [line({ id: "l8", project: "591К.3", item_index: "КБ1", picked: "0", shortage: "45" })] })];
+    at("&shipment=s8");
+    await load(warehouse);
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: "Открыть упаковку…" }));
+    const pack = within(await packWindow());
+    fireEvent.click(await pack.findByRole("checkbox", { name: "Упаковать КБ1" }));
+    const top = () => screen.getAllByRole("dialog").at(-1)!.getAttribute("aria-label");
+    expect(top()).toBe("Упаковка 591К.3");
+    fireEvent.click(pack.getByRole("button", { name: /^Открыть 591К\.3/ }));
+    expect(top()).toMatch(/^Карточка 591К\.3/);
+    expect(screen.getAllByRole("dialog")).toHaveLength(2);
+    fireEvent.click(within(await cardDialog()).getByRole("button", { name: "Открыть упаковку…" }));
+    await waitFor(() => expect(top()).toBe("Упаковка 591К.3"));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(pack.getByRole("checkbox", { name: "Упаковать КБ1" })).toBeChecked();
+  });
+
+  it("«Отметить отгруженной без данных…» с доски: отказ — в окне, страница перечитала отправку, повтор уходит со свежей версией", async () => {
+    shipments = [shipment()];
+    intakeRows = [];
+    answer((url) => {
+      if (!url.endsWith("/s1/ship")) return undefined;
+      const stale = !writes().length;
+      if (stale) shipments = [shipment({ version: 4 })];
+      return stale ? json({ detail: "Отгрузка изменилась после загрузки формы" }, 409) : json({ shipment: shipment({ version: 5, status: "Отгружена", shipped_at: "2026-11-09" }), closed: false });
+    });
+    await load({ ...both, roles: ["admin"], access_level: "admin" } as Principal);
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Ещё действия/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Отметить отгруженной без данных…" }));
+    fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Отгрузка изменилась — данные обновлены");
+    expect(screen.getByRole("alert").closest('[role="dialog"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
+    expect(await screen.findByText(/^Отмечена отгруженной без данных: 828К\./)).toHaveClass("success-banner");
+    expect(writes().map((call) => (call.body as { version: number }).version)).toEqual([3, 4]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });

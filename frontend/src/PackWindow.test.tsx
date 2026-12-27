@@ -32,7 +32,7 @@ function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boole
 }
 /** Строки жёлтой плашки со словами сервера (вверху окна). */
 const warnings = () => [...document.querySelectorAll(".intake-pack > .server-said > .warning-inline > div")].map((line) => line.textContent);
-const show = (rows = [row], shipments: DispatchShipment[] = [], extra = {}) => render(<PackWindow project="П" rows={rows} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} {...extra} />);
+const show = (rows = [row], shipments: DispatchShipment[] = [], extra = {}) => render(<PackWindow onOpenShipment={vi.fn()} project="П" rows={rows} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} {...extra} />);
 const pick = async (value = "5") => {
   const qty = screen.getByLabelText("Сколько упаковать КБ1");
   fireEvent.change(qty, { target: { value } });
@@ -110,7 +110,7 @@ it("forms PL then DN itself when the boxes did not", async () => {
 it("names the failed step when something after the creation fails; the shipment is then in step 4", async () => {
   stub({ failAt: "/boxes" });
   const reload = vi.fn();
-  render(<PackWindow project="П" rows={[row]} shipments={[]} rights={rights} reload={reload} close={vi.fn()} />);
+  render(<PackWindow onOpenShipment={vi.fn()} project="П" rows={[row]} shipments={[]} rights={rights} reload={reload} close={vi.fn()} />);
   await pick();
   fireEvent.click(screen.getByRole("button", { name: "Упаковать 5 шт · 1 место" }));
   const alert = await screen.findByText(/Шаг «Короба» не выполнен/);
@@ -184,7 +184,7 @@ it("offers the latest open shipment with the same delivery as «Куда упа�
   show([row], [older, { ...newer, deadline: "2026-11-01" } as DispatchShipment, elsewhere, shipped]);
   const select = await screen.findByLabelText("Куда упаковать");
   await waitFor(() => expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual([
-    "PLП-2 · упакована · КБ2", "PLП-1 · упакована · КБ2", "Новая отправка"]));
+    "PLП-2 · упаковано · КБ2", "PLП-1 · упаковано · КБ2", "Новая отправка"]));
   expect(select).toHaveValue("p2");
   fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
   const add = await screen.findByRole("button", { name: "Добавить в PLП-2 · 5 шт" });
@@ -535,7 +535,7 @@ it("разная доставка: сразу отмечена одна груп
 
 it("перечитали строки дважды: разрешённая тем временем КБ сама не отмечается, чужая убыль не меняет количество молча", async () => {
   stub();
-  const at = (rows: IntakeRow[]) => <PackWindow project="П" rows={rows} shipments={[]} rights={rights} reload={vi.fn()} close={vi.fn()} />;
+  const at = (rows: IntakeRow[]) => <PackWindow onOpenShipment={vi.fn()} project="П" rows={rows} shipments={[]} rights={rights} reload={vi.fn()} close={vi.fn()} />;
   const view = render(at([row, permittedRow("КБ2", { pack_permission_remaining: "0" })]));
   await waitFor(() => expect(screen.getByRole("button", { name: "Упаковать 6 шт · 1 место" })).toBeEnabled());
   view.rerender(at([row, permittedRow("КБ2")]));
@@ -633,7 +633,7 @@ it("разрешили упаковку отсюда же: окно разреш
   const blocked = { ...row, pack_permission_remaining: "0", pack_decided: false } as IntakeRow;
   function Host() {
     const [rows, setRows] = useState([blocked]);
-    return <PackWindow project="П" rows={rows} shipments={[]} rights={rights} reload={async () => setRows([{ ...row, pack_permission_remaining: "16" } as IntakeRow])} close={vi.fn()} />;
+    return <PackWindow onOpenShipment={vi.fn()} project="П" rows={rows} shipments={[]} rights={rights} reload={async () => setRows([{ ...row, pack_permission_remaining: "16" } as IntakeRow])} close={vi.fn()} />;
   }
   render(<Host />);
   fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку…" }));
@@ -657,17 +657,13 @@ it("перевыпуск из шага 4 — своим окном: несохр
   expect(dialog.getByLabelText("КБ2 в месте 1")).toHaveValue("3,5");
 });
 
-it("PL в шаге 4 открывает карточку отправки у страницы; без неё — прежнее окно данных отправки", async () => {
+it("PL в шаге 4 открывает карточку отправки у страницы: своего окна данных у упаковки нет", () => {
   stub();
   const shipment = openPl("p1", "PLП-1", "2026-12-01T10:00:00"), onOpenShipment = vi.fn();
-  const view = show([row], [shipment], { onOpenShipment });
-  fireEvent.click(screen.getByRole("button", { name: /^Данные отправки / }));
+  show([row], [shipment], { onOpenShipment });
+  fireEvent.click(screen.getByRole("button", { name: /^Открыть П · КБ/ }));
   expect(onOpenShipment).toHaveBeenCalledWith(shipment);
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
-  view.unmount();
-  show([row], [shipment]);
-  fireEvent.click(screen.getByRole("button", { name: /^Данные отправки / }));
-  expect(await screen.findAllByRole("dialog")).toHaveLength(2);
 });
 
 it("«Примечания для ТК» отправки переживают свою раскладку по коробам", async () => {
@@ -701,7 +697,7 @@ it("открыли из меню отправки: добавляют в неё,
 it("открыли из меню отправки, а доставка КБ другая или отправка уехала: новая отправка, но не соседняя", async () => {
   const mine = openPl("p1", "PLП-1", "2026-12-01T10:00:00", { shipping_point: "Казань" }), other = openPl("p2", "PLП-2", "2026-12-02T10:00:00");
   stub({ items: [{ item_index: "КБ1", effective: delivery }] });
-  const at = (shipments: DispatchShipment[]) => <PackWindow project="П" rows={[row]} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} forShipment="p1" />;
+  const at = (shipments: DispatchShipment[]) => <PackWindow onOpenShipment={vi.fn()} project="П" rows={[row]} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} forShipment="p1" />;
   const view = render(at([mine, other]));
   await waitFor(() => expect(screen.getByLabelText("Куда упаковать")).toHaveValue("p1"));
   fireEvent.click(screen.getByRole("checkbox", { name: "Упаковать КБ1" }));

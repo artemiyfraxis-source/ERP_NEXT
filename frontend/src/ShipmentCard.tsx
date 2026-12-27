@@ -1,7 +1,7 @@
 import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { shipmentTitle } from "./shipmentTitle";
-import { useEffect, useMemo, useState } from "react";
-import { failureText, shippingApi, type Shipment } from "./api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, failureText, shippingApi, type Shipment } from "./api";
 import { shopToday } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
@@ -10,11 +10,10 @@ import { useUnsavedGuard } from "./EditSection";
 import { addBox, blankBox, boxesBody, boxesState, changeBox, filled, MAX_BOXES, removeBox, spread, type BoxDraft, type PackItem } from "./boxLayout";
 import { BoxTable, LaidLine } from "./BoxTable";
 import { fetchBoxLabels, openBoxLabels, openShippingForms } from "./shippingPrint";
-import { StatusChip as SharedChip } from "./StatusChip";
 import { useConfirm } from "./useConfirm";
 import "./shipping.css";
 
-/* Общее для окон отправки на «Приёмке с производства»: статус, срок, готовность к отгрузке, печать, окна «Отметить
+/* Общее для окон отправки на «Приёмке с производства»: срок, готовность к отгрузке, печать, окна «Отметить
    отгруженной без данных» и «Разрешить без УПД», сетка коробов. Саму отправку смотрят и правят в одном месте — окне
    карточки доски (`IntakeCardWindow`, INT-12, 21.12.2026); прежние «Действия…» с формой документов убраны. */
 
@@ -59,14 +58,6 @@ export function Banners({ error, notice, said }: { error: string; notice: string
 /** Срок прошёл, а груз ещё не уехал. */
 export function overdue(shipment: Shipment) {
   return Boolean(shipment.deadline) && String(shipment.deadline) < today() && ACTIVE.includes(shipment.status);
-}
-
-const STATUS_HINT: Record<string, string> = {
-  "Новая": "заявка — ничего не набрано", "Собрана": "набрана, PL и DN не сформированы", "Упакована": "упакована, PL и DN готовы",
-  "Отгружена": "уехала, не закрыта", "Закрыта": "уехала, документы на месте", "Отменена": "отменена, набранное вернулось на склад",
-};
-export function ShipStatus({ status }: { status: string }) {
-  return <SharedChip status={status} title={STATUS_HINT[status]} />;
 }
 
 /** УПД без файла отгрузить нельзя, кроме ЭДО и «Без УПД» (сервер, `mark_shipped`). */
@@ -118,33 +109,52 @@ export function useShipmentPrint(shipment: Shipment) {
   return { print, printLabels, printError, canPrintDocs, dnGaps };
 }
 
+/** Отказ маленького окна — его же словами: отправку изменили — экран перечитывает её сразу, и повторяют уже поверх свежей. */
+async function refusalOf(reason: unknown, fallback: string, onStale?: () => Promise<void> | void): Promise<string> {
+  if (!(onStale && reason instanceof ApiError && reason.status === 409)) return failureText(reason, fallback);
+  await onStale();
+  return "Отгрузка изменилась — данные обновлены, проверьте и повторите";
+}
+
 export interface CardRights { canManage: boolean; canWarehouse: boolean; canEdit: boolean; canUnship: boolean }
 
 /** «Отгрузить без данных…» (владелец 18.11): груз уехал, а данных доставки нет — отправка становится «Отгружена»,
  *  пробелы остаются «не заполнено» и вносятся позже; закроется сама, когда всё внесено. Только полный доступ. */
-export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipment: DispatchShipment; gaps: string[]; close: () => void; mutate: Mutate }) {
+export function ShipWithoutDataWindow({ shipment, gaps, close, mutate, onStale }: { shipment: DispatchShipment; gaps: string[]; close: () => void; mutate: Mutate; onStale?: () => Promise<void> | void }) {
   const [reason, setReason] = useState("");
   const [start] = useState(shopToday);
   const [day, setDay] = useState(start);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const noUpd = Boolean(shipment.no_upd_offered);
   const ready = Boolean(reason.trim() && day) && !busy;
   async function submit() {
     if (!ready) return;
-    setBusy(true);
-    const saved = await mutate(`shipbare:${shipment.id}`, () => shippingApi.shipWithoutData(shipment.id, shipment.version, reason.trim(), day),
+    setBusy(true); setError("");
+    const key = `shipbare:${shipment.id}`;
+    // Отказ — здесь, где нажали: под этим окном сообщений не видно. Успех — у того, кто открыл: окно закрывается.
+    let answer: unknown;
+    try { answer = await shippingApi.shipWithoutData(shipment.id, shipment.version, reason.trim(), day); }
+    catch (failure) {
+      // Окно закрыли, пока ждали ответ: отказ показывает тот, кто открыл.
+      if (!live.current) { void mutate(key, () => Promise.reject(failure), ""); return; }
+      setError(await refusalOf(failure, "Отправка не отмечена", onStale)); setBusy(false); return;
+    }
+    close();
+    await mutate(key, async () => answer,
       (result) => {
         const outcome = result as { closed?: boolean };
         return outcome.closed ? `Отгружено и закрыто: ${shipmentTitle(shipment)}` : `Отмечена отгруженной без данных: ${shipmentTitle(shipment)}. Не заполнено: ${gaps.join(", ")}`;
       });
-    setBusy(false);
-    if (saved) close();
   }
   // INT-10: одно название в меню, заголовке и кнопке; запись разрешения без УПД на ваше имя — предупреждением над кнопкой.
   return <PageWindow label={`Отметить отгруженной без данных · ${shipmentTitle(shipment)}`} close={close} size="s" dirty={Boolean(reason.trim()) || day !== start}>
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отметить отгруженной без данных · {shipmentTitle(shipment)}</h2>
         <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
+      {error && <div className="error-banner" role="alert">{error}</div>}
       <p className="muted">Груз уже уехал. Не заполнено — останется видно и вносится позже:</p>
       <ul aria-label="Не заполнено">{gaps.map((gap) => <li key={gap} className="tone-warn">{gap}</li>)}</ul>
       <div className="form-grid intake-pin-grid">
@@ -162,7 +172,7 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipm
 /** «Разрешить без УПД» (владелец 29.10): уполномоченный (Артемий, Зингер, Касаточкин) выбирает себя и вводит ПИН на
  *  экране кладовщика своим разрешительным ПИН (задаётся в личной карточке, не PIN входа) — разрешение на одну эту
  *  отправку. Неверный ПИН, «не задан» и блокировку объясняет сервер. */
-export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShipment; close: () => void; mutate: Mutate }) {
+export function NoUpdWindow({ shipment, close, mutate, onStale }: { shipment: DispatchShipment; close: () => void; mutate: Mutate; onStale?: () => Promise<void> | void }) {
   const [approvers, setApprovers] = useState<NoUpdApprover[] | null>(null);
   const [approver, setApprover] = useState("");
   const [pin, setPin] = useState("");
@@ -183,7 +193,7 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
     // Неверный ПИН и блокировку показывает само окно словами сервера; успех — сообщение окна отправок и перезагрузка.
     let result: unknown;
     try { result = await intakeApi.approveNoUpd(shipment.id, { version: shipment.version, approver_id: approver, pin: pin.trim() }); }
-    catch (reason) { setPin(""); setError(failureText(reason, "Разрешение не принято")); setBusy(false); return; }
+    catch (reason) { setPin(""); setError(await refusalOf(reason, "Разрешение не принято", onStale)); setBusy(false); return; }
     setBusy(false);
     close();
     await mutate(`noupd:${shipment.id}`, async () => result, `Отгрузка без УПД разрешена: ${shipmentTitle(shipment)} — ${name}`);
