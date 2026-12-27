@@ -119,7 +119,7 @@ it("the return window: empty inputs, «Израсходовано в цехе» 
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
   await closedMenu("Комплект вернулся…");
   const dialog = await screen.findByRole("dialog", { name: /Комплект вернулся/ });
-  expect(within(dialog).getByLabelText("Годное Кабель")).toHaveValue(null);
+  expect(within(dialog).getByLabelText("Годное Кабель")).toHaveValue("");
   fireEvent.change(within(dialog).getByLabelText("Годное Кабель"), { target: { value: "0.5" } });
   fireEvent.change(within(dialog).getByLabelText("Место возврата"), { target: { value: "Р-1" } });
   const summary = within(dialog).getByRole("group", { name: "Проверьте перед проведением" });
@@ -260,7 +260,7 @@ it("«Вернуть на склад…»: after a 409 the typed numbers stay an
   version = 6; // someone else changed the kit meanwhile
   fireEvent.click(within(dialog).getByRole("button", { name: "Вернуть на склад" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("уже изменили");
-  await waitFor(() => expect(within(dialog).getByLabelText("Вернуть годное Розетка")).toHaveValue(2));
+  await waitFor(() => expect(within(dialog).getByLabelText("Вернуть годное Розетка")).toHaveValue("2"));
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Вернуть на склад" })).toBeEnabled());
   fireEvent.click(within(dialog).getByRole("button", { name: "Вернуть на склад" }));
   await waitFor(() => expect(sent).toHaveLength(2));
