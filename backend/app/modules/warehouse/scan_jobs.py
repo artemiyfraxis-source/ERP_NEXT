@@ -16,7 +16,8 @@ the handle the screen polls while the file is read. `result` keeps the recogniti
 made in the background (a model takes 8–100 s). `attempts` — how many readings were started for it, written before each
 (ATTEMPTS_MAX, then the job is answered «ошибка сервера»); `reread` — a job made to read a stored file once more, one waiting
 job per file (0281);
-finished jobs older than 30 days are purged on claim (their files stay: the delivery may link them), but for an answer that says a page is no УПД."""
+finished jobs older than 30 days are purged on claim (their files stay: the delivery may link them); of an
+answer that says a page is no УПД a short marker stays (`scan_foreign.marker`)."""
 
 from __future__ import annotations
 
@@ -487,6 +488,21 @@ class Claimed:
     settings: dict | None = None  # a plain scan's colour and dpi for the agent (0214); None — a УПД scan, as before
 
 
+def _purge(session: Session, now: datetime) -> None:
+    """Finished jobs past KEEP_FINISHED go. The question about a sheet that is no УПД stays with its document: of such an
+    answer only the marker is left, once (it starts with its record, a whole answer does not)."""
+    from .scan_foreign import marker  # it reads the jobs of this module
+
+    old = and_(ScanJobRow.status.in_(FINISHED_STATUSES), ScanJobRow.finished_at < shop_ago(now, KEEP_FINISHED))
+    asked = ScanJobRow.result.contains('"strange"')
+    session.execute(delete(ScanJobRow).where(old, ~asked))
+    whole = session.execute(select(ScanJobRow.id, ScanJobRow.result).where(old, asked, ~ScanJobRow.result.startswith('{"document"'))
+                            .order_by(ScanJobRow.id).with_for_update(skip_locked=True)).all()
+    for job_id, result in whole:
+        session.execute(update(ScanJobRow).where(ScanJobRow.id == job_id).values(result=marker(result))
+                        .execution_options(synchronize_session=False))
+
+
 def claim(uow, *, now: datetime, machine_id: str | None = None, vna: bool = False, scan: bool = True) -> Claimed | None:
     """Claim the oldest complete PC/scanner pair targeted to this agent. Incomplete pre-strict jobs expire normally;
     no agent, including an old one without an id, may scan them. Only requested kinds are eligible.
@@ -496,10 +512,7 @@ def claim(uow, *, now: datetime, machine_id: str | None = None, vna: bool = Fals
     with uow:
         session = _session(uow)
         _expire(session, now)
-        session.execute(delete(ScanJobRow).where(
-            ScanJobRow.status.in_(FINISHED_STATUSES), ScanJobRow.finished_at < shop_ago(now, KEEP_FINISHED),
-            ~ScanJobRow.result.contains('"strange"'),  # a question about a document stays with it (`scan_foreign`)
-        ))
+        _purge(session, now)
         claimed = None
         supported = (and_(ScanJobRow.kind == "scan", ScanJobRow.target_scanner.is_not(None), ScanJobRow.target_scanner != "")
                      if scan else false())

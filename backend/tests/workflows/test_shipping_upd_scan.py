@@ -16,7 +16,7 @@ from sqlalchemy import select, update
 from app.main import app
 from app.modules.shipping.domain import ShipmentStatus, UpdType
 from app.modules.shipping.infrastructure import ShipmentRow, SqlAlchemyShippingUnitOfWork
-from app.modules.warehouse import scan_agents, scan_recognition
+from app.modules.warehouse import scan_agents, scan_jobs, scan_recognition
 from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
 from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.modules.warehouse.scan_reading import model_view, reading_json
@@ -355,7 +355,8 @@ def test_a_document_with_a_sheet_that_is_no_upd_gives_the_shipment_its_file_only
 
 
 @pytest.mark.parametrize("steps", [steps for count in (0, 1, 2, 3) for steps in itertools.product(("reread", "page"), repeat=count)], ids=lambda steps: "-".join(steps) or "none")
-def test_a_bill_later_read_as_upd_never_gives_the_shipment_its_number(desk, monkeypatch, steps):
+@pytest.mark.parametrize("purged", [False, True], ids=["at once", "a month between"])
+def test_a_bill_later_read_as_upd_never_gives_the_shipment_its_number(desk, monkeypatch, steps, purged):
     """The bill scanned; «Прочитать заново» calls it УПД; «+ Страница» glues the next sheet to it, in any order: the file only."""
     client, sessions = desk
     shipment = _new_shipment(client)
@@ -374,7 +375,17 @@ def test_a_bill_later_read_as_upd_never_gives_the_shipment_its_number(desk, monk
     answer = upload()
     sheets = [answer["scan_file"]]
     said[:] = [{**BILL, "docKind": "UPD"}]  # from now on every reading of the bill calls it УПД
+
+    def month() -> None:
+        with sessions() as session:
+            old = shop_now() - timedelta(days=31)
+            session.execute(update(ScanJobRow).values(created_at=old, claimed_at=old, finished_at=old))
+            session.commit()
+        scan_jobs.claim(app.state.warehouse_uow_factory(), now=shop_now(), machine_id="pc")
+
     for step in steps:
+        if purged:
+            month()
         if step == "reread":
             more[0] = len(sheets) - 1
             job = client.post("/api/stock/receipts/scan-reread", json={"file": answer["scan_file"]}).json()
@@ -388,6 +399,8 @@ def test_a_bill_later_read_as_upd_never_gives_the_shipment_its_number(desk, monk
             answer = merged["result"] or client.get(_url(shipment, f"jobs/{merged['id']}")).json()["result"]
         assert answer["foreign"], step
     assert answer["recognised"]["upd_number"], "the reading has a number to write"
+    if purged:
+        month()
     laid = client.post(_url(shipment, "apply"), json={
         "version": shipment["version"], "scan_file": answer["scan_file"], "upd_number": answer["recognised"]["upd_number"],
         "upd_date": answer["recognised"]["upd_date"], "invoice_number": answer["recognised"]["invoice_number"], "number": "replace"}).json()

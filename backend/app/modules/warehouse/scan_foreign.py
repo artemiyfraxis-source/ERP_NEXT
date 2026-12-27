@@ -1,7 +1,7 @@
 """A document one of whose sheets is no УПД: a bill or a letter chosen or scanned with it (27.12.2026).
 
 The reading, the answer (header, rows, note) and everything counted of them stay as they are. The answer only gets a question
-beside it — `foreign {words, marks, sheets}`: which sheet it is and which rows of `lines` stand on it. A screen that sees it does
+beside it — `foreign {words, marks}`: which sheet it is and which rows of `lines` stand on it. A screen that sees it does
 not lay the reading by itself; «Внести всё» lays what would have been laid, the rows of that sheet marked. A shipment's own УПД
 takes the file without № and date (`shipping_upd_scan_api`).
 
@@ -11,12 +11,15 @@ flatbed scans as a sheet of its own) and a page nobody read are none.
 The question is sticky for the document: a page any reading once called a stranger stays one in every later reading of a file it
 is in, and in every file glued with it — nobody's second reading takes it back, it costs one press. A page is known by the file
 it came in and its number there; the stored answer keeps, beside what the screen gets, what the file was glued of and which
-pages are strangers with the names of their rows (`KEPT`, taken off by `job_view`). Such answers are not purged."""
+pages are strangers with the names of their rows (`KEPT`, taken off by `job_view`). When its job is old enough to be purged, the answer shrinks to that record (`marker`): the
+question stays, the text of the document does not."""
 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Collection, Sequence
+from hashlib import sha256
 from uuid import UUID
 
 from sqlalchemy import select
@@ -33,6 +36,7 @@ Page = tuple[str, int]  # the id of a stored file, the number of its page
 Glued = Sequence[tuple[UUID, int]]  # the files a document was glued of just now, with their page counts
 BEFORE = " (так при прошлом чтении)"
 KEPT = "document"  # {glued: [[file, pages], …], strange: [[[[file, page], …], [row name, …]], …]} of a stored answer
+DIGEST = re.compile(r"#[0-9a-f]{16}")  # what stands for a row name in a marker
 
 
 def _strange(page: dict | None) -> bool:
@@ -89,8 +93,21 @@ def _layout(session, file_id: UUID, count: int, glued: Glued) -> list[list[Page]
     return [[(str(file_id), at + 1), *(inner[at] if at < len(inner) else ())] for at in range(count)]
 
 
+def _digest(name: str) -> str:
+    return name if DIGEST.fullmatch(name) else f"#{sha256(name.encode('utf-8')).hexdigest()[:16]}"
+
+
+def marker(result: str) -> str:
+    """What stays of a stored answer whose job is purged: the record of its sheets, the row names as digests. `lines` and
+    `recognised` are there for whoever reads every answer of a file (`receipt_learning.original_line`). `KEPT` goes first: the
+    purge tells a marker by it."""
+    kept = json.loads(result)[KEPT]
+    kept = {**kept, "strange": [[pages, sorted(map(_digest, names))] for pages, names in kept["strange"]]}
+    return json.dumps({KEPT: kept, "lines": [], "recognised": {}}, ensure_ascii=False)
+
+
 def _known(session) -> dict[Page, set[str]]:
-    """Every page a reading called a stranger → the names of its rows."""
+    """Every page a reading called a stranger → the names of its rows (digests — of a purged answer)."""
     known: dict[Page, set[str]] = {}
     for answer in map(json.loads, session.scalars(select(ScanJobRow.result).where(ScanJobRow.result.contains('"strange"')))):
         for pages, names in (answer.get(KEPT) or {}).get("strange") or ():
@@ -149,7 +166,7 @@ def question(session, file_id: UUID, answer: dict, readings: Sequence[ScanReadin
             continue
         # one text of several pages, or no model read it: the page a row stands on is known by its name only
         for name in _rows(reading.pages[0]) if reading.pages else [_name({"name": line.name}) for line in reading.lines]:
-            at = own[0] if len(own) == count else next((number for number in own if name in strange[number][1]), 0)
+            at = own[0] if len(own) == count else next((number for number in own if strange[number][1] & {name, _digest(name)}), 0)
             expected.append((name, titles.get(at, "")))
     kept = {**({"glued": [[str(sheet), count] for sheet, count in sheets]} if sheets else {}),
             **({"strange": [[pages, sorted(rows)] for pages, rows in strange.values()]} if strange else {})}

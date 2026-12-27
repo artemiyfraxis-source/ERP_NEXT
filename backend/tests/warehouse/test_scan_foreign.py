@@ -13,7 +13,7 @@ import pytest
 
 from app.modules.warehouse import scan_jobs, scan_recognition
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork, StockLotRow, WarehouseReceiptFileRow
-from app.modules.warehouse.scan_foreign import _marks, question
+from app.modules.warehouse.scan_foreign import _marks, marker, question
 from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.modules.warehouse.scan_reading import merge_readings, model_view, reading_from_json, reading_json
 from app.shared.clock import shop_ago, shop_now
@@ -237,7 +237,7 @@ def test_strangers_are_named_by_sheet_and_page(shop, api):  # noqa: F811
 SAID_UPD = {**BILL, "docKind": "UPD"}
 
 
-def _sequence(shop, model, start: str, steps) -> tuple[list[str], list[tuple[str, dict]]]:
+def _sequence(shop, model, start: str, steps, before=lambda at: None) -> tuple[list[str], list[tuple[str, dict]]]:
     """The document's sheets after `start` and the steps, and the answer of every step, as the windows ask for them: a reread of
     what stands in the document, a page glued to its sheets, a new scan in its place. Every reading from now on calls the bill УПД."""
     admin, sessions = shop
@@ -246,7 +246,8 @@ def _sequence(shop, model, start: str, steps) -> tuple[list[str], list[tuple[str
     first = _come_in(shop, model, start, "together")
     sheets, current, document = [answer["scan_file"] for _so_far, answer in first[:len(start)]], first[-1][1], start
     answers = []
-    for step in steps:
+    for at, step in enumerate(steps):
+        before(at)
         if step == "reread":
             model.plan = read(document)
             current = _again(admin, current["scan_file"])
@@ -308,16 +309,79 @@ def test_a_new_reading_that_was_not_taken_asks_too(shop, api):  # noqa: F811
     assert again["reread"]["shown"] == "old" and again["lines"] and again["foreign"]["words"] == "Документ не похож на УПД"
 
 
-def test_a_question_outlives_the_purge_of_old_jobs(shop, api):  # noqa: F811
-    admin, sessions = shop
-    model = api()
-    _sequence(shop, model, "С", ["reread"])
-    model.plan = _plan("У")
-    _upload(admin, "2.pdf", _pdf(1))
+def _a_month_later(sessions) -> None:
+    """Every job so far is 60 days old, and an agent asks for work: the purge."""
     with sessions() as session:
         session.execute(ScanJobRow.__table__.update().values(created_at=OLD, claimed_at=OLD, finished_at=OLD))
         session.commit()
     scan_jobs.claim(SqlAlchemyWarehouseUnitOfWork(sessions), now=shop_now(), machine_id="pc")
+
+
+def test_the_purge_leaves_a_marker_of_a_question_and_nothing_of_the_document(shop, api):  # noqa: F811
+    admin, sessions = shop
+    model = api()
+    [*_single, (_all, glued)] = _come_in(shop, model, "УС", "together")
+    learning = {key: glued["lines"][0][key] for key in ("file_id", "source_line_key")}
+    _a_month_later(sessions)
     with sessions() as session:
-        left = session.query(ScanJobRow).all()
-        assert len(left) == 2 and all('"strange"' in job.result for job in left)
+        left = {str(job.file_id): job.result for job in session.query(ScanJobRow).all()}
+    assert len(left) == 2, "the bill and the glued file; the УПД by itself is gone"
+    for result in left.values():
+        assert set(json.loads(result)) == {"document", "lines", "recognised"} and len(result) < 600
+        assert json.loads(result)["lines"] == [] and json.loads(result)["recognised"] == {}
+        text = result.casefold()
+        assert not any(said.casefold() in text for page in (BILL, PAGE_1) for said in (
+            page["number"], page["sellerName"], page["sellerInn"], *(row["name"] for row in page["lines"]), *(row["article"] for row in page["lines"])))
+    _a_month_later(sessions)  # the next purges leave a marker as it is
+    with sessions() as session:
+        assert {str(job.file_id): job.result for job in session.query(ScanJobRow).all()} == left
+    # whoever looks for a row in every answer of the file finds none, as after the purge of any other job
+    gone = admin.post("/api/stock/receipts/learning-preview", headers=_csrf(admin), json={
+        **learning, "supplier": "ООО", "supplier_inn": "", "confirm_supplier_name": True})
+    assert gone.status_code == 422 and "распознайте файл заново" in gone.text
+
+
+@pytest.mark.parametrize("start", ["С", "УС", "СУ"])
+@pytest.mark.parametrize("purged", [(0,), (1,), (0, 1, 2)], ids=["after the question", "after the reread", "every time"])
+def test_the_question_outlives_the_purge(shop, api, start, purged):  # noqa: F811
+    """The bill, a month, read again as УПД, a month, «+ Страница»: still asked, the same words and marks as without the months."""
+    _admin, sessions = shop
+    steps = ["reread", "page", "reread"]
+    plain = [answer["foreign"] for _step, answer in _sequence(shop, api(), start, steps)[1]]
+    aged = _sequence(shop, api(), start, steps, before=lambda at: _a_month_later(sessions) if at in purged else None)[1]
+    assert [answer["foreign"] for _step, answer in aged] == plain
+
+
+def test_a_marker_tells_the_rows_of_the_bill_in_one_text_as_the_whole_answer_did(shop, api):  # noqa: F811
+    """A file of two pages, the second a bill; then read as one text: which row is whose is known by the names only."""
+    admin, sessions = shop
+    model = api()
+    link = _come_in(shop, model, "УС", "one file")[-1][1]["scan_file"]
+    file_id, one_text = UUID(link.rsplit("/", 1)[1]), model_view([{**PAGE_1, "lines": [*PAGE_1["lines"], *BILL["lines"]]}])
+    answer = {"lines": [{"upd_name": line.name} for line in one_text.lines]}
+
+    def asked():
+        with sessions() as session:
+            return question(session, file_id, answer, [one_text])
+    whole, kept = asked()
+    assert [index for index, _place in whole["marks"]] == [len(answer["lines"]) - 1]
+    _a_month_later(sessions)
+    assert asked()[0] == whole
+    twice = marker(json.dumps({"document": asked()[1]}))  # an answer that took its names from a marker, purged in its turn
+    assert json.loads(twice)["document"]["strange"] == json.loads(marker(json.dumps({"document": kept})))["document"]["strange"]
+
+
+def test_a_delivery_that_took_its_rows_does_not_notice_the_purge(shop, api):  # noqa: F811
+    admin, sessions = shop
+    _so_far, answer = _come_in(shop, api(), "УС", "together")[-1]
+    receipt = admin.post("/api/stock/receipts", headers=_csrf(admin), json={**HEADER, "scan_file": answer["scan_file"]}).json()
+    for line in answer["lines"][1:]:
+        accepted = admin.post(f"/api/stock/receipts/{receipt['id']}/accept", headers=_csrf(admin), json={
+            **LINE, "acceptance_id": str(uuid4()), "article": line["article"] or line["upd_name"], "name": line["name"],
+            "upd_name": line["upd_name"], "quantity": line["quantity"], "unit": line["unit"]})
+        assert accepted.status_code == 200, accepted.text
+    look = lambda: [admin.get(f"/api/stock/receipts/{receipt['id']}{tail}").json() for tail in ("", "/unaccepted")]  # noqa: E731
+    before = look()
+    assert before[0]["receipt"]["scan_remark"] and before[1]["finished"] is False
+    _a_month_later(sessions)
+    assert look() == before
