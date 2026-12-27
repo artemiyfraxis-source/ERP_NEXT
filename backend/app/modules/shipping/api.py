@@ -33,7 +33,7 @@ from .application import (
     RequestedGood, StockLotRequest, RollbackAcceptanceCommand, RollbackShippedCommand, SetProjectAddresseeCommand, SetRequestedCommand, SetTkNoteCommand, ShipmentCommand,
     ShipCommand, ShippingConflict, ShippingPermissionError, UnitOfWork, UnpickCommand, UpdUpload, UpdateDocumentsCommand, cancel_shipment,
     close_shipment, correct_shipment_history, create_shipment, drop_project, edit_shipment_head, issue_document, lay_out_shipment, mark_shipped, pack_project,
-    pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, store_project_addressee, kept_notice, set_requested, set_tk_note,
+    pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, store_project_addressee, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
 from .customers_api import add_customer_routes
@@ -43,7 +43,7 @@ from .documents import build_box_labels, build_delivery_note, build_packing_list
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ID_FIELDS, ItemAddressee, delivery_records, item_delivery,
     ADDRESSEE_REQUISITE_FIELDS, DeliveryTerms, FinishedGood, PackPermission, ProjectAddressee, ProjectAssembly, Shipment,
-    ShippingValidationError, UpdType, no_upd_offered, shipping_gap_codes, shipping_gaps, total_gross,
+    ShippingValidationError, UpdType, no_upd_offered, shipping_gap_codes, shipping_gaps, total_gross, weight_warnings,
 )
 
 
@@ -693,10 +693,13 @@ def _item_addressees_result(project: str, uow_factory) -> dict:
         for index, details in sorted(pack_item_details(uow, project).items()):
             item = stored.get(index) or ItemAddressee(project, index)
             values, provenance = item_delivery(card, item, details.get("customer", ""))
+            from_project = item_delivery(card, None, details.get("customer", ""))[0]
             rows.append({
                 "project": project, "item_index": index, "name": details["name"], "version": item.version,
                 "overrides": {key: getattr(item, key) for key in ADDRESSEE_CARD_FIELDS if key in item.overridden},
                 "effective": values, "provenance": provenance,
+                # Что было бы без своего у КБ — для «как в проекте» в окне доставки КБ.
+                "project_values": from_project,
                 # Ссылки самой КБ и те, что действуют с учётом карточки проекта.
                 **_record_ids(item),
                 "effective_records": {key: str(value) if value else None for key, value in delivery_records(card, item, provenance).items()
@@ -720,7 +723,11 @@ def _save_items(project, items, principal, now, uow_factory):
         item_index=item.item_index, version=item.version,
         fields=item.fields.model_dump(exclude_unset=True), inherit=tuple(item.inherit),
     ) for item in items], principal.actor, now, uow_factory(), known_pack_items)
-    return _item_addressees_result(project, uow_factory)
+    result = _item_addressees_result(project, uow_factory)
+    effective = {row["item_index"]: row["effective"]["terms"] for row in result["items"]}
+    # Вписали адрес или перевозчика, а действует самовывоз (свой или проекта): домен их не хранит — ответ об этом говорит.
+    dropped = {text for item in items for text in _pickup_warnings(item.fields.model_dump(exclude_unset=True), effective.get(item.item_index))}
+    return {**result, "warnings": sorted(dropped)}
 
 
 @router.put("/item-addressee")
@@ -855,12 +862,12 @@ def save_project_addressee(
 ) -> dict:
     fields = payload.model_dump(exclude={"project", "version"}, exclude_unset=True)
     fields = {key: value.value if hasattr(value, "value") else value for key, value in fields.items()}
-    addressee, kept = _run(lambda: store_project_addressee(SetProjectAddresseeCommand(
+    addressee, said = _run(lambda: store_project_addressee(SetProjectAddresseeCommand(
         project=payload.project, fields=fields, expected_version=payload.version,
         actor=principal.actor, now=now,
     ), uow_factory()))
     return {"addressee": _addressee_results([addressee], uow_factory)[0],
-            "warnings": [*_pickup_warnings(fields, addressee.terms), *filter(None, [kept_notice(kept)])]}
+            "warnings": [*_pickup_warnings(fields, addressee.terms), *said]}
 
 
 @router.get("/shipments")
@@ -1097,7 +1104,7 @@ def lay_out(shipment_id: UUID, payload: BoxesPayload, principal: Annotated[Princ
         shipment_id=shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
         boxes=tuple(box.model_dump() for box in payload.boxes), tk_note=payload.tk_note,
     ), uow_factory()))
-    return {"shipment": _shipment_result(shipment)}
+    return {"shipment": _shipment_result(shipment), "warnings": weight_warnings(shipment.boxes)}
 
 
 @router.get("/shipments/{shipment_id}/print")

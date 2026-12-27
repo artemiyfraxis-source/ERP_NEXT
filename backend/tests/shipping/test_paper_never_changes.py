@@ -61,6 +61,8 @@ WRITERS = {
     "modules/shipping/application.py:merge_shipments": PERSON,
     "modules/shipping/application.py:_create_shipment": NEW,
     "modules/shipping/application.py:set_item_addressees": "доставка КБ: печать отправки её не читает",
+    # Проект перевели на самовывоз: свои адрес и перевозчик у КБ сняты вместе с условием.
+    "modules/shipping/application.py:_settle_own_delivery": "доставка КБ: печать отправки её не читает",
     **{f"modules/shipping/application.py:{name}": PLAIN for name in (
         "_pick", "_pack", "issue_document", "set_tk_note", "unpick_line", "_attach_upd", "_close_if_complete", "_mark_shipped", "set_requested",
         "lay_out_shipment", "close_shipment", "cancel_shipment", "approve_no_upd")},
