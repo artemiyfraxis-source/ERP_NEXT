@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { STALE_BUILD_EVENT } from "./ErrorBoundary";
 import { hasUnsentDrafts } from "./formDrafts";
+import { formatServerDateTime, parseServerTime } from "./serverTime";
 
 // /version.json lies next to the built site: the server image writes it (frontend/scripts/write-version.mjs, `news`
 // empty), the local auto-update (scripts/update-local.ps1) adds the PRs merged since the previous update. Open tabs
@@ -144,12 +145,14 @@ export function UpdateBanner({ pollMs = POLL_MS, idleMs = IDLE_MS }: { pollMs?: 
   );
 }
 
-// A failed local auto-update (scripts/auto-update-local.ps1) writes /update-status.json next to the site: the ERP
-// keeps running the previous version, and without this the failure was silent. Office users see why and the tail
-// of the log, so a screenshot is enough to fix it; the next successful update replaces the site and the file.
+// A failed update writes /update-status.json: the ERP keeps running the previous version, and without this the failure
+// was silent. The server (deploy/auto-update.sh) gives the reason in one line and `finished_at` (UTC), its log stays
+// there; the local auto-update (scripts/auto-update-local.ps1) gives `at` by the clock of its own PC and the tail of the
+// log. The next successful update removes the file.
 export type UpdateStatus = {
   ok: boolean;
   kind?: "update" | "start" | "fetch";
+  finished_at?: string;
   at?: string;
   reason?: string;
   retry?: string | null;
@@ -185,11 +188,12 @@ export function UpdateFailure({ pollMs = POLL_MS }: { pollMs?: number }) {
 
   if (!status) return null;
   const lines = Array.isArray(status.log) ? status.log : status.log ? [status.log] : [];
+  const when = parseServerTime(status.finished_at) ? formatServerDateTime(status.finished_at) : status.at;
   const title = status.kind === "fetch" ? "Обновления не скачиваются" : "Обновление не установилось";
   return (
     <div className="error-banner update-failure" role="alert">
       <div>
-        <strong>{title}{status.at ? ` ${status.at}` : ""}:</strong> {status.reason || "причина не записана"}
+        <strong>{title}{when ? ` ${when}` : ""}:</strong> {status.reason || "причина не записана"}
         {status.retry && <span className="update-failure-retry"> · {status.retry}</span>}
       </div>
       {lines.length > 0 && <pre className="update-failure-log">{lines.join("\n")}</pre>}

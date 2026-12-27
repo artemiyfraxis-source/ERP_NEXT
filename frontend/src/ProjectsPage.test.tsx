@@ -721,6 +721,7 @@ describe("ProjectsPage", () => {
       if (String(input) === "/api/techcards/kitsets/load") return json({ res: {
         project: "708К.4", assemblies: 1, lines: 2, erp_error: "", ship_error: "", ship_to_error: "", deadline_error: "",
         requests: { created: 5, existing: 0, skipped: ["DB-9M", "Маркировка кабеля — расходник маркиратора, закупка по составу не требуется"] }, requests_error: "",
+        notes: ["КБ1: тираж 10 → 25 по расчёту.", "КБ2: новые строки из расчёта: DB-9M."],
       } });
       return base(input, init);
     });
@@ -733,18 +734,21 @@ describe("ProjectsPage", () => {
     expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
     const text = /Проект «708К\.4»: сборок 1, позиций 2, заявок на закупку 5, без количества пропущены: DB-9M, расходник маркиратора не закупаем: Маркировка кабеля/;
     expect(screen.getByText(text)).toBeInTheDocument();
+    expect([...document.querySelectorAll(".warning-banner li")].map((item) => item.textContent))
+      .toEqual(["КБ1: тираж 10 → 25 по расчёту.", "КБ2: новые строки из расчёта: DB-9M."]);
     fireEvent.click(screen.getByRole("button", { name: "Скрыть" }));
     expect(screen.queryByText(text)).toBeNull();
     expect(screen.getByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
   });
 
-  it("shows purposes in words, its own text when the calculation cannot be read, and asks before closing a filled window", async () => {
+  it("shows purposes in words, the server's reason of a 503 as it is, and asks before closing a filled window", async () => {
+    let loadRefusal = "Расчёт по ссылке сейчас не читается: чтение Google Таблиц на сервере не настроено. Сообщите администратору.";
     const fetchMock = vi.mocked(fetch);
     const base = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (input, init) => {
       const url = String(input);
       if (url === "/api/requests/schema") return json({ purposes: ["RND", "FRX", "Обеспечение производства"], delivery_points: ["Москва"] });
-      if (url === "/api/techcards/kitsets/load") return json({ detail: "Чтение расчёта по ссылке не настроено — вставьте диапазон листа ЗКП вручную (ниже)." }, 503);
+      if (url === "/api/techcards/kitsets/load") return json({ detail: loadRefusal }, 503);
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit" as const, newrequest: "edit" as const } }} />);
@@ -757,7 +761,11 @@ describe("ProjectsPage", () => {
     fireEvent.change(within(dialog).getByLabelText("Ссылка на расчёт"), { target: { value: "https://docs.google.com/spreadsheets/d/1AbC/edit" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Создать проект и заявки" }));
     expect(await within(dialog).findByText(/Расчёт по ссылке сейчас не читается/)).toBeTruthy();
-    expect(dialog.textContent).not.toMatch(/ниже/);
+    // Другая причина 503 не выдаётся за ненастроенный Google.
+    loadRefusal = "Производство занято другим запросом — повторите позже";
+    fireEvent.click(within(dialog).getByRole("button", { name: "Создать проект и заявки" }));
+    expect(await within(dialog).findByText(loadRefusal)).toBeTruthy();
+    expect(within(dialog).queryByText(/Google/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
     expect(within(dialog).getByText("Закрыть без сохранения? Введённое пропадёт.")).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без сохранения" }));
@@ -807,8 +815,22 @@ describe("ProjectsPage", () => {
     await openCard();
     fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Обновить из расчёта/ }));
-    await waitFor(() => expect(document.querySelector(".warning-banner")?.textContent)
-      .toBe(`${notes.join(" ")} Резерв ГРН пересчитан не полностью: партия занята`));
+    // Каждое замечание — своей строкой, порядок как пришёл.
+    await waitFor(() => expect([...document.querySelectorAll(".warning-banner li")].map((item) => item.textContent))
+      .toEqual([...notes, "Резерв ГРН пересчитан не полностью: партия занята"]));
+    expect(document.querySelectorAll(".warning-banner")).toHaveLength(1);
+    // Одно замечание — просто текст, без списка из одного пункта.
+    notes.length = 1;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = decodeURIComponent(String(input));
+      if (url === "/api/techcards/kitsets/load") return json({ res: { project: "708К.4", assemblies: 1, lines: 2, notes, reserve_error: "" } });
+      if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(linked);
+      return base(input, init);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Обновить из расчёта/ }));
+    await waitFor(() => expect(document.querySelector(".warning-banner")?.textContent).toBe(notes[0]));
+    expect(document.querySelector(".warning-banner li")).toBeNull();
   });
 
   it("shows the project folder link and sets it from the «Ещё» menu with a Russian error for a bad address", async () => {
@@ -1076,7 +1098,7 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     const per = screen.getByLabelText("На 1 шт UL1007 22AWG");
     fireEvent.change(per, { target: { value: "2" } });
-    expect(screen.getAllByText("20")).toHaveLength(2);  // вровень: 2 × 10, без запаса на брак
+    expect([screen.getByText("20 шт"), screen.getByText("20 м")]).toHaveLength(2);  // вровень: 2 × 10, без запаса на брак
     fireEvent.blur(per);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/techcards/kitsets/708%D0%9A.4/lines", expect.objectContaining({ method: "PUT" })));
     const saved = vi.mocked(fetch).mock.calls.find(([url]) => decodeURIComponent(String(url)).endsWith("/lines"));
@@ -1087,7 +1109,7 @@ describe("ProjectsPage", () => {
     const lotsCall = vi.mocked(fetch).mock.calls.find(([url]) => decodeURIComponent(String(url)).startsWith("/api/techcards/kitsets/lots"));
     expect(decodeURIComponent(String(lotsCall?.[0]))).toContain("&project=708К.4");  // its own «Со склада» reserve counts as free
     fireEvent.click(screen.getByRole("button", { name: "Выбрать" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "FRX.26.0000001 · резерв при комплектации" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "FRX.26.0000001" })).toBeTruthy());
     const lotCall = vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/lines")).at(-1);
     expect(JSON.parse(String(lotCall?.[1]?.body)).edits[0].lot).toEqual({ lot_id: "l1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "" });
   });
@@ -1116,15 +1138,15 @@ describe("ProjectsPage", () => {
     it("shows the reserved part against the batch need and the new wording", async () => {
       serve(withLot({ quantity: "6", unit: "шт", lot_id: "l1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "" }));
       await openSpec();
-      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · резерв 6 из 20" })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · резерв 6 из 20\u00a0шт" })).toBeTruthy();
       expect(screen.getByText(/резервируется сразу при выборе/)).toBeTruthy();
       expect(screen.queryByText(/при отправке на комплектацию;/)).toBeNull();
     });
 
-    it("says «резерв при комплектации» when a ГРН is picked but nothing is held", async () => {
+    it("a ГРН with nothing held and no reason from an older server promises no reserve", async () => {
       serve(withLot(null));
       await openSpec();
-      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · резерв при комплектации" })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · данных о резерве нет" })).toBeTruthy();
     });
 
     it("sends the lot version from the list with the pick", async () => {
@@ -1172,7 +1194,7 @@ describe("ProjectsPage", () => {
           : json({ created: [], skipped: [], message: "Заявок создано: 0.", reserve_error: "FRX.26.0000001: партия занята" })
         : undefined);
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
       fireEvent.change(await screen.findByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
       fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
       const warning = await screen.findByText(/FRX\.26\.0000001: партия занята/);
@@ -1191,7 +1213,7 @@ describe("ProjectsPage", () => {
         return json({ created: [{ no: "REQ.26.0000030", index: "КБ2", shortfall: [] }], skipped: [], message: "Заявок создано: 1; уже отправлены: КБ1 (REQ.26.0000018)." });
       });
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
 
       const list = await screen.findByRole("list", { name: "КБ проекта" });
       expect(within(list).getByText("уже отправлена: REQ.26.0000018 · Недоукомплектован")).toBeTruthy();
@@ -1208,7 +1230,8 @@ describe("ProjectsPage", () => {
         ] })
         : undefined);
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+      fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Отправить на комплектацию…" }));
 
       expect(await screen.findByText(/Все КБ уже отправлены: КБ1 \(REQ\.26\.0000018\)/)).toBeTruthy();
       expect((screen.getByRole("button", { name: "Отправить" }) as HTMLButtonElement).disabled).toBe(true);
@@ -1222,7 +1245,7 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     fireEvent.change(screen.getByLabelText("На 1 шт 43025-0400"), { target: { value: "1,5" } });
     // Выдаём вровень (10.10.2026): запас на брак не добавляется — 1,5 × 10 = 15 шт; провод 1,5 × 10 = 15 м.
-    expect(screen.getAllByText("15")).toHaveLength(2);
+    expect([screen.getByText("15 шт"), screen.getByText("15 м")]).toHaveLength(2);
   });
 
   it("orders what the project lacks from «Снабжение»: picked lines, the project deadline, the result banner", async () => {
@@ -1412,7 +1435,8 @@ describe("ProjectsPage", () => {
     render(<ProjectsPage principal={editor} />);
     await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
-    fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
+    fireEvent.change(await screen.findByLabelText("Дедлайн"), { target: { value: "" } });  // подставлен дедлайн проекта
     fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
     expect(await screen.findByText("Укажите дедлайн.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2020-10-10" } });

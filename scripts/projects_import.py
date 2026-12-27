@@ -334,7 +334,7 @@ def load_projects(numbers: list[str], prod: dict[str, list[list[str]]], shop_gri
     )
     from app.modules.techcards.kitsets import project_key, project_number_valid
     from app.shared.identity import Actor
-    from app.workflows.project_kitset import LoadKitsetCommand, load_kitset, read_calc_by_link
+    from app.workflows.project_kitset import LeadTitleCustomer, LoadKitsetCommand, load_kitset, read_calc_by_link
     from app.workflows.techcards_all import GeneratorUnavailable, format_report, generate
 
     wanted: dict[str, str] = {}
@@ -377,6 +377,11 @@ def load_projects(numbers: list[str], prod: dict[str, list[list[str]]], shop_gri
                 actor=importer, now=now,
             ), techcards, production, getattr(state, "shipping_uow_factory", None),
                 queue.enqueue if queue is not None else None)
+        except LeadTitleCustomer as error:
+            # Проект пропускается целиком (без строки реестра и журнала), остальные номера идут дальше.
+            report["skipped"].append(f"{number}: не заведён — {error}")
+            active.discard(k)
+            continue
         except Exception as error:  # noqa: BLE001 — проект пробуется снова при следующем прогоне
             report["failed"].append(f"{number}: расчёт не прочитан — {error}")
             continue

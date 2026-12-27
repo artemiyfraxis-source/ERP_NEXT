@@ -1,0 +1,72 @@
+import { expect, it } from "vitest";
+import { serverWords } from "./ServerSaid";
+
+/* Слова сервера («перепечатайте PL…», «прежняя доставка осталась в…») — просьба что-то сделать. На экранах отгрузки они стоят
+   отдельной жёлтой плашкой, каждое своей строкой (`ServerSaid`), а не внутри зелёной строки успеха. Тест перечисляет по
+   исходникам все места, где ответ сервера их несёт: новое место, которое их теряет, рисует само или склеивает, его роняет. */
+
+/** Исходник без импортов и примечаний (`image/*` в `accept` — не начало примечания). */
+const body = (text: string) => text.replace(/^import [\s\S]*?;$/gm, "").replace(/(?<!\w)\/\*[\s\S]*?\*\//g, "").replace(/(^|\s)\/\/.*$/gm, "$1");
+const files = Object.fromEntries(Object.entries(import.meta.glob("./**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>)
+  .filter(([path]) => !/\.test\.tsx?$/.test(path)).map(([path, text]) => [path.slice(2), body(text)]));
+
+const API = ["api.ts", "productionIntakeApi.ts"];
+/** Запросы отгрузки, в ответе которых есть `warning` / `warnings`, — из самих исходников. */
+const wordy = API.flatMap((name) => files[name].split(/^ {2}(?=\w+: )/m).filter((block) => block.includes("/api/shipping/") && /\bwarnings?\?:/.test(block)).map((block) => block.match(/^\w+/)![0]));
+const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
+const calls = (text: string) => count(text, new RegExp(`\\b(?:shippingApi|intakeApi)\\.(?:${wordy.join("|")})\\b`, "g"));
+/** Экраны отгрузки: ходят в её API или сохраняют отправку. */
+const screens = Object.entries(files).filter(([name, text]) => !API.includes(name) && name !== "ServerSaid.tsx" && (/\b(?:shippingApi|intakeApi)\.|\bsaveShipment\(/.test(text) || name === "ItemCorrection.tsx"));
+
+/** Почему слова ответа здесь не показывают. */
+const SILENT: Record<string, [calls: number, why: string]> = {
+  "ShipmentRequestWindow.tsx": [1, "заявка: сервер предупреждает только о ТК и адресе при самовывозе, а окно их при самовывозе не шлёт"],
+};
+/** Свой показ: не итог действия, а последствия до кнопки. */
+const OWN: Record<string, string> = { "ItemCorrection.tsx": "исправление позиции: последствия списком под числами, каждое своей строкой, до «Исправить»" };
+
+/** Чтение слов мимо `serverWords`: `answer.warnings`, `const { warning } = …`. */
+const raw = (text: string) => /\.warnings?\b/.test(text) || /\{[^{}]*\bwarnings?\b[^{}]*\}\s*=(?![=>])/.test(text);
+/** Слова, склеенные в одну строку. */
+const glued = (text: string) => /\b(?:said|serverWords\([^)]*\))[^\n;]{0,40}\.join\(/.test(text) || /\$\{[^}\n]*\b(?:said|serverWords)\b/.test(text);
+
+it("запросы отгрузки, в ответе которых есть слова сервера", () => {
+  expect(wordy.sort()).toEqual(["create", "head", "projectShip", "saveAddressee", "saveDispatch"]);
+  expect(screens.map(([name]) => name)).toEqual(expect.arrayContaining(["DispatchCard.tsx", "IntakeCardWindow.tsx", "IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProductionIntakePage.tsx", "ProjectData.tsx", "ShipmentData.tsx", "ShipmentDataTable.tsx"]));
+});
+
+it("слова читаются только через `serverWords` и ни один такой ответ не остаётся без чтения", () => {
+  expect(screens.filter(([name, text]) => raw(text) && !OWN[name]).map(([name]) => name)).toEqual([]);
+  // «Взять данные КБ» читает их в `refreshed`.
+  const lost = screens.filter(([, text]) => count(text, /\bserverWords\(|\brefreshed\b/g) < calls(text)).map(([name, text]) => [name, calls(text)]);
+  expect(lost).toEqual(Object.entries(SILENT).map(([name, [times]]) => [name, times]));
+});
+
+it("прочитанное показывает общий `ServerSaid` (или `Banners` с ним): своей зелёной и жёлтой плашки итога у экрана нет", () => {
+  const reading = screens.filter(([name, text]) => name !== "shipmentSaves.ts" && (/\bserverWords\(|\brefreshed\b|\bsaveShipment\(/.test(text)));
+  expect(reading.length).toBeGreaterThan(6);
+  for (const [name, text] of reading) {
+    expect([name, /<ServerSaid\b|<Banners\b[^>]*\bsaid=/.test(text)]).toEqual([name, true]);
+    expect([name, text.includes('className="success-banner"')]).toEqual([name, false]);
+  }
+});
+
+it("слова сервера нигде не склеены в строку", () => {
+  expect(screens.filter(([, text]) => glued(text)).map(([name]) => name)).toEqual([]);
+});
+
+it("молчать о словах при сохранении отправки может только трек в окне упаковки: шапку он не меняет", () => {
+  expect(screens.filter(([, text]) => /\bsaveShipment\([^;]*\(\) => undefined\)/.test(text)).map(([name]) => name)).toEqual(["PackWindow.tsx"]);
+  expect(count(files["PackWindow.tsx"], /saveShipment\(shipment, \{ track_number: track \}, \{\}, \(\) => undefined\)/g)).toBe(1);
+});
+
+it("охрана ловит то, что ловить должна", () => {
+  for (const text of ["setNotice(answer.warnings.join(\" \"))", "const { shipment, warnings } = await shippingApi.head(id, {});", "const { warning } = await send(true);"]) expect(raw(text)).toBe(true);
+  for (const text of ["setNotice(`Упаковано. ${said.join(\". \")}`)", "setNote(serverWords(answer).join(\". \"))", "`${[...said].map((text) => text)}`"]) expect(glued(text)).toBe(true);
+});
+
+it("ответ с `warnings`, с одиночным `warning` и прежний без них", () => {
+  expect(serverWords({ warnings: ["а", "б"] })).toEqual(["а", "б"]);
+  expect(serverWords({ warning: "в" })).toEqual(["в"]);
+  for (const silent of [{}, { warning: "" }, { warnings: null }, null, undefined]) expect(serverWords(silent)).toEqual([]);
+});

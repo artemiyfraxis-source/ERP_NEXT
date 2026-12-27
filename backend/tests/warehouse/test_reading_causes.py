@@ -32,6 +32,7 @@ from tests.warehouse.test_receipt_llm import (  # noqa: F401  (fixtures)
     CONFIG, ELECTRONIC, KEY, PAGE_1, PAGE_2, SETTINGS, _png, _reply, api, stand,
 )
 
+REAL_PAGE_TEXT = receipt_ocr.page_text
 ROW = "1 Хомут нейлоновый 2,5х100 796 шт 5,000 10,00"
 HEADER = "Счет-фактура № 9 от 01.10.2026 (1)\nПродавец: ООО Бета"
 
@@ -221,8 +222,10 @@ def test_a_good_reading_is_stored_as_before_and_an_old_one_loads(monkeypatch, up
         kept = json.loads(reading_json(read_scan(content, kind, CONFIG)))
         assert list(kept) == ["found", "lines", "note", "warning", "engine", "pages"] and kept["warning"] == ""
         assert failure(reading_from_json(json.dumps(kept))) is None
-    _service(monkeypatch, 500, _reply(PAGE_1))  # the fallback model read it: whole, no cause
-    assert "causes" not in json.loads(reading_json(read_scan(_png(), "image/png", CONFIG)))
+    _service(monkeypatch, 500, _reply(PAGE_1))  # the fallback model read it: whole, and only that is added
+    spare = json.loads(reading_json(read_scan(_png(), "image/png", CONFIG)))
+    assert [cause["code"] for cause in spare.pop("causes")] == ["http_500", "http_500", "read"]
+    assert list(spare) == list(kept) and failure(reading_from_json(json.dumps(spare))) is None
     old = {"found": {"supplier": "ООО Бета"}, "lines": [], "note": "", "warning": "Модель распознавания не ответила — …", "engine": "tesseract"}
     assert reading_from_json(json.dumps(old)).causes == () and reading_from_json(json.dumps(old)).warning == old["warning"]
     for odd in ("x", [1, None, {}, {"code": 5}], {"code": "timeout"}, None):
@@ -600,6 +603,53 @@ def test_refused_parameters_are_found_out_once_and_ten_healthy_pages_are_read(mo
     assert world.read().complete and world.posts <= 10 + 3 * reader.PARALLEL < scan_reading.PLAN.calls
 
 
+def test_what_one_model_refuses_the_other_is_still_given(monkeypatch):
+    """The main model is down for page 1 and the fallback one takes no `temperature`: the main one gets it on every page."""
+    world = World(monkeypatch, 6)
+    real, sent = world.post, []
+
+    def post(config, payload, timeout):
+        by = "main" if payload["model"] == config.model else "fallback"
+        sent.append((by, "temperature" in payload))
+        if by == "main" and len(sent) <= 2:
+            raise LlmError("HTTP 503", status=503, retry=True)
+        if by == "fallback" and "temperature" in payload:
+            raise LlmError("HTTP 400: temperature is not supported", status=400)
+        return real(config, payload, timeout)
+
+    monkeypatch.setattr(transport, "_post", post)
+    assert world.read().complete
+    assert sent == [("main", True)] * 2 + [("fallback", True), ("fallback", False)] + [("main", True)] * 5
+
+
+def test_which_page_the_fallback_model_read_is_kept_and_is_no_failure(monkeypatch, upright):
+    world = World(monkeypatch, 6, main_page=LATE)
+    reading = world.read()
+    assert reading.complete and not reading.failed and failure(reading) is None and reading.warning == ""
+    assert _codes(reading) == [cause for page in (1, 2, 3, 4) for cause in (("timeout", "main", page), ("read", "fallback", page))] + [
+        ("read", "fallback", 5), ("read", "fallback", 6)], "5 and 6 went to it at once"
+    assert reading_from_json(reading_json(reading)).causes == reading.causes
+    assert _codes(World(monkeypatch, 6).read()) == [], "all by the main model: as before"
+    # One more page nobody read: only its causes are said, alone and in a merge.
+    broken = scan_reading.replace(reading, pages=(*reading.pages, None), causes=(*reading.causes, Cause("timeout", "main", 7), Cause("http_500", "fallback", 7)))
+    assert [(cause["code"], cause["page"]) for cause in failure(broken)["causes"]] == [("timeout", 7), ("http_500", 7)]
+    assert why(broken.causes) == "основная — время ответа вышло; запасная — сервис распознавания неисправен, код 500"
+    assert _codes(merge_readings([reading, broken])) == [("timeout", "main", 2), ("http_500", "fallback", 2)]
+    # The pages beyond the tenth are all that is wrong with it.
+    left = scan_reading.replace(reading, causes=(*reading.causes, Cause("first_6_of_9", "pictures")))
+    assert failure(left)["reason"] == "прочитаны первые 6 страниц из 9"
+
+
+@pytest.mark.parametrize("text", ["", "текст"])
+def test_an_empty_document_from_the_fallback_model_has_a_reason(monkeypatch, upright, text):
+    world = World(monkeypatch, 1, text=text, main_text=LATE, main_page=LATE)
+    monkeypatch.setattr(transport, "message_text", lambda answer: json.dumps({"docKind": "OTHER", "lines": []}))
+    said = failure(world.read())
+    assert said["reason"] == "модель не нашла ни шапки, ни строк" and [cause["code"] for cause in said["causes"]] == ["nothing_found"]
+    # An old record that says no more than which model read it: no reason — no `failure`, never an empty one.
+    assert failure(ScanReading(RecognisedUpd(), pages=(None,), causes=(Cause("read", "fallback", 1),))) is None
+
+
 def test_what_is_asked_again_without_a_parameter_has_what_is_left(monkeypatch):
     now, given = [0.0], []
 
@@ -713,6 +763,24 @@ def test_a_page_nobody_had_time_to_turn_is_not_read(monkeypatch):
     monkeypatch.setattr(scan_reading, "DRAWN_IN", 8.0)
     nothing = world.read()
     assert ("no_time", "pictures", 0) in _codes(nothing) and "не открывается" not in nothing.warning
+
+
+def test_a_page_whose_turns_were_cut_off_is_not_read_by_tesseract_either(monkeypatch):
+    """Ten pages lying on their side, no key: noise as it lies, the text at the second turn; the time ends in the middle of page 8."""
+    world = World(monkeypatch, 10, drawing=1.0)
+    monkeypatch.setattr(receipt_ocr, "page_text", REAL_PAGE_TEXT)
+    monkeypatch.setattr("app.modules.warehouse.receipt_scan.pdf_text", lambda content: "")
+    upright_text = (f"{HEADER}\n{ROW}\n" + "Продавец " * receipt_ocr.UPRIGHT_WORDS).encode()
+
+    def run(arguments, **options):
+        world.now += min(9.5, options["timeout"])
+        if options["timeout"] < 9.5:
+            raise subprocess.TimeoutExpired(arguments, options["timeout"])
+        return subprocess.CompletedProcess(arguments, 0, upright_text if arguments[1].endswith("-r270.png") else "шум на боку".encode(), b"")
+
+    monkeypatch.setattr(doc_pages.subprocess, "run", run)
+    reading = read_scan(world.file, "application/pdf", LlmConfig())
+    assert world.now == 220 and _codes(reading) == [("no_time", "tesseract", page) for page in (8, 9, 10)] + [("first_7_of_10", "pictures", 0)]
 
 
 def test_programs_are_cut_by_the_end_of_the_reading(monkeypatch):

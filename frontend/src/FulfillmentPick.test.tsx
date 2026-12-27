@@ -260,24 +260,24 @@ it("«Весь заказ»: one row per position over all КБ — sums, a colo
   // Цвет КБ никогда не единственный сигнал: у каждой ячейки слова.
   const kbCells = (row: HTMLElement) => [...row.querySelectorAll("td.kit-kb")].map((cell) => [cell.getAttribute("data-kb"), cell.getAttribute("aria-label")]);
   expect(kbCells(rows[0])).toEqual([
-    ["ready", "КБ1: нужно 4 шт — можно выдать (на складе есть, «Взять» возьмёт 4)"],
-    ["ready", "КБ2: нужно 4 шт — можно выдать (на складе есть, «Взять» возьмёт 4)"],
+    ["stock", "КБ1: нужно 4 шт — лежит на складе («Взять» возьмёт 4)"],
+    ["stock", "КБ2: нужно 4 шт — лежит на складе («Взять» возьмёт 4)"],
   ]);
   // Совпало по наименованию — примечание просит проверить; тот же артикул — примечания нет.
   expect(rows[0].querySelector(".kit-note")).toHaveTextContent("найдено по наименованию — проверьте");
   expect(rows[1].querySelector(".kit-note")).toHaveTextContent(/^$/);
   // Позиции нет в КБ — пустая ячейка со словами.
-  expect(kbCells(rows[1])).toEqual([[null, "КБ1: позиции нет"], ["ready", "КБ2: нужно 49 м — можно выдать (на складе есть, «Взять» возьмёт 49)"]]);
+  expect(kbCells(rows[1])).toEqual([[null, "КБ1: позиции нет"], ["stock", "КБ2: нужно 49 м — лежит на складе («Взять» возьмёт 49)"]]);
   // Не хватает: «Взять» берёт сколько есть, без галочки по умолчанию; ячейка КБ — «не полностью» и сколько есть.
   expect(within(rows[2]).getByRole("checkbox")).not.toBeChecked();
   expect(kbCells(rows[2])[0]).toEqual(["part", "КБ1: нужно 20 шт — есть не полностью (на складе ещё 5, не хватает 15 шт)"]);
   expect(rows[2].querySelector(".kit-note")).toHaveTextContent("не хватает 15 шт");
   // Телефон: та же раскладка по КБ строкой меток в карточке позиции.
-  expect([...rows[0].querySelectorAll(".kit-kb-mark")].map((mark) => [mark.textContent, mark.getAttribute("data-kb")])).toEqual([["КБ1 4", "ready"], ["КБ2 4", "ready"]]);
+  expect([...rows[0].querySelectorAll(".kit-kb-mark")].map((mark) => [mark.textContent, mark.getAttribute("data-kb")])).toEqual([["КБ1 4", "stock"], ["КБ2 4", "stock"]]);
   expect(within(rows[2]).getByRole("button", { name: "Взять 5 шт: Наконечник НШВИ (КБ1)" })).toBeInTheDocument();
   expect(kbCells(rows[3])[1]).toEqual(["none", "КБ2: нужно 6 м — нет на складе"]);
   // Легенда цветов — у таблицы; чипы КБ — того же цвета по худшей позиции.
-  expect(within(dialog).getByRole("list", { name: "Цвета КБ" })).toHaveTextContent("нетне полностьюможно выдатьвыдано");
+  expect(within(dialog).getByRole("list", { name: "Цвета КБ" })).toHaveTextContent("нетне полностьюлежит на складенабрановыдано");
   expect(within(dialog).getByRole("tab", { name: /^КБ1/ })).toHaveAttribute("data-kb", "part");
   expect(within(dialog).getByRole("tab", { name: /^КБ2/ })).toHaveAttribute("data-kb", "none");
   // Метры и штуки не складываются.
@@ -307,33 +307,21 @@ it("«Весь заказ»: every КБ of the order is a column header that ope
   await waitFor(() => expect(itemRows(dialog)).toHaveLength(0));
 });
 
-it("«Весь заказ»: a scanned ГРН of a row (any layout) ticks it and pins that lot; other codes go to the server scan, words stay a filter", async () => {
+it("«Весь заказ»: a scan reserves for this order at once, like on the board; a code that is no label and words stay a search", async () => {
   serve();
   const dialog = await openProject();
-  const all = await within(dialog).findByRole("checkbox", { name: "Отметить все найденные" });
-  fireEvent.click(all);
-  fireEvent.click(all);
-  expect(within(dialog).getByRole("button", { name: "Взять отмеченные (0)" })).toBeDisabled();
+  await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
   const input = within(dialog).getByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
-  // Сканер в русской раскладке: «АКЧю26ю0000037» = FRX.26.0000037 — строка «Розетка SMA» на обе КБ.
+  // Сканер в русской раскладке: сервер понимает обе записи.
   fireEvent.change(input, { target: { value: "АКЧю26ю0000037" } });
   fireEvent.submit(input.closest("form")!);
-  expect(within(dialog).getByRole("checkbox", { name: "Взять: Розетка SMA (КБ1, КБ2)" })).toBeChecked();
-  expect(within(dialog).getByText("Отмечено: Розетка SMA — FRX.26.0000037")).toBeInTheDocument();
-  expect(within(dialog).getByText("FRX.26.0000037 · скан")).toBeInTheDocument();
+  expect(await within(dialog).findByText(scanDone.message)).toBeInTheDocument();
+  expect(posts.filter((post) => post.path.endsWith("/scan-grn")).map((post) => [post.path, post.body])).toEqual([
+    ["/api/issues/projects/663%D0%9A.1/scan-grn", { code: "АКЧю26ю0000037" }]]);
   expect(input).toHaveValue("");
-  expect(posts.find((post) => post.path.endsWith("/scan-grn"))).toBeUndefined();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Взять отмеченные (1)" }));
-  await waitFor(() => expect(takes()).toHaveLength(1));
-  expect(takes()[0].body).toEqual({ items: [{ article: "SMA-1", name: "Розетка SMA", unit: "шт", lot_id: "lot-FRX.26.0000037", only_lot: false }], versions: { "1": 3, "2": 3 } });
-  // Коробка другого проекта: на сервер, ответ называет проект и даёт «отменить».
-  scanProject = "999К.1";
-  fireEvent.change(input, { target: { value: "FRX.26.0000099" } });
-  fireEvent.submit(input.closest("form")!);
-  await waitFor(() => expect(posts.find((post) => post.path === "/api/issues/scan-grn")).toBeTruthy());
-  expect(posts.find((post) => post.path === "/api/issues/scan-grn")!.body).toEqual({ code: "FRX.26.0000099" });
-  expect(await within(dialog).findByText(`Проект 999К.1: ${scanDone.message}`)).toBeInTheDocument();
+  expect(takes()).toHaveLength(0);
   // Сервер: «не этикетка ГРН» — ввод остаётся поиском, без ошибки.
+  await waitFor(() => expect(within(dialog).queryByText(/^Ставлю в резерв/)).not.toBeInTheDocument());
   scanFails = true; scanDetail = "«4A1» — не этикетка ГРН: отсканируй ГРН партии или подбери позицию вручную";
   fireEvent.change(input, { target: { value: "4A1" } });
   fireEvent.submit(input.closest("form")!);
@@ -437,10 +425,10 @@ it("project window: two fast scans go to the server one after another, never in 
   fireEvent.submit(input.closest("form")!);
   fireEvent.change(input, { target: { value: "FRX.26.0000092" } });
   fireEvent.submit(input.closest("form")!);
-  await waitFor(() => expect(posts.filter((post) => post.path === "/api/issues/scan-grn")).toHaveLength(1));
+  await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/scan-grn"))).toHaveLength(1));
   scanGate = null;
   release();
-  await waitFor(() => expect(posts.filter((post) => post.path === "/api/issues/scan-grn").map((post) => post.body.code)).toEqual([
+  await waitFor(() => expect(posts.filter((post) => post.path === "/api/issues/projects/663%D0%9A.1/scan-grn").map((post) => post.body.code)).toEqual([
     "FRX.26.0000091", "FRX.26.0000092",
   ]));
 });
@@ -554,7 +542,7 @@ it("project window keeps an issued («Готово») КБ: its chip and column 
 });
 
 /* КБ столбцами с цветом (владелец 10.12.2026): правила ячейки и чипа без окна. */
-it("kbCell: выдано, можно выдать и нет — по ответу «найдено» и по строкам КБ, которых сервер набора уже не читает", () => {
+it("kbCell: выдано, набрано и нет — по ответу «найдено» и по строкам КБ, которых сервер набора уже не читает", () => {
   const sma = { ...line("9-1"), article: "SMA-1", name: "Розетка SMA", unit: "шт" };
   const bound = { id: "l", grn: "FRX.26.0000037" } as unknown as FulfillmentLine["lot"];
   // КБ1 выдана целиком (сервер набора её не читает), КБ2 — к выдаче (взято), КБ3 ждёт и ничего не нашлось, в КБ4 позиции нет.
@@ -595,7 +583,7 @@ it("kbCell: «Выдана частично» — жёлтый «выдано N 
   expect(kbChipState(closed, [row])).toBe("issued");
 });
 
-it("kbCell: общий склад на две КБ — КБ1 можно выдать, КБ2 не полностью; похожая партия с отметкой «нет на складе»", () => {
+it("kbCell: общий склад на две КБ — КБ1 хватает (лежит на складе), КБ2 не полностью; похожая партия с отметкой «нет на складе»", () => {
   const body: FulfillmentFound = { ...found, items: [
     { key: "nsh", article: "NSH", name: "Наконечник НШВИ", unit: "шт", need: "40", taken: "0", waiting: "40", take: "25", group: "short", note: "не хватает: КБ2 — 15 шт", match: "exact",
       kbs: [{ request_id: "1", kb: "КБ1", need: "20", taken: "0", waiting: "20", take: "20" }, { request_id: "2", kb: "КБ2", need: "20", taken: "0", waiting: "20", take: "5" }],
@@ -607,7 +595,7 @@ it("kbCell: общий склад на две КБ — КБ1 можно выда
   reqs[1] = { ...reqs[1], lines: reqs[1].lines.map((item) => item.id === "2-2" ? { ...item, absent_at: "2026-12-09T10:00:00", absent_by: "Кладовщик" } as FulfillmentLine : item) };
   const rows = kitRows(body, reqs);
   const nsh = rows.find((row) => row.item.key === "nsh")!;
-  expect(reqs.map((request) => kbCell(nsh, request)!.state)).toEqual(["ready", "part"]);
+  expect(reqs.map((request) => kbCell(nsh, request)!.state)).toEqual(["stock", "part"]);
   expect(kbCell(nsh, reqs[1])!.text).toBe("КБ2: нужно 20 шт — есть не полностью (на складе ещё 5, не хватает 15 шт)");
   expect(nsh.note).toBe("не хватает 15 шт");
   const mgtf = rows.find((row) => row.item.key === "mgtf")!;

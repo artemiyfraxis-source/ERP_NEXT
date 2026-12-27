@@ -197,7 +197,7 @@ it("names the handout place and moves a short reserve with its ГРН", async ()
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText(/уйдёт на выдачу \(место: 1B3\)/)).toBeInTheDocument();
   const moved = within(within(dialog).getByRole("table", { name: "В довыдачу" }));
-  expect(moved.getAllByRole("row").at(-1)?.textContent).toBe("WIR-005Провод10штрезерв 4 на ГРН FRX.26.0000001");
+  expect(moved.getAllByRole("row").at(-1)?.textContent).toBe("WIR-005Провод10штрезерв 4\u00a0шт на ГРН FRX.26.0000001");
 });
 
 it("shows no «Выдать набранное…» without the handout right, with nothing picked or on an extra", async () => {

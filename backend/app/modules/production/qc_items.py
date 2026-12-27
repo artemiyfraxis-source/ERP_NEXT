@@ -40,7 +40,7 @@ from .traceability import (
     SerialUnit,
     factory_number_key,
 )
-from .vswr import AFTER_REWORK_GAP, VswrMeasurement, VswrVerdict, awaits_confirmation, valid_now
+from .vswr import AFTER_REWORK_GAP, LossVerdict, VswrMeasurement, VswrVerdict, awaits_confirmation, valid_now
 
 
 class ReviewState(str, Enum):
@@ -1355,6 +1355,22 @@ def _mhz_text(value) -> str:
     return f"{int(round(float(value))):,}".replace(",", " ")
 
 
+def _vswr_place(measurement: VswrMeasurement) -> str:
+    norm = f" > {vswr_text(measurement.norm_vswr_max)}" if measurement.norm_vswr_max is not None else ""
+    return f"{vswr_text(measurement.max_vswr)} при {_mhz_text(measurement.max_vswr_mhz)} МГц{norm}"
+
+
+def _loss_place(measurement: VswrMeasurement) -> str:
+    if measurement.loss_peak_db is None:
+        return "затухание выше нормы"
+    location = f"{vswr_text(measurement.loss_peak_db)} дБ"
+    if measurement.loss_peak_mhz is not None:
+        location += f" при {_mhz_text(measurement.loss_peak_mhz)} МГц"
+    if measurement.loss_norm_db is not None:
+        location += f" > {vswr_text(measurement.loss_norm_db)} дБ"
+    return location
+
+
 def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) -> BatchBlock | None:
     """Принять партией нельзя: замер текущей попытки негоден (КСВН или затухание), старый «на границе» (нужен новый замер) или ждёт
     подтверждения ОТК (#1151), или проверка открытой попытки «не годно». `measurement` — замер текущей попытки
@@ -1368,17 +1384,8 @@ def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) ->
             # QUALITY-04: неполный замер — нужен новый, подсказки дефекта нет (та же формулировка, что у «как есть»).
             return BatchBlock(INCOMPLETE, None, measurement.verdict_reason or "замер не покрывает полосу нормы")
         if measurement.verdict is VswrVerdict.FAIL:
-            norm = f" > {vswr_text(measurement.norm_vswr_max)}" if measurement.norm_vswr_max is not None else ""
-            return BatchBlock("последний замер КСВН негоден", "5.8.1",
-                              f"{vswr_text(measurement.max_vswr)} при {_mhz_text(measurement.max_vswr_mhz)} МГц{norm}")
-        location = "затухание выше нормы"
-        if measurement.loss_peak_db is not None:
-            location = f"{vswr_text(measurement.loss_peak_db)} дБ"
-            if measurement.loss_peak_mhz is not None:
-                location += f" при {_mhz_text(measurement.loss_peak_mhz)} МГц"
-            if measurement.loss_norm_db is not None:
-                location += f" > {vswr_text(measurement.loss_norm_db)} дБ"
-        return BatchBlock("последний замер: затухание выше нормы", "5.8.2", location)
+            return BatchBlock("последний замер КСВН негоден", "5.8.1", _vswr_place(measurement))
+        return BatchBlock("последний замер: затухание выше нормы", "5.8.2", _loss_place(measurement))
     if review is not None and review.state is ReviewState.OPEN:
         failed = next((check for check in review.checks if check.result == "fail"), None)
         if failed is not None:
@@ -1386,6 +1393,47 @@ def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) ->
             return BatchBlock(f"«{failed.title}» — не годно", code,
                               (failed.value or f"{failed.title}: не годно") if code else "")
     return None
+
+
+_CRIMP_HEIGHT = re.compile(r"высот\S* обжима", re.IGNORECASE)
+_LENGTH = re.compile(r"длин", re.IGNORECASE)
+_PART_LENGTH = re.compile(r"зачист|разделк|луж|трубк", re.IGNORECASE)
+
+
+def dimension_defect(check: ReviewCheck, codes: Collection[str]) -> tuple[str | None, str, str]:
+    """Дефект из «Размеров — не годно»: (код, имя, измеренное и требование). Код СТО — только когда вид размера назван
+    однозначно и код есть в дефектах задания; иначе без кода, под именем самой проверки. То же правило, что в окне изделия
+    (`QcItemWindow.dimensionDefect`)."""
+    criterion = "; ".join(dict.fromkeys(part.strip() for part in check.criterion.split("; ") if part.strip()))
+    text = f"{check.title} {criterion}"
+    height = _CRIMP_HEIGHT.search(text) is not None
+    length = _LENGTH.search(text) is not None and _PART_LENGTH.search(text) is None
+    code = None if height == length else "4.3.14" if height else "4.1.1"
+    value = check.value.strip()
+    place = "; ".join(filter(None, (f"{value} мм" if value else "", f"требование: {criterion}" if criterion else "")))
+    return code if code in codes else None, f"{check.title} — не годно", place[:LOCATION_MAX]
+
+
+def batch_suggestions(review: QcReview | None, measurement: VswrMeasurement | None,
+                      codes: Collection[str]) -> list[tuple[str | None, str, str]]:
+    """Дефекты для отсева изделия, которое партией не принять (`batch_block`), — по одному на каждую проверку «не годно»:
+    КСВН, затухание, строки открытой попытки. (код из дефектов задания или None, имя, место). Неполный замер — не дефект
+    (QUALITY-04): для него подсказки нет."""
+    found: list[tuple[str | None, str, str]] = []
+    if measurement is not None and measurement.outcome is VswrVerdict.FAIL:
+        if measurement.verdict is VswrVerdict.FAIL and not measurement.incomplete:
+            found.append(("5.8.1", "КСВН вне нормы", _vswr_place(measurement)))
+        if measurement.loss_verdict is LossVerdict.FAIL:
+            found.append(("5.8.2", "Затухание сборки выше нормы", _loss_place(measurement)))
+    for check in review.checks if review is not None and review.state is ReviewState.OPEN else ():
+        if check.result != "fail":
+            continue
+        if check.kind == "dimensions":
+            found.append(dimension_defect(check, codes))
+        elif check.kind in FAILED_CHECK_CODES:
+            found.append((FAILED_CHECK_CODES[check.kind], f"{check.title} — не годно",
+                          check.value or f"{check.title}: не годно"))
+    return [(code if code in codes else None, name, place) for code, name, place in found][:DEFECTS_MAX]
 
 
 def missing_measurements(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | None, *,

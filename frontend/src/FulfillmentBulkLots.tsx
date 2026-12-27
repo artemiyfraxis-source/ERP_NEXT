@@ -5,7 +5,7 @@ import { api, ApiError, failureText, type FulfillmentCandidate, type Fulfillment
 import { matchesWords } from "./DataTable";
 import { closedLine, fifoOrder, fifoPick, positionKey } from "./FulfillmentPage";
 import { matchText } from "./stockCandidates";
-import { formatQty, unitConflict } from "./format";
+import { formatNumber, formatQty, unitConflict, unitKey } from "./format";
 
 /* Комплектация: «ГРН на все КБ» и «Есть, не заведено» (owner 05.10.2026). One position of a project is closed for every
    КБ at once: the person ticks several lots, the server spreads them over the КБ in natural order, lots by ГРН (FIFO).
@@ -76,11 +76,11 @@ export function previewSplit(position: BulkPosition, lots: FulfillmentLot[]) {
 export function bulkBanner(result: BulkResult, unit: string, offBook: boolean) {
   if (offBook) return result.message || "Отмечено «есть, не заведено»";
   const byKb = new Map<string, string[]>();
-  for (const item of result.bound) byKb.set(item.kb, [...(byKb.get(item.kb) ?? []), `ГРН ${item.grn} ${round(Number(item.quantity))} ${unit}`]);
+  for (const item of result.bound) byKb.set(item.kb, [...(byKb.get(item.kb) ?? []), `ГРН ${item.grn} ${formatQty(round(Number(item.quantity)), unit)}`]);
   const parts = [...byKb].map(([kb, items]) => `${kb} — ${items.join(", ")}`);
   const short = round(Number(result.short) || 0);
   if (!parts.length) return result.message || "Ничего не назначено";
-  return `Назначено: ${parts.join("; ")}${short > 0 ? `; не хватает ${short}` : ""}`;
+  return `Назначено: ${parts.join("; ")}${short > 0 ? `; не хватает ${formatNumber(short)}` : ""}`;
 }
 
 /** The search box of a lot picker opens filled with the position's name (its article when the name is empty): the list is
@@ -162,7 +162,7 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
   const toggle = (id: string) => setChosen((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
 
   return <div className="lot-picker bulk-lots" role="group" aria-label={`ГРН на все КБ: ${position.name}`}>
-    <p className="page-sub">Нужно ещё {total} {position.unit} по КБ: {position.kbs.map((kb) => `${kb.label} ${round(kb.remaining)}`).join(", ")}. Отмеченные ГРН уйдут в резерв проекта.</p>
+    <p className="page-sub">Нужно ещё {formatQty(total, position.unit)} по КБ: {position.kbs.map((kb) => `${kb.label} ${formatNumber(round(kb.remaining))}`).join(", ")}. Отмеченные ГРН уйдут в резерв проекта.</p>
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /> <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>}
     {!error && lots === null && <div className="empty">Загрузка…</div>}
     {lots !== null && <>
@@ -186,9 +186,9 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
       {selected.length > 0 && <table className="grid lot-grid" aria-label="Предварительная раскладка"><caption>Предварительно, окончательно разложит сервер</caption>
         <thead><tr><th>КБ</th><th className="num">Нужно</th><th>ГРН</th><th className="num">Не хватает</th></tr></thead><tbody>
           {preview.map((row) => <tr key={row.kb.request.id}>
-            <td>{row.kb.label}</td><td className="num">{round(row.kb.remaining)} {position.unit}</td>
-            <td>{row.picks.map((pick) => `${pick.lot.grn} ${pick.qty} ${position.unit}`).join("; ") || "—"}</td>
-            <td className="num">{row.short > 0 ? row.short : "—"}</td>
+            <td>{row.kb.label}</td><td className="num">{formatQty(round(row.kb.remaining), position.unit)}</td>
+            <td>{row.picks.map((pick) => `${pick.lot.grn} ${formatQty(pick.qty, position.unit)}`).join("; ") || "—"}</td>
+            <td className="num">{row.short > 0 ? formatNumber(row.short) : "—"}</td>
           </tr>)}
         </tbody></table>}
     </>}
@@ -202,17 +202,24 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
 /** A quantity as the input shows it: up to 6 decimals, no trailing zeros. */
 export const qtyText = (value: number) => String(Math.round(value * 1e6) / 1e6);
 
-/** Штуки не делятся: дробь не принимаем, даже если «ждут» дробное число. */
-const isPieces = (unit: string) => /^шт/i.test(unit.trim());
+/** То же — в поле и в тексте окошка: «614,5». */
+const qtyField = (value: number) => qtyText(value).replace(".", ",");
+const qtyOf = (value: number | string) => (typeof value === "number" ? value : value.trim() ? Number(value.replace(",", ".").replace(/\s/g, "")) : Number.NaN);
+
+/** Штуки не делятся: дробь не принимаем, даже если «ждут» дробное число. Одно правило на все поля количества комплектации:
+    «Есть, не заведено», «Исправить единицу», «Довыдать»; сервер — своим отказом. «» — можно. */
+export function wholePiecesError(value: number | string, unit: string) {
+  const amount = qtyOf(value);
+  return (unitKey(unit) === "шт" || /^шт/i.test(unit.trim())) && Number.isFinite(amount) && !Number.isInteger(amount) ? "В штуках — целое число" : "";
+}
 
 /** «Сколько есть?»: the error for what was typed, "" — fine. A comma is a decimal point; шт of a whole need — whole. */
 export function offBookQtyError(text: string, max: number, unit: string) {
   const raw = text.trim().replace(",", ".");
   if (!/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0 || qtyText(Number(raw)) === "0") return "Укажите число больше нуля";
   const value = Number(raw);
-  if (value > Math.round(max * 1e6) / 1e6) return `Больше, чем ждут: не больше ${qtyText(max)} ${unit}`.trimEnd();
-  if (isPieces(unit) && !Number.isInteger(value)) return "В штуках — целое число";
-  return "";
+  if (value > Math.round(max * 1e6) / 1e6) return `Больше, чем ждут: не больше ${qtyField(max)} ${unit}`.trimEnd();
+  return wholePiecesError(value, unit);
 }
 
 /** Кнопка целиком за краем видимой части прокручиваемого предка (таблицы, окна) — окошку у неё делать нечего.
@@ -247,7 +254,7 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
   onCancel: () => void;
 }) {
   const initial = qtyText(max);
-  const [text, setText] = useState(initial);
+  const [text, setText] = useState(qtyField(max));
   const box = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
@@ -341,7 +348,7 @@ export function OffBookQtyPopover({ anchor, name, unit, max, scope, busy, onConf
       <span>{unit}</span>
     </label>
     <small id={hintId} className={error ? "offbook-pop-error" : undefined} role={error ? "alert" : undefined}>
-      {error || `Ждут ${initial} ${unit}${scope ? ` ${scope}` : ""}. Меньше — остальное останется в ожидании поставки.`}
+      {error || `Ждут ${qtyField(max)} ${unit}${scope ? ` ${scope}` : ""}. Меньше — остальное останется в ожидании поставки.`}
     </small>
     <div className="offbook-pop-acts">
       <button type="submit" className="primary small" disabled={busy || Boolean(error)}>Отметить</button>

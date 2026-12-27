@@ -2,8 +2,8 @@ import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useMemo, useState } from "react";
 import { fulfillmentApi, type FulfillmentLine, type FulfillmentRequest } from "./api";
 import { kbName } from "./fulfillmentBoardModel";
-import { actionFailure, positionKey } from "./fulfillmentShared";
-import { KbTabs, kitTitle, ResultBanner, Shell, useActive, WinMeta, type PortionWindowProps } from "./FulfillmentPortion";
+import { actionFailure, positionKey, unitKey } from "./fulfillmentShared";
+import { KbTabs, kitTitle, ResultBanner, Shell, typedQuantity, unfocus, useActive, WinMeta, type PortionWindowProps } from "./FulfillmentPortion";
 import "./fulfillmentBoard.css";
 
 /* «Комплект вернулся…» и «Разнести…» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08/4-vozvrat.png): одна строка на
@@ -11,14 +11,35 @@ import "./fulfillmentBoard.css";
    те же, что были: «вернулся» (место) и «разбор возврата» построчно; позиция из нескольких партий раскладывается по строкам. */
 
 const PLACE_MAX = 16; // ячейка склада в разборе возврата — до 16 символов (api ReturnLinePayload)
-const num = (value: string) => { const n = Number(String(value).replace(",", ".")); return Number.isFinite(n) && n > 0 ? n : 0; };
-const round = (value: number) => Math.round(value * 1000) / 1000;
+const round = (value: number) => Math.round(value * 1e6) / 1e6; // точность сервера: вписанное уходит как вписано
 const show = (value: number) => String(round(value)).replace(".", ",");
-const lotNames = (lines: FulfillmentLine[]) => [...new Set(lines.filter((line) => line.lot).map((line) => line.lot!.grn))];
+/** ГРН позиции — только те, откуда выдавали (партия из резерва, откуда не брали, в возврате не участвует). */
+const lotNames = (lines: FulfillmentLine[]) => {
+  const out = lines.filter((line) => Number(line.issued) > 0);
+  return [...new Set((out.length ? out : lines).filter((line) => line.lot).map((line) => line.lot!.grn))];
+};
 
 interface Position { key: string; article: string; name: string; unit: string; issued: number; lines: FulfillmentLine[] }
 interface Entry { good: string; defectReturned: string; defectMissing: string }
 const EMPTY: Entry = { good: "", defectReturned: "", defectMissing: "" };
+
+/** Штуки возвращают целыми; дробно выданная позиция (старые данные) принимает дробь, иначе её не вернуть целиком. */
+const wholeOf = (position: Position) => unitKey(position.unit) === "шт" && Number.isInteger(position.issued);
+/** Три поля строки: числа и причины отказа. Строка с отказом не считается и окно не проводится. */
+function readEntry(entry: Entry, whole: boolean) {
+  const good = typedQuantity(entry.good, whole), dr = typedQuantity(entry.defectReturned, whole), dm = typedQuantity(entry.defectMissing, whole);
+  return { good: good.value, dr: dr.value, dm: dm.value, errors: { good: good.error, defectReturned: dr.error, defectMissing: dm.error } as Entry,
+    invalid: Boolean(good.error || dr.error || dm.error) };
+}
+
+/** Поле количества в таблице возврата: текстовое, с причиной отказа под ним. */
+function QuantityCell({ id, head, label, unit, whole, value, error, over, disabled, onChange }: {
+  id: string; head: string; label: string; unit: string; whole: boolean; value: string; error: string; over: boolean; disabled?: boolean; onChange: (value: string) => void;
+}) {
+  return <td className="num" data-label={head}><input aria-label={label} type="text" inputMode={whole ? "numeric" : "decimal"} autoComplete="off"
+    aria-invalid={over || Boolean(error)} aria-describedby={error ? id : undefined} disabled={disabled} value={value} placeholder="—"
+    onChange={(event) => onChange(event.target.value)} /> {unit}{error && <span id={id} className="fb-field-error" role="alert">{error}</span>}</td>;
+}
 
 /** Впечатанное количество есть хоть в одной строке. */
 const typed = (entries: Record<string, Entry>) => Object.values(entries).some((entry) => Boolean(entry.good.trim() || entry.defectReturned.trim() || entry.defectMissing.trim()));
@@ -43,15 +64,32 @@ function positionsOf(request: FulfillmentRequest): Position[] {
   return issued.length ? issued : all;
 }
 
-/** Сумма по позиции раскладывается по её строкам: каждая берёт не больше своего выданного (годное, затем брак). */
+/** Сумма по позиции раскладывается по её строкам, каждая берёт не больше своего места (`roomOf`). Сначала годное — партиями
+ *  вперёд: на склад оно возвращается только в партию; если его вписано больше, чем есть места в партиях, остаток уходит в
+ *  строку «есть, не заведено», и сервер откажет. Потом брак — в оставшееся место, начиная со строки без партии, чтобы не
+ *  занимать у партии место под годное следующего возврата. */
+function shareOut(position: Position, entry: Entry, roomOf: (line: FulfillmentLine) => number) {
+  let { good, dr, dm } = readEntry(entry, wholeOf(position));
+  const lotsFirst = [...position.lines].sort((a, b) => Number(!a.lot) - Number(!b.lot));
+  const room = new Map(lotsFirst.map((line) => [line.id, roomOf(line)]));
+  const take = (line: FulfillmentLine, want: number) => {
+    const part = Math.min(want, room.get(line.id)!);
+    room.set(line.id, round(room.get(line.id)! - part));
+    return part;
+  };
+  const shares = lotsFirst.map((line) => {
+    const g = take(line, good); good = round(good - g);
+    return { line, g, dr: 0, dm: 0 };
+  });
+  for (const share of [...shares].sort((a, b) => Number(Boolean(a.line.lot)) - Number(Boolean(b.line.lot)))) {
+    share.dr = take(share.line, dr); dr = round(dr - share.dr);
+    share.dm = take(share.line, dm); dm = round(dm - share.dm);
+  }
+  return shares;
+}
+
 function spread(position: Position, entry: Entry, place: string) {
-  let good = num(entry.good), defectReturned = num(entry.defectReturned), defectMissing = num(entry.defectMissing);
-  return position.lines.map((line) => {
-    let room = Number(line.issued);
-    const take = (want: number) => { const part = Math.min(want, room); room = round(room - part); return part; };
-    const g = take(good); good = round(good - g);
-    const dr = take(defectReturned); defectReturned = round(defectReturned - dr);
-    const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
+  return shareOut(position, entry, (line) => Number(line.issued)).map(({ line, g, dr, dm }) => {
     // Место строке — только когда годное кладём в партию без своей ячейки: «переместить» двигает всю партию, а не выданную часть.
     const home = String(line.lot?.storage_location ?? "").trim();
     return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: g > 0 && line.lot && !home && place.trim() ? place.trim() : null };
@@ -71,10 +109,11 @@ export function ReturnPanel({ request, busy, run, onCancel, onDirty }: {
 
   const rows = positions.map((position) => {
     const entry = entryOf(position.key);
-    const good = num(entry.good), dr = num(entry.defectReturned), dm = num(entry.defectMissing);
-    const used = round(good + dr + dm);
-    return { position, good, dr, dm, over: used > position.issued + 0.0001, consumed: Math.max(0, round(position.issued - used)) };
+    const read = readEntry(entry, wholeOf(position));
+    const used = round(read.good + read.dr + read.dm);
+    return { position, ...read, over: used > position.issued, consumed: read.invalid ? 0 : Math.max(0, round(position.issued - used)) };
   });
+  const invalid = rows.some((row) => row.invalid);
   const spent = rows.filter((row) => row.consumed > 0);
   const back = rows.filter((row) => row.good > 0);
   const defects = rows.filter((row) => row.dr + row.dm > 0);
@@ -82,7 +121,7 @@ export function ReturnPanel({ request, busy, run, onCancel, onDirty }: {
   const needPlace = request.status === "КБ Выдана" || back.length > 0;
   const placeTooLong = place.trim().length > PLACE_MAX;
   const nothingEntered = back.length === 0 && defects.length === 0;
-  const ready = !over && !placeTooLong && (!needPlace || place.trim().length > 0);
+  const ready = !invalid && !over && !placeTooLong && (!needPlace || place.trim().length > 0);
   const phrase = (list: typeof rows, pick: (row: (typeof rows)[number]) => number) => list.map((row) => `${row.position.name || row.position.article} ${show(pick(row))} ${row.position.unit}`).join(" · ");
 
   const post = async () => {
@@ -99,35 +138,37 @@ export function ReturnPanel({ request, busy, run, onCancel, onDirty }: {
       <input aria-label="Место возврата" value={place} maxLength={PLACE_MAX} placeholder="напр. Р-1" onChange={(event) => setPlace(event.target.value)} /></label>
     <span className="muted fb-return-note">где лежит вернувшийся комплект; годное вернётся в ячейку своей партии</span>
     <h3>Что вернулось <span className="muted">— заполните только то, что вернулось; остальное считается израсходованным</span></h3>
-    <div className="table-wrap"><table className="grid wide fb-return-grid" aria-label="Что вернулось"><thead><tr>
+    <div className="table-wrap"><table className="grid wide fb-return-grid fb-cards" aria-label="Что вернулось"><thead><tr>
       <th>Позиция</th><th className="num">Выдано</th><th className="num">Вернули годное</th><th className="num">Брак возвращён</th><th className="num">Брак не возвращён</th><th className="num">Израсходовано в цехе</th></tr></thead>
     <tbody>
-      {rows.map(({ position, over: bad, consumed }) => {
+      {rows.map(({ position, over: bad, consumed, errors, invalid: refused }, index) => {
         const entry = entryOf(position.key);
         const grn = lotNames(position.lines);
-        const field = (label: string, key: keyof Entry) => <td className="num"><input aria-label={`${label} ${position.name}`} type="number" min="0" step="any" inputMode="decimal" aria-invalid={bad}
-          value={entry[key]} placeholder="—" onChange={(event) => set(position.key, key, event.target.value)} /> {position.unit}</td>;
+        const field = (label: string, head: string, key: keyof Entry) => <QuantityCell id={`fb-back-${index}-${key}`} head={head} label={`${label} ${position.name}`} unit={position.unit}
+          whole={wholeOf(position)} value={entry[key]} error={errors[key]} over={bad} onChange={(value) => set(position.key, key, value)} />;
         return <tr key={position.key} className={bad ? "is-bad" : undefined}>
           <td className="text"><strong>{position.name || position.article}</strong>
             <small>{position.article ? `${position.article} · ` : ""}{grn.length > 1 ? `${grn.length} партии · ` : ""}{grn.join(", ") || "без партии"}</small></td>
-          <td className="num">{show(position.issued)} {position.unit}</td>
-          {field("Годное", "good")}{field("Брак возвращён", "defectReturned")}{field("Брак не возвращён", "defectMissing")}
-          <td className="num"><b>{show(consumed)}</b> {position.unit}{bad && <small className="fb-return-err">больше выданного</small>}</td>
+          <td className="num" data-label="Выдано">{show(position.issued)} {position.unit}</td>
+          {field("Годное", "Вернули годное", "good")}{field("Брак возвращён", "Брак возвращён", "defectReturned")}{field("Брак не возвращён", "Брак не возвращён", "defectMissing")}
+          <td className="num" data-label="Израсходовано в цехе"><b>{refused ? "—" : show(consumed)}</b> {position.unit}{bad && <small className="fb-return-err">больше выданного</small>}</td>
         </tr>;
       })}
     </tbody></table></div>
     <div className="fb-return-sum" role="group" aria-label="Проверьте перед проведением">
       <strong>Проверьте перед проведением</strong>
-      <div>Списать в производство: <b>{spent.length} поз.</b>{spent.length > 0 && <span className="muted"> {phrase(spent, (row) => row.consumed)}</span>}</div>
-      <div>Вернуть на склад: <b>{back.length} поз.</b>{back.length > 0 && <span className="muted"> {phrase(back, (row) => row.good)}</span>}</div>
-      <div>Брак: <b>{defects.length}</b>{defects.length > 0 && <span className="muted"> поз.</span>}</div>
+      {invalid ? <div>Исправьте поля с ошибкой — итог посчитается после этого.</div> : <>
+        <div>Списать в производство: <b>{spent.length} поз.</b>{spent.length > 0 && <span className="muted"> {phrase(spent, (row) => row.consumed)}</span>}</div>
+        <div>Вернуть на склад: <b>{back.length} поз.</b>{back.length > 0 && <span className="muted"> {phrase(back, (row) => row.good)}</span>}</div>
+        <div>Брак: <b>{defects.length}</b>{defects.length > 0 && <span className="muted"> поз.</span>}</div>
+      </>}
     </div>
     {needPlace && !place.trim() && <div className="warning-inline" role="status">Укажите место возврата.</div>}
     <div className="fulfillment-actions">
       {onCancel && <button type="button" className="secondary" data-window-close="" onClick={onCancel}>Отмена</button>}
       {request.status === "КБ Выдана" && <button type="button" className="secondary" disabled={busy || !place.trim() || placeTooLong}
-        onClick={() => run(async () => { await fulfillmentApi.returned(request.id, request.version, place.trim()); return { message: `Возврат принят: ${kbName(request)} — разобрать можно позже в «Возвращено»` }; })}>Принять, разобрать позже</button>}
-      <button type="button" className="primary" disabled={busy || !ready} onClick={() => run(post)}>{nothingEntered ? `Провести: всё израсходовано (${spent.length} поз.)` : `Провести: списать ${spent.length} поз., вернуть ${back.length}`}</button>
+        onClick={(event) => { unfocus(event); run(async () => { await fulfillmentApi.returned(request.id, request.version, place.trim()); return { message: `Возврат принят: ${kbName(request)} — разобрать можно позже в «Возвращено»` }; }); }}>Принять, разобрать позже</button>}
+      <button type="button" className="primary" disabled={busy || !ready} onClick={(event) => { unfocus(event); run(post); }}>{invalid ? "Провести" : nothingEntered ? `Провести: всё израсходовано (${spent.length} поз.)` : `Провести: списать ${spent.length} поз., вернуть ${back.length}`}</button>
     </div>
   </div>;
 }
@@ -149,7 +190,7 @@ export function ReturnWindow({ requests, close, done, stale }: PortionWindowProp
   const title = request.status === "КБ Возвращена" ? "Разнести возврат" : "Комплект вернулся";
   return <Shell label={`${title} · ${kbName(request)}`} size="l" close={close} dirty={dirty} meta={<WinMeta request={request} />}
     title={<>{title} · {kitTitle(request)}</>}>
-    <KbTabs requests={requests} active={request.id} pick={pick} />
+    <KbTabs requests={requests} active={request.id} pick={pick} disabled={busy} />
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
       <ResultBanner text={result} />
@@ -174,23 +215,17 @@ function stockPositionsOf(request: FulfillmentRequest): StockPosition[] {
     .map((item) => ({ ...item, already: round(item.lines.reduce((sum, line) => sum + returnedOf(line), 0)) }));
 }
 
-/** Сумма по позиции раскладывается по строкам: каждая берёт не больше своего остатка (выдано минус уже возвращённое). */
+/** Та же раскладка (`shareOut`), место строки — остаток: выдано минус уже возвращённое. */
 function spreadNow(position: StockPosition, entry: Entry, place: string) {
-  let good = num(entry.good), defectReturned = num(entry.defectReturned), defectMissing = num(entry.defectMissing);
-  return position.lines.map((line) => {
-    let room = Math.max(0, round(Number(line.issued) - returnedOf(line)));
-    const take = (want: number) => { const part = Math.min(want, room); room = round(room - part); return part; };
-    const g = take(good); good = round(good - g);
-    const dr = take(defectReturned); defectReturned = round(defectReturned - dr);
-    const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
+  return shareOut(position, entry, (line) => Math.max(0, round(Number(line.issued) - returnedOf(line)))).map(({ line, g, dr, dm }) => {
     const homeless = g > 0 && Boolean(line.lot) && !homeOf(line); // без партии («есть, не заведено») места нет — сервер его не примет
     return { homeless, any: g + dr + dm > 0, payload: { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: homeless && place.trim() ? place.trim() : null } };
   });
 }
 
 /** Форма «Вернуть на склад» одной КБ: что возвращается сейчас, с учётом уже возвращённого. */
-export function ReturnToStockPanel({ request, busy, run, onCancel, onDirty }: {
-  request: FulfillmentRequest; busy: boolean; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void; onDirty?: (dirty: boolean) => void;
+export function ReturnToStockPanel({ request, busy, error = "", run, onCancel, onDirty }: {
+  request: FulfillmentRequest; busy: boolean; /** Отказ последней попытки: об одной позиции — под её полем, иначе строкой сверху. */ error?: string; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void; onDirty?: (dirty: boolean) => void;
 }) {
   const positions = useMemo(() => stockPositionsOf(request), [request]);
   const [place, setPlace] = useState("");
@@ -201,41 +236,50 @@ export function ReturnToStockPanel({ request, busy, run, onCancel, onDirty }: {
 
   const rows = positions.map((position) => {
     const entry = entryOf(position.key);
-    const good = num(entry.good), dr = num(entry.defectReturned), dm = num(entry.defectMissing);
+    const read = readEntry(entry, wholeOf(position));
     const room = Math.max(0, round(position.issued - position.already));
     const spreadLines = spreadNow(position, entry, place);
-    return { position, good, dr, dm, room, over: round(good + dr + dm) > room + 0.0001, homeless: spreadLines.some((item) => item.homeless) };
+    return { position, ...read, room, over: round(read.good + read.dr + read.dm) > room, homeless: spreadLines.some((item) => item.homeless) };
   });
+  const invalid = rows.some((row) => row.invalid);
   const back = rows.filter((row) => row.good > 0);
   const defects = rows.filter((row) => row.dr + row.dm > 0);
   const over = rows.some((row) => row.over);
   const needPlace = rows.some((row) => row.homeless);
   const placeTooLong = place.trim().length > PLACE_MAX;
   const nothingEntered = back.length === 0 && defects.length === 0;
-  const ready = !over && !nothingEntered && !placeTooLong && (!needPlace || place.trim().length > 0);
+  const ready = !invalid && !over && !nothingEntered && !placeTooLong && (!needPlace || place.trim().length > 0);
   const phrase = (list: typeof rows) => list.map((row) => `${row.position.name || row.position.article} ${show(row.good)} ${row.position.unit}`).join(" · ");
 
+  // Сервер назвал одну позицию («Клемма…», возврат: штуки — целым числом) — причина у её заполненного поля, пока его не правили.
+  const [sent, setSent] = useState<Record<string, Entry>>({});
+  const named = error ? rows.filter(({ position }) => (position.name || position.article) && error.includes(`«${position.name || position.article}»`)) : [];
+  const refused = named.length === 1 && sent[named[0].position.key] === entryOf(named[0].position.key) ? named[0].position.key : "";
+  const refusedField = refused ? (["good", "defectReturned", "defectMissing"] as const).find((key) => entryOf(refused)[key].trim()) : undefined;
+
   const post = async () => {
+    setSent(entries);
     const lines = positions.flatMap((position) => spreadNow(position, entryOf(position.key), place)).filter((item) => item.any).map((item) => item.payload);
     await fulfillmentApi.returnToStock(request.id, request.version, lines);
     return { message: `Возвращено на склад: ${kbName(request)} · ${back.length} поз.${defects.length ? `, брак ${defects.length} поз.` : ""}` };
   };
 
   return <div className="return-form fb-return">
+    {error && !refusedField && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <h3>Что возвращается на склад <span className="muted">— впишите только то, что возвращается сейчас</span></h3>
-    <div className="table-wrap"><table className="grid wide fb-return-grid" aria-label="Что возвращается на склад"><thead><tr>
+    <div className="table-wrap"><table className="grid wide fb-return-grid fb-cards" aria-label="Что возвращается на склад"><thead><tr>
       <th>Позиция</th><th className="num">Выдано</th><th className="num">Уже вернули</th><th className="num">Вернуть годное</th><th className="num">Брак возвращён</th><th className="num">Брак не возвращён</th></tr></thead>
     <tbody>
-      {rows.map(({ position, over: bad, room }) => {
+      {rows.map(({ position, over: bad, room, errors }, index) => {
         const entry = entryOf(position.key);
         const grn = lotNames(position.lines);
-        const field = (label: string, key: keyof Entry) => <td className="num"><input aria-label={`${label} ${position.name}`} type="number" min="0" max={room} step="any" inputMode="decimal" aria-invalid={bad}
-          disabled={room <= 0} value={entry[key]} placeholder="—" onChange={(event) => set(position.key, key, event.target.value)} /> {position.unit}</td>;
+        const field = (label: string, key: keyof Entry) => <QuantityCell id={`fb-stock-${index}-${key}`} head={label} label={`${label} ${position.name}`} unit={position.unit}
+          whole={wholeOf(position)} value={entry[key]} error={errors[key] || (refused === position.key && refusedField === key ? error : "")} over={bad} disabled={room <= 0} onChange={(value) => set(position.key, key, value)} />;
         return <tr key={position.key} className={bad ? "is-bad" : undefined}>
           <td className="text"><strong>{position.name || position.article}</strong>
             <small>{position.article ? `${position.article} · ` : ""}{grn.length > 1 ? `${grn.length} партии · ` : ""}{grn.join(", ") || "без партии"}</small></td>
-          <td className="num">{show(position.issued)} {position.unit}</td>
-          <td className="num">{show(position.already)} {position.unit}</td>
+          <td className="num" data-label="Выдано">{show(position.issued)} {position.unit}</td>
+          <td className="num" data-label="Уже вернули">{show(position.already)} {position.unit}</td>
           {field("Вернуть годное", "good")}{field("Брак возвращён", "defectReturned")}{field("Брак не возвращён", "defectMissing")}
         </tr>;
       })}
@@ -245,13 +289,15 @@ export function ReturnToStockPanel({ request, busy, run, onCancel, onDirty }: {
       <input aria-label="Место на складе" value={place} maxLength={PLACE_MAX} placeholder="напр. Р-1" onChange={(event) => setPlace(event.target.value)} /></label>}
     <div className="fb-return-sum" role="group" aria-label="Проверьте перед возвратом">
       <strong>Проверьте перед возвратом</strong>
-      <div>Вернуть на склад: <b>{back.length} поз.</b>{back.length > 0 && <span className="muted"> {phrase(back)}</span>}</div>
-      <div>Брак: <b>{defects.length}</b>{defects.length > 0 && <span className="muted"> поз.</span>}</div>
+      {invalid ? <div>Исправьте поля с ошибкой — итог посчитается после этого.</div> : <>
+        <div>Вернуть на склад: <b>{back.length} поз.</b>{back.length > 0 && <span className="muted"> {phrase(back)}</span>}</div>
+        <div>Брак: <b>{defects.length}</b>{defects.length > 0 && <span className="muted"> поз.</span>}</div>
+      </>}
     </div>
     {needPlace && !place.trim() && <div className="warning-inline" role="status">Укажите место на складе: у партии нет своей ячейки.</div>}
     <div className="fulfillment-actions">
       {onCancel && <button type="button" className="secondary" data-window-close="" onClick={onCancel}>Отмена</button>}
-      <button type="button" className="primary" disabled={busy || !ready} onClick={() => run(post)}>Вернуть на склад</button>
+      <button type="button" className="primary" disabled={busy || !ready} onClick={(event) => { unfocus(event); run(post); }}>Вернуть на склад</button>
     </div>
   </div>;
 }
@@ -272,11 +318,10 @@ export function ReturnToStockWindow({ requests, close, done, stale }: PortionWin
   };
   return <Shell label={`Вернуть на склад · ${kbName(request)}`} size="l" close={close} dirty={dirty} meta={<WinMeta request={request} />}
     title={<>Вернуть на склад · {kitTitle(request)}</>}>
-    <KbTabs requests={requests} active={request.id} pick={pick} />
-    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
+    <KbTabs requests={requests} active={request.id} pick={pick} disabled={busy} />
     {result ? <>
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
-    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} run={(op) => void run(op)} onCancel={close} onDirty={setDirty} />}
+    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} error={error} run={(op) => void run(op)} onCancel={close} onDirty={setDirty} />}
   </Shell>;
 }

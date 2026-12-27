@@ -39,10 +39,21 @@ export function useAsIsRefusal(group: QcBoardGroup, item?: QcBoardItem): string 
     if (!heavy.length) return "";
     return `Нельзя: ${heavy.slice(0, 3).map((defect) => `${defectLabel(defect)} — ${(defect.class || "класс не указан").toLocaleLowerCase("ru")}`).join("; ")}`;
   }
-  if (group.rejection && !STO_CODE.test(`${group.rejection.character} ${group.rejection.description}`)) {
-    return "Нельзя: нет кода дефекта СТО";
-  }
-  return "";
+  // Старый ответ без отказа сервера: без кода СТО нельзя всегда, класс дефекта с кодом решит сервер.
+  const rejection: (NonNullable<QcBoardGroup["rejection"]> & { use_as_is_refusal?: string }) | undefined = group.rejection;
+  return rejection ? boxUseAsIsRefusal(rejection.character, rejection.description, rejection.use_as_is_refusal ?? NO_CODE) : "";
+}
+
+const NO_CODE = "Нельзя: нет кода дефекта СТО";
+/** Отказ «как есть» брака коробки словами окна: `refusal` — ответ сервера, "" или ключа нет — вариант открыт. Одни слова в
+ *  «Решении по браку» и в «Исправить решение». */
+export function boxUseAsIsRefusal(character: string, description: string, refusal?: string): string {
+  if (!refusal) return "";
+  if (!STO_CODE.test(`${character} ${description}`)) return NO_CODE;
+  if (refusal === NO_CODE) return "";
+  // «… по Б-000001-8 нельзя: 5.8.1 … — критический. СТО ФРАК-001-2026, п. 5.3.7: …» — основание стоит ниже раскрытием.
+  const reason = /нельзя: (.+?)\. СТО ФРАК/.exec(refusal)?.[1];
+  return reason ? `Нельзя: ${reason}` : refusal;
 }
 
 type PlanDefectRow = { code: string; section: string; designation?: string };
@@ -62,6 +73,9 @@ export const sectionLabel = (defects: PlanDefectRow[], section: string, fallback
   return new Set(defects.map((item) => item.designation || fallback)).size > 1 ? `${row?.designation || fallback}, раздел ${section}` : `Раздел ${section}`;
 };
 
+/** Дефект, предложенный из проверки «не годно»: код СТО (null — кода нет), место; `name` — если кода нет в плане изделия. */
+export interface DefectPrefill { code: string | null; name?: string; description: string }
+
 /** «Брак…» изделия (08.12.2026): те же дефекты, что в «Принять партию» — быстрые кнопки вида изделия, все дефекты СТО,
  *  своя причина, до 10 дефектов; у каждого обязательно «где и что именно». */
 export function QcRejectWindow({ mode = "reject", serialId, number, defects, sto, prefill, busy, error, close, submit }: {
@@ -71,8 +85,8 @@ export function QcRejectWindow({ mode = "reject", serialId, number, defects, sto
   number: string;
   defects: QcItemCard["defects"];
   sto: QcItemCard["sto"];
-  /** Подставлено из замера «не годно»: код дефекта и место (измеренное значение). */
-  prefill?: { code: string; description: string };
+  /** Подставлено из проверок «не годно»: дефект и место (измеренное значение); списком — по дефекту на проверку. */
+  prefill?: DefectPrefill | DefectPrefill[];
   busy: boolean;
   error: string;
   close: () => void;
@@ -88,12 +102,11 @@ export function QcRejectWindow({ mode = "reject", serialId, number, defects, sto
     } catch { /* список плана остаётся */ }
     return () => { live = false; };
   }, [serialId]);
-  const [value, setValue] = useState<DefectRow[]>(() => {
-    if (!prefill) return [];
-    const row = defects.find((item) => item.code === prefill.code);
-    return [row ? { code: row.code, name: row.defect, cls: row.class, location: prefill.description }
-      : { code: null, name: "КСВН выше нормы", cls: "", location: prefill.description }];
-  });
+  const [value, setValue] = useState<DefectRow[]>(() => (Array.isArray(prefill) ? prefill : prefill ? [prefill] : []).map((found) => {
+    const row = defects.find((item) => item.code === found.code);
+    return row ? { code: row.code, name: row.defect, cls: row.class, location: found.description }
+      : { code: null, name: found.name || "КСВН выше нормы", cls: "", location: found.description };
+  }));
   const ready = value.length > 0 && value.every((defect) => defect.name.trim() && defect.location.trim());
   const rework = mode === "rework";
   const heading = `${rework ? "На доработку" : "Брак"} · ${number}`;

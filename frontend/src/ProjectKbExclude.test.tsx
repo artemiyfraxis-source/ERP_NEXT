@@ -132,15 +132,21 @@ describe("КБ снята с заказа — карточка проекта", 
     expect(screen.queryByRole("columnheader", { name: "Заказ" })).toBeNull();
   });
 
-  it("«Спецификация»: блок снятой КБ с кто / когда / почему, строки и ГРН не правятся", async () => {
+  it("«Спецификация»: снятая КБ отмечена в списке; открыта — кто / когда / почему, строки и ГРН не правятся", async () => {
     await openCard("Спецификация");
-    expect(screen.getByText(/^Снята с заказа: Петрова А\., 10\.12(?:\.2026)? \d\d:30 — заказчик убрал позицию\./)).toBeTruthy();
     const live = screen.getAllByLabelText("Спецификация КБ1")[0];
-    const off = screen.getAllByLabelText("Спецификация КБ4")[0];
     expect(within(live).getByLabelText("На 1 шт 43025-0400")).toBeEnabled();
+    expect(within(live).getByRole("button", { name: "выбрать со склада" })).toBeEnabled();
+    const item = within(screen.getByRole("navigation", { name: "КБ проекта" })).getByRole("button", { name: /^КБ4,/ });
+    expect(item).toHaveTextContent("снята");
+    expect(item.getAttribute("title")).toMatch(/снята с заказа: Петрова А\., 10\.12(?:\.2026)? \d\d:30 — заказчик убрал позицию$/);
+    expect(screen.getByText("Снята с заказа: КБ4")).toBeTruthy();  // планшет и телефон: список КБ — закрытое поле выбора
+    fireEvent.click(item);
+    expect(screen.getByText(/^Снята с заказа: Петрова А\., 10\.12(?:\.2026)? \d\d:30 — заказчик убрал позицию\./)).toBeTruthy();
+    expect(screen.getByText(/На комплектацию не отправляется, строки только для просмотра\./)).toBeTruthy();
+    const off = screen.getAllByLabelText("Спецификация КБ4")[0];
     expect(within(off).getByLabelText("На 1 шт 43025-0400")).toBeDisabled();
     expect(within(off).getByRole("button", { name: "выбрать со склада" })).toBeDisabled();
-    expect(within(live).getByRole("button", { name: "выбрать со склада" })).toBeEnabled();
   });
 
   it("«Снять с заказа…»: без причины кнопка выключена; отказ 422 — в окне как есть, окно остаётся; успех — окно закрыто, карточка перечитана", async () => {

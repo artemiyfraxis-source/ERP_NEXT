@@ -3,7 +3,9 @@ import { ApiError, failureText, productionApi, rfInterfacesApi, vnaCaptureApi, t
 import { formatDay, formatMoment, formatNumber, glueUnits, toNumber } from "./format";
 import { formatServerClock, viewerDay } from "./serverTime";
 import { ArinstPartialChart } from "./vnaCapture";
-import { CalibrationProgress, InstrumentCheckLine, nextSerial, otkTarget } from "./VnaWizard";
+import { CalibrationProgress, InstrumentCheckLine, otkTarget } from "./VnaWizard";
+import { awaitsMeasure, nextSerial } from "./vnaNext";
+import { scanText } from "./vnaScan";
 import { VnaConfigurator, modeOf, type ConfigMode } from "./VnaConfigurator";
 import { CalibrationFacts, JoinTable, RecentMeasures, TodoTable, VnaBatch, VnaCheckNotice, VnaConsole, VnaSteps } from "./VnaConsole";
 import { VnaPlot } from "./VnaPlot";
@@ -82,9 +84,9 @@ const POLL_MS = 2000;
 
 const num = (value: number | null | undefined, digits = 2) =>
   value === null || value === undefined ? "—" : formatNumber(value, { digits, minDigits: digits });
-/** КСВН: две-три цифры после запятой — 1,06 и 1,065 различимы у нормы 1,06. */
+/** КСВН замера — всегда три знака: «1,410» рядом с «1,382»; норма — как задана: «1,35». */
 const vswr = (value: number | null | undefined) =>
-  value === null || value === undefined ? "—" : formatNumber(value, { digits: 3, minDigits: 2 });
+  value === null || value === undefined ? "—" : formatNumber(value, { digits: 3, minDigits: 3 });
 const clock = (value: string | null) => formatServerClock(value);
 
 export const STEP_TITLES: Record<VnaBenchStepKey, string> = {
@@ -1104,6 +1106,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   const scanRef = useRef<HTMLInputElement>(null);
   // Переходы, которые человек поставил на схеме после потери шага, — по изделиям: повторный скан того же номера их не меняет.
   const ownLinks = useRef(new Map<string, VnaBenchTarget>());
+  // Изделие выбирают сканом, из списка, из очереди: ответ на прежний выбор, пришедший после нового, изделие на стенде не меняет.
+  const choiceMade = useRef(0);
   const show = (next: VnaBenchTarget) => { setTarget(next); return loadPlan(next); };
   /** «Вернуть переходы потерянного шага». */
   function restoreLinks() {
@@ -1284,6 +1288,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   }
 
   async function pick(chosen: VnaBenchTarget | null, autoOpen = false) {
+    choiceMade.current += 1;
     let next = chosen && withoutPorts(chosen);
     // Изделие выбрали здесь — просить скан больше не о чем. Поздний ответ поиска закрытого окна — не выбор.
     if (next && !gone.current) onChosen?.();
@@ -1361,15 +1366,17 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
 
   async function lookup(text: string, linked = false) {
     if (!text || looking) return;
+    const mine = ++choiceMade.current;
     planRequest.current += 1; setPlanError("");
     setLooking(true); setError(""); setCandidates(null); setTarget(null); setPlan(null); setPlanned(null); setMissing(linked ? text : "");
     try {
-      const result = await vnaBenchApi.resolve(text);
+      const result = await resolveTyped(text);
+      if (mine !== choiceMade.current || gone.current) return;   // пока искали, выбрали другое
       setCandidates(result.candidates);
       // Ссылка из ОТК только выбирает изделие: сеанс (F5, закладка) открывает «Открыть сеанс» оператора.
       if (result.candidates.length === 1) { await pick(result.candidates[0]); setQuery(""); }
     } catch (reason) {
-      setError(failureText(reason, "Объект не найден"));
+      if (mine === choiceMade.current) setError(failureText(reason, "Объект не найден"));
     } finally {
       setLooking(false);
     }
@@ -1472,7 +1479,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   /** Переход по номеру или скану: ищет сервер; годится ли он порту — тоже решает сервер при записи стенда. */
   async function findAdapter(text: string): Promise<{ id: string } | string> {
     try {
-      const found = (await vnaBenchApi.resolve(text)).candidates.filter((one): one is Extract<VnaBenchTarget, { kind: "instrument" }> => one.kind === "instrument");
+      const found = (await resolveTyped(text)).candidates.filter((one): one is Extract<VnaBenchTarget, { kind: "instrument" }> => one.kind === "instrument");
       if (found.length === 1) return { id: found[0].instrument_id };
       return found.length ? `Подходит несколько: ${found.map((one) => one.number).join(", ")} — введите номер СИ`
         : `Переход «${text}» в реестре СИ не найден`;
@@ -1712,8 +1719,8 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   const profile = session?.profile ?? null;
   const gridText = profile ? `${bandMhz(profile.start_mhz, profile.stop_mhz)} · ${formatNumber(profile.points)} точек · ${dbm(profile.power_dbm)}` : "";
 
-  const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id
-    && overview.serials.filter((serial) => serial.in_sample !== false).every((serial) => serial.latest && !serial.vswr_gap);
+  const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id && !overview.serials.some((serial) =>
+    awaitsMeasure(serial) && !(serial.position === target.position && serial.latest) || serial.in_sample !== false && Boolean(serial.vswr_gap) && serial.status !== "Брак");   // ещё у монтажника — мерить придётся
   function primary(): ReactNode {
     if (!canEdit) return null;   // почему — говорит пульт
     if (confirmationNeeded) return <form className="vna-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>
@@ -1969,10 +1976,14 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     const ends = standChain.ports.map((port) => (port.permanent.at(-1) ?? port.cables.at(-1))?.number ?? "");
     return `${off.length ? `Снимите ${off.join(" и ")}. ` : ""}${ends.every(Boolean) ? `Подключите АКМ к ${ends.join(" и ")}. Кабели закрепите: после калибровки их не двигать.` : STEP_HINTS.calibration}`;
   }
+  const unbound = !session && canEdit && state.device.bound_agent_id === null && state.device.refusal?.code === "station_setup" && Boolean(state.device.instrument_id);
+  // На портах не два кабеля — схемы нет: почему, говорит сервер (`stand.cables_problem`), и сеанс он не откроет с теми же словами.
+  const cablesProblem = !session && (state.stand as { cables_problem?: string | null } | undefined)?.cables_problem || "";
   /** Середина пульта: отсчёт после замера, иначе — что сделать руками. */
   function readout(): ReactNode {
     if (stopOnly) return <p className="vb-hint" id="vna-action-reason">{gateReason}</p>;   // шаги и калибровка здесь ни при чём
     if (measuringOther) return <p className="vb-hint">{measuringName}. Не трогайте изделие и кабели до конца развёртки.</p>;
+    if (unbound) return <p className="vb-hint tone-danger" id="vna-action-reason">{UNBOUND}</p>;
     const detail = standStatus.detail && <p className={`vb-hint${standStatus.tone === "danger" ? " tone-danger" : ""}`} id="vna-action-reason">{standStatus.detail}</p>;
     const tail = <>{failedSweep && <ItemResult item={failedSweep} busy={busy || blockedStart} />}{plan?.no_norm_reason && !plan.refusal && !verdict && <p className="vb-hint tone-warn">{plan.no_norm_reason}</p>}{buttonReason && <p className="vb-hint" id={detail ? undefined : "vna-action-reason"}>{buttonReason}</p>}{standError && <p className="error-banner" role="alert">{standError}</p>}
       {past && item && <LastResult item={item} big={big}><ItemResult item={item} busy={busy || blockedStart} retryLabel={session && canEdit ? () => act("label", () => vnaBenchApi.printLabel(session.id, item.id, item.version)) : undefined} /></LastResult>}
@@ -2050,7 +2061,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
     if (!target || kitMode) return null;
     const field = (name: string, value: ReactNode, kind = "") => value ? <div key={name} className={kind || undefined}><dt>{name}</dt><dd>{value}</dd></div> : null;
     const told = earlyPlan ?? plan, limit = (earlyPlan ? earlyPlan.norm_vswr : norm) ?? batch?.norm.vswr_max ?? null, band = told && !told.refusal ? told.band_mhz : batch?.norm.band_mhz ?? null;
-    const common = [field("Норма КСВН", limit !== null ? `≤ ${vswr(limit)}` : told && !told.refusal ? "не определена" : aheadChain && earlyPlan ? "—" : "", "limit"), field("Полоса", band && band[0] != null && band[1] != null ? bandMhz(band[0], band[1]) : "")];
+    const common = [field("Норма КСВН", limit !== null ? `≤ ${formatNumber(limit, { digits: 3, minDigits: 2 })}` : told && !told.refusal ? "не определена" : aheadChain && earlyPlan ? "—" : "", "limit"), field("Полоса", band && band[0] != null && band[1] != null ? bandMhz(band[0], band[1]) : "")];
     if (target.kind === "assembly") { const serials = batch?.serials.filter((serial) => serial.in_sample !== false || serial.latest) ?? [], done = serials.filter(countedMeasure).length;
       return <dl className="vb-item">{field("Изделие", target.serial || `изделие № ${target.position}`, "no")}{field("Наименование", target.name, "name")}{field("Проект", batch?.task.project)}{field("КБ", batch?.task.item?.trim() || target.item)}
         {common}{serials.length > 0 && field("Измерено", <>{done} из {serials.length}{serials.length <= 12 && <span className="vb-count" aria-hidden="true">{serials.map((serial, index) => <i key={serial.position} className={index < done ? "on" : ""} />)}</span>}</>)}</dl>; }
@@ -2070,12 +2081,14 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   const chartBand: [number, number] | null = bandLow != null && bandHigh != null && bandHigh > bandLow ? [bandLow, bandHigh] : null;
   const curve = resultUp && item ? item.trace : [];
   async function takeFromQueue(taskId: string, serialId: string) {
-    try { const task = await productionApi.vswrTask(taskId), serial = task.serials.find((row) => row.serial_id === serialId); if (serial) await pick(otkTarget(task.task, serial)); }
-    catch (reason) { setError(failureText(reason, "Изделие из очереди не открылось")); }
+    const mine = ++choiceMade.current;
+    try { const task = await productionApi.vswrTask(taskId), serial = task.serials.find((row) => row.serial_id === serialId); if (serial && mine === choiceMade.current && !gone.current) await pick(otkTarget(task.task, serial)); }
+    catch (reason) { if (mine === choiceMade.current) setError(failureText(reason, "Изделие из очереди не открылось")); }
   }
   async function takeInstrument(instrumentId: string) {
+    const mine = ++choiceMade.current;
     const row = (await loadVnaQueue().catch(() => null))?.instruments.find((one) => one.instrument_id === instrumentId);
-    if (row) await lookup(row.inventory_number);
+    if (row && mine === choiceMade.current && !gone.current) await lookup(row.inventory_number);
   }
   return <>{askWindow}{portCables && cablesOpen && <PortCablesWindow cables={portCables} save={writeCables} close={() => setCablesOpen(false)} />}{header(scanForm, chosen, restoreLinks)}
     <VnaConsole status={lamp} side={resultUp && item?.recorded_at && item.target.kind === "assembly" ? `записано в ${clock(item.recorded_at)}` : ""} read={readout()} keys={keys} label={resultUp ? "Замер" : "Действие"} kind={target?.kind} step={calibrationAction && !resultUp ? "calibration" : undefined}>
@@ -2095,7 +2108,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
         </li>)}
       </ul>}
       {itemFields()}
-      {!(kitMode && ready && kitSession) && <VnaStand chain={kitOver ? { ...standChain, stage: "uncalibrated", item: null, pair: null, drawn: { 1: [], 2: [] }, views: null, warnings: [], wanted: [] } : standChain} editable={canEdit && session?.owned !== false && !(kitMode && session)} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={[stepsDone ? "" : cablesSaid?.text, chainNotice].filter(Boolean).join(". ")} note={pickNote} cables={portCables && !kitOver ? { source: cablesSource(portCables), notice: portCables.notice ?? "", open: canEdit ? () => { setCablesSaid(null); setCablesOpen(true); } : null, confirm: () => void writeCables(cablesInput(portCables, false, false)).then((text) => { if (text) setCablesSaid({ text, code: "" }); }) } : null} adapters={kitOver && adapterChoice ? { ...adapterChoice, note: "С этим откроется и сеанс набора" } : adapterChoice} onAdapter={changePort} adding={aheadChain ? null : adding} onAdding={setAdding} pairOpen={pairOpen && !aheadChain} onPairOpen={setPairOpen} onPair={canEdit ? choosePair : undefined} />}
+      {!(kitMode && ready && kitSession) && <VnaStand chain={kitOver ? { ...standChain, stage: "uncalibrated", item: null, pair: null, drawn: { 1: [], 2: [] }, views: null, warnings: [], wanted: [] } : standChain} editable={canEdit && session?.owned !== false && !(kitMode && session)} locked={standLocked} declare={declareStand} find={findAdapter} acm={state.device.acm?.model} notice={[stepsDone ? "" : cablesSaid?.text, chainNotice].filter(Boolean).join(". ")} note={pickNote} problem={cablesProblem} cables={portCables && !kitOver ? { source: cablesSource(portCables), notice: portCables.notice ?? "", open: canEdit ? () => { setCablesSaid(null); setCablesOpen(true); } : null, confirm: () => void writeCables(cablesInput(portCables, false, false)).then((text) => { if (text) setCablesSaid({ text, code: "" }); }) } : null} adapters={kitOver && adapterChoice ? { ...adapterChoice, note: "С этим откроется и сеанс набора" } : adapterChoice} onAdapter={changePort} adding={aheadChain ? null : adding} onAdding={setAdding} pairOpen={pairOpen && !aheadChain} onPairOpen={setPairOpen} onPair={canEdit ? choosePair : undefined} />}
       {plan && (plan.adapter_to_measure || noteOf(plan)) && correction()}
       {picking ? <div className="vb-choose">{(session || choosing) && configurator}{!choosing && <VnaQueue onTake={(task, serial) => void takeFromQueue(task, serial)} onTakeInstrument={(id) => void takeInstrument(id)} measuredStamp={recentKey} />}{!choosing && !session && <CalibrationFacts state={state} />}</div>
         : aheadChain ? <VnaPlanAhead found={early.found} chain={aheadChain} error={early.error} note={earlyPlan ? noteOf(earlyPlan) : ""} numberOf={(id) => [...aheadChain.drawn[1], ...aheadChain.drawn[2]].find((row) => row.id === id)?.number ?? numberOfCard(id)} retry={early.retry} 
@@ -2125,6 +2138,13 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   </>;
 }
 
+/** Поиск набранного в поле: как набрано, а не нашлось — как набрал бы сканер при латинской раскладке («АКЧю591Лю3юЛИ1ю3»). */
+async function resolveTyped(text: string) {
+  const found = await vnaBenchApi.resolve(text), latin = scanText(text);
+  return found.candidates.length || latin === text ? found : vnaBenchApi.resolve(latin);
+}
+/** ВАЦ, который ни один ПК ещё не видел: «Открыть сеанс» недоступна, и шаги о сеансе были бы тупиком. ПК закрепляется сам. */
+const UNBOUND = "ВАЦ ещё не подключали к ERP. Включите его, подключите по USB к ПК с агентом ERP и запустите S2VNA: ПК закрепится сам, и сеанс можно будет открыть.";
 /** Когда изделие измерено, мс; не измерено — 0. */
 const itemTime = (item: VnaBenchItem | null) => Math.max(0, ...(item?.connections ?? []).map((one) => one.measured_at ? Date.parse(one.measured_at) : 0)) || (item?.recorded_at ? Date.parse(item.recorded_at) : 0);
 /** Точка в конце — одна, даже если её уже поставил сервер. */

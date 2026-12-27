@@ -169,7 +169,7 @@ it("after a pass: the verdict takes the action slot under the chain; «Изме�
   const result = await screen.findByRole("region", { name: "Замер" });
   expect(screen.queryByRole("region", { name: "Действие" })).not.toBeInTheDocument();
   await lamp("Годен");
-  expect(result.querySelector(".vna-outcome-numbers")).toHaveTextContent("КСВН1,21на частоте4 870 МГцпогрешность0,02");
+  expect(result.querySelector(".vna-outcome-numbers")).toHaveTextContent("КСВН1,210на частоте4 870 МГцпогрешность0,02");
   expect(within(result).getByText(/^✓ Записано: изделие FRX\.990К\.КБ2\.3, 21\.12 \d\d:34$/)).toBeInTheDocument();
   const next = await within(result).findByRole("button", { name: "Измерить следующее: FRX.990К.КБ2.4" });
   const again = await within(result).findByRole("button", { name: "Перемерить" });
@@ -207,6 +207,18 @@ it("after a fail «Перемерить» is primary and first; a КБ result sa
   expect(again.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(result).getByText(/^✓ Записано: изделие FRX\.990К\.КБ2\.3/)).toBeInTheDocument();
   expect(within(result).queryByText(/Не записано/)).not.toBeInTheDocument();
+});
+
+it("after a fail with nobody else waiting: «К карточке ОТК» stands next to «Перемерить», though the failed piece itself still waits", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [finished("fail")] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const rows = overview([1, 2, 3, 4]);
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...rows, serials: rows.serials.map((row) => ({ ...row, to_measure: row.position === 3,
+    ...(row.position === 3 ? { latest: { ...row.latest!, verdict: "fail" } } : {}) })) } as VswrTaskOverview);
+  render(<VnaBench canEdit />);
+  const result = await screen.findByRole("region", { name: "Замер" });
+  expect(await within(result).findByRole("button", { name: "К карточке ОТК" })).toHaveClass("secondary");
+  expect(within(result).getByRole("button", { name: "Перемерить" })).toHaveClass("primary");
 });
 
 it("«Измерить следующее» only selects the next item: its plan is requested, no measure command is sent", async () => {

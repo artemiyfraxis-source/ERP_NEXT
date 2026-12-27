@@ -115,7 +115,9 @@ def test_an_edit_under_an_open_kit_request_names_it_and_the_same_run_recounts_it
     renamed = _edit(client, name="Провод красный").json()["res"]
     assert renamed["kits"] == []  # the quantity did not change
     edited = _edit(client, per="6").json()["res"]
-    assert edited["kits"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая", "resizable": True}]
+    changes = [{"article": WIRE, "name": "Провод красный", "unit": "м", "was": "15", "need": "60"}]
+    assert edited["kits"] == [
+        {"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая", "resizable": True, "changes": changes}]
     other_kb = client.put(LINES, json={"edits": [{"index": "КБ2", "art": "43030-0007", "per": "9"}]}).json()["res"]
     assert other_kb["kits"] == []  # КБ2 was not sent
 
@@ -145,7 +147,10 @@ def test_the_card_warns_about_an_open_request_until_it_is_recounted_anywhere(kit
     assert client.get("/api/techcards/kitsets/708К.4").json()["kit_stale"] == []
     assert _edit(client, per="6").status_code == 200
     card = client.get("/api/techcards/kitsets/708К.4").json()
-    assert card["kit_stale"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая"}]
+    ((stale,), made) = card["kit_stale"], card["kit_made"]
+    assert {key: stale[key] for key in ("index", "no", "status")} == {
+        "index": "КБ1", "no": "REQ.26.0000001", "status": "Новая"} and made == []
+    assert [(item["was"], item["need"]) for item in stale["changes"]] == [("15", "60")]
     assert _edit(client, per="1,5").status_code == 200  # back to what the request holds
     assert client.get("/api/techcards/kitsets/708К.4").json()["kit_stale"] == []
 
@@ -211,7 +216,7 @@ def test_two_rows_of_one_article_in_a_kb_are_edited_each_by_its_place(kitset_api
     assert _held(lot) == []
     first_lot = client.put(LINES, json={"edits": [{"index": "КБ1", "art": WIRE, "pos": 0, "lot": binding}]})
     assert first_lot.status_code == 200, first_lot.text
-    assert _held(lot) == [Decimal("20")]  # the first row's «на партию»: 2 × 10
+    assert _held(lot) == [Decimal("70")]  # «на партию» of both rows: (2 + 5) × 10
 
 
 def test_a_position_in_another_unit_than_the_request_is_not_an_old_quantity(kitset_api):
@@ -250,9 +255,11 @@ def test_a_kit_request_that_is_never_resized_is_named_without_a_recount(kitset_a
         uow.commit()
 
     edited = _edit(client, per="6").json()["res"]
-    assert edited["kits"] == [{
+    ((said,), changes) = edited["kits"], edited["kits"][0].pop("changes")
+    assert said == {
         "index": "КБ1", "no": "REQ.26.0000001", "status": FulfillmentStatus[status].value, "resizable": False,
-    }]
+    }
+    assert [(item["was"], item["need"]) for item in changes] == [("15", "60")]
 
 
 def _wire_lot():

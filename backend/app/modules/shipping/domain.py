@@ -12,7 +12,7 @@ from uuid import UUID, uuid4, uuid5
 
 from app.shared.units import unit_key
 
-from .normalize_rules import normalize_company, normalize_contact
+from .normalize_rules import normalize_address, normalize_company, normalize_contact
 
 
 class ShippingValidationError(ValueError):
@@ -751,7 +751,52 @@ ADDRESSEE_REQUISITE_FIELDS = ("po", "contract", "spec", "invoice", "pays", "cust
 # План отгрузки в карточке проекта (владелец 14.10.2026): склад и менеджер заносят его заранее, пока КБ в цехе;
 # новая отправка берёт из него срок и комментарий, если свои пусты. `upd_url` (0125) — бумажная УПД, приложенная
 # заранее: новая отправка с бумажной УПД берёт её, если своей нет и файл ещё не ушёл с другой отправкой.
+# Откуда в справочнике взят текст доставки (0279) и какое разобранное значение поставило эту ссылку (0280): пусто — её
+# выбрал человек.
+MARKS = {"address_id": "address_value_id", "contact_id": "contact_value_id"}
+ID_FIELDS = tuple(MARKS)
+RECORD_FIELDS = (*ID_FIELDS, *MARKS.values())
 ADDRESSEE_PLAN_FIELDS = ("plan_date", "note", "upd_url", "upd_number", "upd_date")
+
+
+def same_address(before: str, after: str) -> bool:
+    return before == after or normalize_address(before).text.casefold() == normalize_address(after).text.casefold()
+
+
+def _phone_identity(phone: str) -> tuple[str, str]:
+    """(номер, добавочный): «8 900 …» и «+7 900 …» — один номер, «доб. 12» и «доб. 13» — разные."""
+    text, extension = phone.strip(), ""
+    found = _PHONE_EXTENSION.search(text)
+    if found:
+        text, extension = text[:found.start()], found.group(1)
+    digits = re.sub(r"\D", "", text)
+    if len(digits) == 11 and digits[0] == "8" and not text.startswith("+"):
+        digits = "7" + digits[1:]
+    return ("7" + digits if len(digits) == 10 and not text.startswith("+") else digits), extension
+
+
+def same_contact(before: tuple[str, str], after: tuple[str, str]) -> bool:
+    return before == after or (" ".join(before[0].split()).casefold(), _phone_identity(before[1])) == (
+        " ".join(after[0].split()).casefold(), _phone_identity(after[1]))
+
+
+def kept_records(before, after, chosen: Mapping[str, UUID | None] | None = None) -> dict[str, UUID | None]:
+    """Из каких записей справочника взят текст доставки после правки: `chosen` — выбранное (или снятое, None) сейчас;
+    прежняя ссылка живёт, пока текст тот же, — переписали его руками, и он больше не из справочника. Без текста (и при
+    самовывозе) ссылки на адрес нет. Отметка разбора (`MARKS`) — рядом со своей ссылкой: выбрал человек — её нет.
+    Годится карточке, доставке КБ и отправке."""
+    chosen = chosen or {}
+    kept: dict[str, UUID | None] = {}
+    for key, same, present in (
+        ("address_id", lambda: same_address(before.shipping_point, after.shipping_point),
+         bool(after.shipping_point) and after.terms != DeliveryTerms.PICKUP),
+        ("contact_id", lambda: same_contact((before.contact, before.phone), (after.contact, after.phone)), bool(after.contact)),
+    ):
+        source = chosen if key in chosen else {name: getattr(before, name) for name in (key, MARKS[key])} \
+            if getattr(before, key) is not None and same() else {}
+        kept[key] = source.get(key) if present else None
+        kept[MARKS[key]] = source.get(MARKS[key]) if kept[key] is not None else None
+    return kept
 
 
 @dataclass(frozen=True)
@@ -786,6 +831,11 @@ class ProjectAddressee:
     # Колонки остаются, ERP их больше не ставит.
     pack_decided_by: str = ""
     pack_decided_at: datetime | None = None
+    # Записи справочника заказчиков, из которых взяты адрес и получатель (0279); показывают и печатают текст.
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
+    address_value_id: UUID | None = None
+    contact_value_id: UUID | None = None
 
     @property
     def pack_decided(self) -> bool:
@@ -807,8 +857,9 @@ class ProjectAddressee:
                 changes[key] = value if value == getattr(self, key) else normalized_name(key, value)
         return replace(self, **changes) if changes else self
 
-    def edit(self, fields: dict) -> ProjectAddressee:
-        """Card edit (`shipProjectSet_(…, replace)`, `shipProjShipFields_`): a sent field replaces, empty erases."""
+    def edit(self, fields: dict, chosen: Mapping[str, UUID | None] | None = None) -> ProjectAddressee:
+        """Card edit (`shipProjectSet_(…, replace)`, `shipProjShipFields_`): a sent field replaces, empty erases.
+        `chosen` — записи справочника, чей текст стоит в `fields`."""
         unknown = set(fields) - set(ADDRESSEE_CARD_FIELDS) - set(ADDRESSEE_REQUISITE_FIELDS) - set(ADDRESSEE_PLAN_FIELDS)
         if unknown:
             raise ShippingValidationError("Неизвестное поле адресата: " + ", ".join(sorted(unknown)))
@@ -831,12 +882,13 @@ class ProjectAddressee:
                 changes[key] = text if text == getattr(self, key, None) else normalized_name(key, text)
         edited = replace(self, **changes)
         carrier, point = without_pickup_delivery(edited.terms, edited.carrier, edited.shipping_point)
-        return replace(edited, carrier=carrier, shipping_point=point)
+        edited = replace(edited, carrier=carrier, shipping_point=point)
+        return replace(edited, **kept_records(self, edited, chosen))
 
     def differs(self, other: ProjectAddressee) -> bool:
         return any(
             getattr(self, key) != getattr(other, key)
-            for key in ADDRESSEE_CARD_FIELDS + ADDRESSEE_REQUISITE_FIELDS + ADDRESSEE_PLAN_FIELDS
+            for key in ADDRESSEE_CARD_FIELDS + ADDRESSEE_REQUISITE_FIELDS + ADDRESSEE_PLAN_FIELDS + RECORD_FIELDS
         )
 
     def dispatch_gap_codes(self) -> tuple[str, ...]:
@@ -885,8 +937,12 @@ class ItemAddressee:
     overridden: frozenset[str] = frozenset()
     updated_by: str = ""
     updated_at: datetime | None = None
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
+    address_value_id: UUID | None = None
+    contact_value_id: UUID | None = None
 
-    def edit(self, fields: dict, inherit: Sequence[str]) -> ItemAddressee:
+    def edit(self, fields: dict, inherit: Sequence[str], chosen: Mapping[str, UUID | None] | None = None) -> ItemAddressee:
         unknown = (set(fields) | set(inherit)) - set(ADDRESSEE_CARD_FIELDS)
         if unknown or set(fields) & set(inherit):
             raise ShippingValidationError("Поля доставки не должны повторяться или быть неизвестными")
@@ -897,7 +953,8 @@ class ItemAddressee:
             fields = {**fields, "carrier": "", "shipping_point": ""}
         for key in inherit:
             values[key] = None if key in {"terms", "upd_type"} else ""
-        return replace(self, **values, overridden=frozenset((self.overridden | fields.keys()) - set(inherit)))
+        edited = replace(self, **values, overridden=frozenset((self.overridden | fields.keys()) - set(inherit)))
+        return replace(edited, **kept_records(self, edited, chosen))
 
 
 def item_delivery(card: ProjectAddressee | None, item: ItemAddressee | None, customer: str = "",
@@ -924,6 +981,16 @@ def item_delivery(card: ProjectAddressee | None, item: ItemAddressee | None, cus
         if values["terms"] == DeliveryTerms.PICKUP:
             provenance[key] = "empty"
     return values, provenance
+
+
+def delivery_records(card: ProjectAddressee | None, item: ItemAddressee | None, provenance: Mapping[str, str]) -> dict[str, UUID | None]:
+    """Ссылки доставки КБ — от того же, от кого текст (`item_delivery`): получатель — когда и имя, и телефон оттуда."""
+    source = {"project": card, "item": item}
+    point, person = source.get(provenance["shipping_point"]), source.get(provenance["contact"])
+    if person is not None and provenance["phone"] != provenance["contact"] and (person.phone or provenance["phone"] != "empty"):
+        person = None
+    return {name: getattr(holder, name) if holder is not None else None
+            for key, holder in (("address_id", point), ("contact_id", person)) for name in (key, MARKS[key])}
 
 
 @dataclass(frozen=True)
@@ -1234,6 +1301,17 @@ class Shipment:
     no_upd_approved_by: str = ""
     no_upd_approved_at: datetime | None = None
     delivery_snapshot_at: datetime | None = None
+    # Заказчик и записи справочника, из которых взят текст доставки (0279): без записей нет и заказчика.
+    customer_id: UUID | None = None
+    address_id: UUID | None = None
+    contact_id: UUID | None = None
+    address_value_id: UUID | None = None
+    contact_value_id: UUID | None = None
+
+    def with_records(self, records: Mapping[str, UUID | None], customer_id: UUID | None = None) -> Shipment:
+        """Ссылки на справочник; `customer_id` — чьи это записи (не передан — прежний заказчик)."""
+        held = any(records[key] is not None for key in ID_FIELDS)
+        return replace(self, **records, customer_id=(customer_id or self.customer_id) if held else None)
 
     @property
     def label(self) -> str:
@@ -1254,7 +1332,8 @@ class Shipment:
         upd_date: date | None, upd_url: str, manager: str, note: str,
         lines: tuple[ShipmentLine, ...], manager_id: UUID | None = None,
         inherited: frozenset[str] = frozenset(), id: UUID | None = None,
-        delivery_snapshot_at: datetime | None = None,
+        delivery_snapshot_at: datetime | None = None, records: Mapping[str, UUID | None] | None = None,
+        customer_id: UUID | None = None,
     ) -> Shipment:
         """`id` задаёт вызывающий, когда отправку надо узнать повторно (ключ повтора «Отгрузить»)."""
         if not lines:
@@ -1263,7 +1342,7 @@ class Shipment:
             raise ShippingValidationError("Позиция готовой продукции указана дважды")
         carrier, shipping_point = without_pickup_delivery(
             terms, str(carrier or "").strip(), str(shipping_point or "").strip())
-        return cls(
+        created = cls(
             id=id or uuid4(), number=_text(number, "Номер отгрузки"), version=1,
             created_at=created_at, status=ShipmentStatus.NEW,
             customer=normalized_name("customer", customer), receiver=normalized_name("receiver", _text(receiver, "Организация")),
@@ -1279,6 +1358,7 @@ class Shipment:
             manager_id=manager_id, inherited=frozenset(inherited) & frozenset(ADDRESSEE_CARD_FIELDS),
             delivery_snapshot_at=delivery_snapshot_at,
         )
+        return created.with_records(kept_records(created, created, records), customer_id) if records else created
 
     def pick(
         self, available: dict[UUID, Decimal], stock: dict[UUID, GoodLots | str],
@@ -1374,9 +1454,11 @@ class Shipment:
             if self.status != ShipmentStatus.SHIPPED:
                 _check_track(edited)
             edited = replace(edited, track_number=normalize_track_input(edited.track_number))
+        edited = edited.with_records(kept_records(self, edited, self._shared_records(card)))
         return replace(edited, version=self.version + 1)
 
-    def edit_head(self, fields: dict[str, object], card: ProjectAddressee | None) -> Shipment:
+    def edit_head(self, fields: dict[str, object], card: ProjectAddressee | None,
+                  chosen: Mapping[str, UUID | None] | None = None, customer_id: UUID | None = None) -> Shipment:
         """`shipSetHead_`: менеджер или кладовщик правит шапку отправки. Присланное поле адресата с
         значением — своё у отправки; пустое — снова из карточки проекта. После отгрузки — исправление истории."""
         if self.status in {ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED}:
@@ -1389,7 +1471,8 @@ class Shipment:
         for key, value in fields.items():
             # Тип доставки — str-перечисление: `strip()` превратил бы его в голую строку (HTTP 500 при записи, 29.10).
             value = value.strip() if isinstance(value, str) and not isinstance(value, Enum) else value
-            if key in ADDRESSEE_CARD_FIELDS and value in (None, "") and self.delivery_snapshot_at is None:
+            own_phone = key == "phone" and bool((chosen or {}).get("contact_id"))  # у выбранного получателя телефона нет — и чужого не берём
+            if key in ADDRESSEE_CARD_FIELDS and value in (None, "") and self.delivery_snapshot_at is None and not own_phone:
                 inherited.add(key)
                 continue
             if key in ADDRESSEE_CARD_FIELDS and value is None and key not in {"terms", "upd_type"}:
@@ -1402,11 +1485,34 @@ class Shipment:
             values[key] = value
         edited = replace(self, **values, inherited=frozenset(inherited))._followed(card)
         edited = edited._without_pickup_delivery()
+        if customer_id is not None and customer_id != self.customer_id:
+            chosen = {**dict.fromkeys(ID_FIELDS), **(chosen or {})}  # выбрали запись другого заказчика — прежние ссылки сняты
+        edited = edited.with_records(kept_records(self, edited, chosen), customer_id)
         if edited == self:
             return self
         if not edited.receiver:
             raise ShippingValidationError("Организация не может быть пустой")
         return replace(edited, version=self.version + 1)
+
+    def paper_text(self, card: ProjectAddressee | None) -> dict[str, object]:
+        """Доставка, какой её печатают документы (`documents._delivery_fields`): своя, а у отправки без снимка пустое — из
+        карточки. Телефон получателя, выбранного из справочника, — только его собственный."""
+        text = self.delivery()
+        if self.delivery_snapshot_at is None and card is not None:
+            for key in ("terms", "shipping_point", "contact", "phone", "carrier"):
+                if not text[key] and not (key == "phone" and self.contact_id is not None):
+                    text[key] = getattr(card, key)
+        return text
+
+    def frozen(self, card: ProjectAddressee | None, now: datetime) -> Shipment:
+        """Зафиксировать доставку, которая стоит на бумаге: отправка больше не идёт за карточкой. `card` — карточка до её
+        изменения."""
+        return replace(self, **self.paper_text(card), inherited=frozenset(), delivery_snapshot_at=now, version=self.version + 1)
+
+    @property
+    def holds_text(self) -> bool:
+        """Данные доставки уже на бумаге или у ТК: упакована, выдан PL/DN, записан трек, уехала — сами они не меняются."""
+        return self.status not in {ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED} or self.has_documents or bool(self.track_number.strip())
 
     @property
     def has_documents(self) -> bool:
@@ -1425,7 +1531,14 @@ class Shipment:
     def follow(self, card: ProjectAddressee | None) -> Shipment:
         """Карточка проекта изменилась: активная отправка следует за ней до отгрузки."""
         followed = self._followed(card)._without_pickup_delivery()
+        followed = followed.with_records(kept_records(self, followed, self._shared_records(card)))
         return self if followed == self else replace(followed, version=self.version + 1)
+
+    def _shared_records(self, card: ProjectAddressee | None) -> dict[str, UUID | None]:
+        """Ссылки, которые у отправки и у карточки одни, а текст идёт за карточкой: запись та же, хоть текст и новый."""
+        return {name: getattr(self, name) for key, fields in (("address_id", {"shipping_point"}), ("contact_id", {"contact", "phone"}))
+                if card is not None and getattr(self, key) is not None and getattr(self, key) == getattr(card, key) and fields <= self.inherited
+                for name in (key, MARKS[key])}
 
     def _followed(self, card: ProjectAddressee | None) -> Shipment:
         if self.delivery_snapshot_at is not None or self.status in {ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED}:
@@ -1459,7 +1572,8 @@ class Shipment:
                     changed[key] = value
         if not changed:
             return self
-        return replace(self, **changed, inherited=self.inherited - changed.keys(), version=self.version + 1)
+        corrected = replace(self, **changed, inherited=self.inherited - changed.keys(), version=self.version + 1)
+        return corrected.with_records(kept_records(self, corrected))
 
     def mark_shipped(self, day: date, *, allow_missing: bool = False) -> Shipment:
         """`shipShipped_`: груз уехал из любого активного статуса; гейт — `shipGateMiss_('Отгружена')`:
@@ -1609,8 +1723,10 @@ class Shipment:
         """Данные доставки отправки — те же поля, что у карточки проекта и доставки КБ."""
         return {key: getattr(self, key) for key in ADDRESSEE_CARD_FIELDS}
 
-    def _delivery_filled(self, values: Mapping[str, object]) -> Shipment:
-        """Пустые поля доставки — из `values`; внесённое не меняется. Взятое больше не идёт за карточкой проекта."""
+    def _delivery_filled(self, values: Mapping[str, object], records: Mapping[str, UUID | None] | None = None,
+                         customer_id: UUID | None = None) -> Shipment:
+        """Пустые поля доставки — из `values`; внесённое не меняется. Взятое больше не идёт за карточкой проекта.
+        Взятый текст приносит и свою ссылку на справочник — если она того же заказчика."""
         taken: dict[str, object] = {}
         for key in ADDRESSEE_CARD_FIELDS:
             value = values.get(key)
@@ -1623,9 +1739,16 @@ class Shipment:
             else:
                 value = str(value).strip()
             taken[key] = value
-        return replace(self, **taken, inherited=self.inherited - taken.keys()) if taken else self
+        if not taken:
+            return self
+        filled = replace(self, **taken, inherited=self.inherited - taken.keys())
+        chosen = {} if not records or self.customer_id not in (None, customer_id) else {
+            name: records.get(name) for key, field in (("address_id", "shipping_point"), ("contact_id", "contact"))
+            if field in taken and records.get(key) for name in (key, MARKS[key])}
+        return filled.with_records(kept_records(self, filled, chosen), customer_id if chosen else None)
 
-    def add_pieces(self, goods: Sequence[tuple[FinishedGood, Decimal]], delivery: Mapping[str, object]) -> Shipment:
+    def add_pieces(self, goods: Sequence[tuple[FinishedGood, Decimal]], delivery: Mapping[str, object],
+                   records: Mapping[str, UUID | None] | None = None, customer_id: UUID | None = None) -> Shipment:
         """«Упаковать в эту отправку» (владелец 03.12.2026, «одним лотом отправляем»): КБ, которой в отправке нет, —
         новой строкой; у имеющейся «Заказано» растёт только на то, что сверх её недобранного. Доставка КБ (`delivery`)
         не должна расходиться с отправкой; её пустые поля берутся из доставки КБ. Упакованная на время набора —
@@ -1653,7 +1776,7 @@ class Shipment:
                 first = lines[own[0]]
                 lines[own[0]] = replace(first, requested=first.requested + amount - short)
         status = ShipmentStatus.ASSEMBLED if self.status == ShipmentStatus.PACKED else self.status
-        return replace(self._delivery_filled(delivery), lines=tuple(lines), status=status, version=self.version + 1)
+        return replace(self._delivery_filled(delivery, records, customer_id), lines=tuple(lines), status=status, version=self.version + 1)
 
     def absorb(self, other: Shipment) -> tuple[Shipment, Shipment]:
         """«Объединить» (владелец 03.12.2026): строки, партии ГРН и места `other` переходят сюда, `other` — «Отменена» с
@@ -1718,7 +1841,7 @@ class Shipment:
         note = self.note
         if other.note.strip():
             note = "\n".join(part for part in (self.note, f"из {other.pl_number or other.label}: {other.note.strip()}") if part)
-        merged = replace(self._delivery_filled(other.delivery()), **documents, lines=tuple(lines), boxes=tuple(boxes),
+        merged = replace(self._delivery_filled(other.delivery(), {key: getattr(other, key) for key in RECORD_FIELDS}, other.customer_id), **documents, lines=tuple(lines), boxes=tuple(boxes),
                          status=status, deadline=self.deadline or other.deadline, note=note, version=self.version + 1)
         mark = f"Объединена с {self.pl_number or self.label}"
         emptied = replace(

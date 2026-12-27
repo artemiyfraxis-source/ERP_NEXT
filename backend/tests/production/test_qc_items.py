@@ -12,13 +12,16 @@ from sqlalchemy.exc import IntegrityError
 from app.main import app
 from app.shared.clock import shop_now
 from app.modules.production.infrastructure import (
+    ProductionBoxRow,
     ProductionQcDecisionRow,
     ProductionQcInspectionRow,
     ProductionQcReviewRow,
     ProductionSerialRow,
+    ProductionTaskRow,
 )
 from app.modules.production.qc_checklist import NO_NORM, ChecklistFacts, build_checklist, checklist_points, is_executor_control, number_text
-from app.modules.production.traceability import BoxStatus, ProductionBox
+from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production.traceability import BoxStatus, ProductionBox, format_box_number
 from tests.production.test_api import production_api  # noqa: F401
 from tests.workflows.test_coax_vswr_api import BAD, GOOD, NORM, NOW, _as, _body, _both, _instrument, _launch
 from tests.workflows.test_qc_plan_api import OPERATIONS, _coax_card
@@ -462,3 +465,56 @@ def test_use_as_is_is_allowed_only_for_minor_coded_defects():
     assert "Доработка" in refusal and "Списание" in refusal
     assert use_as_is_refusal(review, (minor,), None) == ""
     assert "без кода и класса СТО" in use_as_is_refusal(review, (), None)
+
+
+def _scan(client, text):
+    return client.get("/api/production/qc/scan", params={"q": text}).json()
+
+
+def test_scan_finds_a_box_by_its_code_and_number_and_names_its_state(production_api):  # noqa: F811
+    """Обход 26.12 quality-10: коробка сканируется на доске ОТК, а не только в окне своего проекта."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _coax_task(client, "qc-scan-box", quantity=2)
+    box = _hand(task, 2)
+    with app.state.production_uow_factory() as uow:
+        row = uow.session.get(ProductionBoxRow, box.id)
+        row.code = "614К.1·КБ2·26.12·С01·3"
+        number = row.number = format_box_number(7)
+        uow.commit()
+
+    [found] = _scan(client, "614К.1·КБ2·26.12·С01·3")["boxes"]
+    assert (found["box_id"], found["task_id"], found["project"], found["number"], found["state"]) == (
+        str(box.id), task["id"], task["project"], number, "waiting")
+    # Разделитель «·» на клавиатуре не набрать; номер коробки — тоже её подпись.
+    assert [item["box_id"] for item in _scan(client, "614к.1 кб2 26.12 с01 3")["boxes"]] == [str(box.id)]
+    assert [item["box_id"] for item in _scan(client, number)["boxes"]] == [str(box.id)]
+    assert _scan(client, "614К.1·КБ2·26.12·С01·4") == {"items": [], "boxes": []}
+    assert _scan(client, "") == {"items": [], "boxes": []}
+
+    for status, state in (("Открыта", "not_handed"), ("Возвращена", "not_handed"), ("Израсходована", "closed")):
+        with app.state.production_uow_factory() as uow:
+            uow.session.get(ProductionBoxRow, box.id).status = status
+            uow.commit()
+        assert _scan(client, number)["boxes"][0]["state"] == state
+
+
+def test_scan_of_a_box_of_a_closed_project_and_of_an_inspected_box_is_still_found(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _coax_task(client, "qc-scan-closed", quantity=1)
+    box = _hand(task, 1)
+    with app.state.production_uow_factory() as uow:
+        uow.session.get(ProductionTaskRow, UUID(task["id"])).status = "Отменено"
+        number = uow.session.get(ProductionBoxRow, box.id).number = format_box_number(8)
+        uow.commit()
+    assert _board(client)["projects"] == []
+    assert [(item["project"], item["state"]) for item in _scan(client, number)["boxes"]] == [(task["project"], "waiting")]
+
+    with app.state.production_uow_factory() as uow:
+        inspector = uow.session.scalar(select(IdentityUserRow.id))
+        uow.session.add(ProductionQcInspectionRow(
+            id=uuid4(), box_id=box.id, inspector_id=inspector, inspected_at=NOW, accepted=1, rejected=0,
+            defect_number=None, defect_character="", defect_description=""))
+        uow.commit()
+    assert _scan(client, number)["boxes"][0]["state"] == "inspected"

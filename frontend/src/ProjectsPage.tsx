@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import {
-  ApiError,
   kitsetsApi,
   requestsApi,
   type KitsetLoadResult,
@@ -9,6 +8,7 @@ import {
 import { canAct } from "./navigation";
 import { AutoTextarea } from "./AutoTextarea";
 import { InternalProjectsTab } from "./InternalProjectsTab";
+import { NoticeLines } from "./NoticeLines";
 import { message, projectsPlace, openProjectInUrl, setProjectsListTab, takeFlash, type Flash, type ProjectsPlace } from "./projectsShared";
 import { KitsetCardView } from "./ProjectCardView";
 import { ProjectsTable } from "./ProjectsTable";
@@ -42,7 +42,7 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
   useEffect(() => { if (createdSummary && createdSummary.project !== place.project) { createdSummary = null; setCreated(null); } }, [place.project]);
   if (place.project) return <>
     {created?.project === place.project && <div className={created.bad ? "warning-banner" : "success-banner"} role={created.bad ? "alert" : "status"}>
-      {created.note}{" "}<button type="button" className="secondary small" onClick={() => keepCreated(null)}>Скрыть</button>
+      <NoticeLines text={created.note} lead />{" "}<button type="button" className="secondary small" onClick={() => keepCreated(null)}>Скрыть</button>
     </div>}
     <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />
   </>;
@@ -168,12 +168,9 @@ function CreateFromCalc({ canRequest, close, done }: {
       ].filter(Boolean);
       const made = requestsNote(res);
       done(res.project, `Проект «${res.project}»: сборок ${res.assemblies}, позиций ${res.lines}` + (made ? `, ${made}` : "")
-        + (problems.length ? ` · ${problems.join(" · ")}` : ""), problems.length > 0);
+        + problems.map((text) => `\n${text}`).join(""), problems.length > 0);
     } catch (reason) {
-      // Сервер пишет текст для «Оформить заявку → Из расчёта» («вставьте диапазон … ниже») — здесь такого поля нет.
-      setError(reason instanceof ApiError && reason.status === 503
-        ? "Расчёт по ссылке сейчас не читается: чтение Google Таблиц на сервере не настроено. Сообщите администратору."
-        : message(reason, "Проект не заведён"));
+      setError(message(reason, "Проект не заведён"));
     } finally { setBusy(false); }
   }
 
@@ -182,7 +179,7 @@ function CreateFromCalc({ canRequest, close, done }: {
     onSubmit={() => void submit()} primary={{ label: busy ? "Читаю расчёт…" : withRequests ? "Создать проект и заявки" : "Создать проект" }}>
     <fieldset className="pw-group"><legend>Заказ</legend>
       <div className="form-grid">
-        <label className="wide">Ссылка на расчёт<input aria-label="Ссылка на расчёт" autoFocus value={url} placeholder="https://docs.google.com/spreadsheets/…" onChange={(event) => setUrl(event.target.value)} /></label>
+        <label className="wide">Ссылка на расчёт<input aria-label="Ссылка на расчёт" data-autofocus="" value={url} placeholder="https://docs.google.com/spreadsheets/…" onChange={(event) => setUrl(event.target.value)} /></label>
         <label>№ проекта<input value={form.number} placeholder="пусто — из расчёта" onChange={(event) => setForm({ ...form, number: event.target.value })} /></label>
         <label>Дедлайн<input type="date" min={today} value={form.deadline} onChange={(event) => { setForm({ ...form, deadline: event.target.value }); setPastAsked(false); }} /></label>
       </div>

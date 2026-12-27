@@ -319,7 +319,7 @@
 /* «Берём» и «⋯» (владелец 17.12.2026: «исправь кнопки»): кнопка строки одной ширины, прижата влево к «⋯», строки одной
    высоты с кнопкой и без; взять со склада («Взять», «Выбрать…») — основная, с цветной рамкой и заливкой; «Есть, не
    заведено…» — исключение (лежит в цеху, в ERP нет) — обычная кнопка без заливки. Без действия — пустая ячейка, не прочерк. */
-.kit-table { --kit-btn: 148px; --kit-picked: 184px; --kit-act: 44px; }
+.kit-table { --kit-btn: 148px; --kit-picked: 160px; --kit-act: 44px; }
 @media (min-width: 641px) { .kit-grid tr.kit-row > td { height: 28px; } }
 .kit-grid .kit-act { box-sizing: border-box; max-width: var(--kit-act); }
 .kit-grid th.kit-take, .kit-grid td.kit-take { width: var(--kit-btn); min-width: var(--kit-btn); text-align: left; }
@@ -340,8 +340,10 @@
 .kit-picked-art { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kit-picked-more { flex: none; white-space: pre; }
 .kit-sub { flex: none; display: inline-block; margin-right: 6px; padding: 0 4px; border-radius: 4px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-family: system-ui, sans-serif; font-size: 11px; line-height: 16px; vertical-align: 1px; }
-@media (max-width: 1500px) { .kit-table:not(.is-unpicked) { --kit-picked: 164px; } }
-@media (max-width: 1180px) { .kit-table:not(.is-unpicked) { --kit-picked: 120px; } .kit-grid th.kit-name, .kit-grid td.kit-name { min-width: 120px; max-width: 170px; } }
+/* «Набрано» — по содержимому (`--kit-picked-fit` считает KitTable), не уже заголовка и не шире предела экрана. */
+.kit-table:not(.is-unpicked) { --kit-picked-max: 184px; --kit-picked: clamp(78px, var(--kit-picked-fit, 160px), var(--kit-picked-max)); }
+@media (max-width: 1500px) { .kit-table:not(.is-unpicked) { --kit-picked-max: 120px; } }
+@media (max-width: 1180px) { .kit-table:not(.is-unpicked) { --kit-picked-max: 112px; } }
 @media (pointer: coarse) { .kit-table { --kit-act: 60px; } }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="none"] { color: var(--chip-danger-fg); background: var(--kb-none-bg); }
 .kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
@@ -362,18 +364,20 @@
 @media (pointer: coarse) { .kit-table { --kit-chk: 52px; --kit-act: 60px; } .kit-kb-head { min-height: 40px; } }
 /* «Узко» (критика 22.12.2026, K1): вся таблица не входит — закреплённая «Берём» закрывала предупреждение. Предупреждение
    стоит под кнопкой строки, в самой «Берём»; «Осталось» и «ГРН» — сразу за позицией, числа с единицей. */
-.kit-table.is-narrow { --kit-btn: 192px; }
+.kit-table.is-narrow { --kit-btn: 176px; }
 .kit-table.is-narrow .kit-unit-inline { display: inline; color: var(--muted-foreground); }
 .kit-table.is-narrow .kit-grid td, .kit-table.is-narrow .kit-grid th { padding-left: 6px; padding-right: 6px; }
-.kit-table.is-narrow .kit-grid :is(th, td).kit-name { min-width: 150px; max-width: 220px; white-space: normal; }
+.kit-table.is-narrow .kit-grid :is(th, td).kit-name { min-width: 220px; max-width: 420px; white-space: normal; }
+@media (max-width: 1180px) { .kit-table.is-narrow .kit-grid :is(th, td).kit-name { min-width: 200px; } }
 .kit-table.is-narrow .kit-grid td.kit-left { font-weight: 600; white-space: nowrap; }
 .kit-table.is-narrow .kit-grid td.kit-need { white-space: nowrap; }
 .kit-take-note { display: grid; gap: 1px; max-width: var(--kit-btn); margin-top: 3px; font-size: 12px; line-height: 1.25; color: var(--chip-warning-fg); white-space: normal; }
-.kit-take-note b { font-weight: 600; }
+.kit-take-note b { font-weight: 500; }
 .kit-grid tr.is-picked .kit-take-note, .kit-table .table-wrap .kit-grid tr.is-picked td.kit-note { color: var(--muted-foreground); }
 .kit-grid tr.kit-row { scroll-margin-top: 44px; }
 /* Ничего ещё не взято: «Набрано» по ширине заголовка, место — «Позиции». */
-.kit-table.is-unpicked { --kit-picked: 76px; }
+.kit-table.is-unpicked { --kit-picked: 78px; }
+.kit-table.is-unpicked.is-narrow { --kit-picked: 66px; }
 .kit-partly { display: inline-block; margin-left: 6px; padding: 0 4px; border-radius: 4px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 11px; line-height: 16px; }
 /* Метки КБ строки — только на телефоне (≤ 640 px), где столбцов КБ нет. */
 .kit-grid td.kit-kb-marks { display: none; }
@@ -466,7 +470,7 @@
 @media (pointer: coarse) { .lot-grid .lot-print-copies, .lot-print-key { min-height: 40px; height: 40px; } }
 /* Планшет 1024: ещё одна КБ помещается; действия строки КБ целиком в таблице. */
 @media (max-width: 1180px) {
-  .kit-table.is-narrow { --kit-place: 88px; --kit-btn: 164px; }
+  .kit-table.is-narrow { --kit-place: 88px; --kit-btn: 152px; }
   .page-window .fulfillment-lines :is(th, td) { padding-left: 6px; padding-right: 6px; }
 }
 /* Телефон: строка таблицы — карточкой «подпись: значение», действие на всю ширину; вбок листать нечего. */
@@ -491,3 +495,75 @@
 /* Главная кнопка строки КБ — одной ширины, что бы на ней ни стояло: ответ склада не двигает «⋯» под рукой. */
 .line-take > button.small:first-child { min-width: 152px; }
 .fb-typed { margin: 0; padding-left: 18px; line-height: 1.5; font-variant-numeric: tabular-nums; }
+
+/* Большой заказ на ноутбуке (обход 26.12.2026, KIT-25; макеты docs/design/kit-window-1227): окно — столбцом, прокручивается
+   только таблица, строка кнопок всегда видна целиком — сколько бы ни заняли вкладки КБ и полосы над таблицей. Очень низкое
+   окно (телефон боком) и телефон прокручиваются целиком, как раньше. */
+@media (min-width: 641px) and (min-height: 481px) {
+  .page-window:has(> .fulfillment-project > .kit-table) { display: flex; flex-direction: column; overflow: hidden; }
+  .page-window:has(> .fulfillment-project > .kit-table) > * { flex: none; }
+  .page-window > .panel.fulfillment-project:has(> .kit-table) { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; padding-top: 10px; padding-bottom: 0; }
+  .fulfillment-project > .kit-table { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; }
+  .kit-table > * { flex: none; }
+  .kit-table > .table-wrap { flex: 0 1 auto; min-height: 96px; max-height: none; }
+  .kit-table > .kit-foot { position: static; margin-bottom: 0; }
+}
+.kit-foot { flex-wrap: wrap; padding-top: 10px; padding-bottom: 10px; }
+.kit-foot > button { white-space: nowrap; }
+.kit-foot > .kit-sum { flex: 1 1 200px; }
+/* Вкладки КБ — одной строкой, лишние листаются вбок. */
+.page-window .fulfillment-project > .project-kb-bar { margin-bottom: 8px; }
+.page-window .project-kb-bar > .calendar-chips { flex: 1 1 auto; flex-wrap: nowrap; min-width: 0; overflow-x: auto; scrollbar-width: thin; overscroll-behavior-x: contain; padding: 2px 2px 4px; }
+.page-window .project-kb-bar .calendar-chip { flex: none; white-space: nowrap; }
+/* Строка — не больше двух строк текста: наименование режется на второй (целиком — в подсказке), шапка без лишней высоты. */
+.kit-table .kit-name-in { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; line-height: 1.3; overflow-wrap: anywhere; }
+@media (min-width: 641px) {
+  .kit-table .table-wrap .kit-grid thead th { padding-top: 5px; padding-bottom: 5px; }
+  .kit-table .table-wrap .kit-grid tbody tr.kit-row > td { padding-top: 3px; padding-bottom: 3px; }
+  .kit-table .kit-take-note > span { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+}
+@media (min-width: 641px) and (pointer: coarse) {
+  .kit-table .kit-grid .kit-hit { min-width: 40px; min-height: 40px; }
+  .kit-table .kit-grid .kit-take-one, .kit-table .kit-grid .board-menu-btn { min-height: 40px; }
+  .kit-table .table-wrap .kit-grid thead th { padding-top: 0; padding-bottom: 0; }
+}
+/* Галочка — посреди своего столбца, фокус — одним обычным кольцом: поля ячейки срезали его соседним столбцом, а рамка поля
+   ввода рисовала второе. */
+.kit-table .table-wrap .kit-grid :is(th, td).chk { padding-left: 0; padding-right: 0; }
+.kit-table .kit-hit input { flex: none; margin: 0; }
+@media (pointer: fine) { .kit-table .kit-hit input { width: 14px; height: 14px; min-height: 0; } }
+.kit-table .kit-hit input:focus { box-shadow: none; }
+/* До трёх КБ на ноутбуке 1366 видны все столбцы: длинные артикулы переносятся, «частично» — под числом. */
+@media (min-width: 1181px) {
+  .kit-table.is-narrow.is-few:not(.is-unpicked) { --kit-picked-max: 104px; }
+  .kit-table.is-narrow.is-few .kit-grid :is(th, td).kit-name { min-width: 150px; }
+  .kit-table.is-narrow.is-few .table-wrap .kit-grid td.kit-art { min-width: 78px; white-space: normal; overflow-wrap: anywhere; }
+  .kit-table.is-narrow.is-few .kit-partly { display: block; width: fit-content; margin: 1px 0 0 auto; }
+}
+/* Лежит на складе, но ещё не взято (KIT-17): та же синяя, что у набранного, но контуром — в руках ещё ничего нет. */
+.kb-dot[data-kb="stock"] { background: transparent; box-shadow: inset 0 0 0 2px var(--kb-ready); }
+.kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="stock"] { color: var(--chip-info-fg); background: color-mix(in srgb, var(--kb-ready) 4%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kb-ready) 34%, var(--card)); }
+.kit-kb-mark[data-kb="stock"] { color: var(--chip-info-fg); background: var(--card); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kb-ready) 45%, var(--card)); }
+/* Полосы скана над таблицей: встала в резерв · не встала · этому заказу не нужна (вопрос). */
+.kit-note-line { display: flex; align-items: center; gap: 12px; width: 0; min-width: 100%; box-sizing: border-box; min-height: 32px; padding: 4px 4px 4px 12px; border-radius: 8px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.kit-note-line.is-ok { background: var(--chip-success-bg); color: var(--chip-success-fg); }
+.kit-note-line.is-err { background: var(--chip-danger-bg); color: var(--chip-danger-fg); }
+.kit-note-line.is-ask, .kit-note-line.is-gone { background: var(--chip-warning-bg); color: var(--chip-warning-fg); }
+.kit-note-line.is-info { background: var(--chip-info-bg); color: var(--chip-info-fg); }
+.kit-note-line.is-wait { background: var(--accent); color: var(--muted-foreground); }
+.kit-note-line > span { min-width: 0; overflow-wrap: anywhere; }
+.kit-note-line > button { flex: none; }
+.kit-note-line > .link-button { padding: 4px; color: inherit; font-weight: 600; text-decoration: underline; }
+.kit-note-x { min-width: 28px; min-height: 28px; margin-left: auto; border: 0; border-radius: 6px; background: transparent; color: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.kit-note-x:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.kit-note-x:focus-visible { outline: var(--focus-ring); }
+.kit-note-more { font-size: 12px; color: var(--muted-foreground); }
+@media (pointer: coarse) { .kit-note-line > button { min-width: 40px; min-height: 40px; } }
+@media (max-width: 640px) {
+  .kit-foot > .secondary:disabled { display: none; }  /* выключенный шаг на телефоне — место, а не помощь: причина словами выше */
+  .kit-note-line { flex-wrap: wrap; }
+  .kit-note-line > span { flex: 1 1 calc(100% - 60px); }
+  .kit-note-line > .kit-note-x { order: 1; }
+  .kit-note-line > :is(.secondary, .link-button) { order: 2; }
+  .kit-table .kit-grid tr.kit-row td.kit-name .kit-name-in { -webkit-line-clamp: 3; line-clamp: 3; }
+}

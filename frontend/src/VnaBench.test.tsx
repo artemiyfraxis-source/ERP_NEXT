@@ -1939,7 +1939,7 @@ it("shows one verdict line per half, the muted estimate line and the server's re
   const lines = within(halves).getAllByText(/СИ\.05/);
   expect(lines).toHaveLength(2);
   expect(halves).toHaveTextContent("СИ.050 Годен · КСВН 1,081 · 3 100 МГц");
-  expect(halves).toHaveTextContent("СИ.051 Не годен · КСВН 1,23 · 2 400 МГц");
+  expect(halves).toHaveTextContent("СИ.051 Не годен · КСВН 1,230 · 2 400 МГц");
   expect(within(halves).getByText("оценка: U расширена — меры серии BNC ещё не закуплены")).toBeInTheDocument();
   expect(screen.getByText(/Записано: карточки СИ.050 и СИ.051/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Печать этикеток" }));
@@ -2009,7 +2009,7 @@ it("renders an unpaired run unchanged", async () => {
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   render(<VnaBench canEdit />);
   await lamp("Годен");
-  expect(outcomeNumbers()).toHaveTextContent("КСВН1,08на частоте3 100 МГцпогрешность0,02");
+  expect(outcomeNumbers()).toHaveTextContent("КСВН1,080на частоте3 100 МГцпогрешность0,02");
   expect(screen.queryByRole("group", { name: "Половины пары" })).toBeNull();
 });
 

@@ -176,10 +176,10 @@ jobs:
   migrations-pg:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["erp-ci", "split"]'), (inputs.runner || vars.CI_RUNNER)) && 'erp-ci' || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # as in deploy/docker-compose.yml (test/deploy/images.test.sh)
         env:
           POSTGRES_USER: erp
           POSTGRES_PASSWORD: erp
@@ -238,14 +238,15 @@ jobs:
             tests/migrations/test_0273_evidence_rows_immutable.py \
             tests/production/test_vna_control_migration.py tests/production/test_vna_control_infrastructure.py \
             tests/workflows/test_goods_item_correction_postgres.py \
-            tests/workflows/test_kit_marks_cleanup_postgres.py \
+            tests/workflows/test_kit_marks_cleanup_postgres.py tests/workflows/test_kitset_reserve_postgres.py \
             tests/workflows/test_arbiter_close.py tests/workflows/test_etk_norm_edits_postgres.py \
-            tests/references/test_record_archive_postgres.py \
+            tests/references/test_record_archive_postgres.py tests/references/test_refs_maps_postgres.py \
             tests/references/test_etk_pass_refdata_1222.py \
             tests/techcards/test_card_delete_postgres.py tests/test_database_timezone_postgres.py \
             tests/workflows/test_techcards_rebuild_postgres.py tests/workflows/test_machine_rebind_postgres.py \
             tests/warehouse/test_scan_agent_install_postgres.py tests/workflows/test_goods_qc_postgres.py \
             tests/shipping/test_customers_postgres.py \
+            tests/warehouse/test_scan_reread.py tests/migrations/test_0281_scan_job_reread.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |
@@ -299,7 +300,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # as in deploy/docker-compose.yml (test/deploy/images.test.sh)
         env:
           POSTGRES_USER: erp
           POSTGRES_PASSWORD: erp

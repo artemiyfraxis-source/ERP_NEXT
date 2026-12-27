@@ -14,12 +14,12 @@ import { canonicalTrack, trackProblem, trackWarning } from "./phone";
 export function TrackWindow({ title, shipments, reload, close }: {
   title: string; shipments: DispatchShipment[]; reload: () => Promise<void> | void; close: () => void;
 }) {
-  const { busy, error, notice, mutate } = useMutate(reload);
+  const { busy, error, notice, said, mutate } = useMutate(reload);
   const [tracks, setTracks] = useState<Record<string, string>>(() => Object.fromEntries(shipments.map((shipment) => [shipment.id, shipment.track_number])));
   return <PageWindow label={`Трек ${title}`} close={close} size="table">
     <section className="panel intake-window intake-track">
       <header className="page-head"><h2>Трек-номер · {title}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <Banners error={error} notice={notice} />
+      <Banners error={error} notice={notice} said={said} />
       {shipments.length === 0 && <div className="empty">Упакованных отправок с доставкой ТК нет.</div>}
       {shipments.slice().sort(compareShipments).map((shipment) => {
         const ready = readyForTrack(shipment) || Boolean(shipment.track_number);

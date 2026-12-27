@@ -348,13 +348,13 @@ def test_a_material_is_one_row_per_name_and_maker(references_api):  # noqa: F811
     assert tube("КВТ").status_code == 201
     assert tube("Raychem").status_code == 201  # the same tube of another maker is a row of its own
     same = tube(" квт ")
-    assert same.status_code == 422 and "производителя «квт»" in same.json()["detail"]
+    assert same.status_code == 422 and "производителя «КВТ»" in same.json()["detail"]
     assert tube().status_code == 201
     assert tube().status_code == 422  # no maker equals no maker
 
     assert tube("КВТ", "ТУТ-4/2-Ч", name="Трубка 4/2 черная").status_code == 201
     renamed = tube("КВТ", "тут-4/2-ч", name="Трубка ТУТ 4 на 2")
-    assert renamed.status_code == 422 and "артикулом «тут-4/2-ч»" in renamed.json()["detail"]
+    assert renamed.status_code == 422 and "артикулом «ТУТ-4/2-Ч»" in renamed.json()["detail"]  # as that row writes it
     assert tube("Raychem", "ТУТ-4/2-Ч", name="Трубка 4/2 черная (R)").status_code == 201
 
 

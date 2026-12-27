@@ -159,3 +159,26 @@ def test_journal_words_translate_only_the_removed_words():
     assert words("Этап КБ", "", "В работе", "КБ1") == ("Этап КБ", "", "В работе", "КБ1", "")
     assert words("Блокер", "ХОЛД", "", "") == ("Блокер", "СТОП", "", "", "")
     assert words("Блокер", "ОЖИД ИНФ", "", "") == ("Блокер", "ОЖИД ИНФ", "", "", "")
+
+
+def test_a_crm_lead_title_skips_its_project_by_name_and_the_others_come_in(state):
+    """Название обращения вместо заказчика: строка названа в отчёте и пропущена целиком, остальные номера заводятся."""
+    from tests.techcards.calc_sheets import calc_sheets
+
+    lead = FakeSheets(calc_sheets(project_cell="591К.3", customer="Новый контакт по звонку с +7 000 000-00-00 из CoMagic"),
+                      title="591К.3 Расчет")
+    good = FakeSheets()
+
+    class Both:
+        def read_sheets(self, spreadsheet_id, names):
+            return (lead if spreadsheet_id == "1Other-calc" else good).read_sheets(spreadsheet_id, names)
+
+    report = projects_import.load_projects(["591К.3", "708К.4"], PROD, SHOP, Both(), state, now=NOW, source_zone=SHEETS)
+
+    assert report["loaded"] == ["708К.4: КБ 2, строк 3"] and report["failed"] == []
+    [skipped] = report["skipped"]
+    assert skipped.startswith("591К.3: не заведён — Вместо заказчика в расчёте (ЗКЗ!B3) — название обращения из CRM")
+    assert "+7" not in skipped
+    with state.production_uow_factory() as uow:  # no half project: neither the registry row nor the journal
+        assert [item.project for item in uow.plan_projects.list()] == ["708К.4"]
+        assert {event.project for event in uow.plan_events.list()} == {"708К.4"}

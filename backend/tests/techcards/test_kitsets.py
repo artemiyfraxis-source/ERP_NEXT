@@ -220,12 +220,18 @@ def test_two_rows_with_different_quantities_and_no_edits_keep_their_own(no_scrap
     ({"pos": 0, "link": "https://s.example/1"}, {"link": "https://s.example/1"}, {}),
 ], ids=["без правок", "ГРН у первой", "имя первой", "имя второй", "на 1 шт первой", "на 1 шт второй", "брак второй", "ссылка первой"])
 def test_each_of_two_rows_of_one_article_keeps_its_own(no_scrap, calc, edit, first, second):
-    """Строк столько же — каждая остаётся при своём. Число из расчёта сохранённую строку не меняет — как и у одной."""
+    """Строк столько же — каждая остаётся при своём. Число из расчёта сохранённую строку не меняет — как и у одной; какие
+    числа разошлись, сказано."""
     stored = _stored(("1", "2"), *([edit] if edit else []))
     expected = [_tube(**{"per": "1", **first}), _tube(**{"per": "2", **second})]
     assert _held(stored) == expected
     again, notes = refresh_from_calc(_twins(*calc), stored, who="Т", now=NOW)
-    assert (_held(again), notes) == (expected, ())
+    assert _held(again) == expected
+    assert not any("изменилось число строк" in note or "убраны" in note for note in notes)
+    differ = [(fresh, row[0]) for fresh, row in zip(calc, expected) if fresh != row[0]]
+    said = [note for note in notes if "«на 1 шт» оставлено" in note]
+    assert len(said) == bool(differ)
+    assert all(f"в расчёте {fresh}, в карточке {held}" in said[0] for fresh, held in differ)
 
 
 GRN = LOT["grn"]
@@ -245,7 +251,7 @@ ON_FIRST, NAMED = {"pos": 0, "lot": LOT}, {"pos": 0, "name": "Трубка FRX"}
 ], ids=["имена и ГРН", "имена, поровну на 1 шт", "три строки", "поровну на 1 шт", "переставлены", "одна заменена"])
 def test_as_many_rows_as_before_keep_their_own_in_order(no_scrap, was, edits, calc, expected):
     again, notes = refresh_from_calc(_twins(*calc), _stored(was, *edits), who="Т", now=NOW)
-    assert (_held(again), notes) == (expected, ())
+    assert _held(again) == expected and not any("изменилось число строк" in note for note in notes)
 
 
 @pytest.mark.parametrize(("was", "edits", "calc", "held"), [
@@ -281,7 +287,7 @@ def test_another_number_of_rows_takes_the_calculation_and_names_what_was(no_scra
 
 
 @pytest.mark.parametrize(("edits", "notes"), [
-    ((), ()),
+    ((), (f"КБ1: строк больше нет в расчёте, убраны: {TWIN}.",)),
     ((ON_FIRST,), (f"КБ1: ГРН {GRN} снят с «Трубка»: строки больше нет в расчёте.",)),
 ])
 @pytest.mark.parametrize("was", [("1",), ("1", "2")])
@@ -387,8 +393,12 @@ def test_an_article_with_one_row_is_refreshed_as_before():
         keep = rng.random() < 0.5
         before = _write_from_calc_203055f29(data, current, who="Х", now=NOW, keep_manual_run=keep)
         after, notes = refresh_from_calc(data, current, who="Х", now=NOW, keep_manual_run=keep)
-        assert repr(after) == repr(before)
-        assert all("строки больше нет в расчёте" in note for note in notes)
+        # КБ расчёта — как раньше; КБ, которой в нём нет, остаётся в карточке какой была (обход 26.12.2026)
+        listed, left = after.assemblies[:len(data.assemblies)], after.assemblies[len(data.assemblies):]
+        assert repr(replace(after, assemblies=listed)) == repr(before)
+        in_calc = {item.index for item in data.assemblies}
+        assert left == tuple(item for item in (current.assemblies if current else ()) if item.index not in in_calc)
+        assert current is not None or notes == ()
         checked += current is not None
     assert checked > 300
 
@@ -1052,3 +1062,114 @@ def test_a_kb_of_marks_only_has_nothing_to_pick_and_says_why():
         "набирать нечего: все позиции — расходник маркиратора"
     )
     assert kitsets.nothing_to_pick(assembly) == ""
+
+
+# ── «Обновить из расчёта» говорит, что изменилось и что оставлено (обход 26.12.2026, PRJ-10) ────────────────────────
+
+
+def _calc(**cells):
+    """Расчёт `calc_sheets` с другими ячейками СПЯ: {артикул: (наименование, «на 1 шт», ссылка)}, None — строки нет."""
+    sheets = calc_sheets()
+    rows = []
+    for row in sheets["СПЯ"]:
+        change = cells.get(row[1], ...)
+        if change is None:
+            continue
+        rows.append(row if change is ... else [*row[:3], *(str(cell) for cell in change)])
+    sheets["СПЯ"] = grid(rows)
+    return parse(sheets)
+
+
+def test_a_kept_quantity_that_differs_from_the_calculation_is_named_with_both_numbers():
+    stored = write_from_calc(_calc(), None, who="Т", now=NOW)
+    again, notes = refresh_from_calc(_calc(**{"43025-0400": ("Корпус Molex", "2,5", "Склад")}), stored, who="Т", now=NOW)
+    assert str(again.assembly("КБ1").components[1].per_unit) == "2"  # the card's number stays
+    assert notes == (
+        "КБ1: «на 1 шт» оставлено как в карточке: 43025-0400 — в расчёте 2,5, в карточке 2. "
+        "Нужно число из расчёта — поправьте в «Спецификации».",)
+
+
+def test_names_links_rows_runs_and_a_new_kb_are_named():
+    data = _calc()
+    stored = write_from_calc(data, None, who="Т", now=NOW).with_run("КБ2", 90, who="Т", now=NOW)
+    fresh = _calc(**{"43025-0400": ("Корпус другой", "2", "https://s.example/2"), "UL1007 22AWG": None})
+    fresh = replace(fresh, customer="АО Новый", assemblies=(
+        replace(fresh.assemblies[0], name="Жгут питания 2", run=Decimal("25"),
+                components=(*fresh.assemblies[0].components, KitComponent(article="NEW-1"))),
+        fresh.assemblies[1], KitAssembly(index="КБ3", name="Ещё", run=Decimal("5")),
+    ))
+    _again, notes = refresh_from_calc(fresh, stored, who="Т", now=NOW)
+    assert notes == (
+        "Заказчик: «ООО Заказчик» → «АО Новый».",
+        "КБ1: название «Жгут питания» → «Жгут питания 2».",
+        "КБ1: тираж 10 → 25 по расчёту.",
+        "КБ1: новые строки из расчёта: NEW-1.",
+        "КБ1: строк больше нет в расчёте, убраны: UL1007 22AWG.",
+        "КБ1: наименование оставлено как в карточке, в расчёте другое: 43025-0400.",
+        "КБ1: ссылка оставлена как в карточке, в расчёте другое: 43025-0400.",
+        "КБ2: тираж 90 введён вручную и оставлен, в расчёте 4.",
+        "КБ3 добавлена из расчёта: тираж 5, строк состава 0.",
+    )
+
+
+def test_an_unchanged_calculation_says_nothing_and_leaves_the_same_content():
+    stored = write_from_calc(_calc(), None, who="Т", now=NOW)
+    again, notes = refresh_from_calc(_calc(), stored, who="Другой", now=LATER)
+    assert notes == () and kitsets.same_content(again, stored)
+    edited = stored.with_run("КБ1", 90, who="Т", now=NOW)
+    assert not kitsets.same_content(edited, stored)
+
+
+def test_nothing_is_said_about_the_quantities_of_an_excluded_kb():
+    stored = write_from_calc(_calc(), None, who="Т", now=NOW).excluded("КБ1", reason="Снята", who="Т", now=NOW)
+    fresh = _calc(**{"43025-0400": ("Корпус Molex", "7", "Склад")})
+    assert refresh_from_calc(fresh, stored, who="Т", now=NOW)[1] == ()
+
+
+def test_a_kb_gone_from_the_calculation_stays_in_the_card_as_it_was():
+    stored = write_from_calc(_calc(), None, who="Т", now=NOW)
+    fresh = _calc()
+    again, _notes = refresh_from_calc(replace(fresh, assemblies=fresh.assemblies[1:]), stored, who="Т", now=NOW)
+    assert [item.index for item in again.assemblies] == ["КБ2", "КБ1"]
+    assert again.assembly("КБ1") == stored.assembly("КБ1")
+
+
+@pytest.mark.parametrize(("title", "lead"), [
+    ("Новый контакт по звонку с +7 000 000-00-00 из CoMagic", True),
+    ("Новый контакт по звонку с +7 000 000-00-00", True),
+    ("Новая заявка", False), ("ООО «Новый контакт»", False), ("АО «Новые технологии»", False),
+    ("Новый Звонок ООО", False), ("", False), (None, False), ("CoMagic", True),
+])
+def test_a_crm_lead_title_is_not_a_customer(title, lead):
+    assert kitsets.customer_is_lead_title(title) is lead
+    # The partner's feed creates its projects by this rule, by itself: a lead title must not stop it.
+    assert kitsets.customer_is_placeholder(title) is (not title)
+
+
+def test_a_kb_is_restored_right_after_it_was_excluded_when_sqlite_dropped_the_zone():
+    """PRJ-29: the moment read back is the shop wall clock, not UTC."""
+    from datetime import timedelta
+
+    from app.shared.clock import SHOP_TZ
+
+    moment = datetime(2026, 12, 26, 12, 0, tzinfo=SHOP_TZ)
+    stored = write_from_calc(_calc(), None, who="Т", now=NOW).excluded("КБ2", reason="Снята", who="Т", now=moment)
+    naive = replace(stored, exclusions=(replace(stored.exclusions[0], excluded_at=moment.replace(tzinfo=None)),))
+    assert naive.restored("КБ2", who="Т", now=moment + timedelta(seconds=1)).exclusion("КБ2") is None
+    with pytest.raises(KitsetValidationError, match="раньше"):
+        naive.restored("КБ2", who="Т", now=moment - timedelta(minutes=1))
+
+
+def test_a_changed_kb_sheet_a_filled_name_and_an_excluded_kb_are_named():
+    data = _calc()
+    ops = tuple(replace(item, calc_ops=({"code": "CUT_WIRE", "len": "100"},)) for item in data.assemblies)
+    stored = write_from_calc(replace(data, assemblies=ops), None, who="Т", now=NOW).excluded("КБ2", reason="Снята", who="Т", now=NOW)
+    fresh = _calc(**{"UL1007 22AWG": ("Провод UL1007", "1,5", "https://snab.example/ul1007")})
+    fresh = replace(fresh, assemblies=(
+        replace(fresh.assemblies[0], calc_ops=({"code": "CUT_WIRE", "len": "120"},)),
+        replace(fresh.assemblies[1], calc_ops=ops[1].calc_ops, name="Другое имя")))
+    assert refresh_from_calc(fresh, stored, who="Т", now=NOW)[1] == (
+        "КБ1: строки листа КБ1 расчёта (длины резки, лужение) изменились и взяты из расчёта.",
+        "КБ1: пустые наименование или ссылка заполнены из расчёта: UL1007 22AWG.",
+        "КБ2 (снята с заказа): данные обновлены по расчёту.",
+    )

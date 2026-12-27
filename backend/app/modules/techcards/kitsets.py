@@ -8,7 +8,7 @@ name, the link and the chosen warehouse lot survive «Обновить из ра
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 import re
 from typing import Any, Iterable, Mapping
@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from app.modules.requests.domain import normalize_unit, unit_for_type
+from app.shared.clock import as_utc, shop_moment
 
 from .etk_parts import kit_article
 from .harness.schema import HARNESS_CONTENT_TYPE, HARNESS_UNLINKED_CONTENT_TYPE
@@ -209,6 +210,18 @@ _LEGAL_FORM_ONLY = re.compile(r"^(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|НПО
 def customer_is_placeholder(value: object) -> bool:
     """Пустой заказчик или одна форма собственности с пробелами/кавычками («ООО "», «АО «»», «ИП»)."""
     return bool(_LEGAL_FORM_ONLY.match(str(value or "").strip()))
+
+
+_LEAD_TITLE = re.compile(
+    r"\bco\s?magic\b|^\W*нов(?:ый|ая|ое)\s+(?:контакт|лид|сделка|обращение)\s+(?:по|из|с)\s", re.IGNORECASE,
+)
+
+
+def customer_is_lead_title(value: object) -> bool:
+    """The title a CRM gives a call it knows nothing about («Новый контакт по звонку с … из CoMagic»), not a customer
+    (обход 26.12.2026, 921К.1). Apart from `customer_is_placeholder`: the partner's feed creates its projects by that
+    one, and such a title must not hold an automatic creation back."""
+    return bool(_LEAD_TITLE.search(str(value or "")))
 
 
 def project_key(value: object) -> str:
@@ -574,10 +587,8 @@ class Kitset:
 
 
 def _before(left: datetime, right: datetime) -> bool:
-    """`left < right`; SQLite hands timestamps back without the zone, so a naive one is read as UTC."""
-    if (left.tzinfo is None) != (right.tzinfo is None):
-        left, right = (value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc) for value in (left, right))
-    return left < right
+    """`left < right` as moments; SQLite hands a timestamp back without its zone — the shop wall clock `shop_now` wrote."""
+    return as_utc(shop_moment(left)) < as_utc(shop_moment(right))
 
 
 def _lot(value: Any) -> KitLot | None:
@@ -629,11 +640,88 @@ def _dropped_note(index: str, article: str, stored: list[KitComponent], fresh: l
             f"Было: {'; '.join(held)}. Проверьте и задайте заново.")
 
 
+def _comma(value: Decimal) -> str:
+    return _display(value).replace(".", ",")
+
+
+def _named(names: Iterable[str], limit: int = 8) -> str:
+    listed = list(dict.fromkeys(names))
+    more = len(listed) - limit
+    return ", ".join(listed[:limit]) + (f" и ещё {more}" if more > 0 else "")
+
+
+def index_key(index: object) -> str:
+    """How `Kitset.assembly` and the exclusion rows compare КБ indexes."""
+    return str(index or "").strip().upper()
+
+
+def _kept_notes(index: str, kept: list[tuple[KitComponent, KitComponent]]) -> list[str]:
+    """What stayed as the card holds it although the calculation says otherwise: (the calculation's row, the card's row).
+    Every quantity is named with both numbers — the kit and the purchase go by the card's; names and links by article.
+    «% брака» is not compared: the calculation has no such column."""
+    notes = []
+    retyped = [f"{fresh.article}: «{was.type}» → «{fresh.type}»" for fresh, was in kept if fresh.type != was.type]
+    if retyped:
+        notes.append(f"{index}: тип строк изменён по расчёту: {_named(retyped)}.")
+    filled = [fresh.article for fresh, was in kept
+              if (fresh.name and not was.name) or (fresh.link and not was.link)]
+    if filled:
+        notes.append(f"{index}: пустые наименование или ссылка заполнены из расчёта: {_named(filled)}.")
+    articles = [fresh.article for fresh, _ in kept]
+    numbers = [
+        f"{fresh.article}{f' «{was.name}»' if articles.count(fresh.article) > 1 and was.name else ''} — "
+        f"в расчёте {_comma(fresh.per_unit)}, в карточке {_comma(was.per_unit)}"
+        for fresh, was in kept if fresh.per_unit != was.per_unit
+    ]
+    if numbers:
+        notes.append(f"{index}: «на 1 шт» оставлено как в карточке: {'; '.join(numbers)}. "
+                     "Нужно число из расчёта — поправьте в «Спецификации».")
+    for field_name, words in (("name", "наименование оставлено"), ("link", "ссылка оставлена")):
+        other = [
+            fresh.article for fresh, was in kept
+            if getattr(was, field_name) and getattr(fresh, field_name)
+            and getattr(was, field_name) != getattr(fresh, field_name)
+        ]
+        if other:
+            notes.append(f"{index}: {words} как в карточке, в расчёте другое: {_named(other)}.")
+    return notes
+
+
+def _change_notes(before: KitAssembly, after: KitAssembly, fresh: KitAssembly) -> list[str]:
+    """What the calculation changed in the КБ (its name, run, rows) and a run it could not change."""
+    index = after.index
+    notes = []
+    if before.name != after.name:
+        notes.append(f"{index}: название «{before.name}» → «{after.name}».")
+    if before.run != after.run:
+        notes.append(f"{index}: тираж {_comma(before.run)} → {_comma(after.run)} по расчёту.")
+    elif after.run_manual and fresh.run != after.run:
+        notes.append(f"{index}: тираж {_comma(after.run)} введён вручную и оставлен, в расчёте {_comma(fresh.run)}.")
+    had, has = ({row.article for row in item.components} for item in (before, after))
+    added = [row.article for row in after.components if row.article not in had]
+    if added:
+        notes.append(f"{index}: новые строки из расчёта: {_named(added)}.")
+    bound = {row.article for row in before.components if row.lot is not None}  # named with their ГРН by the other note
+    gone = [row.article for row in before.components if row.article not in has | bound]
+    if gone:
+        notes.append(f"{index}: строк больше нет в расчёте, убраны: {_named(gone)}.")
+    if before.calc_ops != after.calc_ops:
+        notes.append(f"{index}: строки листа {index} расчёта (длины резки, лужение) "
+                     f"{'прочитаны' if before.calc_ops is None else 'изменились и взяты из расчёта'}.")
+    return notes
+
+
+def same_content(left: Kitset, right: Kitset) -> bool:
+    """Two versions of a card that differ in nothing but who saved them last and when."""
+    return replace(left, updated_at=right.updated_at, updated_by=right.updated_by, version=right.version) == right
+
+
 def refresh_from_calc(
     data: CalcKitset, current: Kitset | None, *, who: str, now: datetime, keep_manual_run: bool = True,
 ) -> tuple[Kitset, tuple[str, ...]]:
-    """`tcKitsetWrite_(keepEdits=true)`: rows rebuilt from the calculation, a person's numbers kept. → (the card, what was
-    NOT kept, for the person).
+    """`tcKitsetWrite_(keepEdits=true)`: rows rebuilt from the calculation, a person's numbers kept. → (the card, what the
+    person must know: what changed, what was kept against the calculation, what was not kept). An unchanged calculation
+    over an unedited card says nothing.
 
     Kept per КБ + артикул, row by row: на 1 шт и % брака always; наименование and ссылка when the person filled them
     (введённое сильнее расчёта); the lot binding (расчёт про склад ничего не знает). An article with as many rows as before
@@ -642,14 +730,24 @@ def refresh_from_calc(
     stored ones held is named (`_dropped_note`). Rows the technologist added (`manual`) stay at the end of their КБ; once the
     calculation lists the same article, its row takes over. A run typed in ERP (`run_manual`) stays too — unless
     `keep_manual_run` is off (the rows are typed anew).
+
+    A КБ the calculation no longer has stays in the card as it stands, after the calculation's ones, with its composition, КД
+    and ТК (обход 26.12.2026: it vanished without a word while its kit request stayed on the board). Whether it leaves the
+    order, and what the person reads about it, is decided by `workflows.kitset_refresh` — it needs the КБ's requests, tasks and
+    goods.
     """
     stored: dict[tuple[str, str], list[KitComponent]] = {}
     for assembly in current.assemblies if current is not None else ():
         for component in assembly.components:
             stored.setdefault((assembly.index, component.article), []).append(component)
     notes: list[str] = []
+    if current is not None and data.customer != current.customer:
+        notes.append(f"Заказчик: «{current.customer}» → «{data.customer}».")
+    if current is not None and data.calc_source != current.calc_source:
+        notes.append("Ссылка на расчёт в карточке заменена.")
     assemblies = []
     for assembly in data.assemblies:
+        kept: list[tuple[KitComponent, KitComponent]] = []
         components = list(assembly.components)
         places: dict[str, list[int]] = {}
         for place, component in enumerate(components):
@@ -662,6 +760,7 @@ def refresh_from_calc(
                 notes.append(_dropped_note(assembly.index, article, before, [components[place] for place in mine]))
                 continue
             for place, was in zip(mine, before):
+                kept.append((components[place], was))
                 components[place] = _with_stored(components[place], was)
         previous = current.assembly(assembly.index) if current is not None else None
         listed = {component.article for component in components}
@@ -675,6 +774,23 @@ def refresh_from_calc(
         assemblies.append(replace(
             assembly, components=tuple(components), calc_ops=ops, run=run, run_manual=run_manual,
         ))
+        if current is None:
+            continue
+        if current.exclusion(assembly.index) is not None:  # nothing is picked or bought for it: one line is enough
+            if previous is not None and previous != assemblies[-1]:
+                notes.append(f"{assembly.index} (снята с заказа): данные обновлены по расчёту.")
+            continue
+        if previous is None:
+            notes.append(f"{assembly.index} добавлена из расчёта: тираж {_comma(run)}, строк состава {len(components)}.")
+            continue
+        said = [*_change_notes(previous, assemblies[-1], assembly), *_kept_notes(assembly.index, kept)]
+        after = assemblies[-1].components
+        if [row.article for row in after] != [row.article for row in previous.components] \
+                and sorted(row.article for row in after) == sorted(row.article for row in previous.components):
+            said.append(f"{assembly.index}: порядок строк взят из расчёта.")
+        notes += said
+    in_calc = {index_key(assembly.index) for assembly in data.assemblies}
+    assemblies += [item for item in (current.assemblies if current else ()) if index_key(item.index) not in in_calc]
     listed = {(assembly.index, component.article) for assembly in assemblies for component in assembly.components}
     notes += [f"{index}: ГРН {row.lot.grn} снят с «{row.name or article}»: строки больше нет в расчёте."
               for (index, article), rows in stored.items() if (index, article) not in listed

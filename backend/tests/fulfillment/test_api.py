@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
@@ -109,13 +110,16 @@ def fulfillment_api():
 
 def test_receiver_binds_a_human_selected_lot_and_issues_only_the_complete_kit(fulfillment_api):
     client, lot, factory = fulfillment_api
+    with factory() as uow:  # метры: в конце возвращают полметра, а штуки возвращают только целиком
+        uow.warehouse.add(replace(uow.warehouse.get(lot.id), unit="м", version=lot.version + 1))
+        uow.commit()
     created = client.post(
         "/api/issues",
         headers={"Idempotency-Key": "kitset-35k-s-13-kb-1"},
         json={
             "purpose": "35К.С.13 / КБ-1",
             "deadline": "2026-10-01",
-            "lines": [{"article": "КД-1", "name": "Разъём", "unit": "шт", "requirement": "6"}],
+            "lines": [{"article": "КД-1", "name": "Разъём", "unit": "м", "requirement": "6"}],
         },
     )
     body = created.json()["request"]
@@ -199,8 +203,9 @@ def test_print_and_return_sheet_endpoints(fulfillment_api):
     assert sheet["title"] == f"ЗАЯВКА НА ВЫДАЧУ {body['number']}"
     assert sheet["columns"][:4] == ["№", "Артикул КД", "Набрано", "Наименование"]
     assert sheet["rows"][0][2] == ""  # ничего не взято — «Набрано» пусто
-    assert sheet["rows"][0][4] == "— ждём поставки —"
-    assert "Разъём" in sheet["note"]
+    # Партия лежит на складе: лист называет её место и ГРН (обход 26.12), недобора нет.
+    assert sheet["rows"][0][4] == lot.grn
+    assert sheet["rows"][0][8] == "6" and "НЕДОБОР" not in sheet["note"]
 
     bound = client.post(
         f"/api/issues/{body['id']}/lines/{body['lines'][0]['id']}/bind",
@@ -223,7 +228,7 @@ def test_print_and_return_sheet_endpoints(fulfillment_api):
     issued_body = issued.json()["request"]
 
     printed_after_issue = client.get(f"/api/issues/{body['id']}/print")
-    assert printed_after_issue.json()["sheet"]["rows"][0][7] == "6"  # «Набрать» = выдано после проводки
+    assert printed_after_issue.json()["sheet"]["rows"][0][7:9] == ["6", "—"]  # «Выдано» 6, набирать больше нечего
     # «Набрано» — артикул партии из базы (у партии без своего артикула это её наименование); кода у неё нет — сравнить
     # с КД-1 нельзя, и «замена» не ставится (17.12 после выпуска).
     assert printed_after_issue.json()["sheet"]["rows"][0][2] == "Разъём"
@@ -290,7 +295,7 @@ def test_deadline_is_required_by_the_api(fulfillment_api):
     )
 
     assert response.status_code == 422
-    assert response.json()["detail"] == "Укажи дедлайн."
+    assert response.json()["detail"] == "Укажите дедлайн."
 
 
 def test_list_carries_project_and_rack_layout(fulfillment_api):
@@ -373,7 +378,7 @@ def test_only_admin_deletes_and_the_reserve_goes_back(fulfillment_api):
 
     assert refused.status_code == 403
     assert deleted.status_code == 200, deleted.text
-    assert deleted.json()["message"] == "Заявка удалена: позиций 1, снят резерв с 1 партий."
+    assert deleted.json()["message"] == "Заявка удалена: 1 позиция, резерв снят с 1 партии."
     with factory() as uow:
         assert uow.fulfillment.get(UUID(body["id"])) is None
         assert uow.warehouse.get(lot.id).reserved == Decimal("0")
@@ -396,7 +401,7 @@ def test_issued_request_cannot_be_deleted(fulfillment_api):
     assert refused.status_code == 422
     assert refused.json()["detail"] == (
         f"Заявка {body['number']} уже выдавалась (позиций с выдачей: 1). "
-        "Удалять её нельзя — это документ проведённого списания. Оформи возврат."
+        "Удалять её нельзя — это документ проведённого списания. Оформите возврат."
     )
 
 

@@ -40,6 +40,7 @@ from app.modules.production.qc_items import (
     accept_batch,
     attempt_measurement,
     batch_block,
+    batch_suggestions,
     defect_class_refusal,
     batch_candidates,
     vswr_gaps,
@@ -239,6 +240,9 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
             # Подсказка — только код из списка дефектов окна; кода нет в СТО задания — место без кода.
             "suggest": ({"code": block.code if block.code in codes else None, "location": block.location}
                         if block is not None and block.code is not None else None),
+            # То же по каждой проверке «не годно» (КСВН, затухание, размеры…): без кода — под именем проверки.
+            "suggestions": [{"code": code, "name": name, "location": place} for code, name, place in
+                            (batch_suggestions(latest, measurement, codes) if block is not None else ())],
         })
     # Чек-лист первого изделия окна (или задания) — и колонки, и «Контроль ОТК по ЭТК» (как карточка изделия).
     first = min(candidates or serials, key=lambda serial: serial.position) if (candidates or serials) else None
