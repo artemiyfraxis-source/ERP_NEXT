@@ -211,8 +211,9 @@ def test_the_titles_are_the_screens_titles():
     assert block("export const FIELD_TITLES") == domain.FIELD_TITLES
     assert block("const HEADERS") == domain.HEADER_TITLES
     assert [shown_title(name) for name in ("Артикул\n контакта (REEL)", "Усилие обрыва контакта, N", "Series", "Потребление,вват/ч",
-                                           "Шаг\nразьема", "terSeries")] == [
-        "Артикул контакта (катушка)", "Усилие обрыва контакта, Н", "Серия", "Потребление, Вт", "Шаг разъёма, мм", "Серия"]
+                                           "Шаг\nразьема", "terSeries", "Сечение, мм2")] == [
+        "Артикул контакта (катушка)", "Усилие обрыва контакта, Н", "Серия", "Потребление, Вт", "Шаг разъёма, мм", "Серия",
+        "Сечение, мм²"]
 
 
 # --- REF-16: a repeated map key is named ---

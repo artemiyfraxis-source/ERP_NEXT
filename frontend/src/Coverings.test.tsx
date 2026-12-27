@@ -103,16 +103,59 @@ it("searches across the groups", async () => {
   expect(blockLines()).toEqual(["Оплётки · 1"]); // the empty blocks are not shown
 });
 
-it("moves a row to another group by hand and back to «Авто»", async () => {
+it("moves a row to another group by hand in its window, on «Сохранить»", async () => {
   const load = mockCoverings();
   const save = vi.spyOn(referencesApi, "setCoveringGroup").mockResolvedValue({} as never);
+  const edit = vi.spyOn(referencesApi, "editRecord");
   render(<CoveringsTable canEdit />);
-  fireEvent.click(await screen.findByText("Гофра 8,5мм".replace("Гофра", "Трубка гофрированная")));
+  fireEvent.click(await screen.findByText("Трубка гофрированная 8,5мм"));
   const select = await screen.findByRole("combobox", { name: "Раздел оболочек" });
   expect(select).toHaveValue("");
   fireEvent.change(select, { target: { value: "Прочее" } });
+  expect(save).not.toHaveBeenCalled(); // nothing is written before «Сохранить»
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
   await waitFor(() => expect(save).toHaveBeenCalledWith("g1", "Прочее"));
   await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+  expect(edit).not.toHaveBeenCalled();
+  expect(await screen.findByRole("status")).toHaveTextContent("Запись сохранена");
+});
+
+it("returns a hand-set group to «Авто» and writes the other cells as field edits", async () => {
+  mockCoverings({ ...DATA, rows: [row({ id: "g1", name: "Гофра 8,5", group: "corrugated", group_source: "вручную" })] });
+  vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, records: [
+    { id: "g1", tab: "cov", display_text: "Гофра 8,5", source_sheet: "БД.МАТ", fields: { Наименование: "Гофра 8,5", Цвет: "черный", "Раздел оболочек": "Гофра" } }] });
+  const save = vi.spyOn(referencesApi, "setCoveringGroup").mockResolvedValue({ id: "g1", tab: "cov", display_text: "", source_sheet: "", fields: {} });
+  const edit = vi.spyOn(referencesApi, "editRecord").mockResolvedValue({ id: "g1", tab: "cov", display_text: "", source_sheet: "", fields: {} });
+  render(<CoveringsTable canEdit />);
+  fireEvent.click(await screen.findByText("Гофра 8,5"));
+  const select = await screen.findByRole("combobox", { name: "Раздел оболочек" });
+  expect(select).toHaveValue("Гофра");
+  fireEvent.change(select, { target: { value: "" } });
+  fireEvent.change(screen.getByLabelText("Цвет"), { target: { value: "белый" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2\sправки$/ }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith("g1", ""));
+  expect(edit).toHaveBeenCalledWith("g1", [{ field: "Цвет", old: "черный", value: "белый" }]);
+});
+
+it("REF-W15: a row click opens the record window at once; nothing expands in the table, Esc asks about typed text", async () => {
+  mockCoverings();
+  render(<CoveringsTable canEdit />);
+  const name = await screen.findByText("Трубка гофрированная 8,5мм");
+  expect(name.closest("tr")).not.toHaveAttribute("aria-expanded");
+  fireEvent.click(name);
+  const card = await screen.findByRole("dialog", { name: /^Запись: / });
+  expect(document.querySelector("tr.detail")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Править запись" })).toBeNull();
+  fireEvent.change(within(card).getByRole("combobox", { name: "Раздел оболочек" }), { target: { value: "Ленты" } });
+  fireEvent.keyDown(card, { key: "Escape" });
+  expect(screen.getByRole("dialog", { name: "Несохранённые правки" })).toHaveTextContent("Уйти без сохранения?");
+});
+
+it("REF-W15: a viewer of «Оболочки» has nothing to open", async () => {
+  mockCoverings();
+  render(<CoveringsTable canEdit={false} />);
+  fireEvent.click(await screen.findByText("Трубка гофрированная 8,5мм"));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("edits a heat-shrink column with its old value; parsed-only values are not editable fields", async () => {
@@ -224,7 +267,6 @@ it("keeps fields removed from the list in the card and saves only changed values
   const edit = vi.spyOn(referencesApi, "editRecord").mockResolvedValue(original);
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByText(DATA.rows[0].name));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   expect(screen.getByLabelText("Старое поле")).toHaveValue("сохранено");
   fireEvent.change(screen.getByLabelText("Цвет"), { target: { value: "белый" } });
   fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
@@ -264,7 +306,6 @@ it("removes a computed column only from the active list while preserving its val
   await waitFor(() => expect(remove).toHaveBeenCalledWith("heat_shrink", "Стенка, мм"));
   await waitFor(() => expect(screen.queryByRole("columnheader", { name: "Стенка, мм" })).toBeNull());
   fireEvent.click(screen.getByText(tube.name));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   const card = screen.getByRole("dialog", { name: /^Запись: / });
   expect(within(card).getByText("Стенка, мм")).toBeInTheDocument();
   expect(within(card).getByText("0,5")).toBeInTheDocument();
@@ -276,7 +317,6 @@ it("requires confirmation before deleting a material record", async () => {
   const remove = vi.spyOn(referencesApi, "deleteRecord").mockResolvedValue({ id: "g1" });
   render(<CoveringsTable canEdit />);
   fireEvent.click(await screen.findByText("Трубка гофрированная 8,5мм"));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   fireEvent.click(screen.getByRole("button", { name: "Удалить запись…" }));
   expect(remove).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить удаление" }));
@@ -354,7 +394,6 @@ it("edits recovery fields absent from a legacy payload with empty old-value guar
   const edit = vi.spyOn(referencesApi, "editRecord").mockResolvedValue(original);
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByText(original.display_text));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   fireEvent.change(screen.getByLabelText("От, °C"), { target: { value: "105" } });
   fireEvent.change(screen.getByLabelText("Вид значения"), { target: { value: "минимальная" } });
   fireEvent.change(screen.getByLabelText("Источник (ссылка)"), { target: { value: shrink.source_url } });
@@ -393,8 +432,7 @@ it.each<{ raw: Record<string, string>; text: string }>([
   expect(await screen.findByText(text)).toBeInTheDocument();
   expect(screen.getByText("Проверить")).toBeInTheDocument();
   fireEvent.click(screen.getByText(tube.name));
-  for (const value of Object.values(raw)) expect(screen.getByText(value)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  for (const value of Object.values(raw)) expect(screen.getAllByText(value).length).toBeGreaterThan(0);
   for (const [field, value] of Object.entries(raw)) expect(screen.getByLabelText(LABEL_OF[field])).toHaveValue(value);
   fireEvent.change(screen.getByLabelText("Цвет"), { target: { value: "белый" } });
   fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
@@ -434,7 +472,6 @@ it("opens a heat-shrink record in the shared record window: sentence-case labels
   vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Размер до, мм", "Коэф. усадки", "Цвет"], records: [original] });
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByText(DATA.rows[0].name));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   const card = await screen.findByRole("dialog", { name: /^Запись: / });
   expect(within(card).getByRole("button", { name: "Закрыть окно" })).toBeInTheDocument();
   expect(within(card).getByRole("button", { name: "Удалить запись…" })).toBeInTheDocument();
@@ -465,7 +502,6 @@ async function openEdit(failure: Error) {
   const edit = vi.spyOn(referencesApi, "editRecord").mockRejectedValue(failure);
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByText(original.display_text));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   fireEvent.change(await screen.findByLabelText("Цвет"), { target: { value: "белый" } });
   fireEvent.click(screen.getByRole("button", { name: /^Сохранить/ }));
   return edit;
@@ -488,7 +524,6 @@ it("keeps «Ед. изм.» in «Основное» and shows the purchase-deriv
   vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Ед. изм.", "Закупок", "Цена посл., ₽ без НДС", "Цвет"], records: [original] });
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByText(original.display_text));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   const card = await screen.findByRole("dialog", { name: /^Запись: / });
   const main = within(within(card).getByRole("region", { name: "Основное" }));
   expect(main.getByLabelText("Ед. изм.")).toHaveValue("м");

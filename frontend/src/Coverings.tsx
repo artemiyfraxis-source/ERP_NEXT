@@ -4,11 +4,13 @@ import { DataTable, type CellValue, type DataCellEdit, type DataColumn, type Dat
 import { AddColumnButton, fieldCellEdit, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
 import { PageWindow } from "./PageWindow";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { WindowHead } from "./WindowHead";
 import { groupRecordFields } from "./recordFields";
 import { fieldTitle } from "./referenceLabels";
 import { failureText, referencesApi, type CoveringGroup, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord, type TechOperationResult } from "./api";
 
-/* Independent «Термоусадка» and «Оболочки» storage catalogs share the block layout and record editor.
+/* Independent «Термоусадка» and «Оболочки» storage catalogs share the block layout and record editor. A row click opens
+   the record window, as every list of «База данных» (REF-W15, REF-W23); nothing expands inside the table.
    The server owns routing; unresolved rows remain visible in their current catalog. Parsed values are display-only
    unless backed by an editable field, and removing a list column keeps the full payload in the record card. */
 
@@ -16,9 +18,8 @@ const CHOICES: Array<{ value: string; label: string }> = [
   { value: "", label: "Авто" }, { value: "ТУТ", label: "ТУТ" }, { value: "ТТК", label: "ТТК" }, { value: "Кембрик", label: "Кембрик" },
   { value: "Гофра", label: "Гофра" }, { value: "Оплётки", label: "Оплётки" }, { value: "Ленты", label: "Ленты" }, { value: "Прочее", label: "Прочее" },
 ];
-const CHOICE_OF: Record<CoveringGroup, string> = {
-  tut: "ТУТ", ttk: "ТТК", cambric: "Кембрик", corrugated: "Гофра", braid: "Оплётки", tape: "Ленты", other: "Прочее",
-};
+// The manual group of a row (a cell of the record, empty — «Авто»): chosen in the record window, saved with «Сохранить».
+const GROUP_FIELD = "Раздел оболочек";
 
 const mm = (value: number | null) => value === null ? "" : String(value).replace(".", ",");
 const signed = (value: number) => value > 0 ? `+${value}` : String(value).replace("-", "−");
@@ -158,19 +159,6 @@ const presetsFor = (rows: CoveringRow[]): DataPreset<CoveringRow>[] => ([
   { label: "Уточнить раздел", test: (row) => row.classification_status === "unknown" },
 ] as DataPreset<CoveringRow>[]).filter((preset) => rows.some(preset.test));
 
-function GroupChooser({ row, busy, onChange }: { row: CoveringRow; busy: boolean; onChange: (group: string) => void }) {
-  const manual = row.group_source === "вручную";
-  const current = manual ? CHOICE_OF[row.group] : "";
-  return <div className="reference-fields cable-card">
-    <label><small>Раздел</small>
-      <select aria-label="Раздел оболочек" value={current} disabled={busy} onChange={(event) => onChange(event.target.value)}>
-        {CHOICES.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
-      </select>
-    </label>
-    {row.notes.length > 0 && <span><small>Взято из названия</small>{row.notes.join(", ")}</span>}
-  </div>;
-}
-
 /** Значения строки оболочки для поиска: все поля, кроме служебных (id, раздел). */
 function coveringText(row: CoveringRow): CellValue[] {
   const cell = (value: unknown): CellValue => typeof value === "string" || typeof value === "number" || value === null || value === undefined ? value : String(value);
@@ -192,6 +180,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   const [editing, setEditing] = useState<{ original: TechOperationRecord | null; values: Record<string, string> } | null>(null);
   const [editError, setEditError] = useState("");
   const [deleting, setDeleting] = useState<TechOperationRecord | null>(null);
+  const [viewing, setViewing] = useState("");
   const request = useRef(0);
 
   async function load() {
@@ -237,11 +226,22 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   async function saveRecord(edits: RecordEdit[]) {
     try {
       const original = editing?.original ?? null;
-      const saved = original
-        ? edits.length ? await referencesApi.editRecord(original.id, edits.map(({ field, old, value }) => ({ field, old, value }))) : original
+      // The group of an existing row has its own command; the other cells go as field edits.
+      const group = original ? edits.find((edit) => edit.field === GROUP_FIELD) : undefined;
+      const cells = edits.filter((edit) => edit !== group).map(({ field, old, value }) => ({ field, old, value }));
+      let saved = original
+        ? cells.length ? await referencesApi.editRecord(original.id, cells) : original
         : await referencesApi.createRecord(tab, Object.fromEntries(edits.map((edit) => [edit.field, edit.value])));
+      if (original && group) {
+        try {
+          saved = await referencesApi.setCoveringGroup(original.id, group.value) ?? saved;
+        } catch (reason) {
+          if (cells.length) await load();  // the cells are written: the window takes them, only the group stays unsaved
+          throw reason;
+        }
+      }
       setEditing(null);
-      setNotice(saved.tab === tab ? "Запись сохранена" : `Запись перенесена в «${COVERING_LABELS[saved.tab as CoveringTab] ?? "Материалы"}»`);
+      setNotice(!saved.tab || saved.tab === tab ? "Запись сохранена" : `Запись перенесена в «${COVERING_LABELS[saved.tab as CoveringTab] ?? "Материалы"}»`);
       await changed();
     } catch (reason) {
       // The original error keeps its status and text, so the window recognises a stale record (409) and a refused field (422).
@@ -259,19 +259,6 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       await changed();
     } catch (reason) { setEditError(failureText(reason, "Запись не удалена")); }
     finally { setBusy(false); }
-  }
-
-  async function move(row: CoveringRow, group: string) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await referencesApi.setCoveringGroup(row.id, group);
-      await changed();
-    } catch (reason) {
-      setError(failureText(reason, "Раздел не сохранён"));
-    } finally {
-      setBusy(false);
-    }
   }
 
   // The blocks: a kind (ТУТ, ТТК…) in the owner's order, ТУТ/ТТК by the server's sub-kinds (`shrink_kind`) under their
@@ -329,6 +316,10 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     const value = column.value(editingParsed);
     return value !== null && value !== undefined && value !== "";
   }) : [];
+  // A row opens its record window; a viewer of «Термоусадка» opens the card with the recovery temperature and its source.
+  const open = canEdit ? (row: CoveringRow) => { const record = records.get(row.id); if (record) startEdit(record); }
+    : tab === "heat_shrink" ? (row: CoveringRow) => setViewing(row.id) : undefined;
+  const viewed = viewing ? data.rows.find((row) => row.id === viewing) : undefined;
   return <div className="coverings">
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
@@ -354,11 +345,8 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       searchText={(row) => [...coveringText(row), ...Object.values(records.get(row.id)?.fields ?? {})]}
       searchLabel={tab === "heat_shrink" ? "Поиск по термоусадке" : "Поиск по оболочкам"}
       searchPlaceholder="Наименование, серия, производитель, материал"
-      renderDetail={canEdit || tab === "heat_shrink" ? (row) => <>
-        {tab === "heat_shrink" && <ShrinkTemperatureDetails value={row.shrink_temperature} />}
-        {canEdit && <><GroupChooser key={`${row.id}:${row.group_source}`} row={row} busy={busy} onChange={(value) => void move(row, value)} />
-          <button type="button" className="secondary small" disabled={busy || !records.has(row.id)} onClick={() => startEdit(records.get(row.id)!)}>Править запись</button></>}
-      </> : undefined}
+      onRowClick={open}
+      rowTitle={open ? (row) => `${canEdit ? "Открыть запись" : "Открыть карточку"}: ${row.name}` : undefined}
       emptyText="Ничего не найдено"
       frame
       sortHint={tab === "heat_shrink" ? "вид, размер, затем наименование" : "размер, затем наименование"}
@@ -368,8 +356,8 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     {removal.dialog}
     {editing && (() => {
       const original = editing.original ? records.get(editing.original.id) ?? editing.original : null;
-      const values = original ? { ...editing.values, ...original.fields } : editing.values;
-      const keys = Object.keys(values).filter((field) => !SHRINK_FIELDS.includes(field));
+      const values = original ? { [GROUP_FIELD]: "", ...editing.values, ...original.fields } : editing.values;
+      const keys = Object.keys(values).filter((field) => !SHRINK_FIELDS.includes(field) && !(original && field === GROUP_FIELD));
       const title = (field: string) => {
         const at = SHRINK_FIELDS.indexOf(field);
         return at >= 0 ? SHRINK_LABELS[at] : tab === "heat_shrink" && field.startsWith("Темп.") ? field.replace("Темп.", "Рабочая температура") : fieldTitle(field);
@@ -377,10 +365,10 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       // «Ед. изм.» belongs to the identity of the record: it goes to «Основное», not to the leftovers below the fold.
       const isUnit = (field: string) => /^ед\.?\s*изм/i.test(fieldTitle(field));
       const grouped = groupRecordFields(keys.filter((field) => !isUnit(field)), fieldTitle, new Set(ownColumns)).map((group) => ({ title: group.title as string, fields: group.fields }));
-      const units = keys.filter(isUnit);
-      const plain = units.length ? grouped.some((group) => group.title === "Основное")
-        ? grouped.map((group) => group.title === "Основное" ? { ...group, fields: [...group.fields, ...units] } : group)
-        : [{ title: "Основное", fields: units }, ...grouped] : grouped;
+      const main = [...keys.filter(isUnit), ...(original ? [GROUP_FIELD] : [])];
+      const plain = main.length ? grouped.some((group) => group.title === "Основное")
+        ? grouped.map((group) => group.title === "Основное" ? { ...group, fields: [...group.fields, ...main] } : group)
+        : [{ title: "Основное", fields: main }, ...grouped] : grouped;
       const last = plain.at(-1)?.title === "Прочее" ? 1 : 0;
       const groups = tab === "heat_shrink" ? [...plain.slice(0, plain.length - last), { title: "Температура усадки, °C", fields: SHRINK_FIELDS }, ...plain.slice(plain.length - last)] : plain;
       const name = original?.display_text ?? "";
@@ -392,13 +380,21 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
         required={(field) => field === "Наименование"}
         // Закупки и последняя цена считаются из закупок: эти базы их столбцами не ведут, в окне они только читаются.
         locked={(field) => field === "Закупок" || /^Цена посл/i.test(field)}
-        options={(field) => field === "Раздел оболочек" ? CHOICES : field === SHRINK_FIELDS[2] ? [{ value: "", label: "Не задан" }, ...SHRINK_KINDS.map((kind) => ({ value: kind, label: kind }))] : undefined}
+        options={(field) => field === GROUP_FIELD ? CHOICES : field === SHRINK_FIELDS[2] ? [{ value: "", label: "Не задан" }, ...SHRINK_KINDS.map((kind) => ({ value: kind, label: kind }))] : undefined}
         onSave={saveRecord} onStale={load} close={() => setEditing(null)}
         danger={original ? { label: "Удалить запись…", run: () => { setEditError(""); setDeleting(original); } } : undefined}
-        extra={cardParameters.length > 0 ? <div className="reference-fields" aria-label="Считано из названия">{cardParameters.map((column) => <div key={column.key}>
-          <small>{column.title}</small><div>{column.render ? column.render(editingParsed!) : String(column.value(editingParsed!))}</div>
-        </div>)}</div> : undefined} />;
+        extra={original && editingParsed ? <>
+          {editingParsed.shrink_temperature?.needs_review && <ShrinkTemperatureDetails value={editingParsed.shrink_temperature} />}
+          {editingParsed.notes.length > 0 && <div className="reference-fields cable-card"><span><small>Взято из названия</small>{editingParsed.notes.join(", ")}</span></div>}
+          {cardParameters.length > 0 && <div className="reference-fields" aria-label="Считано из названия">{cardParameters.map((column) => <div key={column.key}>
+            <small>{column.title}</small><div>{column.render ? column.render(editingParsed) : String(column.value(editingParsed))}</div>
+          </div>)}</div>}
+        </> : undefined} />;
     })()}
+    {viewed && !canEdit && <PageWindow label={`Карточка: ${viewed.name}`} size="s" dismissable close={() => setViewing("")}><div className="panel">
+      <WindowHead title={viewed.name} close={() => setViewing("")} />
+      <ShrinkTemperatureDetails value={viewed.shrink_temperature} />
+    </div></PageWindow>}
     {deleting && <PageWindow label="Удалить запись" size="confirm" close={() => { if (!busy) setDeleting(null); }}><div className="panel">
       <h2>Удалить запись?</h2><p>{deleting.display_text}</p>
       {editError && <div className="error-banner" role="alert">{editError}</div>}

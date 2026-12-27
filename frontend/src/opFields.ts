@@ -22,7 +22,7 @@ export const OP_GROUP_TITLES: Record<OpGroupId, string> = {
 };
 const ORDER: OpGroupId[] = ["ident", "equip", "norms", "nodes", "other", "raw"];
 const LABEL_ORDER = [
-  "Код", "Название", "Профессия", "Разряд", "Машина", "Инструмент", "Апликаторы / модули", "Тип операции", "Время операции", "Время подготовки",
+  "Код", "Название", "Профессия", "Разряд", "Машина", "Инструмент", "Аппликаторы / модули", "Тип операции", "Время операции", "Время подготовки",
   "Время машины", "Скорость проката", "Скорость работы инструмента", "Кол-во операций инструмента",
   "Ручные работы: взять ПФ", "Ручные работы", "Ручные работы: снять ПФ", "Расход на настройку",
 ];
@@ -59,7 +59,8 @@ function spec(key: string): Spec | null | undefined {
   if (key === "opGrade") return { group: "ident", label: "Разряд", hint: "1–6; пусто — по ЕТКС" };
   if (name === "машина") return { group: "equip", label: "Машина" };
   if (name === "инструмент") return { group: "equip", label: "Инструмент" };
-  if (name === "апликаторы / модули") return { group: "equip", label: "Апликаторы / модули" };
+  // Ключ поля — заголовок листа (с опечаткой), подпись на экране — по-русски.
+  if (name === "апликаторы / модули") return { group: "equip", label: "Аппликаторы / модули" };
   if (name === "тип операции") return { group: "norms", label: "Тип операции", opType: true };
   if (name.startsWith("время операции")) return { group: "norms", label: "Время операции", basisUnit: true };
   if (name.startsWith("время подготовки")) return { group: "norms", label: "Время подготовки", unit: "с" };

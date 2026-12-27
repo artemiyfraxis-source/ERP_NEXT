@@ -2,6 +2,9 @@
 
 .coax-db { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
 .coax-db-table { min-width: 0; }
+/* REF-W28: текст в блоке таблицы — в одну строку и режется «…», а не краем ячейки (общий `width: max-content` ячейки
+   с переносом делал его шире колонки, и многоточия не было). */
+.coax-db .data-table.dt-blocks table.dt-fixed td.text > .cell-wrap { width: auto; }
 
 .coax-db .coax-row-active > td { background: var(--sheet-selected); }
 .coax-db .coax-row-active > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }

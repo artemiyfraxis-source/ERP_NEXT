@@ -1103,6 +1103,7 @@ _HEADER_WORDS: tuple[tuple[re.Pattern[str], str, int], ...] = (
     (re.compile(r", N$"), ", Н", 1),
     (re.compile(r"разьем", re.IGNORECASE), "разъём", 0),
     (re.compile(r"разъема", re.IGNORECASE), "разъёма", 0),
+    (re.compile(r"мм2(?![0-9])"), "мм²", 0),
 )
 
 

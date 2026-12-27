@@ -1,8 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { failureText, referencesApi, type TechOperationRecord, type TechOperationTab } from "./api";
+import { COAX_CARD_ONLY } from "./CoaxConnectors";
 import { changedValues, useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
-import { recordWindowSize, refusedFields, wideField } from "./recordFields";
+import { archiveTargetOf, RecordArchiveWindow } from "./RecordArchive";
+import { groupRecordFields, recordWindowSize, refusedFields, wideField } from "./recordFields";
+import { fieldTitle as recordFieldTitle, terFieldHint } from "./referenceLabels";
 import "./recordWindow.css";
 import "./referenceChecks.css";
 
@@ -16,7 +20,87 @@ import "./referenceChecks.css";
 export type RecordEdit = { field: string; old: string; value: string };
 export type RecordFieldGroup = { title: string; fields: string[] };
 
-export function RecordWindow({ label, title, crumb, values: current, isNew, groups, fieldTitle, hint, locked, required, requiredOneOf, onSave, onStale, close, extra, note, danger, onCopy, pending = 0, pendingLabel, disabled = false, options }: {
+/** Строка, которую отказ называет «уже есть» (рядом с `detail` сервер кладёт `existing`, REF-W17). */
+export type ExistingRow = { id: string; tab: TechOperationTab; article: string; archived: boolean };
+
+/** `existing` из отказа; сервер без него (старый) — null, остаётся только текст. */
+export function existingOf(reason: unknown): ExistingRow | null {
+  const found = (reason as { body?: { existing?: Partial<ExistingRow> } } | null | undefined)?.body?.existing;
+  return found && typeof found.id === "string" && typeof found.tab === "string"
+    ? { id: found.id, tab: found.tab, article: String(found.article ?? ""), archived: Boolean(found.archived) } : null;
+}
+
+const TAB_LABELS: Partial<Record<TechOperationTab, string>> = {
+  ter: "Терминалы", lug: "Наконечники", coax: "Коаксиальные разъёмы", mat: "Расходники", heat_shrink: "Термоусадка", cov: "Оболочки",
+};
+const COAX_CABLE_CELLS = ["D1", "D2", "D3"];
+
+type FieldWords = {
+  fieldTitle?: (field: string) => string;
+  hint?: (field: string) => string | undefined;
+  locked?: (field: string) => boolean;
+  options?: (field: string) => Array<{ value: string; label: string }> | undefined;
+};
+
+type Opened = { record: TechOperationRecord; keys: string[]; own: string[] };
+
+/** «Открыть <артикул>» под отказом и окно той записи поверх того, что набрано: набранное остаётся под ним. Кнопка стоит
+ *  в форме, окно — рядом с ней (`view`): отправка его формы не должна дойти до внешней. Архивную строку открывает окно
+ *  «Вернуть из архива». Подписи и списки полей — те же, что у окна, которое отказало (`words`). */
+export function useExistingRecord(existing: ExistingRow | null, words: FieldWords = {}, onChanged?: () => Promise<unknown> | void) {
+  const [opened, setOpened] = useState<Opened | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const wanted = useRef("");
+  wanted.current = existing?.id ?? "";
+  // A late answer opens nothing: the window is closed or the refusal names another row by now.
+  useEffect(() => () => { wanted.current = ""; }, []);
+  useEffect(() => { setBusy(false); setError(""); }, [existing?.id]);
+
+  async function open(row: ExistingRow) {
+    setBusy(true); setError("");
+    try {
+      const result = await referencesApi.techOperations(row.tab, "", 5000, false, row.archived);
+      if (wanted.current !== row.id) return;
+      const record = result.records.find((item) => item.id === row.id);
+      if (!record) setError("Этой записи в списке уже нет — обновите страницу.");
+      else {
+        const coax = record.tab === "coax";
+        const columns = result.columns?.length ? [...result.columns, ...(coax ? COAX_CARD_ONLY : [])] : Object.keys(record.fields);
+        const keys = columns.filter((key, at) => columns.indexOf(key) === at && key in record.fields && !(coax && COAX_CABLE_CELLS.includes(key)));
+        setOpened({ record, keys: keys.length ? keys : Object.keys(record.fields), own: result.custom_columns ?? [] });
+      }
+    } catch (reason) {
+      if (wanted.current === row.id) setError(failureText(reason, "Запись не открылась"));
+    }
+    setBusy(false);
+  }
+
+  const button = existing && <span className="rw-existing">
+    <button type="button" className="secondary small" disabled={busy} onClick={() => void open(existing)}>
+      {busy ? "Открываю…" : `Открыть ${existing.article || "имеющуюся"}${existing.archived ? " в архиве" : ""}`}</button>
+    {error && <span className="rw-error">{error}</span>}
+  </span>;
+
+  const close = () => setOpened(null);
+  const changed = async () => { setOpened(null); await onChanged?.(); };
+  const title = words.fieldTitle ?? recordFieldTitle;
+  const terminal = opened?.record.tab === "ter" || opened?.record.tab === "lug";
+  const view = opened && (opened.record.archived
+    ? <RecordArchiveWindow replace target={archiveTargetOf(opened.record, existing?.article || undefined)} close={close} onDone={changed} />
+    : <RecordWindow replace
+      label={`Запись: ${existing?.article || opened.record.display_text}`}
+      title={existing?.article || opened.record.display_text}
+      crumb={["База данных", TAB_LABELS[opened.record.tab] ?? ""].filter(Boolean).join(" · ")}
+      values={Object.fromEntries(opened.keys.map((key) => [key, opened.record.fields[key]]))} isNew={false}
+      groups={groupRecordFields(opened.keys, title, new Set(opened.own))} fieldTitle={title}
+      hint={words.hint ?? (terminal ? terFieldHint : undefined)} locked={words.locked} options={words.options}
+      onSave={async (edits) => { await referencesApi.editRecord(opened.record.id, edits); await changed(); }}
+      close={close} />);
+  return { button, view };
+}
+
+export function RecordWindow({ label, title, crumb, values: current, isNew, groups, fieldTitle, hint, locked, required, requiredOneOf, onSave, onStale, close, extra, note, danger, onCopy, pending = 0, pendingLabel, disabled = false, options, replace = false }: {
   /** Имя окна для чтения с экрана. */
   label: string;
   title: ReactNode;
@@ -54,6 +138,8 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
   disabled?: boolean;
   /** Поле с выбором из слов («Тип контакта»: гнездо / штырь): значение хранится как прежде, на экране — слова списка. */
   options?: (field: string) => Array<{ value: string; label: string }> | undefined;
+  /** Окно открыто из другого окна записи и встаёт на его место (`PageWindow replace`). */
+  replace?: boolean;
 }) {
   const id = useId();
   const fields = groups.flatMap((group) => group.fields);
@@ -61,6 +147,8 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
   const [values, setValues] = useState(current);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [refusal, setRefusal] = useState("");
+  const [existing, setExisting] = useState<ExistingRow | null>(null);
+  const other = useExistingRecord(existing, { fieldTitle, hint, locked, options }, onStale);
   const [behind, setBehind] = useState<string[] | null>(null);
   const [conflicts, setConflicts] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -92,6 +180,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
     setBehind(lines);
     setConflicts(clash);
     setRefusal("");
+    setExisting(null);
   }, [sig]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (behind) { notice.current?.scrollIntoView?.({ block: "nearest" }); notice.current?.focus(); }
@@ -116,6 +205,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
     setValues((now) => ({ ...now, [field]: value }));
     setErrors((now) => { const next = { ...now }; delete next[field]; return next; });
     setRefusal("");
+    setExisting(null);
   }
 
   async function submit(event: FormEvent) {
@@ -133,6 +223,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
     setSaving(true);
     setBehind(null);
     setErrors({});
+    setExisting(null);
     try {
       await onSave(edits, values);
     } catch (reason) {
@@ -142,6 +233,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
       setErrors(Object.fromEntries(Object.entries(found.fields).filter(([, reason]) => !/уже поменяли/i.test(reason))));
       const stale = found.stale || (reason as { status?: number } | null)?.status === 409 && !Object.keys(found.fields).length;
       setRefusal(stale ? "запись изменили, пока шла правка — читаем её заново…" : found.rest);
+      setExisting(existingOf(reason));
       setSaving(false);
       if (stale && onStale) await onStale();
       return;
@@ -157,7 +249,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
     : pendingLabel && pending > 0 && count === pending ? pendingLabel
     : count ? `Сохранить ${countLabel(count, ["правку", "правки", "правок"])}` : "Сохранить";
   return <>
-    <PageWindow label={label} size={size} close={attempt}>
+    <PageWindow label={label} size={size} close={attempt} replace={replace}>
       <form className="panel rw" aria-label={label} noValidate onSubmit={(event) => void submit(event)}>
         <header className="rw-head">
           <div className="rw-title"><h2>{title}</h2><p className="rw-crumb">{crumb}</p></div>
@@ -167,9 +259,10 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
           <button type="button" className="rw-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={attempt}>×</button>
         </header>
         <div className="rw-body">
-          {(refusal || fieldErrors > 0) && <p className="error-banner" role="alert">
+          {(refusal || fieldErrors > 0) && <div className="error-banner" role="alert">
             {fieldErrors > 0 ? `Не сохранено: исправьте ${countLabel(fieldErrors, ["поле", "поля", "полей"])} — ${Object.keys(errors).map((field) => `«${fieldTitle(field)}»`).join(", ")}.` : ""}
-            {fieldErrors > 0 && refusal ? " " : ""}{refusal ? `Не сохранено: ${refusal}` : ""}</p>}
+            {fieldErrors > 0 && refusal ? " " : ""}{refusal ? `Не сохранено: ${refusal}` : ""}
+            {other.button}</div>}
           {behind && <div ref={notice} tabIndex={-1} className="warning-inline rw-behind" role={open.length ? "alert" : "status"} aria-label="Что изменилось">
             <p>{behind.length ? "Запись изменили, пока шла правка:" : "Запись перечитана — поля, которые вы правили, у коллеги не менялись."}</p>
             {behind.length > 0 && <ul>{behind.map((line) => <li key={line}>{line}</li>)}</ul>}
@@ -221,6 +314,7 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
           <button type="submit" className="primary" disabled={disabled || saving || !count}>{primary}</button>
         </footer>
       </form>
+      {other.view}
     </PageWindow>
     {askWindow}
   </>;

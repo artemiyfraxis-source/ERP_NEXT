@@ -103,11 +103,42 @@ it("previews the file in a window, then applies it on «Применить»", a
 
   fireEvent.click(within(dialog).getByRole("button", { name: "Применить: 1 изменение, 1 новая" }));
 
-  await within(dialog).findByText(/Записано: изменено 1 запись, добавлено 1/);
+  await within(dialog).findByText(/Записано: изменена 1 запись, добавлено 1/);
   expect(within(dialog).getByText("Обновлены и записи в архиве: S-111F · RG-8")).toBeInTheDocument();
   expect(calls.some((call) => call.path.endsWith("dry_run=0"))).toBe(true);
   expect(applied).toHaveBeenCalledTimes(1);
   expect(within(dialog).queryByRole("button", { name: /Применить/ })).toBeNull();
+});
+
+it.each([
+  [1, "Записано: изменена 1 запись", "1 изменена"],
+  [2, "Записано: изменены 2 записи", "2 изменены"],
+  [5, "Записано: изменено 5 записей", "5 изменено"],
+  [21, "Записано: изменена 21 запись", "21 изменена"],
+])("REF-W26: the verb agrees with %i changed records", async (count, sentence, chip) => {
+  const updated = Array.from({ length: count }, (_, at) => ({ row: at + 2, id: `r${at}`, title: `ZH-${at}`, changes: REPORT.updated[0].changes }));
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+    json({ ...REPORT, updated, created: [], dry_run: !String(input).endsWith("dry_run=0"), applied: String(input).endsWith("dry_run=0") }));
+  render(<ReferenceRoundtrip tab="ter" principal={principal({ erpref: "edit" })} onApplied={() => undefined} />);
+  fireEvent.change(screen.getByLabelText("Исправленная таблица .xlsx"), { target: { files: [new File(["PK"], "Терминалы.xlsx")] } });
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(await within(dialog).findByRole("button", { name: /^Применить/ }));
+  await within(dialog).findByText(new RegExp(sentence));
+  expect(within(dialog).getByLabelText("Итог проверки")).toHaveTextContent(chip);
+});
+
+it("REF-W21: the downloaded file keeps the sheet's «мм2» — only the screen says «мм²»", async () => {
+  const bodies: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (String(input).includes("/file/fields")) return json({ fields: ["Сечение, мм2"], titles: {}, label: "x", rows: 1 });
+    bodies.push(JSON.parse(String(init?.body)));
+    return json({ file_name: "x.xlsx", content_type: "application/octet-stream", content_base64: btoa("PK"), rows: 1 });
+  });
+  Object.assign(URL, { createObjectURL: vi.fn(() => "blob:x"), revokeObjectURL: vi.fn() });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  render(<ReferenceRoundtrip tab="ter" principal={principal({ erpref: "view" })} onApplied={() => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Скачать для правки" }));
+  await waitFor(() => expect(bodies).toEqual([{ titles: { "Сечение, мм2": "Сечение, мм2" }, kind: "" }]));
 });
 
 it("exports each split tab from its own storage table", async () => {

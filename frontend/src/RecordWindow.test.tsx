@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { ApiError, referencesApi, type TechOperationRecord } from "./api";
+import { RecordArchiveWindow } from "./RecordArchive";
 import { groupRecordFields, recordGroup, recordWindowSize, refusedFields } from "./recordFields";
 
 /* Окно записи «Базы данных» по стандарту окна (RD8): группы полей, одна главная кнопка с числом правок, вопрос при
@@ -121,4 +123,92 @@ describe("RecordWindow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Копировать" }));
     expect(copy).toHaveBeenCalledWith(BASE);
   });
+});
+
+/* REF-W17: «такая деталь уже есть» открывает ту деталь, набранное остаётся. */
+const OTHER: TechOperationRecord = { id: "r-9", tab: "ter", display_text: "JST | CZ", source_sheet: "БД.ТЕР",
+  fields: { "Производитель": "JST", "Серия": "CZ", "Артикул контакта (катушка)": "SCZH-003T-P0.5", "От AWG": "30" } };
+const taken = (patch: Record<string, unknown> = {}) => new ApiError("Запись с артикулом «sczh-003t-p0.5» уже есть в базе — откройте имеющуюся", 422, undefined,
+  { detail: "x", existing: { id: "r-9", tab: "ter", article: "SCZH-003T-P0.5", archived: false, ...patch } });
+const NEW = { "Производитель": "", "Серия": "", "Артикул контакта (катушка)": "" };
+
+describe("REF-W17: «Открыть …» under a refusal «already there»", () => {
+  async function refused(reason: Error, onStale = vi.fn()) {
+    const save = vi.fn(async () => { throw reason; });
+    const view = render(<RecordWindow label="Новая запись: Терминалы" title="Новая запись" crumb="База данных · Терминалы" values={NEW} isNew
+      groups={groupRecordFields(Object.keys(NEW), title)} fieldTitle={title} onSave={save} onStale={onStale} close={() => undefined} />);
+    fireEvent.change(screen.getByLabelText("Артикул контакта (катушка)"), { target: { value: "sczh-003t-p0.5" } });
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+    await screen.findByRole("alert");
+    return { onStale, view };
+  }
+
+  it("opens that record over the typed one, saves it, and the typed input is still there", async () => {
+    const read = vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, columns: Object.keys(OTHER.fields), records: [OTHER] });
+    const edit = vi.spyOn(referencesApi, "editRecord").mockResolvedValue(OTHER);
+    const { onStale } = await refused(taken());
+    fireEvent.click(screen.getByRole("button", { name: "Открыть SCZH-003T-P0.5" })); // as the row writes it, not as typed
+    const other = await screen.findByRole("dialog", { name: "Запись: SCZH-003T-P0.5" });
+    expect(read).toHaveBeenCalledWith("ter", "", 5000, false, false);
+    expect(within(other).getByLabelText("От AWG")).toHaveValue("30");
+    fireEvent.change(within(other).getByLabelText("От AWG"), { target: { value: "28" } });
+    fireEvent.click(within(other).getByRole("button", { name: /^Сохранить/ }));
+    await waitFor(() => expect(edit).toHaveBeenCalledWith("r-9", [{ field: "От AWG", old: "30", value: "28" }]));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Запись: SCZH-003T-P0.5" })).toBeNull());
+    expect(onStale).toHaveBeenCalled(); // the list is read again
+    expect(screen.getByLabelText("Артикул контакта (катушка)")).toHaveValue("sczh-003t-p0.5");
+    expect(screen.getByLabelText("Серия")).toHaveValue("CZ");
+  });
+
+  it("shows the text alone when the server names no row (an old server)", async () => {
+    await refused(new ApiError("Запись с артикулом «SCZH-003T-P0.5» уже есть в базе", 422, undefined, { detail: "x" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("уже есть в базе");
+    expect(screen.queryByRole("button", { name: /^Открыть/ })).toBeNull();
+  });
+
+  it("drops the button once the person types again", async () => {
+    await refused(taken());
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ-2" } });
+    expect(screen.queryByRole("button", { name: /^Открыть/ })).toBeNull();
+  });
+
+  it("opens nothing when the list answers after the refusal is gone", async () => {
+    let answer: (value: { metadata: null; records: TechOperationRecord[] }) => void = () => undefined;
+    vi.spyOn(referencesApi, "techOperations").mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await refused(taken());
+    fireEvent.click(screen.getByRole("button", { name: "Открыть SCZH-003T-P0.5" }));
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ-3" } });
+    answer({ metadata: null, records: [OTHER] });
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Открываю/ })).toBeNull());
+    expect(screen.queryByRole("dialog", { name: "Запись: SCZH-003T-P0.5" })).toBeNull();
+  });
+
+  it("says so when the named row is in the list no more", async () => {
+    vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, records: [] });
+    await refused(taken());
+    fireEvent.click(screen.getByRole("button", { name: "Открыть SCZH-003T-P0.5" }));
+    expect(await screen.findByText("Этой записи в списке уже нет — обновите страницу.")).toBeInTheDocument();
+  });
+
+  it("an archived row opens in «Вернуть из архива»", async () => {
+    const archived = { ...OTHER, archived: true, archive_reason: "дубль", archive_by: "Мастер", archive_at: "2026-12-01T10:00:00Z" };
+    const read = vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, records: [archived] });
+    vi.spyOn(referencesApi, "recordReturnPlan").mockResolvedValue({ brought: [] });
+    vi.spyOn(referencesApi, "recordReissue").mockResolvedValue({ cards: [], checked: 0, total: 0, more: 0, auto: true, touches: false } as never);
+    await refused(taken({ archived: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Открыть SCZH-003T-P0.5 в архиве" }));
+    const window_ = await screen.findByRole("dialog", { name: /^Вернуть из архива: SCZH-003T-P0.5/ });
+    expect(read).toHaveBeenCalledWith("ter", "", 5000, false, true);
+    expect(window_).toHaveTextContent("дубль");
+  });
+});
+
+it("REF-W17: «В архив» refused because the part has another row opens that row", async () => {
+  vi.spyOn(referencesApi, "recordReturnPlan").mockResolvedValue({ brought: [], refused: "Деталь «X» есть и другой строкой",
+    existing: { id: "r-9", tab: "ter", article: "SCZH-003T-P0.5", archived: false } } as never);
+  vi.spyOn(referencesApi, "techOperations").mockResolvedValue({ metadata: null, records: [OTHER] });
+  render(<RecordArchiveWindow target={{ id: "r-1", name: "X", mayRefuse: true }} onDone={vi.fn()} close={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Открыть SCZH-003T-P0.5" }));
+  expect(await screen.findByRole("dialog", { name: "Запись: SCZH-003T-P0.5" })).toBeInTheDocument();
 });

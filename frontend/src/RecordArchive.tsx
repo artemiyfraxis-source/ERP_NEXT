@@ -3,6 +3,7 @@ import { failureText, referencesApi, type BroughtCell, type RecordReissue, type 
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
 import { countLabel, plural } from "./format";
+import { existingOf, useExistingRecord, type ExistingRow } from "./RecordWindow";
 import { fieldTitle } from "./referenceLabels";
 import { formatServerDateTime } from "./serverTime";
 import { WindowHead } from "./WindowHead";
@@ -109,10 +110,12 @@ function ReissueBlock({ reissue, failed, back, name }: { reissue: RecordReissue 
 }
 
 /** «В архив…» с местами, где запись используется, и обязательной причиной; для архивной — «Вернуть из архива». */
-export function RecordArchiveWindow({ target, onDone, close }: {
+export function RecordArchiveWindow({ target, onDone, close, replace = false }: {
   target: ArchiveTarget;
   onDone: (message: string) => Promise<void> | void;
   close: () => void;
+  /** Окно открыто из окна записи и встаёт на его место (`PageWindow replace`). */
+  replace?: boolean;
 }) {
   const back = Boolean(target.archived);
   const [usage, setUsage] = useState<RecordUsage | null>(null);
@@ -126,12 +129,17 @@ export function RecordArchiveWindow({ target, onDone, close }: {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The other row a refusal names (the return plan's «why not», or the command's own refusal): opened from here (REF-W17).
+  const [existing, setExisting] = useState<ExistingRow | null>(null);
+  const other = useExistingRecord(existing, {}, () => setAttempt((value) => value + 1));
   const mayRefuse = Boolean(target.mayRefuse);
   useEffect(() => { // a quick answer of its own: the cells «Вернуть» rewrites, shown before the button opens, and why the server would refuse either command
     if (!back && !mayRefuse) return undefined;
     let live = true;
     setBroughtFailed("");
-    referencesApi.recordReturnPlan(target.id).then((found) => { if (live) { setRefused(found.refused ?? ""); setBrought(found.brought); } },
+    referencesApi.recordReturnPlan(target.id).then((found) => {
+      if (live) { setRefused(found.refused ?? ""); setBrought(found.brought); setExisting(existingOf({ body: found })); }
+    },
       (reason_) => { if (live) setBroughtFailed(failureText(reason_, "Не удалось прочитать запись")); });
     return () => { live = false; };
   }, [back, mayRefuse, target.id, attempt]);
@@ -159,11 +167,12 @@ export function RecordArchiveWindow({ target, onDone, close }: {
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy || !reason.trim()) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setExisting(null);
     try {
       await (back ? referencesApi.unarchiveRecord(target.id, reason.trim(), brought ?? []) : referencesApi.archiveRecord(target.id, reason.trim()));
     } catch (failure) {
       setError(failureText(failure, back ? "Запись не возвращена из архива" : "Запись не перенесена в архив"));
+      setExisting(existingOf(failure));
       setBusy(false);
       return;
     }
@@ -175,7 +184,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
   const facts = target.archived;
   const waiting = back && brought === null;  // what the return rewrites is shown before it can be confirmed
   const quiet = reissue !== null && !reissue.touches;  // nothing an ETK reads changes, however it finds the record
-  return <PageWindow label={`${title}: ${target.name}`} size="m" close={() => { if (!busy) close(); }} initialFocus="textarea">
+  return <PageWindow label={`${title}: ${target.name}`} size="m" close={() => { if (!busy) close(); }} initialFocus="textarea" replace={replace}>
     <form className="panel oa-window" onSubmit={(event) => void submit(event)} aria-label={`${title}: ${target.name}`}>
       <WindowHead title={`${title}: ${target.name}`} close={() => { if (!busy) close(); }} />
       {back
@@ -185,7 +194,7 @@ export function RecordArchiveWindow({ target, onDone, close }: {
           <div className="ra-wide"><dt>Причина</dt><dd>{facts?.reason || "—"}</dd></div>
         </dl>
         : goes && <UsageBlock usage={usage} failed={usageFailed} />}
-      {refused && <div className="error-banner ra-refused" role="alert">{refused.split("\n").map((line) => <p key={line}>{line}</p>)}</div>}
+      {refused && <div className="error-banner ra-refused" role="alert">{refused.split("\n").map((line) => <p key={line}>{line}</p>)}{other.button}</div>}
       {back && !refused && (broughtFailed
         ? <div className="error-banner" role="alert">{broughtFailed} <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>
         : brought === null ? <p className="empty" role="status">Читаю запись…</p> : <BroughtBlock brought={brought} />)}
@@ -201,12 +210,13 @@ export function RecordArchiveWindow({ target, onDone, close }: {
           placeholder={back ? "Почему запись снова нужна" : "Например: дубль 43030-0001, ошибка в артикуле"}
           onChange={(event) => setReason(event.target.value)} /></label>
       </>}
-      {error && <div className="error-banner" role="alert">{error}</div>}
+      {error && <div className="error-banner" role="alert">{error}{!refused && other.button}</div>}
       <div className="oa-actions">
         <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
         {!refused && <button type="submit" className="primary" disabled={busy || waiting || !goes || !reason.trim()}>{busy ? "Записываю…" : title}</button>}
       </div>
     </form>
+    {other.view}
   </PageWindow>;
 }
 

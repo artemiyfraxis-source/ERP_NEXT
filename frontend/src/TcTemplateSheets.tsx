@@ -445,7 +445,8 @@ export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: bool
   }, "Не удалось удалить черновик");
 
   const columns: DataColumn<SheetRow>[] = [
-    { key: "name", title: "Операция", value: (row) => row.name, wrap: true, maxWidth: 280 },
+    // Ширины двух колонок с переносом: на 1366 «Удалить» в «Действиях» не уезжает за край окна (REF-W23).
+    { key: "name", title: "Операция", value: (row) => row.name, wrap: true, maxWidth: 240 },
     { key: "code", title: "Код", value: (row) => row.code, render: (row) => row.code ? <span className="tps-code">{row.code}</span> : <span className="cell-empty">—</span> },
     { key: "category", title: "Категория", value: (row) => row.category, filter: true },
     ...(anyArchived ? [{ key: "archive", title: "Архив", filter: true, value: (row: SheetRow) => (row.archived ? "в архиве" : ""),
@@ -454,7 +455,7 @@ export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: bool
     { key: "tooling", title: "Оснастки", numeric: true, hidden: true, value: (row) => row.tooling },
     { key: "changed", title: "Изменено", value: (row) => row.sheet.updatedAt.slice(0, 10),
       render: (row) => <span className="tps-num">{formatDate(row.sheet.updatedAt.slice(0, 10))}</span> },
-    { key: "who", title: "Кто изменил", wrap: true, maxWidth: 120, value: (row) => row.sheet.savedBy, render: (row) => row.sheet.savedBy || <span className="cell-empty">—</span> },
+    { key: "who", title: "Кто изменил", wrap: true, maxWidth: 96, value: (row) => row.sheet.savedBy, render: (row) => row.sheet.savedBy || <span className="cell-empty">—</span> },
     ...(canEdit ? [{ key: "actions", title: "Действия", export: false, value: () => "",
       render: (row: SheetRow) => row.archived ? <span className="cell-empty">—</span> : <span className="tps-row-actions">
         {row.code && <button type="button" className="secondary small" disabled={busy} aria-label={`Править ${row.name} (${row.code})`}

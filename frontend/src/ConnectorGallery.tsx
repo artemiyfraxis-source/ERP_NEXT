@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNo
 import { urlParam } from "./navigation";
 import { cleanCrimpValue } from "./CrimpCell";
 import { PageWindow } from "./PageWindow";
+import { useUnsavedGuard } from "./EditSection";
 import { cellFailure } from "./CustomColumn";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel } from "./format";
@@ -202,6 +203,9 @@ function CrimpTextWindow({ t, close, save }: { t: ConnectorTerminal; close: () =
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const edits = CRIMP_FIELDS.filter(({ field }) => values[field] !== stored[field]).map(({ field }) => ({ field, old: stored[field], value: values[field] }));
+  // REF-W04: Esc and «Отмена» ask before the typed text is dropped; leaving the page asks too.
+  const dirty = edits.length > 0 && !busy;
+  useUnsavedGuard(dirty, `Обжим ${t.article}`, `crimp:${t.article}`);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!edits.length || busy) return;
@@ -211,7 +215,7 @@ function CrimpTextWindow({ t, close, save }: { t: ConnectorTerminal; close: () =
       setBusy(false);
     }
   }
-  return <PageWindow label={`Обжим ${t.article}`} size="m" close={() => { if (!busy) close(); }}>
+  return <PageWindow label={`Обжим ${t.article}`} size="m" dirty={dirty} close={() => { if (!busy) close(); }}>
     <form className="panel conn-crimp-edit" onSubmit={(event) => void submit(event)}>
       <h2>Обжим · {t.article}</h2>
       <p className="muted">Текст ровно так, как он хранится в записи: по сечениям «26 AWG: 0,62; 28 AWG: 0,70».</p>
@@ -220,7 +224,7 @@ function CrimpTextWindow({ t, close, save }: { t: ConnectorTerminal; close: () =
         <textarea rows={3} aria-label={title} value={values[field]} spellCheck={false} onChange={(event) => setValues({ ...values, [field]: event.target.value })} /></label>)}
       {t.raw?.terPullForceMax && <p className="muted">Верхняя граница отрыва «{t.raw.terPullForceMax}» хранится отдельно и здесь не меняется.</p>}
       <div className="form-actions"><button type="submit" className="primary" disabled={busy || !edits.length}>{busy ? "Сохраняем…" : "Сохранить"}</button>
-        <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button></div>
+        <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={close}>Отмена</button></div>
     </form>
   </PageWindow>;
 }
@@ -255,8 +259,9 @@ function terminalColumns(rows: TerminalRow[], save?: (t: ConnectorTerminal, edit
           const own = r.t.raw?.terType ?? "";
           return own && !GENDERS.some((g) => g.value === own) ? [{ value: own, label: r.t.kind }, ...GENDERS] : GENDERS;
         } }) },
-    { key: "product", title: "Серия", wrap: true, maxWidth: 80, value: (r) => r.t.product, render: once((r) => r.t.product) },
-    { key: "series", title: "Корпуса", wrap: true, maxWidth: 90, value: (r) => r.t.series, render: once((r) => r.t.series) },
+    // Подписи — как у этих полей в «Терминалы» и в окне записи: одно поле — одно имя (REF-W21).
+    { key: "product", title: "Наименование", hint: "Серия разъёма, как в «Терминалы»", wrap: true, maxWidth: 90, value: (r) => r.t.product, render: once((r) => r.t.product) },
+    { key: "series", title: "Серия", hint: "Серии корпусов, к которым идёт контакт", wrap: true, maxWidth: 90, value: (r) => r.t.series, render: once((r) => r.t.series) },
     { key: "wire", title: "Провод, AWG", value: (r) => range(r.t.awg_from, r.t.awg_to), render: once((r) => range(r.t.awg_from, r.t.awg_to)),
       edit: cell((_r, text) => { const [from, to] = splitRange(text); return [{ field: "awgFrom", value: from }, { field: "awgTo", value: to }]; },
         (r) => range(raw(r.t, "awgFrom", r.t.awg_from), raw(r.t, "awgTo", r.t.awg_to))) },
@@ -470,7 +475,8 @@ export function ConnectorGallery({ canEdit = false }: { canEdit?: boolean }) {
         presets={SERIES_PRESETS.filter((preset) => series.some(preset.test))}
         searchText={seriesSearch}
         searchLabel="Серия или артикул корпуса"
-        searchPlaceholder="Серия или артикул корпуса, например GHR-04V-S"
+        // Короткая: на 1366 рядом с кнопкой и отборами длинная подсказка обрывалась на «артикул к» (REF-W23).
+        searchPlaceholder="Серия или артикул"
         onSearch={(query) => void check(query)}
         searchButton="Проверить артикул"
         onRowClick={(item) => { setOpenId(item.id); setMatch(null); setUnknown(null); }}
