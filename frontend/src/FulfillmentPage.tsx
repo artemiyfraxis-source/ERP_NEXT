@@ -35,9 +35,9 @@ import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentRet
 import { basePurpose, CLOSED_STATUSES, columnOf, COLUMNS, customerMatches, customerOptions, dueTone, extraPositions, kbName, kbRow, kitTitle, openExtraFor, portionable, PARTLY, portionMax, progressOf, purposeTitle, returnable, stateWord, type ColumnId } from "./fulfillmentBoardModel";
 import { positionKey as linePositionKey, positionNeeds, positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { useFound, useRequestFound } from "./FulfillmentPick";
-import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbPickedFull, kbGrid, KitFoot, KitTable, kitRows, type KitStep } from "./FulfillmentKitTable";
+import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbPickedFull, kbGrid, KitFoot, KitScanStrip, KitTable, kitRows, type KitStep } from "./FulfillmentKitTable";
 import { LotPrintKey, printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
-import { focusScan } from "./scanHandoff";
+import { focusScan, useScanAnywhere } from "./scanHandoff";
 import { searchSeed, OffBookQtyPopover, absentMark, bulkApi, isOffBook, matchLabelText, offBookQtyError } from "./FulfillmentBulkLots";
 import { issuedText, receiversOf, RequestHistory } from "./FulfillmentHistory";
 import "./fulfillmentPage.css";
@@ -181,11 +181,12 @@ function stamp(value?: string | null) {
   return value ? formatServerDateTime(value) : "";
 }
 
-/** «2 позиции, 3 партии»: позиция — один раз, сколько бы партий и КБ её ни закрывало; партии — только когда их больше. */
-function positionsText(lines: FulfillmentLine[]) {
-  const positions = new Set(lines.map(linePositionKey)).size;
-  const lots = new Set(lines.flatMap((line) => (line.lot ? [line.lot.id] : []))).size;
-  return countLabel(positions, ["позиция", "позиции", "позиций"]) + (lots > positions ? `, ${countLabel(lots, ["партия", "партии", "партий"])}` : "");
+/** «2 позиции, 3 партии» — как пишет итог сервера: у каждой КБ свои позиции, сколько бы партий их ни закрывало; партии — один
+    раз на всё и только когда их другое число. */
+function positionsText(...kits: FulfillmentLine[][]) {
+  const positions = kits.reduce((sum, lines) => sum + positionStats(lines).total, 0);
+  const lots = new Set(kits.flat().flatMap((line) => (line.lot ? [line.lot.id] : []))).size;
+  return countLabel(positions, ["позиция", "позиции", "позиций"]) + (lots > 0 && lots !== positions ? `, ${countLabel(lots, ["партия", "партии", "партий"])}` : "");
 }
 
 /** «Закрыть остаток» не прячет исходную КБ (обход склада 09.12): «выдано 5 из 20, остаток закрыт: Кладовщик, 09.12.2026,
@@ -644,7 +645,8 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         {win.project
           ? <ProjectPanel key={`${win.project}:${win.tab ?? ""}`} project={win.project} requests={winProject} gone={winGone} onClose={() => setWin(null)} onDirty={setWinDirty}
             initialTab={win.tab} openIssue={win.issue} initialScan={win.scan} busyId={busy} {...cardProps} />
-          : <FulfillmentCard key={`${winRequest!.id}:${winRequest!.version}`} request={winRequest!} bare busy={busy === winRequest!.id} {...cardProps} />}
+          : <><FulfillmentCard key={`${winRequest!.id}:${winRequest!.version}`} request={winRequest!} bare busy={busy === winRequest!.id} {...cardProps} />
+            {canEdit && <LooseScan onScan={(code) => setError(`${code}: в резерв не встала — у этой заявки нет проекта. Возьмите партию в строке позиции или закройте окно и сканируйте на доске.`)} />}</>}
       </PageWindow>}
       {portionWin?.kind === "issue" && portionRequests.length > 0 && <PortionIssueWindow {...portionProps} />}
       {portionWin?.kind === "close" && portionRequests.length > 0 && <CloseRemainderWindow {...portionProps} />}
@@ -660,6 +662,13 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
       {confirmWindow}
     </section>
   );
+}
+
+/** Скан в окне заявки без проекта: ставить его некуда (сервер ставит партию по проекту), но и молча он не пропадает. */
+function LooseScan({ onScan }: { onScan: (code: string) => void }) {
+  const root = useRef<HTMLSpanElement>(null);
+  useScanAnywhere(onScan, true, root);
+  return <span ref={root} hidden />;
 }
 
 /** Отменённые КБ проекта, по одной на КБ: отправленная после отмены заново показывает только живую заявку. */
@@ -757,7 +766,7 @@ function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initi
   const canGive = cardProps.canHandout;
   const canIssue = canGive && requests.some(issuable);
   const issuableRequests = requests.filter(issuable);
-  const issuableLines = positionStats(issuableRequests.flatMap((request) => request.lines)).total;
+  const issuableLines = issuableRequests.reduce((sum, request) => sum + positionStats(request.lines).total, 0);
   // «Выдать на N шт…»: КБ с количеством, у которой набрано на целые изделия — и из «Ждёт поставки» тоже (набрано всё, что есть).
   const portionList = canGive ? requests.filter(portionable) : [];
   const issueLabel = issuableRequests.length
@@ -816,6 +825,8 @@ function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initi
       </span>)}
     </div>
     </div>
+    {/* Таблицы набора на экране нет (вкладка КБ, «Загружаю…») — скан коробки всё равно принят, ответ здесь же. */}
+    {canBulk && (current || !found) && <KitScanStrip project={project} requests={requests} busy={Boolean(busyId)} initialScan={initialScan} reload={reload} onDirty={onDirty} />}
     {current
       ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} stateInHead={requests.length === 1} busy={busyId === current.id} {...cardProps}
         foundPositions={foundByLine} foundLoading={foundLoading} />
@@ -853,8 +864,7 @@ function IssueChooser({ project, requests, busy, error, onCancel, onIssue }: {
   const chosen = ordered.filter((request) => picked.has(request.id) && issuable(request));
   const receiver = useReceiverChoice(chosen);
   const writeOff = new Map<string, { article: string; name: string; grn: string; place: string; qty: number; unit: string }>();
-  const lines = chosen.flatMap((request) => request.lines);
-  const offBook = positionStats(lines.filter(isOffBook)).total;
+  const offBook = chosen.reduce((sum, request) => sum + positionStats(request.lines.filter(isOffBook)).total, 0);
   for (const request of chosen) {
     for (const line of request.lines) {
       if (isOffBook(line)) continue;
@@ -890,7 +900,7 @@ function IssueChooser({ project, requests, busy, error, onCancel, onIssue }: {
       })}
     </tbody></table></div>
     <details className="issue-writeoff" open>
-      <summary>Спишется со склада: {positionsText(lines.filter((line) => line.lot && !isOffBook(line)))} по {chosen.length} КБ{offBook ? ` · без списания («есть, не заведено»): ${offBook}` : ""}</summary>
+      <summary>Спишется со склада: {positionsText(...chosen.map((request) => request.lines.filter((line) => line.lot && !isOffBook(line))))} по {chosen.length} КБ{offBook ? ` · без списания («есть, не заведено»): ${offBook}` : ""}</summary>
       {writeOff.size > 0 && <div className="table-wrap"><table className="grid wide"><thead><tr><th>Позиция</th><th>Партия</th><th>Место</th><th className="num">Спишется</th></tr></thead><tbody>
         {[...writeOff.values()].map((item) => <tr key={`${item.grn}|${item.name}`}><td className="text"><strong>{item.article || "—"}</strong><small>{item.name}</small></td><td>{item.grn}</td><td>{item.place}</td><td className="num">{formatQty(item.qty, item.unit)}</td></tr>)}
       </tbody></table></div>}

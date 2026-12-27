@@ -224,8 +224,8 @@ function spreadNow(position: StockPosition, entry: Entry, place: string) {
 }
 
 /** Форма «Вернуть на склад» одной КБ: что возвращается сейчас, с учётом уже возвращённого. */
-export function ReturnToStockPanel({ request, busy, run, onCancel, onDirty }: {
-  request: FulfillmentRequest; busy: boolean; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void; onDirty?: (dirty: boolean) => void;
+export function ReturnToStockPanel({ request, busy, error = "", run, onCancel, onDirty }: {
+  request: FulfillmentRequest; busy: boolean; /** Отказ последней попытки: об одной позиции — под её полем, иначе строкой сверху. */ error?: string; run: (operation: () => Promise<{ message: string }>) => void; onCancel?: () => void; onDirty?: (dirty: boolean) => void;
 }) {
   const positions = useMemo(() => stockPositionsOf(request), [request]);
   const [place, setPlace] = useState("");
@@ -251,13 +251,21 @@ export function ReturnToStockPanel({ request, busy, run, onCancel, onDirty }: {
   const ready = !invalid && !over && !nothingEntered && !placeTooLong && (!needPlace || place.trim().length > 0);
   const phrase = (list: typeof rows) => list.map((row) => `${row.position.name || row.position.article} ${show(row.good)} ${row.position.unit}`).join(" · ");
 
+  // Сервер назвал одну позицию («Клемма…», возврат: штуки — целым числом) — причина у её заполненного поля, пока его не правили.
+  const [sent, setSent] = useState<Record<string, Entry>>({});
+  const named = error ? rows.filter(({ position }) => (position.name || position.article) && error.includes(`«${position.name || position.article}»`)) : [];
+  const refused = named.length === 1 && sent[named[0].position.key] === entryOf(named[0].position.key) ? named[0].position.key : "";
+  const refusedField = refused ? (["good", "defectReturned", "defectMissing"] as const).find((key) => entryOf(refused)[key].trim()) : undefined;
+
   const post = async () => {
+    setSent(entries);
     const lines = positions.flatMap((position) => spreadNow(position, entryOf(position.key), place)).filter((item) => item.any).map((item) => item.payload);
     await fulfillmentApi.returnToStock(request.id, request.version, lines);
     return { message: `Возвращено на склад: ${kbName(request)} · ${back.length} поз.${defects.length ? `, брак ${defects.length} поз.` : ""}` };
   };
 
   return <div className="return-form fb-return">
+    {error && !refusedField && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <h3>Что возвращается на склад <span className="muted">— впишите только то, что возвращается сейчас</span></h3>
     <div className="table-wrap"><table className="grid wide fb-return-grid fb-cards" aria-label="Что возвращается на склад"><thead><tr>
       <th>Позиция</th><th className="num">Выдано</th><th className="num">Уже вернули</th><th className="num">Вернуть годное</th><th className="num">Брак возвращён</th><th className="num">Брак не возвращён</th></tr></thead>
@@ -266,7 +274,7 @@ export function ReturnToStockPanel({ request, busy, run, onCancel, onDirty }: {
         const entry = entryOf(position.key);
         const grn = lotNames(position.lines);
         const field = (label: string, key: keyof Entry) => <QuantityCell id={`fb-stock-${index}-${key}`} head={label} label={`${label} ${position.name}`} unit={position.unit}
-          whole={wholeOf(position)} value={entry[key]} error={errors[key]} over={bad} disabled={room <= 0} onChange={(value) => set(position.key, key, value)} />;
+          whole={wholeOf(position)} value={entry[key]} error={errors[key] || (refused === position.key && refusedField === key ? error : "")} over={bad} disabled={room <= 0} onChange={(value) => set(position.key, key, value)} />;
         return <tr key={position.key} className={bad ? "is-bad" : undefined}>
           <td className="text"><strong>{position.name || position.article}</strong>
             <small>{position.article ? `${position.article} · ` : ""}{grn.length > 1 ? `${grn.length} партии · ` : ""}{grn.join(", ") || "без партии"}</small></td>
@@ -311,10 +319,9 @@ export function ReturnToStockWindow({ requests, close, done, stale }: PortionWin
   return <Shell label={`Вернуть на склад · ${kbName(request)}`} size="l" close={close} dirty={dirty} meta={<WinMeta request={request} />}
     title={<>Вернуть на склад · {kitTitle(request)}</>}>
     <KbTabs requests={requests} active={request.id} pick={pick} disabled={busy} />
-    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     {result ? <>
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
-    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} run={(op) => void run(op)} onCancel={close} onDirty={setDirty} />}
+    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} error={error} run={(op) => void run(op)} onCancel={close} onDirty={setDirty} />}
   </Shell>;
 }

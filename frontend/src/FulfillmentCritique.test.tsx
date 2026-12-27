@@ -82,7 +82,7 @@ it("the link reaches a cancelled request too (its own window), an unknown id say
   open("/?section=kitting&q=REQ.26.0009999&request=gone");
   expect(await screen.findByRole("alert")).toHaveTextContent("Заявка REQ.26.0009999 не найдена — возможно, её удалили.");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(window.location.search).toBe("?section=kitting&q=REQ.26.0009999");
+  await waitFor(() => expect(window.location.search).toBe("?section=kitting&q=REQ.26.0009999"));  // адрес чистит эффект после отрисовки
 });
 
 it("a link followed while the screen is already open (popstate) opens its request; the table is searched by `q` as well", async () => {

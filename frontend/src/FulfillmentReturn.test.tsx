@@ -350,3 +350,20 @@ it("скан, пока открыто окно выдачи или возвра�
   expect(screen.getByRole("alert")).toHaveTextContent("Скан здесь не принимается");
   expect(posts).toHaveLength(0);
 });
+
+it("отказ сервера об одной позиции — под её заполненным полем, а не строкой сверху; правка поля его снимает", async () => {
+  const text = "«Деталь a», возврат: штуки — целым числом, а указано 1,5";
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input) === "/api/auth/people" ? json({ staff: STAFF })
+    : new Response(JSON.stringify({ detail: text }), { status: 422, headers: { "Content-Type": "application/json" } }));
+  stockWindow(kit({ lines: [wire(), line("a")] }));
+  type(goodField(), "5,5");
+  const field = screen.getByLabelText("Брак не возвращён Деталь a");
+  type(field, "2");
+  fireEvent.click(submitStock());
+  const said = await screen.findByText(text);
+  expect(said.closest("td")).toContainElement(field);
+  expect(document.querySelector(".error-banner")).toBeNull();
+  expect(goodField().value).toBe("5,5");
+  type(field, "3");
+  expect(field.closest("td")).not.toHaveTextContent("целым числом");
+});

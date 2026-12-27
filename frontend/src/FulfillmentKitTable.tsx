@@ -12,7 +12,7 @@ import { CLOSED_STATUSES, kbName } from "./fulfillmentBoardModel";
 import { closedLine, LotPicker, projectOf } from "./FulfillmentPage";
 import { positionKey, positionStats } from "./fulfillmentShared";
 import { printOneLabel, useCanPrintLot } from "./FulfillmentLotPrint";
-import { accept, choose, codesOf, dropNotes, giveElsewhere, isOn, isPending, noticeGone, pump, undoScan, useKitSession } from "./kitScan";
+import { accept, choose, codesOf, dropNotes, giveElsewhere, isOn, isPending, noticeGone, pump, undoScan, useKitSession, type KitSession } from "./kitScan";
 import { focusScan, leaveButton, layerOver, useScanAnywhere } from "./scanHandoff";
 import "./fulfillmentBoard.css";
 
@@ -404,6 +404,46 @@ const pickedFit = (rows: KitRow[], narrow: boolean) => Math.ceil(Math.max(0, ...
 
 type Run = (operation: () => Promise<{ message: string } | unknown>) => void;
 
+/** Полосы ответа на сканы — одни у таблицы «Весь заказ» и у вкладки КБ: что ставится, что встало («отменить»), что не встало. */
+function KitScanNotes({ session, busy, closedScan }: { session: KitSession; busy: boolean; /** Скан в заказе, где всё выдано. */ closedScan: string }) {
+  const sending = codesOf(session);
+  const pending = isPending(session);
+  const locked = busy || pending;
+  return <>
+    {closedScan && <div className="kit-note-line is-err" role="alert"><span>{closedScan}: в резерв не встала — все КБ этого заказа выданы. Закройте окно и сканируйте на доске.</span></div>}
+    {pending && <div className="kit-note-line is-wait" role="status">{session.undoing ? "Отменяю" : "Ставлю в резерв"}: {sending[0]}{sending.length > 1 ? ` · в очереди ещё ${sending.length - 1}` : ""}</div>}
+    {session.notes.slice(0, NOTES_SHOWN).map((note) => <div key={note.id} className={`kit-note-line is-${note.tone}`} role={note.tone === "ok" || note.tone === "info" ? "status" : "alert"}>
+      <span>{note.text}{note.tone === "ask" && ". Поставить в резерв заказу, который её ждёт?"}</span>
+      {note.tone === "ask" && <button type="button" className="secondary small" disabled={locked} onClick={() => void giveElsewhere(session, note)}>Поставить другому заказу</button>}
+      {note.scan?.scan_id && <button type="button" className="link-button" disabled={locked} onClick={() => void undoScan(session, note)}>отменить</button>}
+      <button type="button" className="kit-note-x" aria-label="Убрать сообщение" title="Убрать сообщение" onClick={() => { leaveButton(); dropNotes(session, (old) => old.id === note.id); }}>×</button></div>)}
+    {session.notes.length > NOTES_SHOWN && <div className="kit-note-more">и ещё {session.notes.length - NOTES_SHOWN} — уберите верхние сообщения, чтобы прочитать</div>}
+  </>;
+}
+
+/** Скан, когда таблицы «Весь заказ» на экране нет: вкладка КБ и «Загружаю…» (обход 26.12, M-1). Очередь и ответы — те же, что у
+    таблицы (`kitScan`, на окно): коробка встаёт в резерв этого заказа, ответ виден здесь и остаётся при переходе на вкладку. */
+export function KitScanStrip({ project, requests, busy, initialScan, reload, onDirty }: {
+  project: string; requests: FulfillmentRequest[]; busy: boolean; /** Скан с доски, открывший окно. */ initialScan?: FulfillmentScanResult; reload?: () => void | Promise<void>; onDirty?: (dirty: boolean) => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const session = useKitSession(project, root, initialScan);
+  const [closedScan, setClosedScan] = useState("");
+  const closed = requests.length > 0 && requests.every((request) => CLOSED_STATUSES.includes(request.status));
+  const pending = isPending(session);
+  // Строк набора здесь нет: искать и подсвечивать нечего, похожую позицию подскажет вкладка «Весь заказ».
+  session.live = { busy, rows: [], requests, reload, onDirty, finds: () => false, search: () => {}, focusRow: () => {}, alike: () => undefined };
+  useEffect(() => { onDirty?.(pending); }, [pending]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const leaving = useRef(session);
+  leaving.current = session;
+  useEffect(() => () => { if (!(isPending(leaving.current) && leaving.current.win?.isConnected)) onDirty?.(false); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!busy) void pump(session); }, [busy, session]);
+  useScanAnywhere((code) => { if (closed) setClosedScan(code); else accept(session, code, false); }, true, root);
+  // Ответ скана с доски покажет таблица, как только загрузится: мелькать им дважды незачем.
+  const onlyInitial = Boolean(initialScan) && !pending && session.notes.length === 1 && session.notes[0].scan === initialScan;
+  return <div ref={root} className="kit-scan-strip">{!onlyInitial && <KitScanNotes session={session} busy={busy} closedScan={closed ? closedScan : ""} />}</div>;
+}
+
 export function KitTable({ project, requests, found, lots, busy, canEdit, run, reload, onCancel, initialScan, onKb, steps = [], why, onDirty }: {
   project: string;
   requests: FulfillmentRequest[];
@@ -626,14 +666,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
         placeholder="Скан ГРН — коробка встанет в резерв; слова — поиск" title="Скан ловится во всём окне — в поле щёлкать не нужно. Слова ищут по позиции, артикулу, месту и ГРН"
         onChange={(event) => setQuery(event.target.value)} />
     </form>}<KbLegend /></div>
-    {closed && closedScan && <div className="kit-note-line is-err" role="alert"><span>{closedScan}: в резерв не встала — все КБ этого заказа выданы. Закройте окно и сканируйте на доске.</span></div>}
-    {pending && <div className="kit-note-line is-wait" role="status">{session.undoing ? "Отменяю" : "Ставлю в резерв"}: {sending[0]}{sending.length > 1 ? ` · в очереди ещё ${sending.length - 1}` : ""}</div>}
-    {session.notes.slice(0, NOTES_SHOWN).map((note) => <div key={note.id} className={`kit-note-line is-${note.tone}`} role={note.tone === "ok" || note.tone === "info" ? "status" : "alert"}>
-      <span>{note.text}{note.tone === "ask" && ". Поставить в резерв заказу, который её ждёт?"}</span>
-      {note.tone === "ask" && <button type="button" className="secondary small" disabled={locked} onClick={() => void giveElsewhere(session, note)}>Поставить другому заказу</button>}
-      {note.scan?.scan_id && <button type="button" className="link-button" disabled={locked} onClick={() => void undoScan(session, note)}>отменить</button>}
-      <button type="button" className="kit-note-x" aria-label="Убрать сообщение" title="Убрать сообщение" onClick={() => { leaveButton(); dropNotes(session, (old) => old.id === note.id); }}>×</button></div>)}
-    {session.notes.length > NOTES_SHOWN && <div className="kit-note-more">и ещё {session.notes.length - NOTES_SHOWN} — уберите верхние сообщения, чтобы прочитать</div>}
+    <KitScanNotes session={session} busy={busy} closedScan={closed ? closedScan : ""} />
     <div className="table-wrap" ref={wrap}><table className="grid kit-grid">
       <thead><tr>
         <th className="chk">{canEdit && !closed && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}

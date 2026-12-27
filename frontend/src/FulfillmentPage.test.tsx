@@ -1344,7 +1344,7 @@ it("issues the ticked КБ of the whole order in one call; a КБ not picked is 
   expect(within(chooser).getByLabelText("Выдать КБ4")).toBeDisabled();
   expect(within(chooser).getByText(/^выдана 05\.10\.2026/)).toBeInTheDocument();
   expect(within(chooser).getByText("сейчас · Зона выдачи")).toBeInTheDocument();
-  expect(within(chooser).getByText(/^Спишется со склада: 1 позиция по 2 КБ/)).toBeInTheDocument();
+  expect(within(chooser).getByText(/^Спишется со склада: 2 позиции, 1 партия по 2 КБ/)).toBeInTheDocument();
 
   fireEvent.click(within(chooser).getByLabelText("Выдать КБ2"));
   expect(within(chooser).getByText(/^Спишется со склада: 1 позиция по 1 КБ/)).toBeInTheDocument();

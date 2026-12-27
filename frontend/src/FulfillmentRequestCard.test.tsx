@@ -295,6 +295,69 @@ it("the state of a КБ is written once: in the window head for a single КБ, i
   expect(count(dialog, "Закрыто")).toBe(1);
 });
 
+// ---- скан на вкладке КБ и пока таблица грузится (MISS-kitting-1) ----------------------------------------------------------------
+
+/** Код в темпе сканера и Enter — туда, где сейчас фокус (после щелчка мимо поля это `<body>`). */
+function scan(code: string, target: Element = document.activeElement ?? document.body) {
+  let at = 1_000_000 + Math.floor(performance.now());
+  for (const key of [...code, "Enter"]) {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    Object.defineProperty(event, "timeStamp", { value: at += 10 });
+    fireEvent(target, event);
+  }
+}
+const scanned = (grn: string) => ({ message: `${grn}: Деталь b → КБ1 4 шт`, lot_id: "l9", grn, package: "", article: "A-b", name: "Деталь b", kb: "КБ1", reserved: "4", remaining: "0", waiting_kb: null, waiting_kb_need: null,
+  unit: "шт", bindings: [], versions: { 1: 4 }, scan_id: "s1" });
+
+it("КБ tab: a scan with the focus on a button goes into the reserve, answers in place and never presses the button", async () => {
+  serve([kit("1", "713К.4 · КБ1", "Недоукомплектован", [bound("a"), line("b")])], { more: (path) => path.endsWith("/scan-grn") ? scanned("PPM.26.000009") : undefined });
+  open("/?section=kitting&request=1");
+  const dialog = await screen.findByRole("dialog");
+  const button = await within(dialog).findByRole("button", { name: "Отменить заявку" });
+  button.focus();
+  scan("PPM.26.000009");
+  expect(await within(dialog).findByText("PPM.26.000009: Деталь b → КБ1 4 шт")).toBeInTheDocument();
+  expect(posts).toEqual([{ path: `/api/issues/projects/${encodeURIComponent("713К.4")}/scan-grn`, body: { code: "PPM.26.000009" } }]);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);  // Enter сканера не открыл вопрос об отмене
+  expect(within(dialog).getByRole("tab", { name: "История" })).toBeInTheDocument();  // вкладка та же
+  // Ответ с «отменить» — на окно: на «Весь заказ» он тот же.
+  fireEvent.click(within(dialog).getByRole("tab", { name: "Весь заказ" }));
+  expect(await within(dialog).findByLabelText("Скан ГРН или поиск по набору")).toBeInTheDocument();
+  expect(within(dialog).getByText("PPM.26.000009: Деталь b → КБ1 4 шт")).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "отменить" })).toBeInTheDocument();
+});
+
+it("a scan while the table still says «Загружаю…» is not lost; its answer stays when the table comes", async () => {
+  let ready: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { ready = resolve; });
+  serve([kit("1", "713К.4 · КБ1", "Недоукомплектован", [bound("a"), line("b")])], { more: (path) => path.endsWith("/scan-grn") ? scanned("PPM.26.000009")
+    : path.endsWith("/found") ? gate.then(() => ({ project: "713К.4", positions: [], items: [], counts: {} })) : undefined });
+  open("/?section=kitting");
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 713К\.4/ }))[0]);
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("Загружаю…")).toBeInTheDocument();
+  scan("PPM.26.000009", document.body);
+  expect(await within(dialog).findByText("PPM.26.000009: Деталь b → КБ1 4 шт")).toBeInTheDocument();
+  ready();
+  expect(await within(dialog).findByLabelText("Скан ГРН или поиск по набору")).toBeInTheDocument();
+  expect(within(dialog).getAllByText("PPM.26.000009: Деталь b → КБ1 4 шт")).toHaveLength(1);
+  expect(posts).toHaveLength(1);
+});
+
+it("a scan nobody can take says so: a closed order on its КБ tab, a request without a project", async () => {
+  serve([kit("1", "713К.4 · КБ1", "Готово", [issued("a")], { at_closed: "2026-12-26T09:00:00+01:00" }), kit("2", "Стенд 5", "Новая", [line("b")])]);
+  open("/?section=kitting&request=1");
+  await screen.findByRole("tab", { name: "История" });
+  scan("PPM.26.000009", document.body);
+  expect(await screen.findByText(/^PPM\.26\.000009: в резерв не встала — все КБ этого заказа выданы/)).toBeInTheDocument();
+  cleanup();
+  open("/?section=kitting&request=2");
+  await screen.findByRole("tab", { name: "История" });
+  scan("PPM.26.000009", document.body);
+  expect(await screen.findByText(/^PPM\.26\.000009: в резерв не встала — у этой заявки нет проекта/)).toBeInTheDocument();
+  expect(posts).toEqual([]);
+});
+
 // ---- «История» (KIT-13) ----------------------------------------------------------------------------------------------------
 
 const twice = () => kit("1", "713К.4 · КБ1", "Готово", [
@@ -402,14 +465,14 @@ it.each([
 });
 
 it("«Довыдать»: a refusal of the server that names one position stands under its field", async () => {
-  serve([kit("1", "713К.4 · КБ1", "Готово", [issued("a", { unit: "pcs" }), issued("b")])], { more: (path) => { if (path.endsWith("/extra")) throw new ApiError("«Деталь a»: штуки — целым числом", 422); return undefined; } });
+  serve([kit("1", "713К.4 · КБ1", "Готово", [issued("a", { unit: "м" }), issued("b")])], { more: (path) => { if (path.endsWith("/extra")) throw new ApiError("«Деталь a» нет в комплекте REQ.26.0000001", 422); return undefined; } });
   open("/?section=kitting&request=1");
   fireEvent.click(await screen.findByRole("button", { name: "Довыдать…" }));
   const dialog = await screen.findByRole("dialog", { name: /^Довыдать/ });
   fireEvent.change(screen.getByLabelText("Причина довыдачи"), { target: { value: "брак" } });
   fireEvent.change(screen.getByLabelText("Довыдать Деталь a"), { target: { value: "1,5" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Создать довыдачу (1 поз.)" }));
-  const refusal = await within(dialog).findByText("«Деталь a»: штуки — целым числом");
+  const refusal = await within(dialog).findByText("«Деталь a» нет в комплекте REQ.26.0000001");
   expect(refusal.closest("td")).toContainElement(screen.getByLabelText("Довыдать Деталь a"));
   expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Довыдать Деталь a"), { target: { value: "2" } });
