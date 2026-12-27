@@ -8,6 +8,7 @@ import {
 import { canAct } from "./navigation";
 import { AutoTextarea } from "./AutoTextarea";
 import { InternalProjectsTab } from "./InternalProjectsTab";
+import { NoticeLines } from "./NoticeLines";
 import { message, projectsPlace, openProjectInUrl, setProjectsListTab, takeFlash, type Flash, type ProjectsPlace } from "./projectsShared";
 import { KitsetCardView } from "./ProjectCardView";
 import { ProjectsTable } from "./ProjectsTable";
@@ -41,7 +42,7 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
   useEffect(() => { if (createdSummary && createdSummary.project !== place.project) { createdSummary = null; setCreated(null); } }, [place.project]);
   if (place.project) return <>
     {created?.project === place.project && <div className={created.bad ? "warning-banner" : "success-banner"} role={created.bad ? "alert" : "status"}>
-      {created.note}{" "}<button type="button" className="secondary small" onClick={() => keepCreated(null)}>Скрыть</button>
+      <NoticeLines text={created.note} lead />{" "}<button type="button" className="secondary small" onClick={() => keepCreated(null)}>Скрыть</button>
     </div>}
     <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />
   </>;
@@ -167,7 +168,7 @@ function CreateFromCalc({ canRequest, close, done }: {
       ].filter(Boolean);
       const made = requestsNote(res);
       done(res.project, `Проект «${res.project}»: сборок ${res.assemblies}, позиций ${res.lines}` + (made ? `, ${made}` : "")
-        + (problems.length ? ` · ${problems.join(" · ")}` : ""), problems.length > 0);
+        + problems.map((text) => `\n${text}`).join(""), problems.length > 0);
     } catch (reason) {
       setError(message(reason, "Проект не заведён"));
     } finally { setBusy(false); }

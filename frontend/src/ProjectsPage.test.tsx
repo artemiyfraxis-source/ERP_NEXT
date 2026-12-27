@@ -721,6 +721,7 @@ describe("ProjectsPage", () => {
       if (String(input) === "/api/techcards/kitsets/load") return json({ res: {
         project: "708К.4", assemblies: 1, lines: 2, erp_error: "", ship_error: "", ship_to_error: "", deadline_error: "",
         requests: { created: 5, existing: 0, skipped: ["DB-9M", "Маркировка кабеля — расходник маркиратора, закупка по составу не требуется"] }, requests_error: "",
+        notes: ["КБ1: тираж 10 → 25 по расчёту.", "КБ2: новые строки из расчёта: DB-9M."],
       } });
       return base(input, init);
     });
@@ -733,6 +734,8 @@ describe("ProjectsPage", () => {
     expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
     const text = /Проект «708К\.4»: сборок 1, позиций 2, заявок на закупку 5, без количества пропущены: DB-9M, расходник маркиратора не закупаем: Маркировка кабеля/;
     expect(screen.getByText(text)).toBeInTheDocument();
+    expect([...document.querySelectorAll(".warning-banner li")].map((item) => item.textContent))
+      .toEqual(["КБ1: тираж 10 → 25 по расчёту.", "КБ2: новые строки из расчёта: DB-9M."]);
     fireEvent.click(screen.getByRole("button", { name: "Скрыть" }));
     expect(screen.queryByText(text)).toBeNull();
     expect(screen.getByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
@@ -812,8 +815,22 @@ describe("ProjectsPage", () => {
     await openCard();
     fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Обновить из расчёта/ }));
-    await waitFor(() => expect(document.querySelector(".warning-banner")?.textContent)
-      .toBe(`${notes.join(" ")} Резерв ГРН пересчитан не полностью: партия занята`));
+    // Каждое замечание — своей строкой, порядок как пришёл.
+    await waitFor(() => expect([...document.querySelectorAll(".warning-banner li")].map((item) => item.textContent))
+      .toEqual([...notes, "Резерв ГРН пересчитан не полностью: партия занята"]));
+    expect(document.querySelectorAll(".warning-banner")).toHaveLength(1);
+    // Одно замечание — просто текст, без списка из одного пункта.
+    notes.length = 1;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = decodeURIComponent(String(input));
+      if (url === "/api/techcards/kitsets/load") return json({ res: { project: "708К.4", assemblies: 1, lines: 2, notes, reserve_error: "" } });
+      if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(linked);
+      return base(input, init);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Обновить из расчёта/ }));
+    await waitFor(() => expect(document.querySelector(".warning-banner")?.textContent).toBe(notes[0]));
+    expect(document.querySelector(".warning-banner li")).toBeNull();
   });
 
   it("shows the project folder link and sets it from the «Ещё» menu with a Russian error for a bad address", async () => {

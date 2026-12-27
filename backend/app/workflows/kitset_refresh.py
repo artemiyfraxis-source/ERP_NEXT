@@ -8,7 +8,11 @@ and under its project lock, with the rules of «Снять с заказа» (`k
   goes, a row in the project journal says so; composition, КД and ТК stay in the card;
 - a kit request, a shop task or goods hold it, or it is the last КБ of the order — it stays in the order, and the person
   and the journal are told what holds it. Requests and tasks are never cancelled here;
-- a person returned it to the order after a refresh had taken it out — it stays, the person is reminded.
+- a person returned it to the order when it was already gone from the calculation, whoever had taken it out — it stays,
+  the person is reminded.
+
+Whether a КБ was already gone is read from the project journal (`_calc_marks`): one row when it leaves the calculation, one
+when it comes back.
 
 A КБ a refresh took out and the calculation has again goes back into the order by itself: its only reason is gone. A КБ a
 person took out («Снять с заказа…») is never touched."""
@@ -17,7 +21,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 
 from sqlalchemy import text
@@ -33,9 +37,9 @@ from app.workflows.kb_exclusion import (
 )
 
 LEFT_REASON = "нет в расчёте (обновление из расчёта)"
-# `restored_by` of a row this module closed: told apart from a person's «Вернуть в заказ».
+# `restored_by` of a row this module closed and `reason` of its journal row: told apart from a person's «Вернуть в заказ».
 AUTO_RETURN = "Обновление из расчёта"
-# `field` of the journal rows about a КБ that stayed in the order: gone from the calculation / there again.
+# `field` of the journal rows about a КБ the refresh neither took out nor returned: gone from the calculation / there again.
 MISSING_FIELD = "kb_missing_in_calc"
 BACK_FIELD = "kb_back_in_calc"
 
@@ -57,14 +61,44 @@ def _bound_lots(assembly: KitAssembly) -> list[str]:
         f"{row.lot.grn} («{row.name or row.article}»)" for row in assembly.components if row.lot is not None))
 
 
+@dataclass(frozen=True)
+class _CalcMark:
+    """What the journal says of a КБ: gone from the calculation, and who returned it to the order since, '' — nobody."""
+
+    absent: bool = False
+    returned_by: str = ""
+
+
+def _calc_marks(session, project: str) -> dict[str, _CalcMark]:
+    marks: dict[str, _CalcMark] = {}
+    for event in SqlAlchemyPlanEventRepository(session).of_project(project):
+        key = index_key(event.item_index)
+        mark = marks.get(key, _CalcMark())
+        if event.field == MISSING_FIELD or (event.field == EXCLUDED_FIELD and event.reason == LEFT_REASON):
+            marks[key] = _CalcMark(absent=True)
+        elif event.field == BACK_FIELD or (event.field == RESTORED_FIELD and event.reason == AUTO_RETURN):
+            marks[key] = _CalcMark()
+        elif event.field == EXCLUDED_FIELD:
+            marks[key] = replace(mark, returned_by="")
+        elif event.field == RESTORED_FIELD and mark.absent:
+            marks[key] = replace(mark, returned_by=event.who)
+    return marks
+
+
+def _articles(assembly: KitAssembly) -> frozenset[str]:
+    return frozenset(row.article.strip().casefold() for row in assembly.components if row.article.strip())
+
+
 def _same_kb_note(kitset: Kitset, left: KitAssembly, in_calc: Collection[str]) -> str:
     """«КБ1» became «КБ1А» in the calculation while «КБ1» stays in the order: both are bought, made and shipped. By the
-    number (a kit request knows only that) or by the name; whether it is one КБ, only a person can tell."""
-    number, name = item_index_key(left.index), left.name.strip().casefold()
+    number (a kit request knows only that), or by the name and the same articles (three КБ named «Жгут» are three
+    КБ); whether it is one КБ, only a person can tell."""
+    number, name, articles = item_index_key(left.index), left.name.strip().casefold(), _articles(left)
     twins = [
         item.index for item in kitset.live_assemblies
         if index_key(item.index) in in_calc
-        and (item_index_key(item.index) == number or (name and item.name.strip().casefold() == name))
+        and (item_index_key(item.index) == number
+             or (name and articles and item.name.strip().casefold() == name and _articles(item) == articles))
     ]
     if not twins:
         return ""
@@ -99,60 +133,53 @@ def settle_kbs(
     exclusions settled, what to tell the person, whether the journal got a row). Commits nothing."""
     notes: list[str] = []
     wrote = False
-    last_mark: dict[str, str] | None = None
+    marks = _calc_marks(uow.session, current.project)
 
     def journal(index: str, words: str, field: str, reason: str = "") -> None:
         nonlocal wrote
         _journal(uow.session, kitset, index, words, field, actor, now, reason=reason)
         wrote = True
 
-    def marked(index: str) -> str:
-        """The last journal mark of the КБ about its place in the order or the calculation, '' — none. All four kinds:
-        a КБ that was missing, then taken out and returned is not missing any more."""
-        nonlocal last_mark
-        if last_mark is None:
-            last_mark = {
-                index_key(event.item_index): event.field
-                for event in SqlAlchemyPlanEventRepository(uow.session).of_project(kitset.project)
-                if event.field in (MISSING_FIELD, BACK_FIELD, EXCLUDED_FIELD, RESTORED_FIELD)
-            }
-        return last_mark.get(index_key(index), "")
-
     # The КБ of the calculation first: a КБ it returns to the order counts when the last one is looked for.
     for assembly in sorted(current.assemblies, key=lambda item: index_key(item.index) not in in_calc):
         index = assembly.index
-        taken_out = kitset.exclusion(index)
+        taken_out, mark = kitset.exclusion(index), marks.get(index_key(index), _CalcMark())
         if index_key(index) in in_calc:
             if taken_out is not None and taken_out.reason == LEFT_REASON:
                 kitset = kitset.restored(index, who=AUTO_RETURN, now=now)
                 words = f"{index} снова есть в расчёте — возвращена в заказ"
-                journal(index, words, RESTORED_FIELD)
+                journal(index, words, RESTORED_FIELD, reason=AUTO_RETURN)
                 _audit(uow, kitset.project, "techcards.kb_restored", actor, now, {"index": index, "why": "calc"})
                 # The reserve resync after the refresh goes by the rows that hold one; these gave theirs back.
                 bound = any(row.lot is not None for row in kitset.assembly(index).components)
                 notes.append(words + "." + (" Резерв её ГРН не вернулся: партии займёт отправка на комплектацию." if bound else ""))
-            elif taken_out is None and marked(index) == MISSING_FIELD:
-                journal(index, f"{index} снова есть в расчёте", BACK_FIELD)
+            elif mark.absent:
+                words = f"{index} снова есть в расчёте" + (", но снята с заказа" if taken_out is not None else "")
+                journal(index, words, BACK_FIELD)
+                if taken_out is not None:
+                    notes.append(words + ".")
             continue
         if taken_out is not None:
+            if not mark.absent:  # a person took it out; from now on returning it is a decision against the calculation
+                words = f"{index} (снята с заказа) больше нет в расчёте"
+                journal(index, words, MISSING_FIELD)
+                notes.append(words + ".")
             continue
         shipping = _shipping(uow.session)
         named = [_board_word(hold) for hold in _obstacles(uow.session, kitset, index, shipping)]
         holds = [_CANCEL_FIRST.sub("", hold) for hold in named]
         # Requests and tasks a person can cancel; goods that moved keep the КБ for good.
         cancellable = all(_CANCEL_FIRST.search(hold) for hold in named)
-        rows = [item for item in kitset.exclusions if item.item_index == index_key(index)]
-        returned = bool(rows) and rows[-1].reason == LEFT_REASON and rows[-1].restored_by not in (None, AUTO_RETURN)
         dropped = False
-        if not holds and not returned and len(kitset.live_assemblies) > 1:
+        if not holds and not mark.returned_by and len(kitset.live_assemblies) > 1:
             free, dropped = _drop_goods(uow, kitset, index, shipping, actor, now)
             if not free:
                 holds, cancellable = [_GOODS_HOLD], False
         if holds:
             words = f"{index} больше нет в расчёте, в заказе оставлена: {'; '.join(holds)}"
             tail = (" Если КБ не нужна, отмените это и снимите её: «Состав» → «Снять с заказа…»." if cancellable else "")
-        elif returned:
-            words, tail = f"{index} больше нет в расчёте, в заказе оставлена: её вернул в заказ {rows[-1].restored_by}", ""
+        elif mark.returned_by:
+            words, tail = f"{index} больше нет в расчёте, в заказе оставлена: её вернул в заказ {mark.returned_by}", ""
         elif len(kitset.live_assemblies) <= 1:
             words, tail = f"{index} больше нет в расчёте, в заказе оставлена: это последняя КБ проекта в заказе", ""
         else:
@@ -167,6 +194,6 @@ def settle_kbs(
                          + (f" Резерв за ней больше не держится: {', '.join(lots)}." if lots else ""))
             continue
         notes.append(f"{words}.{tail}{_same_kb_note(kitset, assembly, in_calc)}")
-        if marked(index) != MISSING_FIELD:  # one row per departure, not one per refresh
+        if not mark.absent:  # one row per departure, not one per refresh
             journal(index, words, MISSING_FIELD)
     return replace(kitset, version=current.version + 1, updated_at=now, updated_by=actor.name), notes, wrote

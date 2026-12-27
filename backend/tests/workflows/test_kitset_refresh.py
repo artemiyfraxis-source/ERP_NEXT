@@ -248,7 +248,10 @@ def test_a_kb_a_person_took_out_is_never_returned_by_the_calculation(stand):
     client, _sessions = stand
     taken = client.post(f"{URL}/kb/КБ2/exclude", json={"version": _stored().version, "reason": "заказчик отказался"})
     assert taken.status_code == 200, taken.text
-    assert _refresh(client, "КБ1")["notes"] == [] and _refresh(client, "КБ1", "КБ2")["notes"] == []
+    assert _refresh(client, "КБ1")["notes"] == ["КБ2 (снята с заказа) больше нет в расчёте."]
+    assert _refresh(client, "КБ1")["notes"] == []
+    assert _refresh(client, "КБ1", "КБ2")["notes"] == ["КБ2 снова есть в расчёте, но снята с заказа."]
+    assert _refresh(client, "КБ1", "КБ2")["notes"] == []
     assert [item.index for item in _stored().live_assemblies] == ["КБ1"]
     assert _stored().exclusion("КБ2").reason == "заказчик отказался"
 
@@ -332,6 +335,7 @@ def test_google_not_configured_is_said_in_words_that_fit_every_screen(stand):
     ("ФРКС.685631.001 СБ", b"%PDF-1.4", True), ("чертёж", b"%PDF-1.4", True), ("скан", b"\x89PNG\r\n\x1a\n", True),
     ("чертёж rev.B.pdf", b"%PDF-1.4", True), ("чертёж rev.B", b"%PDF-1.4", True), ("чертёж rev.B", b"MZ", False),
     ("чертёж ред.А", b"%PDF-1.4", True), ("чертёж rev.B.dwg", b"AC1032", True), ("данные.xyz", b"x", False),
+    ("чертёж.pdf", b"MZ\x90\x00 %PDF-1.4", False), ("чертёж rev.B", b"MZ\x90\x00 %PDF-1.4", False), ("КД.zip", b"MZ\x90", False),
     ("bad.exe", b"MZ", False), ("bad.exe", b"%PDF-1.4", False), ("чертёж.pdf.exe", b"MZ", False),
     ("run.bat", b"x", False), ("ФРКС.685631.001", b"MZ", False), ("чертёж", b"MZ", False), ("", b"MZ", False),
 ])
@@ -436,3 +440,70 @@ def test_a_changed_row_type_a_changed_kb_sheet_and_another_order_are_said(stand)
     rows[1], rows[2] = [*rows[2][:2], "Корпус", *rows[2][3:]], rows[1]
     assert load(reordered) == ["КБ1: порядок строк взят из расчёта."]
     assert load(reordered) == []
+
+
+def _by_hand(client, action, **body):
+    answer = client.post(f"{URL}/kb/КБ2/{action}", json={"version": _stored().version, **body})
+    assert answer.status_code == 200, answer.text
+
+
+KEPT_BY_PERSON = "КБ2 больше нет в расчёте, в заказе оставлена: её вернул в заказ Технолог."
+
+
+@pytest.mark.parametrize("held_first", [True, False], ids=["удержана заявкой, снял человек", "снял человек, потом ушла из расчёта"])
+def test_a_kb_a_person_took_out_and_returned_while_it_was_gone_stays(stand, held_first):
+    """The refresh itself advises to take the КБ out by hand; whoever took it out, the return is the person's decision."""
+    client, sessions = stand
+    if held_first:
+        _send("КБ2")
+        _refresh(client, "КБ1")
+        with app.state.fulfillment_uow_factory() as uow:
+            [request] = uow.fulfillment.list(limit=5)
+        cancel_fulfillment(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), app.state.fulfillment_uow_factory())
+        _by_hand(client, "exclude", reason="не нужна")
+    else:
+        _by_hand(client, "exclude", reason="не нужна")
+        _refresh(client, "КБ1")
+    _by_hand(client, "restore")
+
+    before = (_stored().version, _journal(), _audited(sessions))
+    for _ in range(2):
+        assert _refresh(client, "КБ1")["notes"] == [KEPT_BY_PERSON]
+    assert (_stored().version, _journal(), _audited(sessions)) == before
+    assert [item.index for item in _stored().live_assemblies] == ["КБ1", "КБ2"]
+
+    # Back in the calculation and gone again: a new departure, the old decision does not cover it.
+    assert _refresh(client, "КБ1", "КБ2")["notes"] == []
+    assert "снята с заказа" in _refresh(client, "КБ1")["notes"][0]
+
+
+def test_a_return_made_while_the_kb_was_in_the_calculation_does_not_keep_it_later(stand):
+    client, _sessions = stand
+    _by_hand(client, "exclude", reason="ошибка")
+    _by_hand(client, "restore")
+    assert "снята с заказа" in _refresh(client, "КБ1")["notes"][0]
+
+
+@pytest.mark.parametrize("same_articles", [False, True])
+def test_kbs_of_one_name_are_called_one_only_with_the_same_articles(stand, same_articles):
+    """Three КБ named «Жгут» are three КБ: no false warning at every refresh while a request keeps the gone one."""
+    client, _sessions = stand
+
+    def three(*kbs):
+        reader = _sheets(*kbs)
+        for row in reader.sheets["ЗКЗ"][5:]:
+            row[2] = "Жгут"
+        if same_articles:
+            for row in reader.sheets["СПЯ"][1:]:
+                if row[0] in ("КБ2", "КБ3"):
+                    row[1] = "ART-1"
+        app.state.kitset_sheets_reader = reader
+        return client.post("/api/techcards/kitsets/load", json={"url": CALC, "number": PROJECT}).json()["res"]["notes"]
+
+    three("КБ1", "КБ2", "КБ3")
+    _send("КБ2")
+    for _ in range(2):
+        [note] = three("КБ1", "КБ3")
+        assert note.startswith("КБ2 больше нет в расчёте, в заказе оставлена: заявка на комплектацию REQ.26.0000001")
+        assert ("В расчёте есть КБ3, а КБ2 осталась" in note) is same_articles
+        assert "КБ1" not in note

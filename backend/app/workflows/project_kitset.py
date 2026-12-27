@@ -2755,18 +2755,19 @@ DOCUMENT_EXTENSIONS = frozenset(
 )
 
 
-# Never КД, whatever the bytes look like: a program can carry a PDF header.
+# Never КД, whatever else the name or the bytes say: a program can carry a PDF header.
 _PROGRAM_EXTENSIONS = frozenset("exe com scr bat cmd msi msp ps1 vbs vbe js jse wsf hta jar dll lnk reg cpl".split())
 
 
 def _check_document_type(name: str, content: bytes) -> None:
     """Refused by name and bytes (обход 26.12.2026, PRJ-30: an .exe became КД). An extension is only a known one at the
     end of the name: «чертёж rev.B» and «ФРКС.685631.001» have none and pass when the bytes are a PDF or a picture."""
+    program = content.startswith(b"MZ")  # an .exe or .dll under any name
     plain = re.sub(r"\.\d+$", "", name)  # Creo numbers its versions after the extension: «bracket.prt.12»
     extension = plain.rsplit(".", 1)[1].strip().casefold() if "." in plain else ""
-    if extension in DOCUMENT_EXTENSIONS:
+    if not program and extension in DOCUMENT_EXTENSIONS:
         return
-    if extension not in _PROGRAM_EXTENSIONS and sniffed_type(content) is not None:
+    if not program and extension not in _PROGRAM_EXTENSIONS and sniffed_type(content) is not None:
         return
     raise KitsetValidationError(
         f"Файл «{name or 'без имени'}» не приложен: по имени и содержимому это не чертёж и не документ. Подходят PDF, "
