@@ -2,7 +2,8 @@
 Регистрирует в Планировщике Windows задачу «ERP — копия базы с сервера» для текущего пользователя:
 каждый день в 10:00 запускает pull-backup.ps1 скрытым окном; если ПК в это время был выключен — запустит при включении.
 Повторный запуск заменяет задачу. Запуск: powershell -NoProfile -ExecutionPolicy Bypass -File deploy\register-pull-backup.ps1
-Параметры -Server/-User/-Key/-Dest/-KeepDaily передаются в pull-backup.ps1, если заданы.
+Параметры -Server/-User/-Key/-Dest/-KeepDaily передаются в pull-backup.ps1, если заданы; без них адрес и пользователь
+берутся из окружения (pull-backup.ps1).
 #>
 param(
     [string]$Server,
