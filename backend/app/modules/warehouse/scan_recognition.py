@@ -63,7 +63,7 @@ from .receipts_application import (
     scan_recognition,
     upd_llm_settings,
 )
-from .scan_foreign import merge_sheets, set_aside
+from .scan_foreign import file_question, has_stranger, merged_question
 from .scan_jobs import (
     DONE, ScanJob, ScanJobRow, add_done_job, being_read, get_job, pickup_try_lock, pickups_since, recognition_lock,
     recognition_try_lock, save_result, start_attempt, stored_result,
@@ -75,6 +75,7 @@ from .scan_reading import (
     ScanReading,
     better_reading,
     failure,
+    merge_readings,
     read_scan,
     reading_from_json,
     reading_json,
@@ -131,21 +132,9 @@ def recognised_dict(found: RecognisedUpd) -> dict:
 
 
 def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
-    """What «Отсканировать УПД» answers for a read scan. A sheet that is no УПД among the document's (`scan_foreign`): the
-    answer is of the others, `foreign` names it and carries its rows — such an answer is a question, never placed."""
-    aside = set_aside(reading).aside
-    if aside is None:
-        return _answer(sources, link, reading)
-    return {**_answer(sources, link, aside.own), "foreign": {
-        "words": aside.words, "places": list(dict.fromkeys(aside.places)), "everything": aside.everything,
-        "rows": [{**line_answer(line), "sheet": place, **({"unsure": True} if place in aside.unsure else {})} for place, line in aside.rows],
-        # goods come with a waybill or a receipt too: the whole document as it was read, for «внести как есть»
-        **({"as_is": _answer(sources, link, replace(reading, aside=None))} if aside.everything else {})}}
-
-
-def _answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
-    """Blocking (the registries) — off the event loop. A seller's ИНН failing its check digits is put right by the supplier
-    directory or left out (`workflows.seller_inn`) — the note says which."""
+    """What «Отсканировать УПД» answers for a read scan. Blocking (the registries) — off the event loop. A seller's
+    ИНН failing its check digits is put right by the supplier directory or left out (`workflows.seller_inn`) — the
+    note says which."""
     found, note = reading.found, reading.note
     inn = seller_inn(sources.purchasing, found.inn, found.supplier)
     found = replace(found, inn=inn.inn)
@@ -327,8 +316,7 @@ def file_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: C
     kept = reading_from_json(scan_recognition(uow_factory(), file_id))
     if kept is not None:
         return Kept(kept)
-    new = set_aside(_read_file(uow_factory, file_id, config), lambda: item_types(uow_factory()))
-    return keep_reading(uow_factory(), file_id, new, in_time)
+    return keep_reading(uow_factory(), file_id, _read_file(uow_factory, file_id, config), in_time)
 
 
 def sheet_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID,
@@ -389,9 +377,6 @@ def _read_again(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Ca
         if not started:
             raise RuntimeError(BROKEN_OFF)
         new = _read_file(uow_factory, file_id, config)
-        kept = reading_from_json(scan_recognition(uow_factory(), file_id))
-        # what the first reading told apart stays told apart: the sheets' names, and a page this reading calls УПД
-        new = set_aside(new, lambda: item_types(uow_factory()), before=set_aside(kept).aside if kept is not None else None)
     except Exception:  # noqa: BLE001 — the old reading is still there
         old = reading_from_json(scan_recognition(uow_factory(), file_id))
         if old is None:
@@ -433,10 +418,16 @@ def pick_up_lost(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, no
     return None
 
 
-def _sheets(uow_factory: Callable[[], UnitOfWork], files: Sequence[UUID]) -> list[tuple[str, int]]:
-    """The file name and the page count of each sheet of a merge."""
-    names = scan_labels(uow_factory(), files)
-    return [(names.get(file_id, ("", ""))[0], _page_count(uow_factory, file_id)) for file_id in files]
+def _question(uow_factory: Callable[[], UnitOfWork], file_id: UUID, sheets: Sequence[UUID], readings: Sequence[ScanReading],
+              reading: ScanReading | None, answer: dict) -> dict | None:
+    """What to ask about a document with a sheet that is no УПД (`scan_foreign`); None — nothing."""
+    if any(map(has_stranger, readings)):  # glued just now: the sheets are known by name
+        names = scan_labels(uow_factory(), sheets)
+        return merged_question(readings, [(names.get(sheet, ("", ""))[0], _page_count(uow_factory, sheet)) for sheet in sheets], answer)
+    if readings:
+        return None
+    with uow_factory() as uow:
+        return file_question(uow.session, file_id, reading, answer)
 
 
 def _page_count(uow_factory: Callable[[], UnitOfWork], file_id: UUID) -> int:
@@ -475,6 +466,7 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
                 settings.append(llm_config(uow_factory))
             return settings[0]
 
+        readings: list[ScanReading] = []
         try:
             if job.reread:
                 kept = _read_again(uow_factory, job.file_id, config, started)
@@ -482,14 +474,15 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
                 raise RuntimeError(BROKEN_OFF)
             elif pages:
                 readings = [sheet_reading(uow_factory, page, config) for page in pages]
-                merged = merge_sheets(readings, lambda: _sheets(uow_factory, pages), item_types(uow_factory()))
-                kept = keep_reading(uow_factory(), job.file_id, merged, in_time)
+                kept = keep_reading(uow_factory(), job.file_id, merge_readings(readings, item_types(uow_factory())), in_time)
             else:
                 kept = file_reading(uow_factory, job.file_id, config, in_time)
-            answer = scan_answer(sources, link, set_aside(kept.reading, lambda: item_types(uow_factory())))
+            answer = scan_answer(sources, link, kept.reading)
             answer = {**answer, "note": ". ".join(filter(None, (kept.remark, answer["note"]))),
                       **({"settled": True} if kept.settled else {}),
                       **({"reread": {"shown": kept.shown, "rows": kept.rows, "rows_before": kept.rows_before}} if job.reread else {})}
+            if question := _question(uow_factory, job.file_id, pages or [], readings, kept.reading, answer):
+                answer["foreign"] = question
         except Exception:  # noqa: BLE001 — the storekeeper fills the delivery by hand rather than waits forever
             log.exception("Распознавание скана УПД по заданию %s не удалось", job.id)
             answer = {"scan_file": link, "recognised": recognised_dict(RecognisedUpd()), "lines": [], "note": FAILED,

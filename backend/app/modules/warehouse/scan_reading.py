@@ -110,23 +110,6 @@ _HEADER = ("supplier", "inn", "upd_number", "upd_date", "invoice_number", "invoi
 
 
 @dataclass(frozen=True)
-class Aside:
-    """What of a document is no УПД (`scan_foreign`): the words that name it, its rows with the sheet each stands on, and
-    `own` — what the УПД's own sheets say. `everything` — there is no other sheet. `places` — where the strangers stand,
-    `unsure` — those of them another reading called УПД, `numbers` — their pages of the file; `sheets` — the name and page
-    count of the sheets of a glued file: a reread of it names them again."""
-
-    words: str
-    own: ScanReading
-    rows: tuple[tuple[str, UpdLine], ...] = ()
-    everything: bool = False
-    places: tuple[str, ...] = ()
-    sheets: tuple[tuple[str, int], ...] = ()
-    numbers: tuple[int, ...] = ()
-    unsure: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class ScanReading:
     found: RecognisedUpd
     lines: tuple[UpdLine, ...] = ()
@@ -144,13 +127,6 @@ class ScanReading:
     undecoded: str = ""
     # Why a part was not read by the one who should have (codes, `REASONS`); () — nothing failed.
     causes: tuple[Cause, ...] = ()
-    aside: Aside | None = None  # a sheet that is no УПД is among the document's: nothing of the reading is placed by itself
-
-    @property
-    def counted(self) -> ScanReading:
-        """The document whose rows a delivery accepts and the registry keeps: without the sheets that are no УПД. A document
-        of nothing else is taken «как есть», whole."""
-        return self if self.aside is None or self.aside.everything else self.aside.own
 
     @property
     def complete(self) -> bool:
@@ -202,9 +178,8 @@ def better_reading(old: ScanReading, new: ScanReading) -> tuple[ScanReading, str
     said = []
     if len(new.lines) < len(old.lines):
         said.append(FEWER_ROWS.format(now=len(new.lines), before=len(old.lines)))
-    header = old.aside.own.found if old.aside else old.found  # never the №, date or seller of a sheet that is no УПД
-    if new.lines and new.found.empty and not header.empty:
-        new = replace(new, found=header, note=header_note(header, new.lines))
+    if new.lines and new.found.empty and not old.found.empty:
+        new = replace(new, found=old.found, note=header_note(old.found, new.lines))
         said.append(OLD_HEADER)
     return new, ". ".join(said)
 
@@ -329,9 +304,6 @@ def _checks(lines: Sequence[UpdLine]) -> tuple[str, ...]:
 def _missing(lines: Sequence[UpdLine]) -> str:
     """…of a reading without the model: its rows say themselves whether a price and a sum were read."""
     return with_money_note(missing_text([line.number for line in lines]), bool(lines) and all(line.unpriced for line in lines))
-
-
-own_checks, own_missing, pages_unread = _checks, _missing, _unread  # for `scan_foreign`
 
 
 def check_note(count: int) -> str:
@@ -635,31 +607,7 @@ def reading_json(reading: ScanReading) -> str:
         **({"missing": reading.missing} if reading.missing else {}),
         **({"undecoded": reading.undecoded} if reading.undecoded else {}),
         **({"causes": [asdict(cause) for cause in reading.causes]} if reading.causes else {}),
-        **({"aside": _aside_json(reading.aside)} if reading.aside else {}),
     }, ensure_ascii=False)
-
-
-def _aside_json(aside: Aside) -> dict:
-    return {"words": aside.words, "own": json.loads(reading_json(aside.own)), "everything": aside.everything,
-            "rows": [[place, _line_json(line)] for place, line in aside.rows], "places": list(aside.places),
-            "sheets": [list(sheet) for sheet in aside.sheets], "numbers": list(aside.numbers), "unsure": list(aside.unsure)}
-
-
-def _aside(data) -> Aside | None:
-    if not isinstance(data, dict) or (own := reading_from_json(json.dumps(data.get("own")))) is None:
-        return None
-    return Aside(words=str(data["words"]), own=own, everything=bool(data["everything"]),
-                 rows=tuple((str(place), _line_from(line)) for place, line in data["rows"]), places=tuple(map(str, data["places"])),
-                 sheets=tuple((str(name), int(count)) for name, count in data["sheets"]),
-                 numbers=tuple(map(int, data["numbers"])), unsure=tuple(map(str, data["unsure"])))
-
-
-def _line_from(line: dict) -> UpdLine:
-    return UpdLine(**{
-        **line,
-        **{name: _decimal(line.get(name)) for name in ("quantity", "invoice_quantity", "packs")},
-        **({"fits": tuple(float(value) for value in line["fits"])} if line.get("fits") else {}),
-    })
 
 
 def _line_json(line: UpdLine) -> dict:
@@ -701,13 +649,16 @@ def reading_from_json(text: str | None) -> ScanReading | None:
         header = RecognisedUpd(**{
             name: _date(found.get(name)) if name.endswith("_date") else str(found.get(name) or "") for name in _HEADER
         })
-        lines = tuple(map(_line_from, data["lines"]))
+        lines = tuple(UpdLine(**{
+            **line,
+            **{name: _decimal(line.get(name)) for name in ("quantity", "invoice_quantity", "packs")},
+            **({"fits": tuple(float(value) for value in line["fits"])} if line.get("fits") else {}),
+        }) for line in data["lines"])
         pages = data.get("pages") if isinstance(data.get("pages"), list) else []
         checks = data.get("checks") if isinstance(data.get("checks"), list) else []
         return ScanReading(header, lines, str(data.get("note") or ""), str(data.get("warning") or ""),
                            str(data.get("engine") or ""),
                            tuple(page if isinstance(page, dict) else None for page in pages), tuple(map(str, checks)),
-                           str(data.get("missing") or ""), str(data.get("undecoded") or ""), _causes(data.get("causes")),
-                           _aside(data.get("aside")))
+                           str(data.get("missing") or ""), str(data.get("undecoded") or ""), _causes(data.get("causes")))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None

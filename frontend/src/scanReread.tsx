@@ -15,25 +15,36 @@ export type ReadScan = WarehouseReceiptScan & {
   settled?: boolean;
   /** «Прочитать заново»: which of the two readings stayed, and their row counts */
   reread?: { shown: "old" | "new"; rows: number; rows_before: number } | null;
-  /** a sheet of the document is no УПД: the answer is of the others, and nothing of it is placed by itself */
-  foreign?: {
-    words: string; places: string[]; everything: boolean;
-    rows: Array<WarehouseReceiptScan["lines"][number] & { sheet: string; unsure?: boolean }>;
-    /** `everything` — there is no УПД sheet: the whole document as it was read, for «внести как есть» (goods come with a waybill too) */
-    as_is?: WarehouseReceiptScan | null;
-  } | null;
+  /** a sheet of the document is no УПД: the reading is what it would be, but it is not laid by itself. `marks` — [the row in
+   *  `lines`, the sheet it stands on] */
+  foreign?: { words: string; marks: Array<[number, string]> } | null;
 };
 
-/** What a person may agree to place of such an answer: the УПД's own sheets, with the words on what was left out; there are
- *  none — the document as it is, with the words that it is no УПД. */
-export function ownSheets(answer: ReadScan): ReadScan {
+/** «1 строка»; `whom` — «заменить 1 строку». */
+export const rowsWord = (count: number, whom = false) => `${count} ${plural(count, [whom ? "строку" : "строка", "строки", "строк"])}`;
+
+type MarkedLine = WarehouseReceiptScan["lines"][number] & { sheet?: string };
+export const markedLines = (answer: ReadScan): MarkedLine[] => answer.lines ?? [];
+/** «с листа 2 «счёт.pdf», не УПД» */
+export const fromSheet = (sheet: string) => `${sheet.replace(/^лист /, "с листа ")}, не УПД`;
+
+/** The whole of such a reading, as a person agreed to lay it: every row that would have been laid, the ones of the sheet that is
+ *  no УПД marked — he takes them out before «Принять» — and the words stay with the delivery. */
+export function wholeReading(answer: ReadScan): ReadScan {
   if (!answer.foreign) return answer;
-  if (answer.foreign.everything) {
-    const whole = answer.foreign.as_is;
-    return { ...answer, ...whole, foreign: null, lines: whole?.lines ?? [], remark: [whole?.remark, `${answer.foreign.words}: внесён как есть`].filter(Boolean).join(". ") };
-  }
-  const left = `${answer.foreign.words}: шапка и строки взяты с остальных листов, файл приложен целиком`;
-  return { ...answer, foreign: null, remark: answer.remark ? `${answer.remark}. ${left}` : left };
+  const { words, marks } = answer.foreign;
+  const lines = markedLines(answer);
+  const some = marks.length > 0 && marks.length < lines.length; // all of them — the words say it once
+  const sheets = new Map(some ? marks : []);
+  return { ...answer, foreign: null, lines: lines.map((line, index) => (sheets.has(index) ? { ...line, sheet: sheets.get(index) } : line)),
+    remark: [answer.remark, `${words}: ${some ? "чужие строки помечены, лишние уберите; " : ""}проверьте № и поставщика`].filter(Boolean).join(". ") };
+}
+
+/** What «Внести всё» would lay: rows, or at least a header; "" — nothing. */
+export function offerOf(answer: ReadScan): string {
+  const rows = answer.lines?.length ?? 0;
+  if (rows) return `Внести всё (${rowsWord(rows)})`;
+  return Object.values(answer.recognised ?? {}).some(Boolean) ? "Внести шапку" : "";
 }
 
 const POLL_MS = 1500;
@@ -47,9 +58,6 @@ export function keepUnanswered(job: Pick<WarehouseScanJob, "id" | "status" | "re
   if (job.scan_file && !job.result && job.status !== "failed") unanswered.set(job.scan_file, job.id);
 }
 export const forgetUnanswered = () => unanswered.clear();
-
-/** «1 строка»; `whom` — «заменить 1 строку». */
-export const rowsWord = (count: number, whom = false) => `${count} ${plural(count, [whom ? "строку" : "строка", "строки", "строк"])}`;
 
 /** WHY a reading is not whole, for the storekeeper; "" — it is (or nothing says otherwise). */
 export function scanTrouble(answer: ReadScan): string {
@@ -93,12 +101,12 @@ export function ReplaceQuestion({ count, answer, text, also, onKeep, onReplace }
 
 /** The new reading beside a table it did not change: the person compares and types by hand. `ending` — what became of
  *  the rows, when it is not «Строки не изменены». A document with a sheet that is no УПД — a question instead: nothing of it
- *  is placed; `onPlace` — the rows of the УПД's own sheets may be, by a press (absent — here they may not). */
+ *  is laid; `onPlace` — it may be, by a press (absent — here it may not). */
 export function NewReading({ answer, text, ending, onPlace }: { answer: ReadScan; text: string; ending?: string; onPlace?: () => void }) {
-  const own = answer.lines ?? [];
   const { foreign } = answer;
-  const offered = onPlace && foreign ? ownSheets(answer).lines.length : 0;
-  const rows: Array<WarehouseReceiptScan["lines"][number] & { sheet?: string; unsure?: boolean }> = [...(foreign?.rows ?? []), ...own]; // the stranger's first: they are what is asked about
+  // the rows of the sheet in question first: they are what is asked about
+  const rows = [...markedLines(wholeReading(answer))].sort((one, other) => Number(Boolean(other.sheet)) - Number(Boolean(one.sheet)));
+  const marked = rows.filter((row) => row.sheet).length;
   // the box shows only the first rows of a long reading: how many are below is said in words
   const box = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState({ needed: false, below: 0 });
@@ -120,18 +128,16 @@ export function NewReading({ answer, text, ending, onPlace }: { answer: ReadScan
   return <div className="wr-reading">
     {foreign ? <>
       <p className="warning-inline wr-expected" role="status">{foreign.words}. Из этого чтения ничего не внесено{ending ? `. ${ending}` : ""}</p>
-      {onPlace && foreign.everything && <p className="wr-scan-status wr-reading-place">
-        <HandKey className="secondary small" disabled={false} onPress={onPlace}>{foreign.rows.some((row) => row.unsure) ? "Внести" : "Документ не похож на УПД — внести"} как есть ({rowsWord(offered)})</HandKey></p>}
-      {onPlace && !foreign.everything && <p className="wr-scan-status wr-reading-place">Внести шапку и строки без {foreign.places.map((place) => place.replace(/^лист /, "листа ")).join(", ")}?{" "}
-        <HandKey className="secondary small" disabled={false} onPress={onPlace}>Внести остальное ({rowsWord(offered)})</HandKey></p>}
+      {onPlace && <p className="wr-scan-status wr-reading-place"><HandKey className="secondary small" disabled={false} onPress={onPlace}>{offerOf(answer)}</HandKey>
+        {marked > 0 && " чужие строки будут помечены — лишние уберите до «Принять»"}</p>}
     </> : <p className="wr-scan-status" role="status">{text}. {ending ?? `Строки не изменены${rows.length ? ` — сверьте с ${kept(answer) ? "сохранённым" : "новым"} чтением` : ""}`}</p>}
     {rows.length > 0 && <details open onToggle={measure}>
-      <summary>{foreign ? "Прочитано" : kept(answer) ? "Сохранённое чтение" : "Новое чтение"} · {rowsWord(rows.length)}{foreign?.rows.length && own.length ? `, из них под вопросом — ${foreign.rows.length}` : ""}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
+      <summary>{foreign ? "Прочитано" : kept(answer) ? "Сохранённое чтение" : "Новое чтение"} · {rowsWord(rows.length)}{marked > 0 && `, из них не УПД — ${marked}`}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
       <div ref={box} className="wr-reading-scroll" role="region" aria-label="Новое чтение" tabIndex={0} onScroll={measure}>
         <table>
           <thead><tr><th>Наименование</th><th>Артикул</th><th className="num">Кол-во</th><th>Ед.</th></tr></thead>
           <tbody>{rows.map((row, index) => <tr key={index}>
-            <td title={row.upd_name && row.upd_name !== row.name ? `По УПД: ${row.upd_name}` : undefined}>{row.name || row.upd_name || "—"}{row.sheet && <span className="wr-status-warn"> · {row.sheet.replace(/^лист /, "с листа ")}, {row.unsure ? "УПД ли он — неясно" : "не УПД"}</span>}</td>
+            <td title={row.upd_name && row.upd_name !== row.name ? `По УПД: ${row.upd_name}` : undefined}>{row.name || row.upd_name || "—"}{row.sheet && <span className="wr-status-warn"> · {fromSheet(row.sheet)}</span>}</td>
             <td className="code">{row.article || "—"}</td>
             <td className="num">{row.quantity || "не прочитано"}{row.check && row.quantity ? <span className="wr-status-warn"> · проверьте</span> : null}</td>
             <td>{row.unit}</td>

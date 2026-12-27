@@ -138,7 +138,7 @@ def test_a_scan_is_recognised_once_when_the_upload_and_the_poll_land_in_two_proc
     def slow_reading(_uow_factory, _file_id, _config, _in_time):
         calls.append(1)
         time.sleep(0.4)  # a model reads for seconds: the other process arrives meanwhile
-        return scan_recognition.Kept(scan_recognition.ScanReading(scan_recognition.RecognisedUpd()))
+        return scan_recognition.Kept(None)
 
     monkeypatch.setattr(scan_recognition, "file_reading", slow_reading)
     monkeypatch.setattr(scan_recognition, "scan_answer",

@@ -244,7 +244,7 @@ def _open_in(uow, receipt: WarehouseReceipt, accepted: int, now: datetime) -> bo
     file_id = scan_file_id(receipt.scan_file) if receipt.scan_file else None
     reading = reading_from_json(uow.receipts.recognition(file_id)) if file_id is not None else None
     last = getattr(uow.receipts, "last_accepted_at", None)
-    return delivery_open(upd_lines=len(reading.counted.lines) if reading is not None else 0, accepted=accepted,
+    return delivery_open(upd_lines=len(reading.lines) if reading is not None else 0, accepted=accepted,
                          created_at=receipt.created_at, last_accepted_at=last(receipt.id) if last and accepted else None,
                          now=now)
 
@@ -262,7 +262,7 @@ def _unaccepted_in(uow, receipt: WarehouseReceipt) -> dict:
 
     file_id = scan_file_id(receipt.scan_file) if receipt.scan_file else None
     reading = reading_from_json(uow.receipts.recognition(file_id)) if file_id is not None else None
-    scanned = list(reading.counted.lines) if reading is not None else []
+    scanned = list(reading.lines) if reading is not None else []
     unmatched = list(scanned)
     for lot in uow.receipts.lots(receipt.id):
         keys = {_line_key(lot.article, lot.name), _line_key(getattr(lot, "supplier_article", ""), ""),
@@ -687,12 +687,14 @@ def scan_is_edo(uow: UnitOfWork, link: str) -> bool:
 
 
 def scan_remark(uow: UnitOfWork, link: str) -> str:
-    """What the delivery's document was said to be when it was read: «Документ не похож на УПД»; «» — nothing."""
-    from .scan_reading import reading_from_json
+    """What was said of the delivery's document when it was read: «Лист 2 «счёт.pdf» — не УПД»; «» — nothing."""
+    from .scan_foreign import file_words
 
     file_id = scan_file_id(link)
-    reading = reading_from_json(scan_recognition(uow, file_id)) if file_id is not None else None
-    return reading.aside.words if reading is not None and reading.aside is not None else ""
+    if file_id is None:
+        return ""
+    with uow:
+        return file_words(uow.session, file_id, uow.receipts.recognition(file_id))
 
 
 def scan_recognition(uow: UnitOfWork, file_id: UUID) -> str:

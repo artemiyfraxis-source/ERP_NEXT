@@ -13,7 +13,7 @@ import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDel
 import { expectedBanner } from "./receivingByUpdLogic";
 import { ScanDeviceLine, useScanAgent } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
-import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, ownSheets, readingPrint, rereadResult, rowsPrint, rowsWord, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, fromSheet, offerOf, readingPrint, rereadResult, rowsPrint, rowsWord, scanTrouble, useScanReread, wholeReading, type ReadScan } from "./scanReread";
 import { sheetsRefusal, unglued, type LostScan } from "./useUpdScan";
 import { HandKey } from "./VnaHandKey";
 import { SuggestInput } from "./SuggestInput";
@@ -488,14 +488,14 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setFresh({ answer, text: "", tone: "warn", offer: false });
   }
 
-  /** «Внести остальное»: the header and rows of the УПД's own sheets, by the rule of any reading: into an empty table at
-   *  once, in place of untouched rows after a yes. */
-  function placeOwn(answer: ReadScan) {
+  /** «Внести всё»: what would have been laid without the question, by the rule of any reading: into an empty table at once, in
+   *  place of untouched rows after a yes. */
+  function placeWhole(answer: ReadScan) {
     const rule = ruleNow();
     if (scanFileRef.current !== answer.scan_file || rule === "keep") return;
     if (rule === "ask") { setFresh((shown) => shown && { ...shown, offer: true }); return; }
     setFresh(null);
-    layReading(ownSheets(answer));
+    layReading(wholeReading(answer));
   }
 
   /** The sheets as one document, read. It failing, the last sheet stays known with its reading: «Прочитать заново» glues
@@ -592,7 +592,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     noneLaid();
     setPlaceRow(null);
     setFresh(null);
-    layReading(ownSheets(answer));
+    layReading(wholeReading(answer));
     if (text) reread.say({ file: answer.scan_file, text, tone });
   }
 
@@ -1378,6 +1378,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     } else if (line.unknown) {
       head = <span className="wr-status-warn">Ответ не дошёл — строка могла быть принята. «Принять» повторит её с теми же данными, второй партии не будет</span>;
     }
+    if (line.foreign) head = <>{head}<span className="wr-status-warn">{fromSheet(line.foreign)}</span></>;
     const ready = state.kind === "ready" && !line.unknown;
     const twin = ready && !line.confirm_duplicate ? duplicateOf(line, [...lines, ...earlierRef.current]) : undefined;
     const warning = !ready ? "" : twin ? `уже принято ${twinWhere(twin)}: ГРН ${twin.accepted!.grn}`
@@ -1439,11 +1440,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     </div>;
   }
   const pick = (code: string) => { if (placeRow !== null) patchLine(placeRow, (line) => editCell(line, "place", code)); };
-  // a document with a sheet that is no УПД: may its other sheets go into this table, and what to say when they may not
-  const own = fresh?.answer.foreign && ownSheets(fresh.answer).lines.length ? fresh.answer : null;
-  const ownRule = own ? rereadRule(lines, laidRef.current, delivered()) : "keep";
-  const ownLaid = Boolean(own) && ownRule === "ask" && rowsPrint(own ? ownSheets(own).lines : []) === tableReading.current?.rows;
-  const ownEnding = !own ? undefined : ownLaid ? (own.foreign!.everything ? "Его строки уже в таблице" : "Строки остальных листов уже в таблице") : ownRule === "keep" ? "Таблица уже начата: недостающее внесите вручную" : undefined;
+  // a document with a sheet that is no УПД: may its reading go into this table, and what to say when it may not
+  const asked = fresh?.answer.foreign && offerOf(fresh.answer) ? fresh.answer : null;
+  const askedRule = asked ? rereadRule(lines, laidRef.current, delivered()) : "keep";
+  const askedLaid = Boolean(asked) && askedRule === "ask" && (!asked?.lines.length || rowsPrint(asked.lines) === tableReading.current?.rows);
+  const askedEnding = !asked ? undefined : askedLaid ? "Эти строки уже в таблице" : askedRule === "keep" ? "Таблица уже начата: недостающее внесите вручную" : undefined;
   const offering = fresh?.offer && rereadRule(lines, laidRef.current, delivered()) === "ask" ? fresh : null;
   const subtitle = [oldOnly ? "старые остатки, без документов" : scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
 
@@ -1562,8 +1563,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             </p>
           )}
           {scanWarnings.map((text) => <p key={text} className="warning-inline wr-expected" role="status">{text}</p>)}
-          {fresh && !offering && <NewReading answer={fresh.answer} text={fresh.text} ending={own ? ownEnding : fresh.ending}
-            onPlace={own && ownRule !== "keep" && !ownLaid ? () => placeOwn(own) : undefined} />}
+          {fresh && !offering && <NewReading answer={fresh.answer} text={fresh.text} ending={asked ? askedEnding : fresh.ending}
+            onPlace={asked && askedRule !== "keep" && !askedLaid ? () => placeWhole(asked) : undefined} />}
           <div className="wr-table-tools">
             <span className="rg-hint">Место — в первой строке (можно сканером), Enter копирует вниз · серым — по артикулу · Ctrl+V — блок из Excel</span>
             <span className="rg-spacer" />
@@ -1667,7 +1668,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         </div>
       </PageWindow>}
       {/* another question or window is open — this one waits for its turn */}
-      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={ownSheets(offering.answer)} text={offering.text || offering.answer.foreign?.words || ""}
+      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={offering.answer} text={offering.text || offering.answer.foreign?.words || ""}
         also="Поля шапки, взятые из прежнего чтения, тоже обновятся." onKeep={() => setFresh({ ...offering, offer: false })} onReplace={() => replaceRows(offering)} />}
       {closing && <CloseDeliveryWindow id={closing.id} title={closing.title} warning={closing.warning} onClose={() => setClosing(null)}
         onDone={() => {

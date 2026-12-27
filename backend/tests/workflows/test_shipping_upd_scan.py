@@ -350,7 +350,6 @@ def test_a_document_with_a_sheet_that_is_no_upd_gives_the_shipment_its_file_only
         assert (shipment["upd_number"], shipment["upd_date"]) == (typed, None) and shipment["upd_url"]
         assert "не УПД" in answer["remark"] or "не похож на УПД" in answer["remark"]
         assert "№ и дата из него не внесены" in answer["remark"] and "900" not in answer["remark"]
-        assert ("прочитано: № А-17 от 20.10.2026" in answer["remark"]) is (len(document) > 1)
 
 
 def test_a_kept_number_asks_about_the_file_only_and_a_removed_file_is_a_change_too(desk):

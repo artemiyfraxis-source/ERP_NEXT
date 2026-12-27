@@ -499,7 +499,7 @@ export interface WarehouseReceipt extends WarehouseReceiptRef, Omit<WarehouseRec
   continuable?: boolean;
   /** GET /receipts/{id}: the delivery's document is an ЭДО file, not a scan */
   scan_edo?: boolean;
-  /** GET /receipts/{id}: what was said of the document when it was read — it, or a sheet of it, is no УПД */
+  /** GET /receipts/{id}: what was said of the document when it was read — a sheet of it is no УПД */
   scan_remark?: string;
 }
 
