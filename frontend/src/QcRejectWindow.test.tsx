@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOX_HINTS, QcDecisionWindow, QcRejectWindow, SHOP_HINTS, useAsIsRefusal } from "./QcRejectWindow";
 import { qualityApi, type QcBatchAcceptDefect, type QcBoardGroup, type QcBoardItem, type QcItemCard } from "./qualityApi";
@@ -14,7 +14,7 @@ const catalogue: QcBatchAcceptDefect[] = [
 const sto = { designation: "СТО ФРАК-003-2026", revision: "1", title: "" };
 const NUMBER = "FRX.831К.КБ1.3";
 
-const show = (prefill?: { code: string; description: string }) => {
+const show = (prefill?: Parameters<typeof QcRejectWindow>[0]["prefill"]) => {
   vi.spyOn(qualityApi, "defectCatalogue").mockResolvedValue({ defects: catalogue });
   const submit = vi.fn(); const close = vi.fn();
   render(<QcRejectWindow serialId="s3" number={NUMBER} defects={planDefects} sto={sto} prefill={prefill} busy={false} error="" close={close} submit={submit} />);
@@ -122,4 +122,35 @@ it("explains a shop reject's decisions by what the shop can do with them", () =>
   render(<QcDecisionWindow group={shop} busy={false} error="" close={vi.fn()} submit={vi.fn()} />);
   expect(screen.getByText(SHOP_HINTS["Доработка"])).toBeInTheDocument();
   expect(screen.getByRole("radio", { name: /Использовать как есть/ })).toBeEnabled();
+});
+
+// Обход 26.12.2026: КСВН и «Размеры» оба не годны — предложены оба, каждый под своим именем; контролёр убирает любой.
+it("prefills a list of failed checks, each under its own name, and lets the inspector drop either of them", async () => {
+  const both = [{ code: "5.8.1", description: "КСВН 2,31 при 9 400 МГц > 1,99" }, { code: null, name: "Размеры — не годно", description: "510 мм" }];
+  const { submit } = show(both);
+  const rows = () => within(screen.getByRole("list")).getAllByRole("listitem");
+  expect(rows()).toHaveLength(2);
+  expect(rows()[0]).toHaveTextContent("5.8.1 КСВН вне нормы");
+  expect(rows()[1]).toHaveTextContent("Размеры — не годно");
+  expect(screen.getByLabelText(`Где дефект 2: ${NUMBER}`)).toHaveValue("510 мм");
+  fireEvent.click(screen.getByRole("button", { name: "Убрать дефект 5.8.1 КСВН вне нормы" }));
+  fireEvent.click(screen.getByRole("button", { name: "Записать брак" }));
+  expect(submit).toHaveBeenLastCalledWith([{ code: null, name: "Размеры — не годно", location: "510 мм" }]);
+});
+
+it("drops the size defect and keeps the VSWR one", () => {
+  const { submit } = show([{ code: "5.8.1", description: "КСВН 2,31" }, { code: null, name: "Размеры — не годно", description: "510 мм" }]);
+  fireEvent.click(screen.getByRole("button", { name: "Убрать дефект Размеры — не годно" }));
+  fireEvent.click(screen.getByRole("button", { name: "Записать брак" }));
+  expect(submit).toHaveBeenLastCalledWith([{ code: "5.8.1", location: "КСВН 2,31" }]);
+});
+
+it("names a single defect missing from the plan by the given name, and as before when no name is given", () => {
+  const { submit } = show({ code: "4.1.1", name: "Размеры — не годно", description: "510 мм" });
+  fireEvent.click(screen.getByRole("button", { name: "Записать брак" }));
+  expect(submit).toHaveBeenLastCalledWith([{ code: null, name: "Размеры — не годно", location: "510 мм" }]);
+  cleanup();
+  const old = show({ code: "5.9.9", description: "2,31" });
+  fireEvent.click(screen.getByRole("button", { name: "Записать брак" }));
+  expect(old.submit).toHaveBeenLastCalledWith([{ code: null, name: "КСВН выше нормы", location: "2,31" }]);
 });

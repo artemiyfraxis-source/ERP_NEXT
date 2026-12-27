@@ -44,6 +44,20 @@ export function nextToMeasure(card: QcTaskCard, selected: string): TaskItem | nu
   return [...card.items].sort((left, right) => left.position - right.position).find(needs) ?? null;
 }
 
+/** Почему мерить нечего (`nextToMeasure` пуст) — только то, что говорят данные: «померены» — когда замер есть у каждого
+ *  сданного изделия, которое ЭТК велит мерить; не сдано ни одного — так и сказано. */
+export function nothingToMeasure(card: QcTaskCard): string {
+  const progress = card.vswr ? ` · померено ${card.vswr.measured} из ${card.vswr.total}` : "";
+  const handed = card.items.filter((item) => item.state !== "idle");
+  if (!handed.length) return `Изделия ещё не сданы в ОТК${progress}`;
+  if (handed.every((item) => !item.in_sample || (item.vswr && !item.vswr_gap))) return "Все сданные изделия задания померены.";
+  return `Ждущих замера изделий нет${progress}`;
+}
+
+/** Тон числа КСВН — по самому замеру, а не по состоянию изделия: годное 1,20 у забракованного изделия — зелёное. */
+export const vswrTone = (vswr: { verdict: string }): string =>
+  vswr.verdict === "fail" ? "tone-danger" : vswr.verdict === "pass" ? "tone-ok" : "tone-warn";
+
 /** Карточка задания ОТК (владелец 01.12.2026): норма и полоса, изделия плиткой по заводскому номеру, ВАЦ под это
  *  задание (сеанс на полосе ЭТК, калибровка АКМ, «Следующее: …»), чек-лист и решение выбранного изделия, все замеры
  *  задания (файлы, Excel). Партия — коробки задания открываются прежним окном ОТК коробки. */
@@ -262,7 +276,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 {otkMode && !otkMode.escalated && item.otk_sample && <span className="qc-tile-sample">образец</span>}
                 {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
                 {item.vswr_gap && item.state !== "accepted" ? <span className="tone-warn">{item.vswr_gap}</span> : null}
-                <span className="tabular">{item.vswr_gap && item.state !== "accepted" ? "" : item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
+                <span className={`tabular ${item.vswr ? vswrTone(item.vswr) : "muted"}`}>{item.vswr_gap && item.state !== "accepted" ? "" : item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
                 {/* 03.12.2026: замер до предела стенда — оговорка рядом с КСВН (ревью #1261). */}
                 {item.vswr?.stand_note && <small className="muted">{item.vswr.stand_note}</small>}
               </button>
@@ -280,7 +294,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
         </div>
         {measures && canQuality && <div className="qc-task-next">
           {next ? <span>Следующее: <button type="button" className="link-button tabular" onClick={() => setSelected(next.serial_id)}>{itemNumber(next)}</button></span>
-            : <span className="muted">Все сданные изделия задания померены.</span>}
+            : <span className="muted">{nothingToMeasure(card)}</span>}
         </div>}
         {measures && <QcVnaPanel taskId={card.task.id} canEdit={canQuality} onMeasured={() => void changed()}
           target={next ? { serialId: next.serial_id, number: next.factory_number || next.serial_number, label: itemNumber(next) } : null} />}

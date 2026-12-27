@@ -102,7 +102,8 @@ describe("ShipmentDataWindow read-only mode", () => {
     render(<ShipmentDataWindow shipment={{ ...shipment, delivery_snapshot_at: "2026-11-02T09:00:00" }} canEdit close={vi.fn()} onSaved={saved} />);
     expect(screen.getByText("Доставка закреплена за этой отправкой")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Взять данные КБ" }));
-    await screen.findByText("Доставка обновлена. Перепечатайте этикетки и документы.");
+    expect(await screen.findByText("Доставка обновлена")).toHaveClass("success-banner");
+    expect(screen.getByText("Перепечатайте этикетки и документы").closest(".warning-inline")).toBeInTheDocument();
     expect(head).toHaveBeenCalledWith("s1", { version: 4, refresh_delivery: true });
     expect(screen.getByLabelText("Организация")).toHaveValue("Новый получатель");
     expect(saved).toHaveBeenCalled();
@@ -133,7 +134,8 @@ describe("ShipmentDataWindow read-only mode", () => {
     render(<ShipmentDataWindow shipment={shipment} stage="packed" close={close} onSaved={saved} />);
     fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    await screen.findByText("Сохранено. Самовывоз: перевозчик и адрес не сохраняются");
+    expect(await screen.findByText("Сохранено")).toHaveClass("success-banner");
+    expect(screen.getByText("Самовывоз: перевозчик и адрес не сохраняются").closest(".warning-inline")).toBeInTheDocument();
     expect(saved).toHaveBeenCalled(); expect(close).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Отмена" })).toBeNull();

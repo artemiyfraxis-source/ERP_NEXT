@@ -125,7 +125,7 @@ it("an empty chip filter says so and does not claim the work is done (PP-15)", a
   render(<ShopWorkloadView />);
   await screen.findByText("713К.4");
   fireEvent.click(screen.getByRole("button", { name: /^Без срока/ }));
-  expect(screen.getByText(/В этом отборе проектов нет/)).toBeInTheDocument();
+  expect(screen.getByText("В отборе «Без срока» ничего нет")).toBeInTheDocument();
   expect(screen.queryByText(/Работы по выданным ЭТК не осталось/)).toBeNull();
 });
 

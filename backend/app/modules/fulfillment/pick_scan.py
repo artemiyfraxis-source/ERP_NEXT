@@ -21,15 +21,17 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from enum import Enum
 from uuid import UUID, uuid4
 
 from app.modules.procurement.domain import project_key
-from app.modules.warehouse.domain import StockLot
+from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.shared import article_match
 from app.shared.identity import Actor
 
 from .application import (
     BindProjectLotsCommand,
+    NoFreeStock,
     ProjectBinding,
     UndoBindingsCommand,
     UnitOfWork,
@@ -40,15 +42,40 @@ from .application import (
     undo_project_bindings,
 )
 from .domain import (
-    FulfillmentLine, FulfillmentRequest, FulfillmentValidationError, KitReserve, item_index_key, kb_number, kb_of,
-    kit_title, project_of,
+    DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentValidationError, KitReserve, item_index_key,
+    kb_number, kb_of, kit_title, project_of, shown_quantity,
 )
 
 ZERO = Decimal("0")
 
 
+class ScanReason(str, Enum):
+    """Почему скан не набран — код для экрана (`reason` в ответе 422 рядом с `detail`). По нему экран решает, предложить
+    ли партию другому заказу; текст отказа можно переписать, код — нет."""
+
+    NOT_A_GRN = "not_a_grn"  # отсканировано не ГРН
+    LOT_NOT_FOUND = "lot_not_found"
+    LOT_EMPTY = "lot_empty"  # партия на складе кончилась
+    NOT_ISSUABLE = "not_issuable"  # удержание, карантин, срок, чужое давальческое
+    SEVERAL_PACKAGES = "several_packages"  # нужен скан этикетки пакета
+    NO_PROJECT = "no_project"
+    REQUEST_GONE = "request_gone"  # заявки без проекта уже нет среди открытых
+    NO_WAITING_POSITION = "no_waiting_position"  # в открытых заявках такой позиции нет
+    ALREADY_PICKED = "already_picked"  # позиция здесь есть, но ни одна КБ её больше не ждёт
+    LOOKALIKE = "lookalike"  # партия только похожа на ждущую позицию
+    UNIT_MISMATCH = "unit_mismatch"  # ждут, но в другой единице
+    NO_FREE_STOCK = "no_free_stock"  # ждут, но партия вся в резерве
+    HELD_BY_OTHER_KB = "held_by_other_kb"  # ждут, но партию держит резерв техкарты другой КБ этого проекта
+    CHANGED = "changed"  # заявку или партию изменили, пока шёл скан
+
+
 class PickScanRefused(FulfillmentValidationError):
-    """Скан не набран: текст для кладовщика («подбери вручную»), HTTP 422 как любая ошибка проверки комплектации."""
+    """Скан не набран: текст для кладовщика («подберите вручную») и код причины, HTTP 422 как любая ошибка проверки
+    комплектации. Без кода отказ не создать."""
+
+    def __init__(self, text: str, reason: ScanReason):
+        super().__init__(text)
+        self.reason = ScanReason(reason)
 
 
 @dataclass(frozen=True)
@@ -94,11 +121,6 @@ class UndoPickCommand:
     actor: Actor
     now: datetime
     spec_wants: Callable[[KitReserve], bool] | None = None  # строка спецификации ещё просит партию резерва
-
-
-def _number(value: Decimal) -> str:
-    text = format(Decimal(value).normalize(), "f")
-    return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def _kb_order(request: FulfillmentRequest) -> tuple:
@@ -228,11 +250,11 @@ def pick_message(project: str, lot: StockLot, bindings: Sequence[ProjectBinding]
     kbs = ", ".join(dict.fromkeys(item.kb or item.number for item in bindings))
     unit = f" {unit}" if unit else ""
     code = f"{lot.grn}{' ' + lot.package if lot.package else ''}"
-    text = f"{code} → {where or f'{project} {kbs}'}: {_number(reserved)}{unit}"
+    text = f"{code} → {where or f'{project} {kbs}'}: {shown_quantity(reserved)}{unit}"
     if remaining > 0:
-        text += f"; {waiting_kb} ждёт ещё {_number(waiting_kb_need)}"
+        text += f"; {waiting_kb} ждёт ещё {shown_quantity(waiting_kb_need)}"
         if remaining > waiting_kb_need:
-            text += f", всего не хватает {_number(remaining)}"
+            text += f", всего не хватает {shown_quantity(remaining)}"
     return text
 
 
@@ -243,37 +265,38 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
     project = str(command.project or "").strip()
     manual = command.request_id is not None
     if not project and not manual:
-        raise PickScanRefused("Не выбран проект — набор по скану идёт в проект")
+        raise PickScanRefused("Не выбран проект — набор по скану идёт в проект", ScanReason.NO_PROJECT)
     with uow_factory() as uow:
         lot = uow.warehouse.get(command.lot_id)
         if lot is None:
-            raise PickScanRefused("Партия не найдена на складе — подберите позицию вручную")
+            raise PickScanRefused("Партия не найдена на складе — подберите позицию вручную", ScanReason.LOT_NOT_FOUND)
         opened = uow.fulfillment.open_requests()
         requests = manual_request(opened, command.request_id) if manual else project_requests(opened, project)
         if manual and not requests:
-            raise PickScanRefused("Заявка не найдена среди открытых без проекта — обновите экран")
+            raise PickScanRefused("Заявка не найдена среди открытых без проекта — обновите экран", ScanReason.REQUEST_GONE)
         refusal = kit_lot_refusal(lot, project, uow, command.now.date())
     where = kit_title(requests[0].purpose, requests[0].number) if manual else None
     if refusal is not None:
-        raise PickScanRefused(f"{_label(lot)}: {refusal} — подберите вручную")
+        raise PickScanRefused(f"{_label(lot)}: {refusal} — подберите вручную", ScanReason.NOT_ISSUABLE)
     item = choose_position(lot, requests)
     if item is None:
         mismatch = unit_mismatch(lot, requests)
         if mismatch is not None:
-            raise PickScanRefused(mismatch)
+            raise PickScanRefused(mismatch, ScanReason.UNIT_MISMATCH)
         if _has_position(lot, requests):
             raise PickScanRefused(
-                f"{_label(lot)}: в {where or f'проекте {project}'} эта позиция уже набрана — ни одна КБ её не ждёт"
+                f"{_label(lot)}: в {where or f'проекте {project}'} эта позиция уже набрана — ни одна КБ её не ждёт",
+                ScanReason.ALREADY_PICKED,
             )
         raise PickScanRefused(
             f"{_label(lot)}: в {f'заявке {where}' if where else f'заявках проекта {project}'} нет ждущей позиции "
-            "с этим артикулом — подберите позицию вручную"
+            "с этим артикулом — подберите позицию вручную", ScanReason.NO_WAITING_POSITION,
         )
     wanted = (item[0].strip().casefold(), item[1].strip().casefold())
     with uow_factory() as uow:
         found = lot_for_waiting(uow, lot, project, requests, wanted)
     if not found.takes and found.other_kbs:
-        raise PickScanRefused(other_kb_refusal(lot, project, found.other_kbs))
+        raise PickScanRefused(other_kb_refusal(lot, project, found.other_kbs), ScanReason.HELD_BY_OTHER_KB)
     involved = [
         request for request in requests
         if any(line.waiting and _item(line) == wanted and same_lot_unit(lot, line) for line in request.lines)
@@ -284,11 +307,19 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
         ours = {request.id for request in requests}
         versions = {request_id: version for request_id, version in command.versions.items() if request_id in ours}
     scan_id = None if manual else uuid4()
-    result = bind_project_lots(BindProjectLotsCommand(
-        project=project, article=item[0], name=item[1], lot_ids=(lot.id,), off_book=False,
-        versions=versions, actor=command.actor, now=command.now, unit=lot.unit, scan_id=scan_id,
-        request_id=command.request_id,
-    ), uow_factory())
+    try:
+        result = bind_project_lots(BindProjectLotsCommand(
+            project=project, article=item[0], name=item[1], lot_ids=(lot.id,), off_book=False,
+            versions=versions, actor=command.actor, now=command.now, unit=lot.unit, scan_id=scan_id,
+            request_id=command.request_id,
+        ), uow_factory())
+    except DuplicateKitRequest:  # 409, как у любой записи по проекту с двумя заявками на одну КБ
+        raise
+    except NoFreeStock as error:
+        raise PickScanRefused(str(error), ScanReason.NO_FREE_STOCK) from error
+    except (FulfillmentValidationError, WarehouseValidationError) as error:
+        # Всё это проверено выше на прежнем чтении: строку успели набрать или партию — удержать.
+        raise PickScanRefused(str(error), ScanReason.CHANGED) from error
     saved = {request.id: request for request in result.requests}
     after = [saved.get(request.id, request) for request in requests]
     remaining, waiting_kb, waiting_kb_need = _waiting(after, wanted, lot.unit)

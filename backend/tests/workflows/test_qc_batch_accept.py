@@ -275,6 +275,7 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_refuses_an_item_without_the_v
     assert second["values"] == {"vswr": {"text": "1,42", "bad": True}}
     assert second["blocked"] == "последний замер КСВН негоден"
     assert second["suggest"] == {"code": "5.8.1", "location": "1,42 при 1 800 МГц > 1,35"}
+    assert [item["suggestions"] for item in window["items"]] == [[], [{"name": "КСВН вне нормы", **second["suggest"]}], []]
     assert third["values"] == {} and third["blocked"] is None
     # ЭТК меряет каждое: у третьего замера нет — предупреждение; у замеренного и у отсеянного — нет.
     assert (first["missing"], second["missing"], third["missing"]) == ([], [], ["vswr"])
@@ -318,6 +319,11 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_refuses_an_item_without_the_v
     assert set(passport["numbers"]["list"]) == {first["number"], third["number"]}
     assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"], third["number"]]
     assert _card(client, third["serial_id"])["item"]["vswr_missing"] is False
+    # Обход 26.12: окно изделия узнаёт «принято партией, не измерялось» по этим словам строки, а КСВН берёт из замера.
+    accepted = _card(client, third["serial_id"])
+    assert {(check["value"], check["result"], check["required"]) for check in accepted["checks"] if check["kind"] not in ("vswr", "passport")} == {
+        ("партией", None, False)}
+    assert (accepted["measurements"][0]["max_vswr"], accepted["measurements"][0]["verdict"]) == (1.3, "pass")
     # Паспорт изделия, принятого партией, — паспорт на партию (и PDF, и электронный паспорт по QR).
     own = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport")
     assert own.status_code == 200 and own.json()["kind"] == "batch" and own.json()["item"]["in_batch"] is True
@@ -614,3 +620,27 @@ def test_sifting_an_unmeasured_vswr_sample_keeps_its_group_refused_in_the_window
     # Отсеян образец — у остальных запрет остаётся тем же, что окно показало у них заранее.
     assert response.status_code == 409 and _code(response) == "rule", response.text
     assert all(item["number"] in _message(response) for item in covered)
+
+
+def test_a_failed_size_is_offered_with_its_value_and_goes_with_the_batch(otk):  # noqa: F811
+    """Проверка #1716: «Размеры — не годно» — дефект уже предложен (кода СТО в плане нет — под именем проверки), отсев с
+    ним сервер принимает как есть."""
+    client, _sessions, _warehouse = otk
+    task = _coax_task(client, "batch-size", quantity=1)
+    _hand(task, 1)
+    [item] = _window(client, task)["items"]
+    size = next(check for check in _card(client, item["serial_id"])["checks"] if check["kind"] == "dimensions")
+    failed = client.post(f"/api/production/qc/items/{item['serial_id']}/checks/{size['position']}",
+                         json={"version": 0, "result": "fail", "value": "510"})
+    assert failed.status_code == 200, failed.text
+    window = _window(client, task)
+    [item] = window["items"]
+    assert item["blocked"] == f"«{size['title']}» — не годно" and item["suggest"] is None
+    [offered] = item["suggestions"]
+    assert offered["name"] == f"{size['title']} — не годно" and offered["location"].startswith("510 мм; требование: ")
+    assert offered["code"] is None or offered["code"] in {row["code"] for row in window["defects"]}
+    sift = {"code": offered["code"], "location": offered["location"], **({} if offered["code"] else {"name": offered["name"]})}
+    done = _post(client, task, window["task"]["version"], [_sift(item, "rework", sift)])
+    assert done.status_code == 200 and done.json()["rework"] == 1, done.text
+    # Отсеянное ушло монтажнику с этим самым дефектом.
+    assert offered["location"] in _card(client, item["serial_id"])["item"]["reason"]
