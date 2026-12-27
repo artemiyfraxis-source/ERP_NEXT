@@ -229,3 +229,14 @@ it("данные проекта: самовывоз не шлёт адреса �
   press("Сохранить");
   await waitFor(() => expect(save).toHaveBeenCalledWith({ project: "591К.3", version: 1, terms: "САМОВЫВОЗ" }));
 });
+
+it("старая карточка (условий нет, перевозчик «Самовывоз»): правка комментария не шлёт условия и не спрашивает о КБ", async () => {
+  const items = vi.spyOn(shippingApi, "itemAddressees");
+  const save = vi.spyOn(shippingApi, "saveAddressee").mockResolvedValue({ addressee: { project: "591К.3", version: 2 } as never });
+  render(<ProjectDataWindow project="591К.3" customer="З" canManage close={vi.fn()} onSaved={vi.fn()} stored={{ project: "591К.3", version: 1, ...FULL, terms: null, carrier: "Самовывоз", shipping_point: "" } as never} />);
+  expect(screen.getByLabelText("Способ доставки")).toHaveValue("САМОВЫВОЗ");
+  fireEvent.change(screen.getByLabelText("Комментарий для склада"), { target: { value: "до обеда" } });
+  press("Сохранить");
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ project: "591К.3", version: 1, note: "до обеда" }));
+  expect(items).not.toHaveBeenCalled();
+});

@@ -5467,7 +5467,7 @@ export const shippingApi = {
     method: "PUT", body: JSON.stringify({ version, quantity }),
   }),
   /** `portalShipDocs`: короба и примечания для ТК; первый раз — ещё и «Упакована» с номерами PL/DN. */
-  boxes: (shipmentId: string, payload: Record<string, unknown>) => api<{ shipment: Shipment }>(`/api/shipping/shipments/${shipmentId}/boxes`, {
+  boxes: (shipmentId: string, payload: Record<string, unknown>) => api<{ shipment: Shipment; warnings?: string[] }>(`/api/shipping/shipments/${shipmentId}/boxes`, {
     method: "PUT", body: JSON.stringify(payload),
   }),
   /** «Объединить с PL…»: всё из `shipmentId` (строки, партии ГРН, места) переходит в `intoId`, она — «Отменена». */
@@ -5481,10 +5481,10 @@ export const shippingApi = {
   print: (shipmentId: string, document: "pl" | "dn") => api<{ forms: ShippingForm[] }>(`/api/shipping/shipments/${shipmentId}/print?document=${document}`),
   addressees: (projects?: string[]) => api<{ addressees: ProjectAddressee[] }>(`/api/shipping/project-addressees${projects?.length ? `?${new URLSearchParams(projects.map((project) => ["project", project]))}` : ""}`),
   itemAddressees: (project: string) => api<ItemAddresseesResult>(`/api/shipping/item-addressees?project=${encodeURIComponent(project)}`),
-  saveItemAddressee: (project: string, item: ItemAddresseeChange) => api<ItemAddresseesResult>("/api/shipping/item-addressee", {
+  saveItemAddressee: (project: string, item: ItemAddresseeChange) => api<ItemAddresseesResult & { warnings?: string[] }>("/api/shipping/item-addressee", {
     method: "PUT", body: JSON.stringify({ project, ...item }),
   }),
-  saveItemAddressees: (project: string, items: ItemAddresseeChange[]) => api<ItemAddresseesResult>("/api/shipping/item-addressees/bulk", {
+  saveItemAddressees: (project: string, items: ItemAddresseeChange[]) => api<ItemAddresseesResult & { warnings?: string[] }>("/api/shipping/item-addressees/bulk", {
     method: "PUT", body: JSON.stringify({ project, items }),
   }),
   /** `portalShipUpdFile`: файл УПД к отправке; ссылка на него встаёт в отправку. */

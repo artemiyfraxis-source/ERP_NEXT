@@ -1,6 +1,6 @@
 import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { Fragment, useState, type ReactNode } from "react";
-import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField, type DeliveryValues, type ItemAddressee, type ProjectAddressee } from "./api";
+import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField, type DeliveryValues, type ItemAddressee, type ItemAddresseesResult, type ProjectAddressee } from "./api";
 import { useUnsavedGuard } from "./EditSection";
 import { PageWindow, type PageWindowSize } from "./PageWindow";
 import { ProjectWindow } from "./ProjectWindow";
@@ -48,7 +48,10 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
   // Карточка — какой её открыли: изменил её за это время другой — сервер откажет (409), а не примет старый текст поверх.
   const [card, setCard] = useState(stored);
   const directory = useDirectory({ project, stored: card });
-  const loss = usePickupLoss(project, delivery, formOf(card).delivery);
+  // Условие шлём, только когда человек его сменил: у старой карточки «Самовывоз» стоит в перевозчике, и правка комментария не
+  // должна переводить проект на самовывоз — вместе с ним сервер снял бы свои адреса КБ.
+  const moved = delivery !== formOf(card).delivery;
+  const loss = usePickupLoss(project, moved ? delivery : "", "");
   const dirty = JSON.stringify(form) !== JSON.stringify(formOf(card)) || Object.keys(directory.changes(pickup)).length > 0;
   useUnsavedGuard(embedded && dirty, `Данные доставки проекта ${project}`);
   const adopt = (next: ProjectAddressee) => { setCard(next); directory.reset(); setForm(formOf(next)); };
@@ -64,8 +67,8 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
       const text: Array<[keyof ProjectAddressee, string]> = [["receiver", receiver], ["phone", phone], ["contact", contact]];
       for (const [key, value] of text) if (value.trim() !== was(key)) fields[key] = value.trim();
       if (!pickup && point.trim() !== was("shipping_point")) fields.shipping_point = point.trim();
-      if (delivery !== (card?.terms ?? "")) fields.terms = delivery || null;
-      if (!pickup && delivery && (delivery !== (card?.terms ?? "") || (carrierTrip && carrier.trim() !== was("carrier")))) fields.carrier = carrier.trim();
+      if (moved) fields.terms = delivery || null;
+      if (!pickup && delivery && (moved || (carrierTrip && carrier.trim() !== was("carrier")))) fields.carrier = carrier.trim();
       if (updType !== (card?.upd_type ?? "")) fields.upd_type = updType || null;
       if (canManage) for (const [key] of REQUISITES) if (requisites[key].trim() !== was(key)) fields[key] = requisites[key].trim();
       if (plan.plan_date !== (card?.plan_date ?? "")) fields.plan_date = plan.plan_date || null;
@@ -170,8 +173,9 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved, em
     ])) as Partial<DeliveryValues>, records);
     const changes = items.map((item) => ({ item_index: item.item_index, version: item.version, fields, ...(inherit.length ? { inherit } : {}) }));
     try {
-      const answer = single ? await shippingApi.saveItemAddressee(project, changes[0]) : await shippingApi.saveItemAddressees(project, changes);
-      const said = serverWords(answer);
+      let answer: ItemAddresseesResult;
+      const said = single ? serverWords(answer = await shippingApi.saveItemAddressee(project, changes[0]))
+        : serverWords(answer = await shippingApi.saveItemAddressees(project, changes));
       if (said.length) {  // сервер сохранил не всё, что набрано: окно остаётся с тем, что сохранено, и его словами
         const now = answer.items.filter((item) => items.some((one) => one.item_index === item.item_index));
         if (now.length) { setItems(now); setDraft(draftOf(now)); }

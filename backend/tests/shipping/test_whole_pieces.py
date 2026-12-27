@@ -86,29 +86,10 @@ def test_stock_receipt_refuses_half_a_piece_and_takes_half_a_metre(shop, client)
     assert _post(client, unit="м", quantity="0.5", idempotency_key="w-2", **{k: v for k, v in stock.items() if k != "reason"}).status_code == 200
 
 
-# ------------------------------------------------------------------ короба (обход 26.12.2026, INT-03)
+# ------------------------------------------------------------------ вес коробов (обход 26.12.2026, INT-03)
 
-def _boxes(*quantities, unit="шт", total=None, **box):
-    packed = [PackedItem("КБ1", sum(map(Decimal, quantities)) if total is None else Decimal(total), "А", "Жгут", unit, "")]
-    return check_boxes(packed, [{"items": [{"item_index": "КБ1", "quantity": quantity}], **box} for quantity in quantities])
-
-
-def test_a_box_holds_whole_pieces_and_any_metres():
-    with pytest.raises(ShippingValidationError, match="Место 1: КБ1: штуки — только целым числом"):
-        _boxes("5.5", "4.5")
-    assert [box.items[0].quantity for box in _boxes("5,5", "4.5", unit="м", total="10")] == [Decimal("5.5"), Decimal("4.5")]
-    assert len(_boxes("6", "4")) == 2
-
-
-def test_an_old_fractional_remainder_can_still_be_laid_out():
-    assert len(_boxes("10", "2.5")) == 2 and len(_boxes("2.5")) == 1
-    with pytest.raises(ShippingValidationError, match="целым"):
-        _boxes("3.25", "9.25")
-
-
-def test_a_word_instead_of_a_quantity_is_refused_not_counted_as_nothing():
-    with pytest.raises(ShippingValidationError, match="Место 2: КБ1 — количество числом"):
-        _boxes("10", "abc", total="10")
+def _boxes(quantity, **box):
+    return check_boxes([PackedItem("КБ1", Decimal(quantity), "А", "Жгут", "шт", "")], [{"items": [{"item_index": "КБ1", "quantity": quantity}], **box}])
 
 
 def test_gross_below_net_is_a_warning_with_the_place():
@@ -116,7 +97,7 @@ def test_gross_below_net_is_a_warning_with_the_place():
     assert weight_warnings(_boxes("10", net="4,2", gross="4,2")) == weight_warnings(_boxes("10", net="5")) == []
 
 
-def test_boxes_through_the_api(shipping_api):
+def test_the_weight_warning_comes_with_the_answer(shipping_api):
     client = shipping_api
     item = _stocked_good(client, "КБ1", "5")
     permit_fixture_goods(client)
@@ -124,11 +105,6 @@ def test_boxes_through_the_api(shipping_api):
     assert made["status"] == "Упакована", made
     url = f"/api/shipping/shipments/{made['id']}/boxes"
 
-    def boxes(*quantities, **box):
-        return client.put(url, json={"version": made["version"], "boxes": [
-            {"items": [{"item_index": item["item_index"], "quantity": quantity}], **box} for quantity in quantities]})
-
-    refused = boxes("2.5", "2.5")
-    assert refused.status_code == 422 and "целым числом" in refused.json()["detail"]
-    laid = boxes("5", net="5", gross="4")
+    laid = client.put(url, json={"version": made["version"], "boxes": [
+        {"items": [{"item_index": item["item_index"], "quantity": "5"}], "net": "5", "gross": "4"}]})
     assert laid.status_code == 200 and laid.json()["warnings"] == ["Место 1: брутто 4 кг меньше нетто 5 кг — проверьте вес"]

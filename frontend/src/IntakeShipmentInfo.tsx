@@ -1,4 +1,4 @@
-import { ServerSaid } from "./ServerSaid";
+import { notClosed, ServerSaid } from "./ServerSaid";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, termsText } from "./carriers";
@@ -178,7 +178,8 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const any = (keys: DraftKey[]) => keys.some(can);
 
   return <div className="intake-info">
-    {said.length > 0 && <ServerSaid done="Сохранено" said={said} />}
+    {/* Отгруженная с файлом «не УПД» не закрывается: причина стоит в карточке, пока файл не заменят. */}
+    <ServerSaid done={said.length > 0 ? "Сохранено" : ""} said={[...new Set([...said, ...notClosed(shipment)])]} />
     <div className="intake-panels">
       <EditSection scope={shipment.id} title="Документы" editable={any(docKeys)} values={values(docKeys)} onSave={save}>
         <div className="intake-fields">

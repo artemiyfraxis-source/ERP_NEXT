@@ -228,7 +228,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     try {
       const answer = await operation();
       const outcome = typeof message === "string" ? message : message(answer);
-      if (typeof outcome === "string") setNotice(outcome); else if ("partial" in outcome) setNotice(outcome.partial); else setResult(outcome);
+      if (typeof outcome === "string") setNotice(outcome, serverWords(answer)); else if ("partial" in outcome) setNotice(outcome.partial); else setResult(outcome);
       await reload(); return true;
     }
     catch (reason) { setError(failureText(reason, "Операция не выполнена")); return false; }
@@ -301,14 +301,17 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (others.length ? ` Отправка уезжает целиком: ${others.join("; ")}.` : "");
     if (!window.confirm(question)) return false;
     setBusy("bulk-ship"); setError(""); setNotice("");
-    let shippedCount = 0; const failed: string[] = [];
+    let shippedCount = 0; const failed: string[] = []; const said: string[] = [];
     for (const [index, shipment] of ready.entries()) {
       setShipProgress({ done: index, total: ready.length });
-      try { await shippingApi.action(shipment.id, "ship", shipment.version); shippedCount += 1; }
+      try {
+        const answer = await shippingApi.action(shipment.id, "ship", shipment.version); shippedCount += 1;
+        said.push(...serverWords(answer).map((text) => `${shipmentTitle(shipment)}: ${text}`));  // уехала, но не закрылась — почему
+      }
       catch (reason) { failed.push(`${shipmentTitle(shipment)}: ${failureText(reason, "не отгружена")}`); }
     }
     setShipProgress(null);
-    if (shippedCount) setNotice(shippedText(shippedCount));
+    if (shippedCount) setNotice(shippedText(shippedCount), said);
     await reload();
     if (failed.length) setError(`Не отгружено ${failed.length} — ${failed.join("; ")}`);
     setBusy("");

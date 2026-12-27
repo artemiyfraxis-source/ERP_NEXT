@@ -280,6 +280,24 @@ describe("ShipmentDataWindow read-only mode", () => {
     expect(close).toHaveBeenCalledTimes(2);
   });
 
+  it("старая отправка без условий: правка комментария их не шлёт; причина незакрытия — жёлтой плашкой и после сохранения №", async () => {
+    const head = vi.spyOn(shippingApi, "head").mockResolvedValue({ shipment: { ...shipment, terms: null, carrier: "Самовывоз", note: "x", version: 5 } });
+    render(<ShipmentDataWindow shipment={{ ...shipment, terms: null, carrier: "Самовывоз" }} stage="packed" close={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Комментарий для склада"), { target: { value: "x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(head).toHaveBeenCalledWith(shipment.id, { version: 4, note: "x" }));
+    cleanup();
+    const why = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО";
+    const left = { ...historical, status: "Отгружена", upd_number: "" } as Shipment;
+    vi.spyOn(shippingApi, "documents").mockResolvedValue({ shipment: { ...left, upd_number: "УПД-42", version: 5, not_closed_why: why } as Shipment });
+    const close = vi.fn();
+    render(<ShipmentDataWindow shipment={left} close={close} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("№ УПД"), { target: { value: "УПД-42" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect((await screen.findByText(why)).closest(".warning-inline")).toBeInTheDocument();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it("самовывоз отправки не шлёт ни скрытого адреса, ни перевозчика", async () => {
     const head = vi.spyOn(shippingApi, "head").mockResolvedValue({ shipment: { ...shipment, terms: "САМОВЫВОЗ", carrier: "", shipping_point: "", version: 5 } });
     render(<ShipmentDataWindow shipment={{ ...shipment, terms: "ДОСТАВКА ТК", carrier: "СДЭК" }} stage="packed" close={vi.fn()} onSaved={vi.fn()} />);

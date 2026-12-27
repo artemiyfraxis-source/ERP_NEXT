@@ -12,7 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent, OutboxMessage
-from app.shared.file_types import is_upd_document, stored_content_type
+from app.shared.file_types import is_signature, is_upd_document, stored_content_type
 from app.shared.identity import Actor
 from app.shared.project_number import normalize_project_number
 from app.shared.units import unit_key
@@ -30,7 +30,7 @@ from .domain import (
     ADDRESSEE_CARD_FIELDS, ID_FIELDS, ItemAddressee, delivery_records, item_delivery, kept_records,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, normalize_phone_input, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
     ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, LotTransfer, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
-    PICKUP_HIDES, refuse_pickup_words, no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, require_whole, BeyondOrder, boxes_with_added, upd_identity, upd_text,
+    PICKUP_HIDES, is_pickup, refuse_pickup_words, no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, require_whole, BeyondOrder, boxes_with_added, upd_identity, upd_text,
 )
 
 
@@ -714,7 +714,7 @@ def set_item_addressees(project: str, changes: Sequence[ItemAddresseeChange], ac
             try:
                 fields, chosen, _ = chosen_records(
                     uow, change.fields, current, project, name, current.receiver or (card.receiver if card is not None else ""))
-                edited = current.edit(fields, change.inherit, chosen, card.terms if card is not None else None)
+                edited = current.edit(fields, change.inherit, chosen, card)
             except ValueError as error:
                 raise ShippingValidationError(str(error)) from error
             pending.append((current, edited))
@@ -855,7 +855,9 @@ def _create_shipment(
         **{key: getattr(command, key) for key in ID_FIELDS if getattr(command, key) is not None},
     }, None, lines[0].project, name, _stored_receiver(lines, uow))
     values, records = _resolve_delivery(lines, uow, own, command.customer, receiver_fallback=command.receiver_fallback)
-    refuse_pickup_words(None, own, values["terms"])  # вписанное в заявку; записанное раньше в карточке или у КБ — проходит
+    # Окно присылает и подставленное из карточки проекта и доставки КБ: стоявшее там раньше заявку не останавливает.
+    refuse_pickup_words(own, values["terms"], *(source for line in lines for source in (
+        uow.addressees.get(line.project), uow.item_addressees.get(line.project, line.item_index))))
     if chosen.get("contact_id"):
         values["phone"] = own["phone"]  # у выбранного получателя телефона может не быть — телефон карточки не его
     records, customer_id = shipment_records(uow, {**records, **chosen}, values, lines[0].project, name)
@@ -1462,7 +1464,8 @@ def _settle_own_delivery(before: ProjectAddressee, after: ProjectAddressee, acto
     for item in uow.item_addressees.for_project(after.project):
         held = [key for key in item.own_delivery() if getattr(item, key) != getattr(after, key)]
         if item.terms_under(after.terms) == DeliveryTerms.PICKUP:
-            if before.terms != DeliveryTerms.PICKUP and "terms" not in item.overridden and item.own_delivery():
+            # Старая карточка «условий нет, перевозчик «Самовывоз»» и была самовывозом: ничего не перевели — ничего и не снимаем.
+            if not is_pickup(before.terms, before.carrier) and "terms" not in item.overridden and item.own_delivery():
                 cleared = replace(item.without_hidden_delivery(), version=item.version + 1, updated_by=actor.name, updated_at=now)
                 uow.item_addressees.add(cleared)
                 _audit(item_addressee_id(item.project, item.item_index), "shipping.item_addressee_set", actor, now, {
@@ -1732,7 +1735,7 @@ def upd_file_url(file_id: UUID) -> str:
 
 def attach_upd_file(command: AttachUpdCommand, uow: UnitOfWork) -> Shipment:
     """`shipUpdAttach_`: файл кладётся в хранилище, ссылка встаёт в отправку, кладовщикам — уведомление."""
-    _check_upd_file(command.content)
+    _check_upd_file(command.content, command.file_name)
     with uow:
         shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         updated = _attach_upd(shipment, command.file_name, command.content_type, command.content, command.actor, command.now, uow)
@@ -1754,7 +1757,7 @@ class AttachCardUpdCommand:
 
 def store_card_upd_file(command: AttachCardUpdCommand, uow: UnitOfWork) -> StoredFile:
     """То же хранилище, что у файлов УПД отправок: файл помечен проектом, имя — как его приложили."""
-    _check_upd_file(command.content)
+    _check_upd_file(command.content, command.file_name)
     project = str(command.project or "").strip()
     if not project:
         raise ShippingValidationError("Не указан проект")
@@ -1773,16 +1776,19 @@ def store_card_upd_file(command: AttachCardUpdCommand, uow: UnitOfWork) -> Store
     return stored
 
 
-def _check_upd_file(content: bytes) -> None:
+def _check_upd_file(content: bytes, file_name: str = "") -> None:
     if not content:
         raise ShippingValidationError("Файл не передан.")
     if len(content) > UPD_FILE_LIMIT:
         raise ShippingValidationError("Файл УПД больше 20 МБ.")
+    if is_signature(content, file_name):
+        raise ShippingValidationError(SIGNATURE_FILE)
     if not is_upd_document(content):
         raise ShippingValidationError(NOT_UPD_FILE)
 
 
 NOT_UPD_FILE = "Это не файл УПД: нужен PDF, фото или скан (JPG, PNG) либо файл ЭДО (XML, ZIP)"
+SIGNATURE_FILE = "Это файл подписи, а не УПД: приложите сам документ (PDF, XML или ZIP из ЭДО)"
 FAKE_UPD_FILE = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО"
 
 
@@ -1798,6 +1804,22 @@ def _closed(shipment: Shipment, uow: UnitOfWork) -> Shipment:
         if found is None or not is_upd_document(found[1]):
             raise ShippingValidationError(FAKE_UPD_FILE)
     return closed
+
+
+def not_closed_why(shipment: Shipment, uow: UnitOfWork) -> str:
+    """Почему отгруженная со всеми данными не закрылась: экран видит заполненные № и файл, причину знает только сервер. Файл
+    читается лишь у такой отправки — остальные закрылись сами или им ещё чего-то не хватает, и это видно по полям."""
+    if shipment.status != ShipmentStatus.SHIPPED:
+        return ""
+    try:
+        shipment.close()
+    except ShippingValidationError:
+        return ""
+    try:
+        _closed(shipment, uow)
+    except ShippingValidationError as error:
+        return str(error)
+    return ""
 
 
 def _attach_upd(
@@ -2162,7 +2184,7 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
     if not project:
         raise ShippingValidationError("Не указан проект")
     if command.upd_file is not None:
-        _check_upd_file(command.upd_file.content)
+        _check_upd_file(command.upd_file.content, command.upd_file.file_name)
     if not command.as_manager and command.addressee_fields:
         raise ShippingPermissionError("Карточку проекта заполняет менеджер (раздел «Отгрузка»)")
     into = command.shipment_id

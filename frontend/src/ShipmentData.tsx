@@ -13,7 +13,7 @@ import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
 import { formatDate } from "./format";
 import { useDirectory, withRecords } from "./CustomerPicker";
-import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
+import { NOTHING, notClosed, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
@@ -298,7 +298,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         if (contact.trim() !== (shipment.contact ?? "").trim()) head.contact = contact.trim();
         if (phone.trim() !== (shipment.phone ?? "").trim()) head.phone = phone.trim();
         if (warehouseNote.trim() !== shipment.note.trim()) head.note = warehouseNote.trim();
-        if (delivery && delivery !== shipment.terms) head.terms = delivery;
+        if (delivery && delivery !== deliveryOf(shipment)) head.terms = delivery;  // не меняли — не шлём и у старой записи без условий
         // Самовывоз не хранит ни адреса, ни перевозчика: скрытого форма не шлёт.
         if (delivery && !pickup && (carrier ?? "").trim() !== (shipment.carrier ?? "").trim()) head.carrier = (carrier ?? "").trim();
         if (!shipped && !pickup && (point ?? "").trim() !== (shipment.shipping_point ?? "").trim()) head.shipping_point = point.trim();
@@ -311,10 +311,11 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       const url = removedUrl && current.upd_url === removedUrl ? "" : current.upd_url;
       if (updType !== (current.upd_type ?? "") || number !== current.upd_number || day !== (current.upd_date ?? "")
         || url !== current.upd_url) {
-        current = (await shippingApi.documents(shipment.id, {
+        const answer = await shippingApi.documents(shipment.id, {
           version: current.version, upd_type: updType || null, upd_number: number, upd_date: day || null,
           upd_url: url, track_number: current.track_number,
-        })).shipment;
+        });
+        current = answer.shipment; said = [...said, ...serverWords(answer)];
         setShipment(current); setUpdType(current.upd_type ?? ""); setUpdNumber(current.upd_number); setUpdDate(current.upd_date ?? ""); setRemovedUrl("");
       }
       await onSaved();
@@ -404,7 +405,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       <ItemCorrections notes={opened.corrections} hint={historical && !recentShipment(opened, shopNow())
         ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <ServerSaid {...result} />
+      <ServerSaid done={result.done} said={[...new Set([...result.said, ...notClosed(shipment)])]} />
       <div className="ship-actions"><span className="ship-actions-end">
         {canEditHead && <button type="button" className="secondary" disabled={saving || reading} onClick={async () => {
           setSaving(true); setError(""); setResult(NOTHING);
@@ -460,6 +461,7 @@ export function ShipmentHistoryForm({ shipment: opened, close, onSaved, onState 
   const [reviewing, setReviewing] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [said, setSaid] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const reasonInput = useRef<HTMLTextAreaElement>(null);
@@ -493,10 +495,11 @@ export function ShipmentHistoryForm({ shipment: opened, close, onSaved, onState 
     if (!reviewing) { setReviewing(true); return; }
     setBusy(true);
     try {
-      await shippingApi.correctHistory(shipment.id, {
+      const answer = await shippingApi.correctHistory(shipment.id, {
         version: shipment.version, reason: reason.trim(), source: source.trim(),
         ...Object.fromEntries(changes.map(({ key, after }) => [key, after])),
       });
+      setSaid(serverWords(answer));
       setSaved(true);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
@@ -535,7 +538,7 @@ export function ShipmentHistoryForm({ shipment: opened, close, onSaved, onState 
             value={source} disabled={busy || conflict} onChange={(event) => setSource(event.target.value)} /></label>
         </div>
       </>}
-      <ServerSaid done={saved ? "Исправление истории сохранено." : ""} />
+      <ServerSaid done={saved ? "Исправление истории сохранено." : ""} said={said} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="ship-actions"><span className="ship-actions-end">
         <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={close}>{saved ? "Закрыть" : "Отмена"}</button>

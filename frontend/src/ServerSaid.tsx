@@ -2,10 +2,16 @@
    («перепечатайте PL…», «прежняя доставка осталась в…») — жёлтой плашкой под ней, каждое своей строкой. Просьба что-то
    сделать внутри зелёной строки читается как «всё хорошо» (`serverSaid.test.ts` следит, что мимо этого показа их не выводят). */
 
-/** Слова сервера из ответа: `warnings` или одиночное `warning`; прежний сервер молчит — пусто. */
+/** Почему отгруженная отправка не закрылась, хотя всё внесено, — причину знает только сервер (файл — не УПД). */
+export function notClosed(shipment: unknown): string[] {
+  const { not_closed_why: why } = (shipment ?? {}) as { not_closed_why?: string | null };
+  return why ? [why] : [];
+}
+
+/** Слова сервера из ответа: `warnings` или одиночное `warning` и почему отправка в нём не закрылась; прежний сервер молчит — пусто. */
 export function serverWords(answer: unknown): string[] {
-  const { warnings, warning } = (answer ?? {}) as { warnings?: string[] | null; warning?: string | null };
-  return [...(warnings ?? []), ...(warning ? [warning] : [])];
+  const { warnings, warning, shipment } = (answer ?? {}) as { warnings?: string[] | null; warning?: string | null; shipment?: unknown };
+  return [...(warnings ?? []), ...(warning ? [warning] : []), ...notClosed(shipment)];
 }
 
 /** Итог действия: что сделано и что сказал сервер. */

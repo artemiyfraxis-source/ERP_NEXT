@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptRowText, acceptable, buildBoard, distinctKbNames, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, stageGapWords, todoView, type BoardRights } from "./intakeBoard";
+import { acceptRowText, acceptable, buildBoard, closingGaps, distinctKbNames, foldedByDefault, handedCount, refindCard, kbCompact, kbSummary, matchesFilter, NO_FILTER, shipmentBlocker, productionGroups, shipmentGapCells, splitGaps, stageGapWords, todoView, type BoardRights } from "./intakeBoard";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 import { formatNumber, formatNumber as formatNumberRaw } from "./format";
 import { handedOf, leftOf } from "./IntakeWindow";
@@ -478,4 +478,10 @@ describe("карточка не повторяет одно и то же (пил
     expect(view({ manager: [], warehouse: ["набрать позиции"] }, { id: "pack", label: "Открыть упаковку…" })).toEqual([["набрать позиции"]]);
     expect(view({ manager: [], warehouse: ["сформировать PL"] }, null)).toEqual([["сформировать PL"]]);
   });
+});
+
+it("отгруженной с файлом «не УПД» для закрытия не хватает файла УПД — это говорит сервер", () => {
+  const left = { status: "Отгружена", upd_number: "77", upd_url: "/api/shipping/files/f1", terms: "САМОВЫВОЗ", carrier: "", track_number: "", shipped_at: "2026-12-27" } as unknown as DispatchShipment;
+  expect(closingGaps(left)).toEqual([]);
+  expect(closingGaps({ ...left, not_closed_why: "не УПД" } as DispatchShipment)).toEqual(["файл УПД"]);
 });

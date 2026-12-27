@@ -153,7 +153,7 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
             invoice = typed
     with uow_factory() as uow:
         fresh = uow.shipments.get(shipment_id) or attached
-    return {"status": "applied", "shipment": shipping._shipment_result(fresh), "invoice": invoice}
+    return {"status": "applied", "shipment": shipping.shipment_answer(fresh, uow_factory), "invoice": invoice}
 
 
 @router.post("/apply")

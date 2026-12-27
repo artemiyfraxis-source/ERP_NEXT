@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import zlib
+from lzma import LZMAError
 from io import BytesIO
 from zipfile import BadZipFile, ZipFile
 
@@ -52,29 +53,49 @@ def _is_edo_xml(head: bytes) -> bool:
         _EDO_ROOT.search(head.decode(encoding, "ignore")) for encoding in ("utf-8", "windows-1251"))
 
 
-def _is_edo_archive(content: bytes) -> bool:
-    """ZIP из ЭДО: внутри документ ФНС или PDF. Читается только начало каждого файла — распаковывать архив незачем."""
+def _is_document_archive(content: bytes) -> bool:
+    """ZIP с УПД внутри: документ ФНС, PDF или снимок. Читается только начало каждого файла — распаковывать архив незачем.
+    Документ Word или Excel — тоже ZIP, и картинка в нём не делает его УПД."""
     try:
         with ZipFile(BytesIO(content)) as archive:
-            for entry in archive.infolist()[:_ZIP_ENTRIES]:
+            entries = archive.infolist()[:_ZIP_ENTRIES]
+            if any(entry.filename == "[Content_Types].xml" for entry in entries):
+                return False
+            for entry in entries:
                 if entry.is_dir() or entry.flag_bits & 1:  # папка или зашифрованный файл
                     continue
                 with archive.open(entry) as file:
                     head = file.read(4096)
-                if sniffed_type(head) == "application/pdf" or _is_edo_xml(head):
+                if sniffed_type(head) is not None or _is_edo_xml(head):
                     return True
-    except (BadZipFile, zlib.error, NotImplementedError, OSError, RuntimeError, ValueError, EOFError):
+    except (BadZipFile, zlib.error, LZMAError, NotImplementedError, OSError, RuntimeError, ValueError, EOFError):
         return False
     return False
 
 
+def _is_bmp(content: bytes) -> bool:
+    """BMP — по всему заголовку: две буквы «BM» бывают и в тексте."""
+    return content[:2] == b"BM" and content[6:10] == bytes(4) and int.from_bytes(content[14:18], "little") in (12, 40, 52, 56, 64, 108, 124)
+
+
+_CMS_SIGNED = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02"  # OID signedData
+
+
+def is_signature(content: bytes, file_name: str = "") -> bool:
+    """Отдельный файл электронной подписи (.p7s, .sig, .sgn): в ЭДО он лежит рядом с документом, и его прикладывают по ошибке."""
+    if sniffed_type(content) is not None:
+        return False
+    named = file_name.strip().casefold().endswith((".p7s", ".sig", ".sgn"))
+    return named or (content[:1] == b"\x30" and _CMS_SIGNED in content[:32]) or content.lstrip().startswith((b"-----BEGIN PKCS7", b"-----BEGIN CMS"))
+
+
 def is_upd_document(content: bytes) -> bool:
-    """Файл УПД — по содержимому: PDF, снимок (JPG, PNG, WebP, GIF, HEIC, TIFF) или файл ЭДО (XML документа ФНС, ZIP с ним).
+    """Файл УПД — по содержимому: PDF, снимок (JPG, PNG, WebP, GIF, HEIC, TIFF, BMP) или файл ЭДО (XML документа ФНС, ZIP с ним, с PDF или снимком).
     Текст под любым именем, страница, SVG, документ Word — не УПД."""
     if sniffed_type(content) is not None:
         return True
-    if content.startswith((b"II*\x00", b"MM\x00*")) or (content[4:8] == b"ftyp" and content[8:12] in _HEIF_BRANDS):
+    if content.startswith((b"II*\x00", b"MM\x00*")) or (content[4:8] == b"ftyp" and content[8:12] in _HEIF_BRANDS) or _is_bmp(content):
         return True
     if content.startswith(b"PK\x03\x04"):
-        return _is_edo_archive(content)
+        return _is_document_archive(content)
     return _is_edo_xml(content[:4096])

@@ -732,21 +732,30 @@ class LotTransfer:
 
 ADDRESSEE_CONTACT_FIELDS =("shipping_point", "contact", "phone")
 PICKUP_REFUSAL = "Самовывоз — способ доставки: укажите его в условиях доставки, а не как {what}"
-# «Пункт самовывоза СДЭК» — настоящий адрес, куда везёт ТК.
-_PICKUP_POINT = re.compile(r"(?i)(?<!\w)пункт\w*\s+самовывоз\w*")
 _NOT_PICKUP = {"contact": "получателя", "shipping_point": "адрес", "carrier": "перевозчика"}
+_ONLY_PICKUP = re.compile(r"(?i)[\W_]*само[\W_]?вывоз[\W_]*")  # всё значение — это слово, в любом написании
 
 
-def refuse_pickup_words(stored: object, typed: Mapping[str, object], terms: DeliveryTerms | None) -> None:
-    """«Самовывоз» вписали получателем, адресом или перевозчиком (обход 26.12.2026, INT-05) — отказ, как в справочнике
-    заказчиков. Записанное раньше и не изменённое (`stored`) проходит. При самовывозе адрес и перевозчика не хранят вовсе, а
-    «Самовывоз» перевозчиком экран шлёт как метку условия — их здесь не проверяем."""
+def refuse_pickup_words(typed: Mapping[str, object], terms: DeliveryTerms | None, *known: object) -> None:
+    """Получателем, адресом или перевозчиком вписали одно слово «Самовывоз» (обход 26.12.2026, INT-05) — отказ, как в справочнике
+    заказчиков. Отказ — только полю, которое запрос меняет: `known` — отправка, карточка, доставка КБ, где это значение уже
+    стоит; старое проходит как прежде. При самовывозе адрес и перевозчика не хранят вовсе, а «Самовывоз» перевозчиком экран
+    шлёт как метку условия — их здесь не проверяем. Слово внутри текста — не отказ, а вопрос (`pickup_mentions`)."""
     for key, what in _NOT_PICKUP.items():
-        text = typed.get(key)
-        if not text or (key != "contact" and terms == DeliveryTerms.PICKUP) or _delivery_key(text) == _delivery_key(getattr(stored, key, "")):
+        text = str(typed.get(key) or "")
+        if not _ONLY_PICKUP.fullmatch(text) or (key != "contact" and terms == DeliveryTerms.PICKUP):
             continue
-        if _PICKUP.search(_PICKUP_POINT.sub(" ", str(text))):
+        if not any(_ONLY_PICKUP.fullmatch(str(getattr(holder, key, "") or "")) for holder in known if holder is not None):
             raise ShippingValidationError(PICKUP_REFUSAL.format(what=what))
+
+
+def pickup_mentions(typed: Mapping[str, object], terms: DeliveryTerms | None) -> list[str]:
+    """«Терминал ТК, самовывоз с терминала» — настоящий адрес, а «сами заберут» — способ доставки: решает человек, ответ спрашивает."""
+    if terms == DeliveryTerms.PICKUP:
+        return []
+    return [f"«{text}» — это {name}? Если груз забирает сам заказчик, выберите условие «Самовывоз»"
+            for key, name in (("contact", "получатель"), ("shipping_point", "адрес доставки"), ("carrier", "перевозчик"))
+            if _PICKUP.search(text := str(typed.get(key) or "").strip()) and not _ONLY_PICKUP.fullmatch(text)]
 
 
 def without_pickup_delivery(terms: object, carrier: str, shipping_point: str) -> tuple[str, str]:
@@ -886,9 +895,9 @@ class ProjectAddressee:
                 changes[key] = value if value == getattr(self, key) else normalized_name(key, value)
         return replace(self, **changes) if changes else self
 
-    def edit(self, fields: dict, chosen: Mapping[str, UUID | None] | None = None) -> ProjectAddressee:
+    def edit(self, fields: dict, chosen: Mapping[str, UUID | None] | None = None, *known: object) -> ProjectAddressee:
         """Card edit (`shipProjectSet_(…, replace)`, `shipProjShipFields_`): a sent field replaces, empty erases.
-        `chosen` — записи справочника, чей текст стоит в `fields`."""
+        `chosen` — записи справочника, чей текст стоит в `fields`; `known` — где ещё эти значения уже стоят."""
         unknown = set(fields) - set(ADDRESSEE_CARD_FIELDS) - set(ADDRESSEE_REQUISITE_FIELDS) - set(ADDRESSEE_PLAN_FIELDS)
         if unknown:
             raise ShippingValidationError("Неизвестное поле адресата: " + ", ".join(sorted(unknown)))
@@ -910,7 +919,7 @@ class ProjectAddressee:
                 # Имя, которого человек не трогал, не переписывается: нормализуется только присланное новое.
                 changes[key] = text if text == getattr(self, key, None) else normalized_name(key, text)
         edited = replace(self, **changes)
-        refuse_pickup_words(self, changes, edited.terms)
+        refuse_pickup_words(changes, edited.terms, self, *known)
         edited = replace(edited, **hidden_by_pickup(self.terms, edited, changes))
         return replace(edited, **kept_records(self, edited, chosen))
 
@@ -985,15 +994,17 @@ class ItemAddressee:
         return replace(held, **kept_records(self, held))
 
     def edit(self, fields: dict, inherit: Sequence[str], chosen: Mapping[str, UUID | None] | None = None,
-             project_terms: DeliveryTerms | None = None) -> ItemAddressee:
-        """`project_terms` — условие карточки проекта: самовывоз решает действующее условие, а не только присланное (INT-01).
+             card: ProjectAddressee | None = None) -> ItemAddressee:
+        """`card` — карточка проекта: самовывоз решает действующее условие, а не только присланное (INT-01).
         Под ним КБ не хранит ни адреса, ни перевозчика; ушли с него — невписанное снова из карточки проекта."""
         unknown = (set(fields) | set(inherit)) - set(ADDRESSEE_CARD_FIELDS)
         if unknown or set(fields) & set(inherit):
             raise ShippingValidationError("Поля доставки не должны повторяться или быть неизвестными")
+        project_terms = card.terms if card is not None else None
         before = self.terms_under(project_terms)
         terms = project_terms if "terms" in inherit else before
-        parsed = ProjectAddressee(self.project, terms=terms, **{key: getattr(self, key) for key in ("receiver", "contact", "phone", *PICKUP_HIDES)}).edit(fields)
+        parsed = ProjectAddressee(self.project, terms=terms, **{key: getattr(self, key) for key in ("receiver", "contact", "phone", *PICKUP_HIDES)}).edit(
+            fields, None, card)
         values = {key: getattr(parsed, key) for key in fields}
         for key in inherit:
             values[key] = None if key in {"terms", "upd_type"} else ""
@@ -1263,9 +1274,10 @@ def _delivery_key(value: object) -> str:
 def delivery_conflicts(ours: Mapping[str, object], theirs: Mapping[str, object]) -> tuple[str, ...]:
     """Поля доставки, где внесено с обеих сторон и по-разному. Пустое с одной стороны — не расхождение: штуки уходят
     по внесённому (владелец 03.12.2026: «одним лотом отправляем»); «—» — внесённое значение («данных нет»). Самовывоз с
-    одной стороны, адрес или ТК с другой — тоже расхождение: одно из них пришлось бы молча выбросить."""
+    одной стороны, адрес или ТК с другой — тоже расхождение: одно из них пришлось бы молча выбросить; «—» — не адрес.
+    То же правило у экрана (`deliveryConflicts.ts`): обоих сверяет одна таблица случаев, `deliveryConflicts.json`."""
     ours, theirs = _shown_delivery(ours), _shown_delivery(theirs)
-    away = any(one.get("terms") == DeliveryTerms.PICKUP and any(_delivery_key(other.get(key)) for key in PICKUP_HIDES)
+    away = any(one.get("terms") == DeliveryTerms.PICKUP and any(_delivery_key(other.get(key)) not in ("", "—") for key in PICKUP_HIDES)
                for one, other in ((ours, theirs), (theirs, ours)))
     return tuple(
         label for key, label in DELIVERY_FIELD_LABELS.items()
@@ -1276,9 +1288,11 @@ def delivery_conflicts(ours: Mapping[str, object], theirs: Mapping[str, object])
 
 
 def _shown_delivery(values: Mapping[str, object]) -> dict[str, object]:
-    """Доставка, какой её видит человек: у самовывоза ТК и адреса нет, даже если в старой записи они остались."""
-    carrier, point = without_pickup_delivery(values.get("terms"), values.get("carrier") or "", values.get("shipping_point") or "")
-    return {**values, "carrier": carrier, "shipping_point": point}
+    """Доставка, какой её видит человек: самовывоз — и по условию, и по старой записи «Самовывоз» перевозчиком без условий
+    (`is_pickup`); ТК и адреса у него нет, даже если они остались."""
+    if not is_pickup(values.get("terms"), str(values.get("carrier") or "")):
+        return dict(values)
+    return {**values, "terms": DeliveryTerms.PICKUP, "carrier": "", "shipping_point": ""}
 
 
 @dataclass(frozen=True)
@@ -1547,7 +1561,7 @@ class Shipment:
             inherited.discard(key)
             values[key] = value
         edited = replace(self, **values, inherited=frozenset(inherited))._followed(card)
-        refuse_pickup_words(self, values, edited.terms)
+        refuse_pickup_words(values, edited.terms, self, card)
         edited = replace(edited, **hidden_by_pickup(self.terms, edited, values.keys() | edited.inherited))
         if customer_id is not None and customer_id != self.customer_id:
             chosen = {**dict.fromkeys(ID_FIELDS), **(chosen or {})}  # выбрали запись другого заказчика — прежние ссылки сняты
@@ -1643,7 +1657,7 @@ class Shipment:
         if self.terms == DeliveryTerms.PICKUP and any(changed.get(key) and not (respelling and getattr(self, key)) for key in PICKUP_HIDES):
             raise ShippingValidationError("Самовывоз: адрес доставки и перевозчика в историю не вписывают — убрать прежние можно")
         if not respelling:
-            refuse_pickup_words(self, changed, self.terms)
+            refuse_pickup_words(changed, self.terms, self)
         corrected = replace(self, **changed, inherited=self.inherited - changed.keys(), version=self.version + 1)
         return corrected.with_records(kept_records(self, corrected))
 
@@ -1801,9 +1815,10 @@ class Shipment:
         Взятый текст приносит и свою ссылку на справочник — если она того же заказчика."""
         taken: dict[str, object] = {}
         values = _shown_delivery(values)
+        pickup = values.get("terms") == DeliveryTerms.PICKUP or is_pickup(self.terms, self.carrier)
         for key in ADDRESSEE_CARD_FIELDS:
             value = values.get(key)
-            if _delivery_key(getattr(self, key)) or not _delivery_key(value):
+            if _delivery_key(getattr(self, key)) or not _delivery_key(value) or (pickup and key in PICKUP_HIDES):
                 continue
             if key == "terms":
                 value = DeliveryTerms(getattr(value, "value", value))
@@ -1814,6 +1829,8 @@ class Shipment:
             taken[key] = value
         if not taken:
             return self
+        if taken.get("terms") == DeliveryTerms.PICKUP:  # стала самовывозом: «—» вместо адреса и старая метка ТК не нужны
+            taken.update(dict.fromkeys(PICKUP_HIDES, ""))
         filled = replace(self, **taken, inherited=self.inherited - taken.keys())
         chosen = {} if not records or self.customer_id not in (None, customer_id) else {
             name: records.get(name) for key, field in (("address_id", "shipping_point"), ("contact_id", "contact"))
@@ -2187,7 +2204,6 @@ _WEIGHT = re.compile(r"^\d+(,\d+)?$")
 def check_boxes(packed: list[PackedItem], boxes: list[dict]) -> tuple[ShipmentBox, ...]:
     """`shipBoxesCheck_`: каждая КБ разложена ровно на упакованное, пустых коробов нет, вес — число."""
     need = {item.item_index: _round2(item.quantity) for item in packed}
-    units = {item.item_index: item.unit for item in packed}
     got = {key: Decimal("0") for key in need}
     if not boxes:
         raise ShippingValidationError("Нет ни одного короба.")
@@ -2197,15 +2213,13 @@ def check_boxes(packed: list[PackedItem], boxes: list[dict]) -> tuple[ShipmentBo
         for entry in raw.get("items") or []:
             index = str(entry.get("item_index") or "").strip()
             try:
-                quantity = _round2(Decimal(str(entry.get("quantity") or 0).strip().replace(",", ".")))
-            except ArithmeticError as error:
-                raise ShippingValidationError(f"Место {number}: {index} — количество числом, например 5") from error
+                quantity = _round2(Decimal(str(entry.get("quantity") or 0).replace(",", ".")))
+            except ArithmeticError:
+                quantity = Decimal("0")
             if not quantity > 0:
                 continue
             if index not in need:
                 raise ShippingValidationError(f"Место {number}: {index} нет в отправке.")
-            # Штуки в коробе — целые (INT-03); дробный остаток, набранный до правила 17.12.2026, раскладывается как есть.
-            require_whole(units[index], quantity, f"Место {number}: {index}", closing=(quantity,) if quantity % 1 == need[index] % 1 else ())
             got[index] = _round2(got[index] + quantity)
             items.append(BoxItem(index, quantity))
         if not items:

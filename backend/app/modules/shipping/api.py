@@ -33,7 +33,7 @@ from .application import (
     RequestedGood, StockLotRequest, RollbackAcceptanceCommand, RollbackShippedCommand, SetProjectAddresseeCommand, SetRequestedCommand, SetTkNoteCommand, ShipmentCommand,
     ShipCommand, ShippingConflict, ShippingPermissionError, UnitOfWork, UnpickCommand, UpdUpload, UpdateDocumentsCommand, cancel_shipment,
     close_shipment, correct_shipment_history, create_shipment, drop_project, edit_shipment_head, issue_document, lay_out_shipment, mark_shipped, pack_project,
-    pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, store_project_addressee, set_requested, set_tk_note,
+    pack_shipment, pick_shipment, queue_project, register_good, rollback_acceptance, rollback_shipped, store_project_addressee, not_closed_why, set_requested, set_tk_note,
     ship_project, unpick_line, update_documents,
 )
 from .customers_api import add_customer_routes
@@ -42,8 +42,8 @@ from .suggestions import addressee_suggestions
 from .documents import build_box_labels, build_delivery_note, build_packing_lists, storekeeper_signature
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ID_FIELDS, ItemAddressee, delivery_records, item_delivery,
-    ADDRESSEE_REQUISITE_FIELDS, DeliveryTerms, FinishedGood, PackPermission, ProjectAddressee, ProjectAssembly, Shipment,
-    ShippingValidationError, UpdType, no_upd_offered, shipping_gap_codes, shipping_gaps, total_gross, weight_warnings,
+    ADDRESSEE_REQUISITE_FIELDS, DeliveryTerms, FinishedGood, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentStatus,
+    ShippingValidationError, UpdType, no_upd_offered, shipping_gap_codes, shipping_gaps, pickup_mentions, total_gross, weight_warnings,
 )
 
 
@@ -503,6 +503,16 @@ def _shipment_result(shipment: Shipment) -> dict:
     }
 
 
+def shipment_answer(shipment: Shipment, uow_factory: Callable[[], UnitOfWork]) -> dict:
+    """Отправка в ответе, который мог её закрыть. `not_closed_why` — только у отгруженной, где есть всё, а файл — не УПД."""
+    result = _shipment_result(shipment)
+    if shipment.status != ShipmentStatus.SHIPPED:
+        return result
+    with uow_factory() as uow:
+        why = not_closed_why(shipment, uow)
+    return {**result, **({"not_closed_why": why} if why else {})}
+
+
 def correction_note(note: CorrectionNote) -> dict:
     """«исправлено: КБ7 → КБ5, 58 шт, причина» (0272): `quantity` — в этой отправке, `total` — по исправлению всего."""
     return {
@@ -726,8 +736,9 @@ def _save_items(project, items, principal, now, uow_factory):
     result = _item_addressees_result(project, uow_factory)
     effective = {row["item_index"]: row["effective"]["terms"] for row in result["items"]}
     # Вписали адрес или перевозчика, а действует самовывоз (свой или проекта): домен их не хранит — ответ об этом говорит.
-    dropped = {text for item in items for text in _pickup_warnings(item.fields.model_dump(exclude_unset=True), effective.get(item.item_index))}
-    return {**result, "warnings": sorted(dropped)}
+    said = [text for item in items for words in (_pickup_warnings, pickup_mentions)
+            for text in words(item.fields.model_dump(exclude_unset=True), effective.get(item.item_index))]
+    return {**result, "warnings": list(dict.fromkeys(said))}
 
 
 @router.put("/item-addressee")
@@ -867,7 +878,7 @@ def save_project_addressee(
         actor=principal.actor, now=now,
     ), uow_factory()))
     return {"addressee": _addressee_results([addressee], uow_factory)[0],
-            "warnings": [*_pickup_warnings(fields, addressee.terms), *said]}
+            "warnings": [*_pickup_warnings(fields, addressee.terms), *pickup_mentions(fields, addressee.terms), *said]}
 
 
 @router.get("/shipments")
@@ -887,9 +898,11 @@ def shipments(
             # Repository applies shipment-day ordering before the bounded journal selection.
             rows = uow.shipments.list(limit)
         notes = uow.corrections.notes_of_shipments([item.id for item in rows])
+        why = {item.id: text for item in rows if (text := not_closed_why(item, uow))}
     # `corrections` — только в списке и только у исправленных: ответы команд отправки его не несут, экран оставляет прежнее.
     return {"shipments": [
-        {**_shipment_result(item), **({"corrections": [correction_note(note) for note in notes[item.id]]} if item.id in notes else {})}
+        {**_shipment_result(item), **({"corrections": [correction_note(note) for note in notes[item.id]]} if item.id in notes else {}),
+         **({"not_closed_why": why[item.id]} if item.id in why else {})}
         for item in rows]}
 
 
@@ -958,7 +971,7 @@ def documents(shipment_id: UUID, payload: DocumentsPayload, principal: Annotated
         upd_type=payload.upd_type, upd_number=payload.upd_number, upd_date=payload.upd_date,
         upd_url=payload.upd_url, track_number=payload.track_number if "track_number" in payload.model_fields_set else None,
     ), uow_factory()))
-    return {"shipment": _shipment_result(shipment)}
+    return {"shipment": shipment_answer(shipment, uow_factory)}
 
 
 @router.put("/shipments/{shipment_id}/head")
@@ -972,7 +985,7 @@ def head(shipment_id: UUID, payload: HeadPayload, principal: Annotated[Principal
         refresh_delivery=payload.refresh_delivery,
     ), uow_factory()))
     return {"shipment": _shipment_result(shipment),
-            "warnings": [*_pickup_warnings(fields, shipment.terms), *_reprint_warnings(before, shipment)]}
+            "warnings": [*_pickup_warnings(fields, shipment.terms), *pickup_mentions(fields, shipment.terms), *_reprint_warnings(before, shipment)]}
 
 
 @router.put("/shipments/{shipment_id}/tk-note")
@@ -997,7 +1010,7 @@ def history_correction(
         fields=fields, reason=payload.reason, source=payload.source,
         allowed=principal.full_access and not principal.service,
     ), uow_factory()))
-    return {"shipment": _shipment_result(shipment)}
+    return {"shipment": shipment_answer(shipment, uow_factory)}
 
 
 class ShipPayload(VersionPayload):
@@ -1013,7 +1026,7 @@ def ship(shipment_id: UUID, payload: ShipPayload, principal: Annotated[Principal
         missing_reason=payload.missing_reason, ship_date=payload.ship_date,
         allowed_missing=principal.full_access and not principal.service,
     ), uow_factory()))
-    return {"shipment": _shipment_result(result.shipment), "closed": result.shipment.status.value == "Закрыта", "why": result.why}
+    return {"shipment": shipment_answer(result.shipment, uow_factory), "closed": result.shipment.status.value == "Закрыта", "why": result.why}
 
 
 @router.get("/no-upd-approvers")
@@ -1203,7 +1216,7 @@ def upload_upd(
         shipment_id=payload.shipment_id, expected_version=payload.version, actor=principal.actor, now=now,
         file_name=payload.file_name, content_type=payload.content_type, content=content,
     ), uow_factory()))
-    return {"shipment": _shipment_result(shipment)}
+    return {"shipment": shipment_answer(shipment, uow_factory)}
 
 
 @router.get("/files/{file_id}")

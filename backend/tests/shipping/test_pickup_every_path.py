@@ -4,14 +4,17 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
+from app.modules.shipping.address_normalize import APPLY, apply, scan
 from app.modules.shipping.domain import (
-    DeliveryTerms, ItemAddressee, ProjectAddressee, ShipmentStatus, ShippingValidationError, delivery_conflicts,
+    DELIVERY_FIELD_LABELS, DeliveryTerms, ItemAddressee, ProjectAddressee, ShipmentStatus, ShippingValidationError, delivery_conflicts,
 )
 from app.modules.shipping.infrastructure import ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow
 from app.shared.persistence import AuditEventRow
@@ -267,9 +270,29 @@ def test_a_pickup_and_a_delivery_never_share_a_shipment():
     assert nowhere._delivery_filled(old.delivery()).terms == PICKUP
 
 
+CASES = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "deliveryConflicts.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["case"])
+def test_the_server_and_the_pack_window_share_one_table_of_conflicts(case):
+    """Та же таблица проходит через `deliveryConflicts.ts` (`deliveryConflicts.test.ts`): окно не предложит того, что сервер отвергнет."""
+    differ = [label for key, label in DELIVERY_FIELD_LABELS.items() if key in case["differ"]]
+    assert list(delivery_conflicts(case["ours"], case["theirs"])) == differ
+    assert list(delivery_conflicts(case["theirs"], case["ours"])) == differ
+
+
+def test_a_no_data_dash_never_becomes_the_address_of_a_pickup():
+    pickup = shipment(good())
+    dash = replace(pickup, terms=None, shipping_point="—", carrier="—")
+    assert (pickup._delivery_filled(dash.delivery()).shipping_point, dash._delivery_filled(pickup.delivery()).shipping_point) == ("", "")
+    legacy = replace(pickup, terms=None, carrier="Самовывоз", shipping_point=PERM)
+    joined = legacy._delivery_filled(pickup.delivery())
+    assert (joined.terms, joined.carrier, joined.shipping_point) == (PICKUP, "", "")
+
+
 # ------------------------------------------------------------------ «Самовывоз» — способ доставки
 
-WORDS = ["Самовывоз", "самовывоз", " САМО ВЫВОЗ ", "сами заберут"]
+WORDS = ["Самовывоз", "самовывоз", " САМО ВЫВОЗ ", "«Самовывоз»."]
 
 
 @pytest.mark.parametrize("word", WORDS)
@@ -279,7 +302,7 @@ def test_pickup_is_not_a_recipient_an_address_or_a_carrier(field, word):
     project = ProjectAddressee(PROJECT, terms=CARRIER)
     writers = {
         "отправка": lambda: delivery.edit_head({field: word}, None), "карточка": lambda: project.edit({field: word}),
-        "КБ": lambda: ItemAddressee(PROJECT, "КБ1").edit({field: word}, (), project_terms=CARRIER),
+        "КБ": lambda: ItemAddressee(PROJECT, "КБ1").edit({field: word}, (), card=project),
         "история": lambda: _left(CARRIER).correct_history({field: word}),
     }
     for name, write in writers.items():
@@ -295,13 +318,76 @@ def test_a_stored_pickup_word_stays_until_somebody_changes_it(field):
     project = ProjectAddressee(PROJECT, terms=CARRIER, **{field: "Самовывоз"})
     assert getattr(project.edit({field: "Самовывоз", "note": "x"}), field) == "Самовывоз"
     item = ItemAddressee(PROJECT, "КБ1", overridden=frozenset({field}), **{field: "Самовывоз"})
-    assert getattr(item.edit({field: "Самовывоз", "phone": ""}, (), project_terms=CARRIER), field) == "Самовывоз"
+    assert getattr(item.edit({field: "Самовывоз", "phone": ""}, (), card=ProjectAddressee(PROJECT, terms=CARRIER)), field) == "Самовывоз"
     assert getattr(replace(old, status=ShipmentStatus.SHIPPED).correct_history({field: "Самовывоз", "phone": ""}), field) == "Самовывоз"
 
 
-def test_a_carriers_pickup_point_is_a_real_address():
-    address = "г. Тула, ул. Мира, д. 1, пункт самовывоза СДЭК"
-    assert ProjectAddressee(PROJECT, terms=CARRIER).edit({"shipping_point": address}).shipping_point == address
+@pytest.mark.parametrize("text", ["г. Тула, терминал ТК, самовывоз с терминала", "г. Тула, ул. Мира, д. 1, пункт самовывоза СДЭК", "сами заберут в пятницу"])
+def test_the_word_inside_a_text_is_asked_about_and_kept(env, text):  # noqa: F811
+    client, sessions = env
+    item = _stock(client)
+    asked = [f"«{text}» — это адрес доставки? Если груз забирает сам заказчик, выберите условие «Самовывоз»"]
+    assert card(client, **{**FULL, "shipping_point": text})["warnings"] == asked
+    assert rows(sessions, ProjectAddresseeRow)[0].shipping_point == text
+    assert save(client, fields={"shipping_point": text}).json()["warnings"] == asked
+    made = _ship(client, _body([(item, "6")], addressee_version=1)).json()["shipment"]
+    assert made["shipping_point"] == text
+    url = f"/api/shipping/shipments/{made['id']}/head"
+    assert client.put(url, json={"version": made["version"], "shipping_point": text + ", 2"}).json()["warnings"][0].startswith("«")
+    assert card(client, note="комментарий")["warnings"] == []  # не менял — не спрашиваем
+
+
+def test_the_kb_and_the_shipment_accept_what_the_card_already_says(env):  # noqa: F811
+    """Старое «Самовывоз» получателем стоит в карточке: КБ и отправка, куда его прислала форма, проходят как раньше."""
+    client, sessions = env
+    item = _stock(client)
+    card(client, **FULL)
+    made = _ship(client, _body([(item, "6")], addressee_version=1)).json()["shipment"]
+    with sessions() as session:
+        session.execute(update(ProjectAddresseeRow).values(contact="Самовывоз"))
+        session.commit()
+    assert save(client, fields={"contact": "Самовывоз"}).status_code == 200
+    head = client.put(f"/api/shipping/shipments/{made['id']}/head", json={"version": made["version"], "contact": "Самовывоз"})
+    assert head.status_code == 200, head.text
+
+
+@pytest.mark.parametrize("terms", ["ДОСТАВКА ТК", None])
+def test_the_normalizer_respells_an_old_pickup_word_as_before(env, terms):  # noqa: F811
+    """Автоматический прогон: «само вывоз» → «Самовывоз» перевозчиком — та же запись, новой ошибки в отчёте нет."""
+    client, sessions = env
+    item = _stock(client)
+    card(client, **FULL)
+    _ship(client, _body([(item, "6")], addressee_version=1))
+    with sessions() as session:
+        for table in (ProjectAddresseeRow, ShipmentRow):
+            session.execute(update(table).values(terms=terms, carrier="само вывоз"))
+        session.commit()
+    with sessions() as session:
+        changes, _ = scan(session)
+    assert [(change.table, change.new) for change in changes if change.field == "carrier" and change.status == APPLY] == [
+        ("shipping_project_addressees", "Самовывоз"), ("shipments", "Самовывоз")]
+    apply(sessions, changes, datetime(2026, 12, 27, 9))
+    assert not [change.status for change in changes if change.status.startswith("ошибка")]
+    assert (rows(sessions, ProjectAddresseeRow)[0].carrier, rows(sessions, ShipmentRow)[0].carrier) == ("Самовывоз", "Самовывоз")
+
+
+def test_an_old_card_without_terms_keeps_the_kbs_addresses(env):  # noqa: F811
+    """Карточка «условий нет, перевозчик «Самовывоз»»: правка комментария ничего не снимает — и когда прежний экран прислал
+    вместе с ним условие, которого человек не менял."""
+    client, sessions = env
+    _stock(client)
+    card(client, **FULL)
+    save(client, fields={"shipping_point": PERM, "carrier": "ПЭК"})
+    with sessions() as session:
+        session.execute(update(ProjectAddresseeRow).values(terms=None, carrier="Самовывоз", shipping_point=""))
+        session.commit()
+        before = session.scalar(select(func.count()).select_from(AuditEventRow).where(AuditEventRow.event_type == "shipping.item_addressee_set"))
+    for fields in ({"note": "комментарий"}, {"note": "ещё", "terms": "САМОВЫВОЗ"}):
+        assert card(client, **fields)["warnings"] == []
+        row = item_row(sessions)
+        assert (row.version, row.shipping_point, row.carrier) == (1, PERM, "ПЭК")
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(AuditEventRow).where(AuditEventRow.event_type == "shipping.item_addressee_set")) == before
 
 
 def test_the_pickup_label_of_an_old_screen_still_saves(env):  # noqa: F811
@@ -328,8 +414,50 @@ def test_a_request_refuses_a_typed_pickup_word_and_takes_a_stored_one(env, field
     with sessions() as session:
         session.execute(update(ProjectAddresseeRow).values(**{field: "Самовывоз"}))
         session.commit()
+    # Окно заявки шлёт подставленное из карточки вместе с заявкой — и пустым, и текстом.
+    prefilled = client.post("/api/shipping/shipments", json={"receiver": "Заказчик", "contact": "", field: "Самовывоз", **line})
+    assert prefilled.status_code == 200, prefilled.text
     assert client.post("/api/shipping/shipments", json=line).status_code == 200
-    assert getattr(rows(sessions, ShipmentRow)[0], field) == "Самовывоз"
+    assert {getattr(row, field) for row in rows(sessions, ShipmentRow)} == {"Самовывоз"}
+
+
+@pytest.mark.parametrize("terms", [None, "ДОСТАВКА ТК", "САМОВЫВОЗ"])
+@pytest.mark.parametrize("words", [{"shipping_point": "Самовывоз"}, {"contact": "самовывоз"}, {"shipping_point": "САМОВЫВОЗ", "contact": "Самовывоз", "carrier": "Самовывоз"}])
+def test_the_old_cards_of_the_shop_work_as_before(env, terms, words):  # noqa: F811
+    """Такие карточки есть в работе («самовывоз» записан адресом или получателем): окно заявки шлёт всё, что подставило из карточки,
+    — заявка, упаковка и правка соседнего поля проходят, записанное не переписано."""
+    client, sessions = env
+    first, second = _stock(client), _stock(client, "КБ2")
+    card(client, phone="+7 900 000-00-00", receiver="ООО «Ромашка»")
+    with sessions() as session:
+        session.execute(update(ProjectAddresseeRow).values(terms=terms, **words))
+        session.commit()
+    shown = client.get("/api/shipping/project-addressee", params={"project": PROJECT}).json()["addressee"]
+    prefilled = {key: shown[key] for key in ("receiver", "shipping_point", "contact", "phone", "terms", "carrier", "upd_type")}
+    made = client.post("/api/shipping/shipments", json={**prefilled, "lines": [{"good_id": first["id"], "quantity": "1"}]})
+    assert made.status_code == 200, made.text
+    head = client.put(f"/api/shipping/shipments/{made.json()['shipment']['id']}/head", json={"version": made.json()["shipment"]["version"], "note": "x", **prefilled})
+    assert head.status_code == 200, head.text
+    packed = _ship(client, _body([(second, "6")], addressee_version=1))
+    assert packed.status_code == 200, packed.text
+    assert card(client, note="комментарий")["addressee"]["contact"] == words.get("contact", "")
+    row = rows(sessions, ProjectAddresseeRow)[0]
+    if terms != "САМОВЫВОЗ":  # у самовывоза карточка чистит адрес при любой правке — так и было
+        assert {key: getattr(row, key) for key in words} == words
+
+
+def test_a_request_takes_the_old_pickup_of_a_card_without_terms(env):  # noqa: F811
+    """Старая карточка: условий нет, перевозчик «Самовывоз», получатель «Самовывоз» у КБ — заявка из окна проходит."""
+    client, sessions = env
+    item = _stock(client)
+    card(client, phone="+7 900 000-00-00")
+    save(client, fields={"contact": "Петров Пётр"})
+    with sessions() as session:
+        session.execute(update(ProjectAddresseeRow).values(carrier="Самовывоз"))
+        session.execute(update(ItemAddresseeRow).values(contact="Самовывоз"))
+        session.commit()
+    made = client.post("/api/shipping/shipments", json={"carrier": "Самовывоз", "contact": "Самовывоз", "lines": [{"good_id": item["id"], "quantity": "1"}]})
+    assert made.status_code == 200, made.text
 
 
 def test_a_request_drops_the_address_of_the_projects_pickup_and_says_so(env):  # noqa: F811

@@ -505,3 +505,11 @@ it("при открытом перевыпуске вопросы из «⋯» �
   }
   expect(writes()).toEqual([]);
 });
+
+it("отгруженная с файлом «не УПД»: причина незакрытия стоит в карточке, у закрывшейся её нет", () => {
+  const why = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО";
+  const view = render(<ShipHost value={shipment({ upd_url: "/api/shipping/files/f1", not_closed_why: why })} />);
+  expect(screen.getByText(why).closest(".warning-inline")).toBeInTheDocument();
+  view.rerender(<ShipHost value={shipment({ upd_url: "/api/shipping/files/f1", status: "Закрыта" })} />);
+  expect(screen.queryByText(why)).toBeNull();
+});
