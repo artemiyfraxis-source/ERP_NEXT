@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from app.shared.clock import shop_ahead
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.inn import OWN_INNS
@@ -988,7 +989,7 @@ def sort_values(customer_id: UUID, decisions: Sequence[Decision], by: By, uow: U
                 raise ConcurrentShippingUpdate("Данные доставки только что изменились: повторите действие")
             found.setdefault(value_id, []).append(text)
         for step, item in enumerate(sorted(decisions, key=lambda item: item.decision != ADDED)):
-            at = By(by.actor, by.now + timedelta(microseconds=step))  # записи и журнал — в том порядке, в котором решали
+            at = By(by.actor, shop_ahead(by.now, timedelta(microseconds=step)))  # записи и журнал — в том порядке, в котором решали
             row = rows.get(item.value_id)
             if row is None:
                 raise CustomerNotFound("Значение не найдено у этого заказчика")

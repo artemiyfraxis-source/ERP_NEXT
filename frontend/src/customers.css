@@ -6,16 +6,47 @@
   .customers-page table.grid.wide .dt-fill { display: none; }
   .customers-page table.grid.wide > thead > tr > th.grow:not(.dt-w) { width: auto !important; }
 }
+/* В карточке — на любой ширине: лишнее отдают адресу и тексту. Прокрутка одна, у самого окна: шапка таблицы липнет к нему. */
+.cust-card table.grid.wide:has(> thead th.grow) .dt-fill { display: none; }
+.cust-card table.grid.wide > thead > tr > th.grow:not(.dt-w) { width: auto !important; }
+.cust-card .data-table .table-wrap { max-height: none; overflow: visible; }
+.cust-card .data-table .table-wrap .grid thead th { top: -16px; }
+.cust-card .data-table thead th:first-child { border-top-left-radius: 11px; }
+.cust-card .data-table thead th:is(:last-child, :has(+ .dt-fill)) { border-top-right-radius: 11px; }
+.cust-card .data-table tbody tr:last-child > td { border-bottom: 0; }
+.cust-card .data-table tbody tr:last-child > td:first-child { border-bottom-left-radius: 11px; }
+.cust-card .data-table tbody tr:last-child > td:is(:last-child, :has(+ .dt-fill)) { border-bottom-right-radius: 11px; }
 .calendar-chip.cust-loose:not(.active) { background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-weight: 600; }
 .cust-status { min-height: 32px; margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 13px; overflow-wrap: anywhere; }
 .cust-stack { display: grid; justify-items: start; gap: 2px; }
 .cust-stack .link-button { text-align: left; white-space: normal; }
-td .cust-acts { justify-content: flex-start; }
+.customers-page td .cust-acts { justify-content: flex-start; }
 .cust-pick-list { max-height: min(46vh, 420px); overflow: auto; overscroll-behavior: contain; display: grid; gap: 8px; align-content: start; }
 .cust-pick-list h3 { margin: 0; color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
 .cust-pick small { display: block; margin-top: 1px; color: var(--muted-foreground); font-size: 12px; }
 .cust-todo.small { padding: 1px 8px; white-space: nowrap; }
 .cust-acts .small { padding: 1px 8px; }
+/* Решение о накопленном: отрезки одной кнопки, выбранный — цветом и весом. */
+.cust-dec { display: inline-flex; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.cust-dec button { min-height: 26px; padding: 2px 10px; border: 0; border-left: 1px solid var(--border); border-radius: 0; background: none; color: var(--muted-foreground); font-size: 13px; white-space: nowrap; }
+.cust-dec button:first-child { border-left: 0; }
+.cust-dec button:not(:disabled):hover { background: var(--accent); color: var(--foreground); }
+.cust-dec button.on { background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
+.cust-dec button:disabled:not(.on) { opacity: .45; cursor: default; }
+.cust-dec button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.cust-will { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; color: var(--muted-foreground); }
+.cust-card .data-table .table-wrap .grid tbody tr.cust-ask:nth-child(n) > td { background: color-mix(in srgb, var(--chip-warning-bg) 45%, var(--card)); }
+.cust-card .data-table .table-wrap .grid tbody tr.cust-refused:nth-child(n) > td { background: color-mix(in srgb, var(--tone-danger) 8%, var(--card)); }
+.cust-ask .cust-will > span { color: var(--chip-warning-fg); }
+/* «Исправить…» стоит у каждой добавляемой строки: тихо, пока решения не требуют. */
+tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button { color: var(--muted-foreground); }
+tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button:hover { color: var(--foreground); }
+.cust-note { font-size: 13px; }
+.cust-next-main { margin-top: 12px; }
+.cust-heirs { display: grid; margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.cust-heirs button { min-height: 40px; padding: 8px 12px; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--foreground); font-size: 13px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.cust-heirs button:first-child { border-top: 0; }
+.cust-heirs button.on { background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
 .cust-chip { background: var(--chip-success-bg); color: var(--chip-success-fg); display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 
 .page-window > .panel.cust-card { display: flex; flex-direction: column; max-height: var(--pw-max-h); padding: 0; }
@@ -38,6 +69,10 @@ td .cust-acts { justify-content: flex-start; }
 .cust-notes { display: grid; gap: 4px; font-size: 13px; }
 .cust-notes p { margin: 0; overflow-wrap: anywhere; }
 .cust-body > .seg-tabs { justify-self: start; margin: 0; }
+.cust-former ul { display: inline; margin: 0; padding: 0; list-style: none; }
+.cust-former li { display: inline; overflow-wrap: anywhere; }
+.cust-former li:not(:last-child)::after { content: "; "; }
+.cust-former li::before { content: " "; }
 .cust-block { display: grid; gap: 8px; }
 .cust-block-head { display: flex; align-items: center; gap: 8px; min-height: 32px; }
 .cust-block-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
@@ -58,6 +93,7 @@ td .cust-acts { justify-content: flex-start; }
 .cust-foot { flex: none; display: flex; align-items: center; gap: 12px; min-height: 57px; padding: 10px 20px; border-top: 1px solid var(--border); font-size: 13px; }
 .cust-foot .cust-say { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .cust-foot button { flex: none; }
+.cust-left { flex: none; font-variant-numeric: tabular-nums; }
 /* «Скан не принят» — поверх нижней строки: карточка бывает во всю высоту, и полоса сверху сдвигала бы кнопки между нажатием и отпусканием. */
 .page-window:has(> .cust-card) { position: relative; }
 .page-window:has(> .cust-card):has(> .scan-refused) { margin-bottom: 0; }
@@ -103,11 +139,22 @@ td .cust-acts { justify-content: flex-start; }
   .cust-pair, .cust-fields.two { grid-template-columns: minmax(0, 1fr); }
   .cust-foot { flex-wrap: wrap; }
   .cust-foot .cust-say { flex-basis: 100%; order: -1; }
-  .cust-foot .cust-say:empty { display: none; }
+  .cust-foot .cust-say:empty, .cust-left:empty { display: none; }
+  .cust-foot .cust-left { flex: 1 1 0; text-align: right; }
+  .cust-foot :is(.primary, .secondary) { flex: 1 1 0; padding-right: 8px; padding-left: 8px; }
+  .cust-block-head { flex-wrap: wrap; }
+  .cust-note { flex-basis: 100%; }
+  .cust-card .data-table td:has(> .cust-dec) { display: block; }
+  .cust-dec { display: flex; width: 100%; }
+  .cust-dec button { flex: 1 1 0; }
 }
 @media (pointer: coarse) {
   .cust-x { width: 44px; height: 44px; }
-  .cust-todo.small, .cust-acts :is(.small, .link-button), .link-button.cust-inline { min-height: 40px; }
+  .cust-todo.small, .cust-acts :is(.small, .link-button), .link-button.cust-inline, .cust-card .table-wrap td .cust-dec button { min-height: 40px; }
+  .cust-card :is(.cust-links, td) a { display: inline-flex; align-items: center; min-width: 40px; min-height: 40px; }
+  .cust-links { gap: 0 16px; }
+  /* Общее «28 px у ссылки в ячейке» (styles.css) сильнее строки выше. */
+  .cust-card .table-wrap td .link-button { min-height: 40px; }
   .cust-facts .link-button.cust-inline { margin: -10px 0; }
 }
 /* Карточки строк на телефоне: ширина «по тексту» у таблицы с шириной колонок увела бы длинное название за экран. */
