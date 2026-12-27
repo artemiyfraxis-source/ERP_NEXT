@@ -483,6 +483,20 @@ def test_open_generated_task_title_moves_closed_and_custom_text_stays(db):
     assert {row["title"] for row in rows} == {PLAN.text(NEW, "КБ1"), PLAN.text(OLD, "КБ1"), "Custom " + OLD}
 
 
+def test_a_generated_title_that_names_the_rest_moves_with_it(db):
+    from app.workflows.arbiter import KIT_OUT, LAUNCH, REST
+
+    state, engine = db
+    _store_card(state)
+    table = Base.metadata.tables["project_tasks"]
+    with engine.begin() as connection:
+        connection.execute(table.insert().values(id=uuid4(), project=OLD, item_index="КБ1", module=LAUNCH.module,
+            kind=LAUNCH.key, title=f"{LAUNCH.text(OLD, 'КБ1')}{KIT_OUT}{REST}15 шт", source_event_id=uuid4(),
+            source_type="test", status="open", created_at=NOW))
+    cli.rename_project(engine, OLD, NEW, apply=True)
+    assert [row["title"] for row in _rows(engine, "project_tasks")] == [f"{LAUNCH.text(NEW, 'КБ1')}{KIT_OUT}{REST}15 шт"]
+
+
 @pytest.mark.parametrize("reused_alias", [OLD, NEW])
 def test_grn_context_and_csm_identity_survive_two_project_renames(db, reused_alias):
     from dataclasses import replace

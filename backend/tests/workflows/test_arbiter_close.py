@@ -66,6 +66,7 @@ from tests.workflows.test_arbiter import (
     launch,
     register,
     run,
+    set_run,
     ship,
     tasks,
 )
@@ -428,6 +429,52 @@ def test_the_cut_off_of_the_portion_rule_is_shop_midnight(erp):
     assert feed_triggers(PORTIONS_SINCE + second, erp.sessions) == 2
     with erp.sessions() as session:
         assert set(session.scalars(select(OutboxMessageRow.id))) == {events["at"], events["whole"]}
+
+
+def test_a_reorder_of_a_counted_kb_names_what_is_left_to_launch(erp):
+    """Дозаказ КБ с количеством: 2 сделаны и приняты, тираж подняли до 5, выдали «Довыдачу» — осталось запустить 3."""
+    set_run(erp.sessions, 2)
+    good = register(erp)
+    set_good(erp, good, ordered="2")
+    kit = issue_kit(erp, now=at(21), kb_quantity=2)
+    launch(erp, kit, now=at(21, 12))
+    accept_n(erp, good, "2", at(21, 13))
+    run(erp)
+    assert [task.kind for task in tasks(erp)] == ["ship_goods"]
+
+    set_run(erp.sessions, 5)
+    set_good(erp, good, ordered="5")
+    issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания · Довыдача", now=at(26), kind=FulfillmentKind.EXTRA)
+    run(erp, now=at(30, 9))
+
+    assert [task.title for task in tasks(erp) if task.kind == "launch_task"] == [
+        f"Задание можно запускать: {PROJECT} КБ1 — осталось запустить 3 шт"]
+    assert close_followed_up(at(30), erp.sessions) == 0
+
+
+@pytest.mark.parametrize("in_card", [True, False], ids=["тираж в карточке", "только количество заявки"])
+def test_the_rest_is_counted_and_rewritten_in_the_database(erp, in_card):
+    """Тот же путь на PostgreSQL: тираж 5, запущено 2 — остаток в тексте 3, запущено ещё 2 и 2 — задача закрыта."""
+    if in_card:
+        set_run(erp.sessions, 5)
+    issue_kit(erp, now=at(22), kb_quantity=5)
+    run(erp)
+
+    def titles():
+        return [(task.title, task.status.value) for task in tasks(erp)]
+
+    text = f"Задание можно запускать: {PROJECT} КБ1 выдана полностью — осталось запустить "
+    assert titles() == [(f"{text}5 шт", "open")]
+    launch(erp, now=at(23))
+    assert close_followed_up(at(24), erp.sessions) == 1
+    assert titles() == [(f"{text}3 шт", "open")]
+    assert close_followed_up(at(24, 11), erp.sessions) == 0
+    launch(erp, now=at(25))
+    last = launch(erp, now=at(26))
+
+    assert close_followed_up(at(27), erp.sessions) == 1
+    assert titles() == [(f"{text}3 шт", "done")]
+    assert [(rule, job) for _task, rule, job in closes(erp)] == [("run_launched", last.number)]
 
 
 # ── Команда для прогона на копии базы ────────────────────────────────────
