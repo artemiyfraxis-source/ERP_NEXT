@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UpdateBanner, UpdateFailure } from "./UpdateBanner";
 import { DraftProvider, DraftStore } from "./formDrafts";
+import { formatServerDateTime } from "./serverTime";
 
 function serve(versions: Array<object | null>) {
   const queue = [...versions];
@@ -150,6 +151,21 @@ describe("UpdateFailure", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("повтор в 14:15");
     expect(screen.getByText(/== Останавливаю API на порту 8022/)).toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledWith("/update-status.json", { cache: "no-store" });
+  });
+
+  it("prints the moment the server finished (UTC) as every other time of the ERP, not the server's own clock", async () => {
+    serve([{ ok: false, kind: "update", at: "22.12.2026 04:00", finished_at: "2026-12-22T01:00:07Z", reason: "сборка" }]);
+    render(<UpdateFailure />);
+    const shown = formatServerDateTime("2026-12-22T01:00:07Z");
+    expect(shown).toMatch(/^2\d\.12\.2026 \d\d:\d\d$/);
+    expect(await screen.findByText(`Обновление не установилось ${shown}:`)).toBeInTheDocument();
+    expect(screen.getByRole("alert").querySelector("pre")).toBeNull(); // the server's log is not in the answer
+  });
+
+  it("falls back to `at` when the finish time is missing or unreadable", async () => {
+    serve([{ ok: false, at: "30.09.2026 14:05", finished_at: "?", reason: "сборка" }]);
+    render(<UpdateFailure />);
+    expect(await screen.findByText("Обновление не установилось 30.09.2026 14:05:")).toBeInTheDocument();
   });
 
   it("says so when updates do not download at all", async () => {

@@ -9,6 +9,7 @@
 #       projects are created in ERP by the owner or one by one via chat; a project already in ERP is left alone)
 # Secrets the owner reads afterwards: $ERP_HOME/config/admin.txt, $ERP_HOME/config/staff-pins.txt (chmod 600).
 set -euo pipefail
+umask 077   # admin.txt and staff-pins.txt
 export ERP_HOME=${ERP_HOME:-/opt/erp}
 cd "$(dirname "$0")"
 key=/run/erp-secrets/google-service-account.json
