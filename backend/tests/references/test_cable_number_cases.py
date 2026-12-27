@@ -258,6 +258,42 @@ def test_the_refusal_of_a_load_is_worded_as_the_record_window_s(references_api):
         assert (refused["reason"], refused["existing"]) == (window["detail"], window["existing"])
 
 
+@pytest.mark.parametrize("archived", [False, True])
+def test_the_refusal_of_a_connector_load_is_worded_as_the_record_window_s(references_api, archived):  # noqa: F811
+    from app.main import app
+    there = {"coaxArticle": "SMA-female 2x1", "coaxWire": "RG-316"}
+    twin = {"coaxArticle": "SMA female 2×1", "coaxWire": "RG 316"}
+    record = plant(app.state.references_uow_factory().session_factory, TechOperationRecord.create(
+        tab=TechOperationTab.COAX, display_text=there["coaxArticle"], search_text="", source_sheet="", sort_key="1",
+        fields=there, edited_in_erp=True), archived="дубль" if archived else None)
+    window = _create(references_api, "coax", twin)
+    assert window.status_code == 422, window.text
+    report = _load(references_api, "coax", [twin])
+    assert report["created"] == []
+    [refused] = report["refused"]
+    assert (refused["reason"], refused["existing"]) == (window.json()["detail"], window.json()["existing"])
+    assert (refused["existing"]["id"], refused["existing"]["archived"]) == (str(record.id), archived)
+
+
+def test_a_row_the_load_renames_is_known_by_its_new_name_and_frees_the_old(references_api):  # noqa: F811
+    from app.main import app
+    old, new, wire = "SMA-old 2x1", "SMA-new 5x1", "RG-58"
+    record = plant(app.state.references_uow_factory().session_factory, TechOperationRecord.create(
+        tab=TechOperationTab.COAX, display_text=old, search_text="", source_sheet="", sort_key="1",
+        fields={"Артикул": old, "Провод": wire, "coaxArticle": old, "coaxWire": wire}, edited_in_erp=True))
+    report = _load(references_api, "coax", [
+        {"coaxArticle": "FIRST-1", "coaxWire": wire},  # the first new row: the index of the base is built
+        {"coaxArticle": old, "coaxWire": wire, "Артикул": new},  # found by its old name, renamed by the sheet column
+        {"coaxArticle": "SMA new 5×1", "coaxWire": wire},  # the new name, spelled another way
+        {"coaxArticle": "SMA old 2×1", "coaxWire": wire},  # the old name belongs to nobody
+    ])
+    assert [item["key"] for item in report["updated"]] == [f"{old} / {wire}"]
+    assert report["created"] == [f"FIRST-1 / {wire}", f"SMA old 2×1 / {wire}"]
+    [refused] = report["refused"]
+    assert refused["key"] == f"SMA new 5×1 / {wire}"
+    assert refused["existing"] == {"id": str(record.id), "tab": "coax", "article": new, "archived": False}
+
+
 @pytest.mark.parametrize("table, tab, key", [("cab_multi", "cab_multi", "Марка"), ("cab_coax", "cab_coax", "Марка"),
                                              ("cab_lan", "cab_lan", "Марка"), ("coax", "coax", "coaxArticle")])
 def test_a_load_reads_the_base_no_more_often_for_many_rows_than_for_one(references_api, monkeypatch, table, tab, key):  # noqa: F811
