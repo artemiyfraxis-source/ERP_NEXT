@@ -174,6 +174,8 @@ WAYS = {"patch": _press, "replay": _rebuild, "rollback": _return}
 
 def test_a_wait_for_a_lock_of_somebody_else_is_no_meeting(shop):
     """What the hand-over of the tests below must not take for the two transactions meeting."""
+    assert _somebody_waits.__defaults__ == (_ONE_WAITS_FOR_THE_OTHER,)  # the question they ask
+
     def read() -> int:
         with shop.sessions() as session:
             return session.scalar(select(func.count()).select_from(TdIssueRow))
