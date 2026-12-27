@@ -150,9 +150,9 @@ def settle_kbs(
                 words = f"{index} снова есть в расчёте — возвращена в заказ"
                 journal(index, words, RESTORED_FIELD, reason=AUTO_RETURN)
                 _audit(uow, kitset.project, "techcards.kb_restored", actor, now, {"index": index, "why": "calc"})
-                # The reserve resync after the refresh goes by the rows that hold one; these gave theirs back.
-                bound = any(row.lot is not None for row in kitset.assembly(index).components)
-                notes.append(words + "." + (" Резерв её ГРН не вернулся: партии займёт отправка на комплектацию." if bound else ""))
+                # Its ГРН are reserved again after the commit, by what the lots have then: `POST /load` adds to this
+                # sentence what was taken and what was not (`kitset_reserve.retake_reserves`).
+                notes.append(words + ".")
             elif mark.absent:
                 words = f"{index} снова есть в расчёте" + (", но снята с заказа" if taken_out is not None else "")
                 journal(index, words, BACK_FIELD)

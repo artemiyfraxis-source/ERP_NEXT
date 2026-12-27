@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.fulfillment.application import VersionedFulfillmentCommand, cancel_fulfillment
+from app.modules.fulfillment.application import VersionedFulfillmentCommand, active_kit_reserves, cancel_fulfillment
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.production.infrastructure import ProductionArchiveItemRow, SqlAlchemyProductionUnitOfWork
 from app.modules.requests.google_sheets import NOT_CONFIGURED
@@ -23,6 +23,7 @@ from app.modules.requests.application import CalcSheetError
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitLot
+from app.modules.warehouse.domain import StockLot
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, create_schema
@@ -210,8 +211,22 @@ def test_a_kb_back_in_the_calculation_returns_to_the_order_by_itself(stand):
     assert "снята с заказа" in _refresh(client, "КБ1")["notes"][0]
 
 
-def test_a_returned_kb_says_that_its_reserve_did_not_come_back(stand):
-    client, _sessions = stand
+@pytest.mark.parametrize(("shelf", "held", "words"), [
+    ("100", "32", "Резерв ГРН взят снова: FRX.26.0000001 (32 шт)."),
+    ("10", "10", "Резерв ГРН взят снова: FRX.26.0000001 (10 шт). Резерв взят не весь: «43030-0007» — не хватает 22 шт."),
+    ("0", "0", "Резерв не взят: «43030-0007» — в FRX.26.0000001 свободного нет."),
+    (None, "0", "Резерв не взят: «43030-0007» — партии FRX.26.0000001 нет на складе."),
+])
+def test_a_returned_kb_takes_its_reserve_again_and_says_what_it_got(stand, shelf, held, words):
+    """Пока КБ не было в расчёте, партию могли занять под другой заказ (`shelf` — сколько свободно осталось)."""
+    client, sessions = stand
+    stock = StockLot.create(
+        warehouse="ЦАР", grn="FRX.26.0000001", package="", name="Контакт 43030", item_type="Комплектующие", purpose="Склад",
+        unit="шт", quantity=Decimal("100"), storage_location="1F5", source_receiving_ids=("receiving",), article="43030-0007")
+    if shelf is not None:
+        with app.state.fulfillment_uow_factory() as uow:
+            uow.warehouse.add(stock if shelf == "100" else stock.reserve(Decimal("100") - Decimal(shelf)))
+            uow.commit()
     with app.state.techcards_uow_factory() as uow:
         card = uow.kitsets.get(PROJECT)
         lot = KitLot(lot_id=None, warehouse="ЦАР", grn="FRX.26.0000001")
@@ -223,8 +238,18 @@ def test_a_returned_kb_says_that_its_reserve_did_not_come_back(stand):
         "КБ2 больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; нужна — «Состав» → «Вернуть в "
         "заказ…». Резерв за ней больше не держится: FRX.26.0000001 («43030-0007»)."]
     assert _refresh(client, "КБ1", "КБ2")["notes"] == [
-        "КБ2 снова есть в расчёте — возвращена в заказ. Резерв её ГРН не вернулся: партии займёт отправка на комплектацию."]
+        f"КБ2 снова есть в расчёте — возвращена в заказ. {words}"]
     assert _stored().assembly("КБ2").components[0].lot == lot
+
+    def state():
+        with app.state.fulfillment_uow_factory() as uow:
+            quantity = sum((item.quantity for item in active_kit_reserves(uow, PROJECT)), Decimal("0"))
+        with sessions() as session:
+            return quantity, _stored().version, _journal(), session.scalar(select(func.count()).select_from(AuditEventRow))
+
+    before = state()
+    assert before[0] == Decimal(held)
+    assert _refresh(client, "КБ1", "КБ2")["notes"] == [] and state() == before  # a repeat writes nothing at all
 
 
 def test_two_kbs_change_places_in_one_refresh(stand):

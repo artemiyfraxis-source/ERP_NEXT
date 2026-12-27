@@ -29,7 +29,7 @@ from app.modules.requests.domain import ValidationError as RequestValidationErro
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.production.plan import (
     KIT_STAGES, PLAN_BLOCKERS, PROJECT_TERMINALS, TC_REVIEW_VALUES, normalize_project_number, project_markers,
-    stage_plan_message, summarize_journal, summarize_plan_marks,
+    project_terminal, stage_plan_message, summarize_journal, summarize_plan_marks,
 )
 from app.modules.production.plan_application import AddPlanEventCommand, ProjectStatusConflict, StageChangeConflict, add_plan_event
 from app.shared.clock import shop_now, shop_today
@@ -39,6 +39,7 @@ from app.shared.http_auth import (
 from app.shared.stored_files import file_response
 from app.workflows import kitset_reserve as reserve_flow
 from app.workflows import kd_from_folder as kd_flow
+from app.workflows.kitset_refresh import LEFT_REASON
 from app.workflows.folders_from_calc import (
     NO_ACCESS, NO_CALC, DriveError, FolderError, drive_reader_from_env, find_folder, save_folder,
 )
@@ -64,6 +65,7 @@ from .kitsets import (
     component_unit,
     document_json,
     document_kind,
+    index_key,
     item_id,
     kit_number,
     sort_kitsets,
@@ -295,6 +297,7 @@ def load(
                                 lambda uow: flow.partner_managed(uow, str(payload.number).strip())):
         raise HTTPException(status_code=409, detail=flow.PARTNER_MANAGED_MESSAGE)
     data = _run(lambda: _calc(payload, request))
+    left = _left_calc(request, str(payload.number or "").strip() or data.project)
     result = _run(lambda: flow.load_kitset(flow.LoadKitsetCommand(
         data=data,
         number=payload.number, deadline=payload.deadline,
@@ -303,18 +306,52 @@ def load(
     ), techcards_factory(request), production_factory(request), shipping_factory(request),
         _name_queue(request)))
     # «Обновить из расчёта»: a row dropped from the calculation gives its ГРН reserve back, a new run re-counts it.
+    units = flow.material_units(flow.reference_records(references_factory(request)))
     reserve_error = reserve_flow.resync_project(
         result.project, principal.actor, now, techcards_factory(request), fulfillment_factory(request),
-        reference_units=flow.material_units(flow.reference_records(references_factory(request))),
+        reference_units=units,
     )
+    notes = _with_retaken_reserves(request, result, left, principal, now, units) if left else list(result.notes)
     requests, requests_error = _project_requests(payload, request, principal, result.project, now)
     return {"res": {
         "project": result.project, "assemblies": result.assemblies, "lines": result.lines,
         "erp": result.erp, "erp_error": result.erp_error, "ship": result.ship, "ship_error": result.ship_error,
         "ship_to_error": result.ship_to_error, "deadline_error": result.deadline_error,
         "requests": requests, "requests_error": requests_error, "reserve_error": reserve_error,
-        "notes": list(result.notes),
+        "notes": notes,
     }}
+
+
+def _left_calc(request: Request, project: str) -> frozenset[str]:
+    """КБ of the card a refresh took out of the order before: the calculation may return them now."""
+    kitset = _read(techcards_factory(request), lambda uow: uow.kitsets.get(project), None)
+    return frozenset() if kitset is None else frozenset(
+        index_key(item.item_index) for item in kitset.exclusions if item.active and item.reason == LEFT_REASON)
+
+
+def _with_retaken_reserves(
+    request: Request, result, left: frozenset[str], principal: Principal, now: datetime, units,
+) -> list[str]:
+    """The КБ this refresh returned to the order hold their ГРН again, and the note of each says what came of it. The
+    refresh is saved: a failure here is told, never raised."""
+    notes, fulfillment = list(result.notes), fulfillment_factory(request)
+    if fulfillment is None:
+        return notes
+    try:
+        kitset = _kitset(request, result.project)
+        back = [item.index for item in kitset.live_assemblies if index_key(item.index) in left]
+        told = reserve_flow.retake_reserves(
+            kitset, back, principal.actor, now, fulfillment, reference_units=units) if back else {}
+    except Exception:  # noqa: BLE001
+        logging.exception("kitset load %s: reserves of returned КБ", result.project)
+        return [*notes, "Резерв ГРН возвращённых КБ не пересчитан — проверьте «Спецификацию»."]
+    for index, words in told.items():
+        place = next((i for i, note in enumerate(notes) if note.startswith(f"{index} снова есть в расчёте")), None)
+        if place is None:
+            notes.append(f"{index}: {words}")
+        else:
+            notes[place] = f"{notes[place]} {words}"
+    return notes
 
 
 def _project_requests(
@@ -390,6 +427,7 @@ def _card(request: Request, kitset: Kitset) -> dict:
     snapshot = next((item for item in facts.projects if normalize_project_number(item.project) == canon), None)
     reserves = reserve_flow.reserves_by_row(kitset.project, fulfillment_factory(request))
     units = flow.material_units(flow.reference_records(references_factory(request)))
+    stale, made = _kit_stale(kitset, facts.fulfillment, facts.goods, units)
     with techcards_factory(request)() as uow:
         documents = uow.kitsets.documents(kitset.project)
         holds = uow.techcards.project_holds(kitset.project)
@@ -438,22 +476,45 @@ def _card(request: Request, kitset: Kitset) -> dict:
                 # `kit_marks_cleanup`; a row with a bound ГРН is a normal position.
                 "printer_mark": component.lot is None and is_printed_mark(component.article, component.name),
                 "pos": pos,
+                # The row takes the ГРН of the article's first row (its place): one reserve covers both.
+                **({"lot_from": leads[pos]} if pos in leads else {}),
             } for pos, component in enumerate(assembly.components)],
-        } for assembly in kitset.assemblies],
+        } for assembly in kitset.assemblies for leads in (reserve_flow.lot_leads(assembly, units),)],
         # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
-        "kit_stale": _kit_stale(kitset, facts.fulfillment, units),
+        "kit_stale": stale,
+        # Те же расхождения у КБ, чей тираж уже целиком принят на склад ГП: пересчитывать нечего, только сказать.
+        "kit_made": made,
         # Заявки, до которых пересчёт сейчас не доходит (открытая «Довыдача», полка выдачи, выдана частично), с
         # наименованиями не как в составе.
         "kit_names": _kit_names(kitset, facts.fulfillment),
     }
 
 
-def _kit_stale(kitset: Kitset, requests, units) -> list[dict[str, str]]:
+def _kit_stale(kitset: Kitset, requests, goods, units) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """→ (open kit requests a recount brings in line, the same of the КБ already made — no recount is offered)."""
     try:
-        return reserve_flow.open_stale_kits(kitset, requests, reference_units=units)
+        kits = reserve_flow.open_stale_kits(kitset, requests, reference_units=units)
+        return _told_apart(kitset, kits, requests, goods, units)
     except Exception:  # noqa: BLE001 — the card opens without the warning rather than not at all
         logging.exception("kitset card %s: stale kit requests", kitset.project)
-        return []
+        return [], []
+
+
+def _told_apart(kitset: Kitset, kits, requests, goods, units) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every request with what the recount changes («было → нужно»), the КБ already made apart from the rest."""
+    if not kits:
+        return [], []
+    changes = reserve_flow.stale_changes(kitset, requests, reference_units=units)
+    made = reserve_flow.made_kbs(kitset, goods)
+    open_, done = [], []
+    for kit in kits:
+        kb = item_index_key(kit["index"])
+        if kb in made:
+            done.append({"index": kit["index"], "no": kit["no"], "status": kit["status"], "accepted": _number(made[kb])})
+            continue
+        open_.append({**kit, "changes": [
+            {**item, "was": _number(item["was"]), "need": _number(item["need"])} for item in changes.get(kb, [])]})
+    return open_, done
 
 
 def _kit_names(kitset: Kitset, requests) -> list[dict[str, Any]]:
@@ -541,6 +602,10 @@ def save_lines(
             }) from error
         try:  # the rows are saved: a failed read of the kit requests never turns that into an error
             kits = reserve_flow.stale_kit_requests(before, updated, edits, fulfillment, reference_units=units)
+            if kits:
+                kits, _made = _told_apart(
+                    updated, kits, _read(fulfillment, lambda uow: tuple(uow.fulfillment.for_project(updated.project))),
+                    _read(shipping_factory(request), lambda uow: tuple(uow.goods.for_project(updated.project))), units)
         except Exception:  # noqa: BLE001
             logging.exception("kitset lines %s: kit requests", project)
             kits = []
@@ -864,9 +929,26 @@ def issue_state(
     kitset = _kitset(request, project)
     rows = flow.kitset_issue_state(kitset, factory)
     # A КБ снятая с заказа may be absent from the rows (the reader omits it): then there is nothing to mark.
-    return {"project": kitset.project, "assemblies": [
+    return {"project": kitset.project, "closed": _closed(request, kitset.project), "assemblies": [
         {**row, "excluded": _excluded_json(kitset, str(row.get("index", "")))} for row in rows
     ]}
+
+
+def _closed(request: Request, project: str) -> str:
+    """«Отменён» — the window warns before a kit request of a closed project; '' — the project is open."""
+    canon = normalize_project_number(project)
+
+    def read(uow) -> str:
+        return project_terminal(
+            next((item for item in uow.plan_projects.list() if normalize_project_number(item.project) == canon), None),
+            summarize_journal(uow.plan_events.of_project(project)).get(canon),
+        )
+
+    try:
+        return _read(production_factory(request), read, "")
+    except Exception:  # noqa: BLE001 — a warning never keeps the window shut
+        logging.exception("kitset issue %s: project status", project)
+        return ""
 
 
 @router.post("/{project}/issue")
@@ -882,7 +964,13 @@ def issue(
     if factory is None:
         raise HTTPException(status_code=503, detail="База ERP не настроена")
     kitset = _kitset(request, project)
+    units = flow.material_units(flow.reference_records(references_factory(request)))
+
     def send():
+        nonlocal kitset
+        if payload.deadline is not None:  # else the send is refused below and nothing is written
+            kitset = reserve_flow.share_lots_for_kit(
+                kitset, payload.indexes, principal.actor, now, techcards_factory(request), factory, reference_units=units)
         try:
             return flow.issue_from_kitset(
                 kitset, payload.deadline, principal.actor, now, factory, references_uow=references_factory(request),
