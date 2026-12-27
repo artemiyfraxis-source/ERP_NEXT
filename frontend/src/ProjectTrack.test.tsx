@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kitsetsApi, NO_CONNECTION, type KitsetJournalEvent, type ProjectTrackEntry } from "./api";
+import { forgetPersonalViews } from "./personalViews";
 import { historyEntries, historyLines, ProjectTrack, ranges, trackOrder, trackWhen, type HistoryFacts } from "./ProjectTrack";
 
 type Entry = ProjectTrackEntry & { history?: HistoryFacts };
@@ -28,7 +29,7 @@ const table = () => screen.getByRole("table");
 const cells = () => within(table()).getAllByRole("row").slice(1).map((line) => within(line).getAllByRole("cell").map((cell) => cell.textContent));
 
 describe("ProjectTrack — «История» проекта", () => {
-  beforeEach(() => { vi.restoreAllMocks(); localStorage.clear(); });
+  beforeEach(() => { vi.restoreAllMocks(); localStorage.clear(); forgetPersonalViews(); });
   afterEach(cleanup);
 
   it("один список: когда, что, КБ, было → стало, кто; новое сверху; смена этапа 18 КБ — одна строка", async () => {
@@ -59,12 +60,44 @@ describe("ProjectTrack — «История» проекта", () => {
     render(<ProjectTrack project="708К.4" />);
     await screen.findByRole("table");
     const chips = within(screen.getByRole("group", { name: "Быстрый отбор" })).getAllByRole("button").map((chip) => chip.textContent);
-    expect(chips).toEqual(["Все · 8", "Этапы · 2", "Сроки и состав · 3", "Снабжение · 1", "Отгрузка · 1", "Комментарии · 1"]);
+    expect(chips).toEqual(["Все · 8", "Без задач · 8", "Этапы · 2", "Сроки и состав · 3", "Снабжение · 1", "Отгрузка · 1", "Комментарии · 1"]);
     fireEvent.change(screen.getByLabelText("Поиск: История проекта"), { target: { value: "КБ7" } });
     expect(cells().map((line) => line[2])).toEqual(["КБ1–КБ18"]);
     fireEvent.change(screen.getByLabelText("Поиск: История проекта"), { target: { value: "" } });
     fireEvent.click(screen.getByRole("button", { name: "Сроки и состав · 3" }));
     expect(cells().map((line) => line[1])).toEqual(["Тираж", "Дедлайн", "Проект заведён"]);
+  });
+
+  it("задачи, которые ERP завёл сам, по умолчанию не показаны: они под чипом «Задачи», всё сразу — «Все»", async () => {
+    const task = (n: number) => row(`2026-10-08T10:0${n}:00`, { what: "Задача разделу", group: "tasks", now: "Отгрузка", who: "ERP" }, `КБ${n}`);
+    vi.spyOn(kitsetsApi, "track").mockResolvedValue({ project: "708К.4", entries: [...entries, task(1), task(2), task(3)] });
+    render(<ProjectTrack project="708К.4" />);
+    await screen.findByRole("table");
+    expect(screen.getByRole("button", { name: "Без задач · 8" })).toHaveAttribute("aria-pressed", "true");
+    expect(table()).not.toHaveTextContent("Задача разделу");
+    fireEvent.click(screen.getByRole("button", { name: "Задачи · 3" }));
+    expect(cells().map((line) => line[1])).toEqual(["Задача разделу", "Задача разделу", "Задача разделу"]);
+    fireEvent.click(screen.getByRole("button", { name: "Все · 11" }));
+    expect(cells()).toHaveLength(11);
+    // Выбранное запоминается, и «Все» тоже: следующий проект открывается так же.
+    cleanup();
+    render(<ProjectTrack project="708К.5" />);
+    await screen.findByRole("table");
+    expect(screen.getByRole("button", { name: "Все · 11" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("поиск говорит, сколько найденного осталось в задачах, и показывает одним нажатием", async () => {
+    const task = (n: number) => row(`2026-10-08T10:0${n}:00`, { what: "Задача разделу", group: "tasks", now: "Отгрузка КБ2", who: "ERP" }, "КБ2");
+    vi.spyOn(kitsetsApi, "track").mockResolvedValue({ project: "708К.4", entries: [...entries, task(1), task(2), task(3)] });
+    render(<ProjectTrack project="708К.4" />);
+    await screen.findByRole("table");
+    expect(screen.queryByText(/в задачах/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Поиск: История проекта"), { target: { value: "КБ2" } });
+    expect(screen.getByRole("status")).toHaveTextContent("ещё 3 в задачах — показать");
+    const before = cells().length;
+    fireEvent.click(screen.getByRole("button", { name: "показать" }));
+    expect(cells()).toHaveLength(before + 3);
+    expect(screen.queryByText(/в задачах/)).toBeNull();
   });
 
   it("складывает только одинаковое: другое «было», другой человек, другая минута и повтор той же КБ — свои строки", () => {

@@ -17,8 +17,8 @@ import {
 import { canAct, canSee } from "./navigation";
 import { ProjectFactsStrip } from "./ProjectFactsStrip";
 import "./projectCard.css";
-import { ProjectNowTab } from "./ProjectNowTab";
-import { projectNowApi, type ProjectNow } from "./projectsApi";
+import { CloseProjectWindow, ProjectNowTab } from "./ProjectNowTab";
+import { nextSteps, projectNowApi, type ProjectNow } from "./projectsApi";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { DeadlineWindow } from "./ProjectEditWindows";
@@ -34,7 +34,7 @@ import { focusFirstMenuItem, menuArrowKeys, ProjectStatus } from "./ProjectStatu
 import { ProjectTrack } from "./ProjectTrack";
 export { journalText } from "./ProjectTrack";
 import { backToProjects, message, gone, openSection, projectsPlace, setCardTabInUrl, type Flash } from "./projectsShared";
-import { exclusionText, SostavTab } from "./ProjectSostavTab";
+import { exclusionText } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
 import { canSendKb, specSaves } from "./projectSpecApi";
@@ -168,19 +168,19 @@ function refreshSummary(res: KitsetLoadResult): string {
   return `${res.notes && !res.notes.length ? "Расчёт прочитан, менять нечего" : "Обновлено из расчёта"}${counts}`;
 }
 
-type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "history" | `gen:${string}` | `tc:${string}` | `hn:${string}` | `rt:${string}`;
+type Tab = "now" | "supply" | "spec" | "gen" | "history" | `gen:${string}` | `tc:${string}` | `hn:${string}` | `rt:${string}`;
 
 /** Действия карточки, у каждого — свой итог: КД из папки, расчёт, папка, этап, отправка на комплектацию, вкладки. */
-type OutcomeKey = "kd" | "calc" | "folder" | "status" | "issue" | "sostav" | "spec" | "gen";
+type OutcomeKey = "kd" | "calc" | "folder" | "status" | "issue" | "now" | "spec" | "gen";
 type OutcomeTexts = Partial<Record<OutcomeKey, string>>;
 /** Чей это итог: имя действия стоит первым в ошибке и замечаниях, чтобы их не приняли за итог соседнего. */
 const OUTCOME_NAMES: Record<OutcomeKey, string> = {
   status: "Этап проекта", issue: "Отправить на комплектацию", calc: "Обновить из расчёта", kd: "Подтянуть КД", folder: "Папка проекта",
-  sostav: "Состав", spec: "Спецификация", gen: "Генератор",
+  now: "Где сейчас", spec: "Спецификация", gen: "Генератор",
 };
 const OUTCOME_KEYS = Object.keys(OUTCOME_NAMES) as OutcomeKey[];
 
-const TABS = /^(now|sostav|supply|spec|gen|history|(gen|tc|hn|rt):.+)$/;
+const TABS = /^(now|supply|spec|gen|history|(gen|tc|hn|rt):.+)$/;
 
 /** Одна вкладка на все КБ (PRJ-18): «ТК», «Чертёж», «Маршрут»; какая КБ открыта — в адресе (`tab=tc:5`) и в выборе КБ над содержимым. */
 const KB_TABS = [["tc", "ТК"], ["hn", "Чертёж"], ["rt", "Маршрут"]] as const;
@@ -212,7 +212,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const [missing, setMissing] = useState(false);
   // Вкладка — в адресе (`&tab=spec`): F5 и ссылка открывают ту же вкладку.
   const [tab, setTabState] = useState<Tab>(() => {
-    // Старые ссылки на «Журнал» и «Трек» ведут в «Историю».
+    // Старые ссылки на «Журнал» и «Трек» ведут в «Историю», на «Состав» — в «Где сейчас» (одна таблица КБ).
     const wanted = ["journal", "track"].includes(projectsPlace().tab) ? "history" : projectsPlace().tab;
     return (TABS.test(wanted) ? wanted : "now") as Tab;
   });
@@ -241,6 +241,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const [requesting, setRequesting] = useState(false);
   const [permitting, setPermitting] = useState(false);
   const [issuing, setIssuing] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [deadlineOpen, setDeadlineOpen] = useState(false);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
   // «Генератор» — редактор техкарты технолога: только с правом на него (PJ-CARD PRJ-03 / F-02 / M4).
@@ -406,7 +407,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const tcTabs = liveAssemblies.filter((assembly) => assembly.techcard && assembly.techcard.stages > 0);
   const hnAssemblies = liveAssemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness"));
   const tabs: Array<[Tab, string]> = [
-    ["now", "Где сейчас"], ["sostav", "Состав"], ["spec", "Спецификация"], ["supply", "Снабжение"],
+    ["now", "Где сейчас"], ["spec", "Спецификация"], ["supply", "Снабжение"],
     ...(canGen ? [[tab.startsWith("gen") ? tab : lastGen(), "Генератор"] as [Tab, string]] : []),
     ...(tcTabs.length || tab.startsWith("tc:") ? [[`tc:${tab.startsWith("tc:") ? tab.slice(3) : lastKb.current.tc || tcTabs[0]?.index || ""}` as Tab, "ТК"] as [Tab, string]] : []),
     // «Чертёж КБn» — редактор жгута в карточке: вкладка есть у позиции с привязанным чертежом и пока она открыта.
@@ -422,9 +423,11 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const closed = Boolean(now?.terminal) || (card.terminals ?? []).includes(card.status);
   const waitingPack = (now?.kbs ?? []).reduce((sum, kb) => sum + (Number(kb.waiting_pack) || 0), 0);
   const printable = canSee(principal, "print", "edit") && liveAssemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"));
-  /* Одна главная кнопка следующего шага (макет manager 02): готовое лежит на складе ГП — «Заявка на отгрузку»; есть КБ, не
-     отправленные на комплектацию и не набранные, — «Отправить на комплектацию»; отправлять нечего, а ТК ещё нет —
-     «Выпустить ТК» (генератор этой же карточки). Иначе главной кнопки нет: шаг делают в другом разделе — ссылка «Дальше». */
+  /* Кнопки следующего шага — те же слова, что «Дальше» (`project_now.next_actions`; случаи — `projectNextStep.cases.json`). Главная —
+     первый шаг, который человек может сделать здесь: весь тираж уехал — «Закрыть проект»; весь тираж на складе ГП — «Заявка на
+     отгрузку»; есть КБ, не отправленные на комплектацию и не набранные, — «Отправить на комплектацию»; ТК ещё нет — «Выпустить ТК»
+     (генератор этой же карточки). Остальные его шаги — простыми кнопками рядом: ТК выпускают, не дожидаясь комплектации, а часть
+     тиража отгружают, пока цех делает остальное. Иначе кнопок нет: шаг делают в другом разделе — ссылка «Дальше». */
   // Набрана ли КБ, решает сервер: отметка проекта или КБ (`stage.kit` — заявка набрана, отметка вручную или этап дальше «В работе»).
   const allMade = Number(now?.ordered) > 0 && Number(now?.made) >= Number(now?.ordered);
   const mustSend = !card.kit_picked && !allMade && (unsent?.kbs ?? []).some((index) => {
@@ -435,12 +438,21 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const sendCount = unsent && unsent.kbs.length < unsent.total ? ` · ${unsent.kbs.length} КБ` : "";
   // Пока неизвестно, есть ли что отправлять, «Выпустить ТК» не показывается: иначе кнопка сменилась бы под курсором.
   const sendKnown = !canEdit || unsent !== null;
-  const primary = closed ? null
-    : managesShipping && waitingPack > 0 ? { kind: "ship", label: "Заявка на отгрузку", run: () => setRequesting(true) }
-    : canEdit && mustSend ? { kind: "send", label: `Отправить на комплектацию${sendCount}`, run: () => setIssuing(true) }
-    : sendKnown && now?.next_place === "tc" && now.next_step && canAct(principal, "tcgen") && !tab.startsWith("gen")
-      ? { kind: "tc", label: now.next_step, run: () => setTab(lastGen()) }
-    : null;
+  const step = (place: string) => nextSteps(now).find((item) => item.place === place)?.step;
+  const ship = managesShipping && waitingPack > 0 ? { kind: "ship", label: "Заявка на отгрузку", run: () => setRequesting(true) } : null;
+  // Главной отгрузка становится, только когда так говорит «Дальше»: весь тираж на складе ГП и проект ещё не «Отгружено».
+  const shipNext = Boolean(step("ship"));
+  const allShipped = step("close") === "Закрыть проект";
+  const steps: StepButton[] = closed ? [] : [
+    canEdit && allShipped ? { kind: "close", label: step("close")!, run: () => setClosing(true) } : null,
+    shipNext ? ship : null,
+    canEdit && mustSend ? { kind: "send", label: `Отправить на комплектацию${sendCount}`, run: () => setIssuing(true) } : null,
+    sendKnown && step("tc") && canAct(principal, "tcgen") && !tab.startsWith("gen") ? { kind: "tc", label: step("tc")!, run: () => setTab(lastGen()) } : null,
+  ].filter((item) => item !== null);
+  const primary = steps[0] ?? null;
+  // Часть тиража (или излишек) на складе ГП — отгрузка простой кнопкой рядом.
+  const second = closed ? [] : [...steps.slice(1), ...(ship && !shipNext ? [ship] : [])];
+  const shown = new Set([...steps, ...second].map((item) => item.kind));
   const more: MoreItem[] = [
     ...(printable ? [{ label: "Печать чертежей…", run: () => setPrinting(true) }] : []),
     ...(card.calc_source ? [{ label: "Открыть расчёт", href: card.calc_source }] : []),
@@ -449,8 +461,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     ...(canEdit && (card.calc_source || card.folder_url) ? [{ label: pullingKd ? "Подтягиваю КД…" : "Подтянуть КД из папки", run: () => void pullKd(), disabled: pullingKd }] : []),
     ...(canEdit && card.calc_source ? [{ label: refreshing ? "Читаю расчёт…" : "Обновить из расчёта", run: () => void refresh(), disabled: refreshing }] : []),
     ...(canRequest && card.calc_source ? [{ label: "Оформить заявку из расчёта", run: () => openSection("newrequest", { calc_url: card.calc_source, calc_project: card.project }) }] : []),
-    ...(canEdit && primary?.kind !== "send" ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
-    ...(managesShipping && primary?.kind !== "ship" && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
+    ...(canEdit && !shown.has("send") ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
+    ...(managesShipping && !shown.has("ship") && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
     ...(canEdit ? [{ label: "Ссылка на папку проекта…", run: () => setFolderOpen(true) }] : []),
     // Удаление — только там, где пройдёт: сервер заранее говорит, что держит проект. Старый ответ без этих полей — как раньше, решает сервер.
     ...(!canEdit ? [] : card.delete_holds?.length
@@ -467,10 +479,11 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
         stages={card.stages} terminals={card.terminals} blockers={card.blockers} onChanged={(next) => { outcome("status").done(); if (next) putCard(next); }} onError={outcome("status").fail} />
       <span className="kit-head-end">
         {more.length > 0 && <CardMoreMenu project={card.project} items={more} />}
+        {second.map((item) => <button key={item.kind} type="button" className="secondary" onClick={item.run}>{item.label}</button>)}
         {primary && <button type="button" className="primary" onClick={primary.run}>{primary.label}</button>}
       </span>
     </header>
-    <ProjectFactsStrip now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
+    <ProjectFactsStrip project={card.project} now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
       openGenerator={canGen ? () => setTab(lastGen()) : undefined}
       editDeadline={canEdit ? () => setDeadlineOpen(true) : undefined}
       editDelivery={managesShipping && delivery?.length ? () => setDeliveryOpen(true) : undefined} />
@@ -486,6 +499,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       setIssuing(false); outcome("issue").done(text, reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
       void reloadAll();
     }} />}
+    {closing && <CloseProjectWindow project={card.project} status={card.status} close={() => setClosing(false)} done={(text) => { setClosing(false); outcome("status").done(text); void reloadAll(); }} />}
     {deleting && <DeleteProjectDialog project={card.project} remove={remove} onClose={() => setDeleting(false)} />}
     {heldOpen && <ProjectWindow title={`Проект ${card.project} удалить нельзя`} label={`Проект ${card.project} удалить нельзя`}
       close={() => setHeldOpen(false)} onSubmit={() => setHeldOpen(false)}>
@@ -499,9 +513,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       {tabs.map(([key, label]) => { const on = KB_TABS.some(([kind]) => key.startsWith(`${kind}:`) && tab.startsWith(`${kind}:`)) || tab === key;
         return <button key={label} role="tab" aria-selected={on} className={on ? "on" : ""} onClick={() => setTab(key)}>{label}</button>; })}
     </div>
-    {tab === "now" && (now ? <ProjectNowTab now={now} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey} />
-      : <div className="empty">Загрузка…</div>)}
-    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={outcome("sostav").done} setError={outcome("sostav").fail} setWarning={outcome("sostav").warn} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
+    {tab === "now" && <ProjectNowTab card={card} now={now} canEdit={canEdit} canGen={canGen} canManage={managesShipping} permitPacking={() => setPermitting(true)} closeProject={() => setClosing(true)} refreshKey={refreshKey}
+      reload={reloadAll} setNote={outcome("now").done} setError={outcome("now").fail} setWarning={outcome("now").warn}
+      openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {specOpened.current && <div hidden={tab !== "spec"}>
@@ -523,7 +537,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {tab.startsWith("hn:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-harness">
       <Suspense fallback={<div className="empty">Загрузка редактора…</div>}>
         <HarnessPage key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit}
-          onBack={() => { setTab("sostav"); void load(); }} />
+          onBack={() => { setTab("now"); void load(); }} />
       </Suspense>
     </div>}
     {tab.startsWith("rt:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-route">
@@ -540,6 +554,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     })()}
   </section>;
 }
+
+/** Кнопка шага в шапке карточки. */
+type StepButton = { kind: string; label: string; run: () => void };
 
 /** Пункт «Ещё ▾»: действие или ссылка (открывается в новой вкладке); `danger` — последним, красным; `muted` — не действие, а
  *  причина, почему его нет: серым, по щелчку — окно с полным текстом. */
