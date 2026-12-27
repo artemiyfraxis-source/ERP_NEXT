@@ -64,6 +64,27 @@ def test_an_ordinary_save_of_a_project_with_another_customer_lets_the_former_go(
     assert card_of(client)["shipping_point"] == item_of(client)["overrides"]["shipping_point"] == shipment_of(client, shipment["id"])["shipping_point"] == PLACE
 
 
+def test_a_customer_written_into_a_shipment_keeps_his_records(env):  # noqa: F811
+    """В отправку чужого проекта вписан «Василёк», и адрес — его, поставлен разбором. На проекте сменился заказчик, карточку сохранили;
+    потом у проекта ушло и название. Адрес «Василька» в отправке на месте и дальше идёт за справочником."""
+    client, sessions = env
+    mine, other = create(client, NAME), create(client, "АО «Василёк»")
+    record, _ = chosen_everywhere(client, sessions, mine) if good(client) else None
+    written = ship(client, good(client, item="КБ3"), customer="АО «Василёк»", shipping_point="г. Клин, ул. Своя, д. 2")
+    save_card(client, "907К.1", shipping_point="г. Клин, ул. Своя, д. 2") if good(client, "907К.1", "АО «Василёк»") else None
+    value = next(item for item in card(client, other)["unsorted"] if item["value"] == "г. Клин, ул. Своя, д. 2")
+    ok(client.post(f"{URL}/{other['id']}/values/{value['id']}/add", json={"version": value["version"]}))
+    before = shipment_of(client, written["id"])
+    assert (before["customer_id"], before["address_id"] is not None) == (other["id"], True)
+    write_customer(sessions, PROJECT, "ООО «Лютик»")
+    assert save_card(client, note="комментарий")["address_id"] is None  # прежний заказчик проекта отпущен
+    assert shipment_of(client, written["id"]) == before
+    ok(same_as(client, create(client, "АО «Ирис»"), "ООО «Лютик»"))  # и команда справочника, которая уводит проект
+    assert shipment_of(client, written["id"]) == before
+    ok(rewrite(client, other))
+    assert shipment_of(client, written["id"])["shipping_point"] == MOVED and shipment_of(client, written["id"])["address_id"] == before["address_id"]
+
+
 def test_an_ordinary_save_of_ones_own_project_lets_nobody_go(env):  # noqa: F811
     client, sessions = env
     mine = create(client, NAME)

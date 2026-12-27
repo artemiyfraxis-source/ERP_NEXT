@@ -9,11 +9,11 @@ from sqlalchemy import select
 
 from app.modules.shipping.customers_infrastructure import CustomerUseRow
 from app.modules.shipping.infrastructure import ProjectAddresseeRow
-from tests.shipping.test_customers_master import NOW, URL, address, contact, create, dump, edit, env, events, ok, refused  # noqa: F401
+from tests.shipping.test_customers_master import INN, NOW, URL, address, contact, create, dump, edit, env, events, ok, refused  # noqa: F401
 from tests.shipping.test_project_ship import MANAGER, _as
 
 NAME = "ООО «Берёзка»"
-HOME, SAME_HOME, STORE = "г. Тула, ул. Примерная, д. 5", "тула примерная 5", "г. Тула, ул. Примерная, д. 5, склад 2, въезд со двора"
+HOME, SAME_HOME, STORE = "г. Тула, ул. Примерная, д. 5", "тула примерная 5", "г. Тула, ул. Складская, д. 2, въезд со двора"
 OLEG, PHONE = "Берёзкин Олег", "+7 900 555-20-01"
 
 
@@ -67,7 +67,7 @@ def test_ten_values_are_settled_by_one_save_of_what_was_offered(env):  # noqa: F
     assert offered(mine) == {
         HOME: ("added", None, ""), STORE: ("added", None, ""), SAME_HOME: ("same", HOME, "тот же адрес, записан иначе"),
         "Самовывоз": ("hidden", None, "это способ доставки"), "Тульская обл., г. Клин, ул. Опытная, д. 14": ("added", None, ""),
-        OLEG: ("added", None, ""), "О. Берёзкин": ("same", OLEG, "тот же телефон"), "Лютикова Анна": ("added", None, ""),
+        OLEG: ("added", None, ""), "О. Берёзкин": ("same", OLEG, "тот же телефон и имя"), "Лютикова Анна": ("added", None, ""),
         "СДЭК": ("added", None, ""), "Деловые линии": ("hidden", None, "ТК по умолчанию — СДЭК")}
     before = dump(sessions)
     assert offered(card(client, mine)) == offered(mine) and dump(sessions) == before  # предложение само ничего не пишет
@@ -82,34 +82,86 @@ def test_ten_values_are_settled_by_one_save_of_what_was_offered(env):  # noqa: F
     ok(client.post(f"{URL}/{mine['id']}/values/{returned['id']}/return", json={"version": returned["version"]}))
 
 
-@pytest.mark.parametrize("known,typed,decision", [
-    (HOME, "Тула, Примерная ул., 5", "same"), (HOME, "300000, Россия, Тульская обл., г. Тула, ул. Примерная, дом 5", "same"),
-    ("г. Тула, пр-т Мира, д. 1", "Тула, проспект Мира, 1", "same"), ("г. Тула, ул. Мира, д. 1, корп. 2", "Тула Мира 1 к2", "same"),
-    (HOME, "г. Тула, ул. Примерная, д. 5, въезд со двора", None), (HOME, "Примерная 5", None), (HOME, "г. Тула, ул. Примернная, д. 5", None),
-    (HOME, "г. Тула, ул. Примерная, д. 6", "added"), (HOME, "г. Тула, ул. Примерная, д. 5а", "added"), ("г. Тула, ул. Мира, д. 1", "г. Тула, пр-т Мира, д. 1", None),
-    ("г. Тула, ул. Мира, д. 12", "г. Тула, ул. Мира, д. 1, кв. 2", "added"), (HOME, "г. Орёл, ул. Примерная, д. 5", "added"), (HOME, "склад на проходной", None),
-])
-def test_an_address_is_the_same_only_when_nothing_but_the_writing_differs(env, known, typed, decision):  # noqa: F811
+SAME_PLACE = (  # одно и то же место: различается только запись
+    (HOME, "Тула, Примерная ул., 5"), (HOME, "Г.ТУЛА,УЛ.ПРИМЕРНАЯ,Д.5"), (HOME, "город Тула, улица Примерная, дом 5"), (HOME, "г. Тула; ул. Примерная; д. 5."),
+    ("г. Орёл, ул. Весёлая, д. 7", "Орел, Веселая, 7"), ("г. Тула, пр-т Мира, д. 1", "Тула, проспект Мира, 1"), ("г. Тула, ул. Мира, д. 1, корп. 2", "Тула Мира 1 к2"),
+    ("г. Тула, ул. Мира, д. 1, корпус 2, строение 3", "Тула, Мира, д.1 корп.2 стр.3"), ("г. Тула, ул. Мира, д. 1, кв. 12", "Тула, ул. Мира, 1, квартира 12"),
+    ("Тульская обл., г. Клин, ул. Мира, д. 1", "Тульская область, Клин, Мира, 1"), ("г. Тула, ул. Мира, д. 5а", "Тула, Мира, 5А"), ("г. Тула, ул. 1905 года, д. 3", "Тула, улица 1905 года, дом 3"),
+)
+ASKED = (  # похоже — но решает человек
+    ("г. Тула, ул. Мира, д. 5, корп. 2", "г. Тула, ул. Мира, д. 2, корп. 5"), ("г. Тула, ул. Мира, д. 1, кв. 12", "г. Тула, ул. Мира, д. 12, кв. 1"),
+    ("г. Тула, ул. Мира, д. 1, корп. 2", "г. Тула, ул. Мира, д. 1, стр. 2"), ("г. Тула, ул. Мира, д. 1, корп. 2", "г. Тула, ул. Мира, 1, 2"), ("г. Тула, ул. Мира, д. 5/2", "г. Тула, ул. Мира, д. 5, корп. 2"),
+    ("г. Тула, ул. Мира, д. 5", "г. Тула, ул. Мира, д. 5 г"), ("г. Тула, ул. Мира, д. 5", "г. Тула, ул. Мира, д. 5а"), (HOME, "г. Тула, ул. Примерная, д. 6"), ("г. Тула, ул. Мира, д. 12", "г. Тула, ул. Мира, д. 1, кв. 2"),
+    ("Московская обл., г. Кировск, ул. Мира, д. 1", "Мурманская обл., г. Кировск, ул. Мира, д. 1"), ("г. Кировск, ул. Мира, д. 1", "Мурманская обл., г. Кировск, ул. Мира, д. 1"),
+    (HOME, "300000, г. Тула, ул. Примерная, д. 5"), (HOME, "Россия, г. Тула, ул. Примерная, д. 5"),
+    (HOME, f"{HOME}, въезд со двора"), (HOME, f"{HOME}, склад 2"), (HOME, "Примерная 5"), (HOME, "г. Тула, ул. Примернная, д. 5"), (HOME, "Примерная 5, Тула"),
+    ("г. Тула, ул. Мира, д. 1", "г. Тула, пр-т Мира, д. 1"), ("д. Пушкино, д. 5", "г. Пушкино, д. 5"),
+)
+OTHER_PLACE = ((HOME, "г. Тула, ул. Садовая, д. 5"), (HOME, "г. Орёл, ул. Примерная, д. 5"), (HOME, "г. Клин, ул. Опытная, д. 14"))
+
+
+@pytest.mark.parametrize("one,other,decision", [(*pair, "same") for pair in SAME_PLACE] + [(*pair, None) for pair in ASKED] + [(*pair, "added") for pair in OTHER_PLACE])
+def test_an_address_is_the_same_only_when_nothing_but_the_writing_differs(env, one, other, decision):  # noqa: F811
+    """Перебор пар, и в обе стороны: слова и номера по порядку те же, у каждого номера то же впереди — «то же». Иначе не решено, а
+    похожая запись названа."""
     client, sessions = env
-    mine = address(client, filled(client, sessions, ("address", typed, "", 1)), known)
-    (found,) = offered(mine).values()
-    assert found[0] == decision and (found[1] is not None) == (decision == "same" or "похож" in found[2]), found
+    for name, known, typed in (("ООО «Альфа»", one, other), ("ООО «Бета»", other, one)):
+        mine = address(client, filled(client, sessions, ("address", typed, "", 1), name=name), known)
+        (item,) = mine["unsorted"]
+        found = item["proposal"]
+        assert (found["decision"], found["record_id"]) == (decision, None if decision == "added" else mine["address_records"][0]["id"]), (known, typed, found)
+        assert decision is not None or found["why"].startswith("похожий адрес"), found
+
+
+def test_a_place_that_is_only_words_is_left_to_a_person(env):  # noqa: F811
+    client, sessions = env
+    mine = address(client, filled(client, sessions, ("address", "склад на проходной", "", 1)), HOME)
+    assert offered(mine)["склад на проходной"] == (None, None, "в адресе нет номера дома")
+
+
+def test_the_nearest_of_similar_addresses_is_named(env):  # noqa: F811
+    client, sessions = env
+    mine = filled(client, sessions, ("address", "г. Тула, ул. Мира, д. 7, вход со двора", "", 1))
+    for number in (5, 7, 9):
+        mine = address(client, mine, f"г. Тула, ул. Мира, д. {number}")
+    assert offered(mine)["г. Тула, ул. Мира, д. 7, вход со двора"][:2] == (None, "г. Тула, ул. Мира, д. 7")
+
+
+OTHER_PHONE = "+7 900 555-20-09"
+FULL = "Берёзкин Олег Иванович"
 
 
 @pytest.mark.parametrize("known,typed,decision,words", [
-    ((OLEG, PHONE), ("берёзкин  олег", "89005552001"), "same", "телефон"), ((OLEG, PHONE), ("Берёзкин О.И.", PHONE), "same", "телефон"),
-    ((OLEG, PHONE), ("Берескин Олег", PHONE), "same", "телефон"),
+    # одно имя, записанное иначе, или фамилия с инициалами
+    ((OLEG, PHONE), ("берёзкин  олег", "89005552001"), "same", "тот же телефон"), ((OLEG, PHONE), ("БЕРЕЗКИН ОЛЕГ", PHONE), "same", "тот же телефон"),
+    ((FULL, PHONE), ("Берёзкин О.И.", PHONE), "same", "тот же телефон"), ((FULL, PHONE), ("О. И. Берёзкин", PHONE), "same", "тот же телефон"), ((FULL, PHONE), ("Берёзкин О.", PHONE), "same", "тот же телефон"),
+    ((OLEG, PHONE), ("О. Берёзкин", PHONE), "same", "тот же телефон"), (("Берёзкин О.", PHONE), (OLEG, PHONE), "same", "тот же телефон"),
+    ((OLEG, PHONE), (OLEG, ""), "same", "то же имя"), ((FULL, PHONE), ("Берёзкин О. И.", ""), "same", "то же имя"),
+    # буква-другая разницы, имя с начала другого, лишнее слово, порядок — человек
+    (("Иванова Мария", PHONE), ("Иванова Марина", PHONE), None, "имя другое"), (("Петров Александр", PHONE), ("Петров Александра", PHONE), None, "имя другое"),
+    ((OLEG, PHONE), ("Берескин Олег", PHONE), None, "имя другое"), ((FULL, PHONE), (OLEG, PHONE), None, "имя другое"), ((OLEG, PHONE), ("Олег Берёзкин", PHONE), None, "имя другое"),
+    (("Иванова Мария", ""), ("Иванова Марина", ""), None, "похожее имя"), (("Петров Александр", ""), ("Петров Александра", ""), None, "похожее имя"), ((OLEG, ""), ("Берескин Олег", ""), None, "похожее имя"),
+    # инициалы, которые не сходятся или без фамилии
+    ((FULL, PHONE), ("Берёзкин И.", PHONE), None, "имя другое"), ((FULL, PHONE), ("Берёзкин И.О.", PHONE), None, "имя другое"), ((OLEG, PHONE), ("Берёзкин О.И.", PHONE), None, "имя другое"),
+    ((OLEG, PHONE), ("Олег Б.", PHONE), None, "имя другое"), (("Ирина Соколова", PHONE), ("Ирина С.", PHONE), None, "имя другое"), ((OLEG, PHONE), ("Берёзкина О.", PHONE), None, "имя другое"),
+    # другой человек на том же телефоне и тот же — на другом
     ((OLEG, PHONE), ("Лютикова Анна", PHONE), None, "имя другое"), ((OLEG, PHONE), ("Берёзкин Пётр", PHONE), None, "имя другое"),
-    ((OLEG, PHONE), (OLEG, "+7 900 555-20-09"), None, "телефон другой"), ((OLEG, PHONE), (OLEG, ""), "same", "то же имя"),
-    ((OLEG, PHONE), ("Олег", ""), None, "похожее имя"), ((OLEG, ""), (OLEG, PHONE), None, "нет телефона"),
-    ((OLEG, PHONE), ("Лютикова Анна", ""), "added", ""), ((OLEG, PHONE), ("Лютикова Анна", "уточнить"), None, "Телефон"),
+    ((OLEG, PHONE), (OLEG, OTHER_PHONE), None, "телефон другой"), ((OLEG, PHONE), ("Берёзкин О.", OTHER_PHONE), None, "телефон другой"), ((OLEG, ""), (OLEG, PHONE), None, "нет телефона"),
+    ((OLEG, PHONE), ("Лютикова Анна", ""), "added", ""), ((OLEG, PHONE), ("Лютикова Анна", OTHER_PHONE), "added", ""), ((OLEG, PHONE), ("Лютикова Анна", "уточнить"), None, "Телефон"),
     ((OLEG, PHONE), ("Самовывоз", ""), "hidden", "способ доставки"),
 ])
-def test_two_people_on_one_phone_are_asked_about_and_one_person_is_not(env, known, typed, decision, words):  # noqa: F811
+def test_a_person_is_the_same_only_by_the_very_name_or_by_initials_with_the_surname(env, known, typed, decision, words):  # noqa: F811
     client, sessions = env
     mine = contact(client, filled(client, sessions, ("contact", *typed, 1)), *known)
     (found,) = offered(mine).values()
     assert found[0] == decision and words.casefold() in found[2].casefold(), found
+    assert decision == "added" or "Телефон" in found[2] or decision == "hidden" or found[1] == known[0], found
+
+
+def test_initials_that_fit_two_people_are_left_to_a_person(env):  # noqa: F811
+    client, sessions = env
+    mine = contact(client, contact(client, filled(client, sessions, ("contact", "Берёзкин О.", "", 1)), OLEG, PHONE), "Берёзкин Остап", OTHER_PHONE)
+    assert offered(mine)["Берёзкин О."][0] is None and "нескольким" in offered(mine)["Берёзкин О."][2]
 
 
 @pytest.mark.parametrize("fields,values,expected", [
@@ -268,8 +320,15 @@ def test_former_names_carry_the_projects_they_would_take_away(env):  # noqa: F81
     assert mine["former_names"] == [{"name": "Приборы", "projects": ["902К.1"]}]
     done = client.post(f"{URL}/{mine['id']}/names/remove", json={"source": "Приборы"})
     assert ok(done)["former_names"] == [] and ok(done)["projects"] == ["901К.1"]
+    # Где на проекте написан его собственный ИНН, название уйдёт, а проект останется — и обещать его нечего.
+    assert client.post("/api/shipping/goods", json={"project": "904К.1", "item_index": "КБ1", "customer": f"Приборы, ИНН {INN}", "name": "Жгут", "ordered": "1", "unit": "шт"}).status_code == 200
+    mine = ok(edit(client, card(client, mine), inn=INN))
+    mine = ok(client.post(f"{URL}/{mine['id']}/names", json={"source": "Приборы"}))
+    assert "904К.1" in mine["projects"] and mine["former_names"] == [{"name": "Приборы", "projects": ["902К.1", "903К.1"][:1]}]
+    left = ok(client.post(f"{URL}/{mine['id']}/names/remove", json={"source": "Приборы"}))
+    assert left["projects"] == ["901К.1", "904К.1"]
     renamed = ok(edit(client, card(client, mine), name="АО «Ирис»"))
-    assert renamed["former_names"] == [{"name": NAME, "projects": ["901К.1"]}]
+    assert {"name": NAME, "projects": ["901К.1"]} in renamed["former_names"]
 
 
 def test_the_common_save_needs_the_edit_right(env):  # noqa: F811

@@ -138,10 +138,12 @@ tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button:hover { color: var
   .cust-facts > div:nth-child(n + 3) { border-top: 1px solid var(--border); }
   .cust-pair, .cust-fields.two { grid-template-columns: minmax(0, 1fr); }
   .cust-foot { flex-wrap: wrap; }
-  .cust-foot .cust-say { flex-basis: 100%; order: -1; }
+  .cust-foot { gap: 8px; }
+  /* Сверху вниз: «В архив…», итог, счётчики — каждый своей строкой, под ними обе кнопки в одну. */
+  .cust-foot > :is(.link-button, .cust-say) { flex: 1 1 100%; text-align: left; }
   .cust-foot .cust-say:empty, .cust-left:empty { display: none; }
-  .cust-foot .cust-left { flex: 1 1 0; text-align: right; }
-  .cust-foot :is(.primary, .secondary) { flex: 1 1 0; padding-right: 8px; padding-left: 8px; }
+  .cust-foot .cust-left { flex: 1 1 100%; }
+  .cust-foot :is(.primary, .secondary) { flex: 1 1 auto; padding-right: 6px; padding-left: 6px; font-size: 13px; white-space: nowrap; }
   .cust-block-head { flex-wrap: wrap; }
   .cust-note { flex-basis: 100%; }
   .cust-card .data-table td:has(> .cust-dec) { display: block; }
@@ -159,3 +161,9 @@ tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button:hover { color: var
 }
 /* Карточки строк на телефоне: ширина «по тексту» у таблицы с шириной колонок увела бы длинное название за экран. */
 @media (max-width: 720px) { :is(.customers-page, .cust-card) .data-table.dt-cards table.sized td.text > .cell-wrap { width: auto; } }
+/* И фон строки там — у всей карточки, а не у каждой ячейки внутри её полей. */
+@media (max-width: 720px) {
+  .cust-card .data-table .table-wrap .grid tbody tr:is(.cust-ask, .cust-refused):nth-child(n) > td { background: none; }
+  .cust-card .data-table .table-wrap .grid tbody tr.cust-ask:nth-child(n) { background: color-mix(in srgb, var(--chip-warning-bg) 45%, var(--card)); }
+  .cust-card .data-table .table-wrap .grid tbody tr.cust-refused:nth-child(n) { background: color-mix(in srgb, var(--tone-danger) 8%, var(--card)); }
+}

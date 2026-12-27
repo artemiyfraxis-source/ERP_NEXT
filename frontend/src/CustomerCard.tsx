@@ -67,8 +67,9 @@ interface CardProps {
   /** Замечание сервера о только что заведённом заказчике. */
   notice?: string | null; close: () => void; /** `saved` — ответ удавшейся команды, а не перечитанная карточка. */
   onChanged: (customer: Customer, saved?: boolean) => void;
-  /** Карточку закрыли раньше ответа, а сервер отказал: показать на реестре — человек считает, что записалось. */
-  onLateRefusal: (text: string) => void;
+  /** Карточку закрыли раньше ответа, а сервер отказал: показать на реестре — человек считает, что записалось. `id` — чья это запись:
+   *  на месте первой карточки бывает уже следующая. */
+  onLateRefusal: (text: string, id: string) => void;
 }
 
 /** Карточка и следующая за ней: «Сохранить и следующий» ставит на её место новую — со своим состоянием, поэтому поздний ответ прежней
@@ -154,7 +155,7 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
       if (answer.notice) setNotice(answer.notice);
       return answer.customer;
     } catch (reason) {
-      const late = () => { onLateRefusal(lateRefusal(customer?.name ?? title, reason)); return null; };
+      const late = () => { onLateRefusal(lateRefusal(customer?.name ?? title, reason), id); return null; };
       if (!live.current) return late();
       if (!(reason instanceof ApiError) || reason.status === 409 || reason.status === 404) {
         const fresh = await customersApi.get(id).catch(() => null);
@@ -199,9 +200,10 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
     const fresh = await customersApi.unsorted();
     if (!live.current) return;
     if (fresh) setQueue(fresh);
-    const left = (fresh ?? queue)?.customers.filter((item) => item.id !== id) ?? [];
-    const name = customer?.name ?? title;
-    const next = left.find((item) => item.name.localeCompare(name, "ru") > 0) ?? left[0];
+    // Порядок — здесь, тем же сравнением, что у реестра: база сортирует кавычки и ё иначе, и «следующий» перескакивал бы. Тёзки — по номеру.
+    const order = (one: { id: string; name: string }, other: { id: string; name: string }) => one.name.localeCompare(other.name, "ru") || one.id.localeCompare(other.id);
+    const left = ((fresh ?? queue)?.customers.filter((item) => item.id !== id) ?? []).sort(order);
+    const next = left.find((item) => order(item, { id, name: customer?.name ?? title }) > 0) ?? left[0];
     if (next) onNext(next, done);
     else if (done) setSay({ tone: "ok", text: `${done}. Больше не разобранных нет` });
   }
@@ -284,7 +286,8 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
   }
 
   const sorting = mayEdit && tab === "card" && rows.length > 0;
-  const left = [sorting && rows.length > decisions.length && `без решения: ${rows.length - decisions.length}`, others.length > 0 && `ещё заказчиков с неразобранным: ${others.length} из ${queue!.total}`].filter(Boolean).join(" · ");
+  // Итог сохранения сам говорит, сколько осталось без решения: второй раз рядом это число не нужно.
+  const left = [sorting && say?.tone !== "ok" && rows.length > decisions.length && `без решения: ${rows.length - decisions.length}`, others.length > 0 && `ещё заказчиков с неразобранным: ${others.length} из ${queue!.total}`].filter(Boolean).join(" · ");
 
   return <><PageWindow label={`Заказчик ${customer?.name ?? title}`} size="table" close={close} dirty={dirty} scanRefusal="Скан не принят: в карточке заказчика ничего не сканируют.">
     <section className="panel cust-card">

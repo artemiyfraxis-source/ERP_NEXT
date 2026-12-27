@@ -895,10 +895,10 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
                      for (held, *_), items in self._lent.get(customer_id, {}).items())
 
     def former_name(self, customer: CustomerRow, name: CustomerNameRow) -> FormerName:
-        """Прежнее написание и проекты заказчика, где стоит ровно оно: их уведёт «Убрать»."""
-        mine = self.standing.get(customer.id, {})
-        return FormerName(name.name, tuple(sorted(project for key, project in mine.items()
-                                                  if customer_key(self._texts.get(key, ("", ""))[1]) == name.name_key)))
+        """Прежнее написание и проекты заказчика, где стоит ровно оно: их уведёт «Убрать». Где вписан его собственный ИНН — останутся."""
+        texts = ((project, self._texts.get(key, ("", ""))[1]) for key, project in self.standing.get(customer.id, {}).items())
+        return FormerName(name.name, tuple(sorted(project for project, text in texts if customer_key(text) == name.name_key
+                                                  and not (customer.inn and matching_inn(text) == customer.inn))))
 
     @cached_property
     def standing(self) -> dict[UUID, dict[str, str]]:

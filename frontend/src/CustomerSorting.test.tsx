@@ -232,6 +232,50 @@ describe("следующий заказчик", () => {
     expect(await within(card).findByText(/Больше не разобранных нет$/)).toBeInTheDocument();
   });
 
+  it("порядок считает экран: ответ базы в своём порядке никого не перескакивает, тёзки тоже по очереди", async () => {
+    const row = (id: string, name: string) => customer(id, name, { unsorted: [value(`${id}1`, "address", "г. Клин, ул. Опытная, д. 14", offer("added"))] });
+    // Как отдала бы база побайтно: «Ёлка» раньше «Астры», латиница и кавычки — впереди.
+    cards = Object.fromEntries([row("4", "ЁЛКА"), row("1", "Астра"), row("5", "Жасмин"), row("3", "Дуб"), row("2", "Дуб")].map((item) => [item.id, item]));
+    let card = await open("1");
+    const seen: string[] = [];
+    for (let step = 0; step < 4; step += 1) {
+      fireEvent.click(button(card, "Сохранить и следующий →"));
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get("customer")).not.toBe(seen[seen.length - 1] ?? "1"));
+      seen.push(new URLSearchParams(window.location.search).get("customer")!);
+      card = screen.getByRole("dialog");
+      await within(card).findByText("ИНН");
+    }
+    expect(seen).toEqual(["2", "3", "4", "5"]);
+  });
+
+  it("поздний отказ следующего — под его номером: удавшееся сохранение первого его не снимает", async () => {
+    let release: (response: Response) => void = () => undefined;
+    const card = await open("b");
+    fireEvent.click(button(card, "Сохранить и следующий →"));
+    const next = await screen.findByRole("dialog", { name: "Заказчик ООО «Вега»" });
+    await within(next).findByText("ИНН");
+    answer = (call) => call.url === `${URL_}/v/values/sort` ? new Promise<Response>((resolve) => { release = resolve; }) : undefined;
+    fireEvent.click(button(next, "Сохранить разбор · 1"));
+    fireEvent.click(button(next, "Закрыть"));
+    release(json({ detail: "Заказчик в архиве: сначала верните его" }, 409));
+    const refusal = "Не сохранено. ООО «Вега»: Заказчик в архиве: сначала верните его";
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+    answer = () => undefined;
+    const save = async (name: string) => {
+      fireEvent.click(screen.getByText(name, { selector: "td, td *" }).closest("tr")!);
+      const opened = await screen.findByRole("dialog", { name: `Заказчик ${name}` });
+      await within(opened).findByText("ИНН");
+      fireEvent.click(button(opened, "Отметить"));
+      fireEvent.click(within(await screen.findByRole("dialog", { name: /^Отметить проверенным/ })).getByRole("button", { name: "Отметить проверенным" }));
+      await within(opened).findByText("Заказчик проверен");
+      fireEvent.click(button(opened, "Закрыть"));
+    };
+    await save("ООО «Берёзка»");
+    expect(screen.getByText(refusal)).toBeInTheDocument();
+    await save("ООО «Вега»");
+    expect(screen.queryByText(refusal)).toBeNull();
+  });
+
   it("карточку закрыли раньше ответа — поздний ответ ничего не открывает", async () => {
     let release: (response: Response) => void = () => undefined;
     answer = (call) => toSort(call) ? new Promise<Response>((resolve) => { release = resolve; }) : undefined;
@@ -258,6 +302,8 @@ describe("клавиатура", () => {
     const save = button(card, "Сохранить разбор · 2");
     save.focus(); fireEvent.click(save);
     await within(card).findByText("Разобрано: 2, без решения осталось 1");
+    expect(within(card).queryByText(/^Без решения/)).toBeNull();  // число названо один раз
+    expect(within(card).getByText("Ещё заказчиков с неразобранным: 1 из 4")).toBeInTheDocument();
     await waitFor(() => expect(group(card, `${HOME}, спросить на вахте`).contains(document.activeElement)).toBe(true));
   });
 });

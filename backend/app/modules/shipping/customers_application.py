@@ -242,7 +242,9 @@ class _Reach:
         for project, holder in self.stood.items():
             if holder is not None and directory.for_project(project) is None:
                 self.uow.customers.link_project(project, holder, now)
-        self.owners = self._owners(self.uow.customers.loaded())
+        self.owners = self._owners(directory := self.uow.customers.loaded())
+        self.written = {item.id: _written(directory, item.projects[0] if item.projects else "", item.customer) for item in self.shipments()}
+        self.called = {item.id: _called(directory, item.customer) for item in self.shipments()}  # тёзка мог давно забрать само название
 
     def _owners(self, directory: Any) -> dict[str, frozenset[UUID]]:
         """Проект → чьи записи в нём на месте."""
@@ -333,12 +335,12 @@ class _Reach:
         if not named and projects.isdisjoint(now):
             return False
         customer_id = self.uow.customers.record_by_id(KINDS[column], getattr(text, column)).customer_id
-        if any(customer_id not in now[project] for project in projects & now.keys()):
+        if _written(self.uow.customers, text.project, text.customer) == customer_id:
+            return False  # он и вписан в отправку: чей проект, ей не важно
+        if any(customer_id in self.owners[project] - now[project] for project in projects & now.keys()):
             return True
-        if not named or self.archive:
-            return False
-        owner = self.uow.customers.linked_by_name(text.project, text.customer) or self.uow.customers.find(text.customer)
-        return owner is None or owner.id != customer_id
+        return named and not self.archive and (self.written.get(text.shipment_id) == customer_id or customer_id in (
+            self.called.get(text.shipment_id, frozenset()) - _called(self.uow.customers, text.customer)))
 
     def _no_longer_dismissed(self, directory: Any, by: By, source: str | None) -> None:
         """Название, которому человек дал заказчика, больше не «не заказчик»: иначе, уйди заказчик в архив, оно пропало бы из списка.
@@ -365,6 +367,17 @@ def _whose_records(directory: Any, project: str, name: str) -> frozenset[UUID]:
     """Чьи записи на месте в карточке проекта: того, у кого он стоит, и того, за кем записан под своим названием (он в архиве)."""
     found = directory.holder(project, name), directory.linked_by_name(project, name)
     return frozenset(row.id for row in found if row is not None)
+
+
+def _written(directory: Any, project: str, name: str) -> UUID | None:
+    """Чьё название вписано в отправку — тем же правилом, что у проекта; не вписано или ничьё — None."""
+    owner = directory.linked_by_name(project, name) or directory.find(name) if name.strip() else None
+    return owner.id if owner is not None else None
+
+
+def _called(directory: Any, name: str) -> frozenset[UUID]:
+    """Все, кого так зовут или звали."""
+    return frozenset(row.id for row in directory.claimants(customer_key(name)) if directory.own_name(row, name))
 
 
 def let_records_go(uow: UnitOfWork, left: Callable[[Any, str], bool], by: By, *, freeze: bool = True) -> Released:
@@ -403,12 +416,22 @@ def leave_former_customer(uow: UnitOfWork, project: str, name: str, actor: Actor
     former = uow.customers.for_project(project)
     if former is None or uow.customers.linked_by_name(project, name) is not None:
         return 0
-    key, owner = normalize_project_number(project), uow.customers.find(name)
-    kept = {owner.id} if owner is not None else set()
+    key, owner, directory = normalize_project_number(project), uow.customers.find(name), uow.customers.loaded()
+
+    def whose(text: Any, column: str) -> UUID:
+        return uow.customers.record_by_id(KINDS[column], getattr(text, column)).customer_id
+
+    def of_project(text: Any) -> bool:
+        return key in {normalize_project_number(item) for item in text.projects}
+
+    # Проект был у прежнего — или у тёзки, который показывал его, пока прежний в архиве: в карточке и КБ бывают записи только таких.
+    were = {former.id} | {whose(text, column) for text in uow.references.everywhere() if text.place != "shipment" and of_project(text)
+                          for column in KINDS if getattr(text, column) is not None}
+    if owner is not None:
+        were.discard(owner.id)
 
     def left(text: Any, column: str) -> bool:
-        return key in {normalize_project_number(item) for item in text.projects} \
-            and uow.customers.record_by_id(KINDS[column], getattr(text, column)).customer_id not in kept
+        return of_project(text) and whose(text, column) in were and _written(directory, text.project, text.customer) != whose(text, column)
 
     released = let_records_go(uow, left, By(actor, now), freeze=False).count
     if released and owner is not None:  # связь перейдёт к другому молча, как всегда, — но не снятые ссылки
