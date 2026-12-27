@@ -263,3 +263,17 @@ def test_a_load_meets_the_archived_record_and_adds_no_second_one(stock_refs, tab
     report = import_rows(tab, SqlAlchemyReferencesUnitOfWork(sessions), [ImportRowIn(fields={**fields, "Цвет": "черный"})], ACTOR, NOW, dry_run=False)
     assert [item.reason for item in report.refused] == [ARCHIVED_REASON] and not report.updated
     assert len(_list(client, tab, include_archived="true")["records"]) == 1
+
+
+def test_the_rename_of_a_cable_finds_its_mark_with_yo_in_a_kit(stock_refs):  # noqa: F811
+    """The gate of the coax mark compares by the same key: folding ё on one side alone would let the rename pass."""
+    from app.workflows.cable_mark_places import SqlAlchemyCableMarkPlaces
+    _client, _lot_, _record, sessions = stock_refs
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        assembly = KitAssembly("КБ1", "Сборка", Decimal(1), (KitComponent("Кабель РК 50 чёрный, 2 м", per_unit=Decimal(1)),), calc_ops=())
+        uow.kitsets.save(Kitset(project="FRX.001", customer="", calc_source="", updated_at=NOW, updated_by="т", created_at=NOW, assemblies=(assembly,)))
+        uow.commit()
+    with sessions() as session:
+        for mark in ("РК-50 чёрный", "рк50 черный"):
+            assert SqlAlchemyCableMarkPlaces(session).places(mark) == ["набор КБ FRX.001"]
+        assert SqlAlchemyCableMarkPlaces(session).places("РК-50 чёрный-2") == []
