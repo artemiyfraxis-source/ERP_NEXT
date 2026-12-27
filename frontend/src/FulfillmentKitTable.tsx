@@ -92,6 +92,9 @@ const newKey = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID 
     признака не несёт — тогда судим по свободному остатку. */
 const nothingToTake = (item: FulfillmentFoundItem) => (item as FulfillmentFoundItem & { nothing_to_take?: boolean }).nothing_to_take === true;
 
+/** КБ на полке выдачи или выдана (F06); прежний ответ таких КБ не содержит и признака не несёт. */
+const kbClosed = (kb: FulfillmentFoundItem["kbs"][number]) => (kb as typeof kb & { closed?: boolean }).closed === true;
+
 /** Строки таблицы «Весь заказ» — позиции из ответа «найдено» (`items`) и их строки в заявках; позиции КБ, которые сервер
     набора уже не читает (на полке выдачи, закрытые), — по строкам самих заявок. */
 export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[]): KitRow[] {
@@ -147,8 +150,11 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
     const bound = picked.find(({ line }) => line.lot)?.line.lot;
     // Примечание строки — только то, что кладовщику надо сделать или знать сверх цвета КБ.
     // Не хватает (часть найдена или взята, партий на всё нет) — сколько, коротко; по КБ — в подсказках жёлтых ячеек.
-    const missing = item.kbs.reduce((sum, kb) => sum + Math.max(num(kb.waiting) - num(kb.take), 0), 0);
-    const short = missing > 0 && (item.group === "short" || num(item.taken) > 0) && !/не хватает/.test(reason) ? `не хватает ${qty(missing)} ${item.unit}` : "";
+    // Считаются только КБ, которые ещё набирают: взятое выданной КБ — не «часть взята» у той, что ждёт.
+    const picking = item.kbs.filter((kb) => !kbClosed(kb));
+    const missing = sumBy(picking, (kb) => Math.max(num(kb.waiting) - num(kb.take), 0));
+    const partTaken = (picking.length < item.kbs.length ? sumBy(picking, (kb) => num(kb.taken)) : num(item.taken)) > 0;
+    const short = missing > 0 && (item.group === "short" || partTaken) && !/не хватает/.test(reason) ? `не хватает ${qty(missing)} ${item.unit}` : "";
     let check = "";
     const facts: string[] = [];
     if (reason) facts.push(reason);

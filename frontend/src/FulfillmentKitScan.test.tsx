@@ -466,6 +466,27 @@ it.each([["today's answer (open КБ only)", () => answer([openItem()])], ["the 
   expect(rows[0].kbs).toEqual(["КБ1", "КБ2", "КБ3"]);
 });
 
+/* Сервер (F06) складывает в `taken` и выданные КБ: взятое КБ1 — не «часть взята» у КБ2, которая только ждёт похожую партию. */
+const kb = (id: string, name: string, taken: string, waiting: string, closed?: boolean) => ({ request_id: id, kb: name, need: "4", taken, waiting, take: "0", ...(closed === undefined ? {} : { closed }) });
+const waitingBeside = (note: string, match: string, kbs: FulfillmentFoundItem["kbs"], extra: Partial<FulfillmentFoundItem> = {}) => kitRows(answer([item("a", { group: "similar", need: "8", taken: "4", waiting: "4", take: "0",
+  note, match, kbs, lots: [foundLot("000005", "9")], line_ids: ["2-a"], picked_ids: ["1-a"], ...extra })]),
+  [kit("1", "КБ1", kbs[0] && (kbs[0] as { closed?: boolean }).closed ? "Готово" : "Недоукомплектован", [line("1-a", "a", { issued: "4", lot: lotOf("000001") })]), kit("2", "КБ2", "Новая", [line("2-a", "a")])])[0];
+it.each([
+  ["a lookalike", "похожий артикул", "fuzzy-article", { check: "похожий артикул — проверьте", rest: "" }],
+  ["the same КД article, another name", "тот же артикул КД, наименование другое — проверьте", "exact-kd", { check: "тот же артикул КД, наименование другое — проверьте", rest: "" }],
+  ["another unit", "другая единица", "exact", { check: "", rest: "другая единица" }],
+])("an issued КБ1 beside a waiting КБ2 makes no shortage: only the warning — %s", (_name, note, match, expected) => {
+  const row = waitingBeside(note, match, [kb("1", "КБ1", "4", "0", true), kb("2", "КБ2", "0", "4", false)]);
+  expect(row).toMatchObject(expected);
+  expect(row.note).not.toMatch(/не хватает/);
+});
+it("a real shortage is still written: an open КБ has a part (new and old answer), the lots are not enough beside an issued КБ", () => {
+  const partly = [kb("1", "КБ1", "4", "0", true), { ...kb("2", "КБ2", "1", "3", false) }];
+  expect(waitingBeside("похожий артикул", "fuzzy-article", partly, { waiting: "3", taken: "5" }).rest).toBe("не хватает 3 шт");
+  expect(waitingBeside("похожий артикул", "fuzzy-article", [kb("1", "КБ1", "4", "0"), kb("2", "КБ2", "0", "4")]).rest).toBe("не хватает 4 шт");
+  expect(waitingBeside("", "exact", [kb("1", "КБ1", "4", "0", true), { ...kb("2", "КБ2", "0", "4", false), take: "1" }], { group: "short", take: "1" }).rest).toBe("не хватает 3 шт");
+});
+
 it("a reserve on the handout shelf has no «Снять резерв» (the server refuses it); a wholly closed order shows what was issued", () => {
   const all = three();
   const view = render(<KitTable project="713К.4" requests={all} found={wholeAnswer()} lots={[]} busy={false} canEdit run={() => {}} />);
