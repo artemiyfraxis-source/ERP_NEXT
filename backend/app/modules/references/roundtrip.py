@@ -15,7 +15,7 @@ apply does."""
 
 from __future__ import annotations
 from .equipment_catalogs import CATALOG_TYPES, CATALOG_COLUMNS
-from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS
+from .domain import EQUIPMENT_TABS, MATERIAL_TABS, MATERIAL_CATALOG_TABS, TERMINAL_TABS
 
 import hashlib
 import json
@@ -44,7 +44,7 @@ from .domain import (
 from .equipment import EXTRA_KEYS, NAME_KEYS, TARGETS_KEY, name_of
 from .importers import _MapTarget, cable_list_columns
 from .lugs import lug_columns
-from .technology import OPERATION_TD_KEYS, schema_columns, schema_keys, sync_schema_fields
+from .technology import OPERATION_TD_KEYS, row_article, schema_columns, schema_keys, sync_schema_fields
 from .xlsx_file import Cell, ReadSheet, Sheet, XlsxError, read_xlsx, write_xlsx
 
 ID_TITLE = "ID записи"
@@ -112,6 +112,13 @@ def _structure_text(name: str, value: str) -> str:
     text = " ".join(str(value or "").split())
     number = decimal_or_none(text) if name == HOOKUP_THICKNESS else None
     return text if number is None else shown(number)
+
+
+def _record_title(tab: TechOperationTab, record: TechOperationRecord) -> str:
+    """What the preview calls a row. A contact or a lug — by its article (REF-W26: «КВТ | НВИ 1.5 | НВИ» is the name
+    of every size of the series); the others — by the name the record shows itself."""
+    article = row_article(sync_schema_fields(tab.value, record.fields)) if tab in TERMINAL_TABS else ""
+    return article or record.display_text.strip(" /")
 
 
 class _TechTable:
@@ -207,7 +214,7 @@ class _TechTable:
             self.own_columns = (*CATALOG_COLUMNS[self.tab.value], *custom_columns(self.tab, uow))
         extra = self._extra_values(uow, records) if self.extras else {}
         return [
-            Item(str(record.id), record.display_text.strip(" /") or str(record.id),
+            Item(str(record.id), _record_title(self.tab, record) or str(record.id),
                  fingerprint(record.display_text, record.fields, *([extra.get(str(record.id), {})] if self.extras else []),
                              *([uow.instrument_catalog.version(record.id)] if self.tab == TechOperationTab.MEASURING else [])),
                  {**record.fields, **extra.get(str(record.id), {}),
@@ -353,7 +360,7 @@ class _TechTable:
         extra = {name: value for name, value in extra.items() if value != current.get(name, "")}
         if extra:  # a D row of that cable may already be there: the old values are what it holds
             self.update(uow, Item(str(record.id), record.display_text, "", {**record.fields, **current}), extra, actor, now)
-        return record.display_text.strip(" /")
+        return _record_title(self.tab, record)
 
     def finish(self, uow, actor, now):
         pass

@@ -304,3 +304,10 @@ it("offers the HEX cell only to a crimped or not yet typed shield — not to com
   const has = (shield: string) => hasHex({ "Тип экрана": shield });
   expect(["", "обжим", "компрессия", "накрутка", "самообжим", "пайка", "прижим", "корпус", "корпусом", "обжим корпуса"].map(has)).toEqual([true, true, false, false, false, false, false, false, false, false]);
 });
+
+it("REF-W28: a text cell of a narrow column carries its whole text as a tooltip; an empty one stays «—»", () => {
+  render(<CoaxConnectors records={[record("l1", { Артикул: "SMA-female на корпус для RG-58", "Тип/Серия": "SMA-female", Провод: "SUCOFORM 86 FEP" })]} canEdit={false} onEdit={() => undefined} />);
+  expect(screen.getByTitle("SMA-female на корпус для RG-58")).toHaveTextContent("SMA-female на корпус для RG-58");
+  expect(screen.getByTitle("SUCOFORM 86 FEP")).toHaveTextContent("SUCOFORM 86 FEP");
+  expect(screen.queryByTitle("—")).toBeNull();
+});

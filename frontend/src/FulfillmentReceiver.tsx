@@ -88,13 +88,15 @@ export function useReceiverChoice(requests: Asked[], order?: Asked[]) {
     return kept.current.value;
   };
   const value = problem ? OTHER_RECEIVER : chosen ?? fallback();
+  // Откуда взялась подставленная фамилия — рядом с ней: её проверяют, а не принимают на веру.
+  const from = problem || chosen !== null || !value ? "" : defaultReceiver(users, requests) === value ? "исполнитель задания" : "последний получатель этого заказа";
   const name = typed.replace(/\s+/g, " ").trim();
   const receiver = value === OTHER_RECEIVER ? (name ? { name } : null) : receivedBy(users, value);
-  return { users, problem, value, setValue: setChosen, typed, setTyped, receiver };
+  return { users, problem, value, setValue: setChosen, typed, setTyped, receiver, from };
 }
 
 export function ReceiverSelect({ choice, disabled }: { choice: ReceiverChoice; disabled?: boolean }) {
-  const { users, problem, value, setValue, typed, setTyped } = choice;
+  const { users, problem, value, setValue, typed, setTyped, from } = choice;
   const other = value === OTHER_RECEIVER;
   const shop = users.filter((user) => SHOP.test(user.department));
   const rest = users.filter((user) => !SHOP.test(user.department));
@@ -108,6 +110,7 @@ export function ReceiverSelect({ choice, disabled }: { choice: ReceiverChoice; d
           {shop.length && rest.length ? <><optgroup label="Цех">{shop.map(option)}</optgroup><optgroup label="Остальные сотрудники">{rest.map(option)}</optgroup></> : users.map(option)}
           <option value={OTHER_RECEIVER}>Другой (вписать)…</option>
         </select></label>}
+    {from && <span className="muted fb-receiver-from">{from}</span>}
     {other && <label className="fb-receiver">{problem ? "Получил" : "Фамилия получателя"}
       <input type="text" value={typed} required disabled={disabled} maxLength={255} autoComplete="off" placeholder="Фамилия И. О."
         autoFocus={!problem} onChange={(event) => setTyped(event.target.value)} /></label>}

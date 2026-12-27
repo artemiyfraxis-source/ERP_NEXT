@@ -282,7 +282,7 @@ describe("coax column order (owner 23.10: «сделай сортировку н
     openDbTab(/^Многожильные кабели/);
     await screen.findByText("КСПВГ 4x0,20");
     expect(heads()).toEqual([
-      "Марка кабеля", "Тип провода", "Стандарт", "Производители", "AWG", "Сечение, мм2", "Число жил", "Материал жилы", "Материал изоляции жилы", "Экран",
+      "Марка кабеля", "Тип провода", "Стандарт", "Производители", "AWG", "Сечение, мм²", "Число жил", "Материал жилы", "Материал изоляции жилы", "Экран",
       "Материал экрана", "Материал оболочки", "Наружный диаметр, мм", "Поставщик", "Артикул поставщика", "Цена поставщика, ₽/м",
     ]);
   });
@@ -495,9 +495,10 @@ describe("coax cable card window (owner 19.10: «нормальная карто
     render(<ReferencesPage principal={admin} initialTab="cab_coax" />);
     fireEvent.click(await screen.findByText("RG316"));
     fireEvent.click(screen.getByRole("button", { name: "Править" }));
-    expect(screen.getByLabelText("Поле Поставщик")).toHaveValue("gsm-repiteri.ru");
+    const window_ = within(screen.getByRole("dialog", { name: "Запись RG316" }));
+    expect(window_.getByLabelText("Поставщик")).toHaveValue("gsm-repiteri.ru");
     expect(screen.queryByRole("region", { name: "Конструкция" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    fireEvent.click(window_.getByRole("button", { name: "Отмена" }));
     expect(screen.getByRole("region", { name: "Конструкция" })).toBeInTheDocument();
   });
 });
@@ -525,20 +526,23 @@ it("structures a hook-up wire from its БД.ПРОВ suggestion and edits a size
   const calls = mockApi();
   render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
   fireEvent.click(await screen.findByText("ПВАМ 0,50"));
-  expect(screen.getByLabelText("Жила — сечение из таблицы")).toHaveValue("g20");
-  fireEvent.change(screen.getByLabelText("Ø наружный, мм"), { target: { value: "1,6" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(calls.find((call) => call.path === "/api/references/cables/w-pvam/hookup")?.body).toEqual({
+  const wireWindow = within(screen.getByRole("dialog", { name: "Провод ПВАМ 0,50" }));
+  expect(wireWindow.getByLabelText("Сечение")).toHaveValue("20 AWG · 0,5 мм² · жила Ø 0,81 мм");
+  fireEvent.change(wireWindow.getByLabelText("Ø наружный, мм"), { target: { value: "1,6" } });
+  fireEvent.click(wireWindow.getByRole("button", { name: /^Сохранить 1/ }));
+  await waitFor(() => expect(calls.find((call) => call.path === "/api/references/tech-operations/w-pvam")).toMatchObject({ method: "PATCH", body: { edits: [], hookup: {
     series: "ПВАМ", gauge_id: "g20", insulation: "", outer_d_mm: "1,6", voltage_v: "48", temp_min_c: "", temp_max_c: "", old: null,
-  }));
-  expect(calls.some((call) => call.method === "PATCH")).toBe(false); // the mirrored cells are written by the server
+  } } }));
+  expect(calls.filter((call) => call.method !== "GET")).toHaveLength(1); // the mirrored cells are written by the server
 
   openDbTab(/^Сечения AWG/);
-  fireEvent.click(await screen.findByText("только ГОСТ"));
-  expect(screen.getByRole("dialog", { name: "Сечение 0,07 мм²" })).toBeInTheDocument(); // a small window, not a row unfolded
-  expect(screen.queryByRole("button", { name: "Удалить сечение" })).toBeInTheDocument(); // no wire on 0,07
-  fireEvent.change(screen.getByLabelText("Ø жилы, мм"), { target: { value: "0,3" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить сечение" }));
+  // REF-W23: no AWG is «—» with the hint, not a cut «только ГОСТ»
+  fireEvent.click(await screen.findByTitle(/^Только ГОСТ/));
+  const size = within(screen.getByRole("dialog", { name: "Сечение 0,07 мм²" })); // a small window, not a row unfolded
+  expect(size.getByRole("button", { name: "Удалить сечение…" })).toBeInTheDocument(); // no wire on 0,07
+  expect(size.getByRole("button", { name: "Сохранить" })).toBeDisabled(); // nothing changed — nothing to write
+  fireEvent.change(size.getByLabelText("Ø жилы, мм"), { target: { value: "0,3" } });
+  fireEvent.click(size.getByRole("button", { name: /^Сохранить 1/ }));
   await waitFor(() => expect(calls.find((call) => call.path === "/api/references/wire-gauges/g07")).toMatchObject({
     method: "PUT", body: { awg: "", section_mm2: "0,07", conductor_d_mm: "0,3", strands: "" },
   }));
@@ -553,18 +557,18 @@ describe("hook-up wire window and a mistaken record «В архив»", () => {
     expect(screen.queryAllByText("—").length).toBeGreaterThan(0);
     fireEvent.click(mark);
     const window = screen.getByRole("dialog", { name: "Провод ПВАМ 0,50" });
-    expect(within(window).getByLabelText("Жила — сечение из таблицы")).toHaveValue("g20");
+    expect(within(window).getByLabelText("Сечение")).toHaveValue("20 AWG · 0,5 мм² · жила Ø 0,81 мм");
     fireEvent.click(within(window).getByRole("button", { name: "Отмена" })); // nothing changed: closes at once
     expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull();
 
     fireEvent.click(screen.getByText("ПВАМ 0,50"));
     fireEvent.change(screen.getByLabelText("Ø наружный, мм"), { target: { value: "1,6" } });
     fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
-    expect(screen.getByRole("dialog", { name: "Несохранённые изменения" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Продолжить правку" }));
+    expect(screen.getByRole("dialog", { name: "Несохранённые правки" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
     expect(screen.getByLabelText("Ø наружный, мм")).toHaveValue("1,6");
     fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
-    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+    fireEvent.click(screen.getByRole("button", { name: "Уйти без сохранения" }));
     expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull();
   });
 
@@ -620,14 +624,13 @@ it("edits D1–D3 right in the coax tab and copies them from the cable's family"
   render(<ReferencesPage principal={admin} initialTab="cab_coax" />);
 
   fireEvent.click(await screen.findByText("RG316"));
-  expect(screen.queryByLabelText("D2 кабеля")).toBeNull(); // the card first, the editor behind «Править»
+  expect(screen.queryByLabelText("D2 диэлектрик, мм")).toBeNull(); // the card first, the editor behind «Править»
   fireEvent.click(screen.getByRole("button", { name: "Править" }));
-  fireEvent.change(screen.getByLabelText("D2 кабеля"), { target: { value: "1,5" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-  await waitFor(() => expect(calls.find((call) => call.path === "/api/references/cables/diameters")?.body).toEqual({
-    cable: "RG316", dia_id: "d-316", old: { D1: "0,5", D2: "1,48", D3: "1,95" }, value: { D1: "0,5", D2: "1,5", D3: "1,95" },
-  }));
-  expect(calls.some((call) => call.method === "PATCH")).toBe(false); // nothing else changed
+  fireEvent.change(screen.getByLabelText("D2 диэлектрик, мм"), { target: { value: "1,5" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1/ }));
+  await waitFor(() => expect(calls.filter((call) => call.method !== "GET")).toEqual([{ path: "/api/references/tech-operations/w-rg316", method: "PATCH", body: {
+    edits: [], diameters: { dia_id: "d-316", old: { D1: "0,5", D2: "1,48", D3: "1,95" }, value: { D1: "0,5", D2: "1,5", D3: "1,95" } },
+  } }])); // nothing else changed
   expect(await screen.findByText("«RG316» сохранён")).toBeInTheDocument();
   await waitFor(() => expect(calls.filter((call) => call.path === "/api/references/cables")).toHaveLength(2)); // reloaded
 
@@ -635,26 +638,37 @@ it("edits D1–D3 right in the coax tab and copies them from the cable's family"
   fireEvent.click(screen.getByRole("button", { name: "Закрыть карточку" }));
   fireEvent.click(screen.getByText("RG-58 A/U"));
   fireEvent.click(screen.getByRole("button", { name: "Править" }));
-  fireEvent.click(screen.getByRole("button", { name: "Как у RG58: 1 · 2,95 · 3,5" }));
-  fireEvent.click(screen.getAllByRole("button", { name: "Сохранить" }).at(-1)!);
-  await waitFor(() => expect(calls.find((call) => call.path === "/api/references/cables/diameters")?.body).toEqual({
-    cable: "RG-58 A/U", dia_id: null, old: { D1: "", D2: "", D3: "" }, value: { D1: "1", D2: "2,95", D3: "3,5" },
+  fireEvent.click(screen.getByRole("checkbox", { name: "Пустые D1–D3 — как у RG58: 1 · 2,95 · 3,5" }));
+  fireEvent.change(screen.getByLabelText("D1 жила, мм"), { target: { value: "1,1" } }); // what was typed stays
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2/ }));
+  await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ edits: [],
+    diameters: { dia_id: null, old: { D1: "", D2: "", D3: "" }, value: { D1: "1,1", D2: "2,95", D3: "3,5" } },
   }));
 });
 
-it("moves a cable to another list from its editor, after a confirm that says its filled values are kept", async () => {
+it("moves a cable to another list from its window, after an ERP question that says its filled values are kept", async () => {
   const calls = mockApi();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const native = vi.spyOn(window, "confirm");
   render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
 
   fireEvent.click(await screen.findByText("ПВАМ 0,50"));
   expect(screen.getByText("по правилу: одна жила")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Перенести в"), { target: { value: "multi" } });
   expect(screen.getByText("Заполненные значения строки сохранятся при переносе.")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Перенести в «Многожильные кабели»" }));
+  // «Отмена» of the question: nothing is written, the record's window stays as it was
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Перенести «ПВАМ 0,50» в «Многожильные кабели»?" })).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Перенести в «Многожильные кабели»" })).toBeEnabled());
+  expect(calls.filter((call) => call.method !== "GET")).toEqual([]);
+  expect(screen.getByLabelText("Перенести в")).toHaveValue("multi");
 
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Заполненные значения строки сохранятся"));
-  await waitFor(() => expect(calls.find((call) => call.path === "/api/references/tech-operations/w-pvam/tab")).toMatchObject({ method: "PUT", body: { tab: "cab_multi" } }));
+  fireEvent.click(screen.getByRole("button", { name: "Перенести в «Многожильные кабели»" }));
+  const question = await screen.findByRole("dialog", { name: "Перенести «ПВАМ 0,50» в «Многожильные кабели»?" });
+  expect(question).toHaveTextContent("Заполненные значения строки сохранятся");
+  fireEvent.click(within(question).getByRole("button", { name: "Перенести" }));
+  await waitFor(() => expect(calls.filter((call) => call.method !== "GET"))
+    .toEqual([{ path: "/api/references/tech-operations/w-pvam", method: "PATCH", body: { edits: [], tab: "cab_multi" } }]));
+  expect(native).not.toHaveBeenCalled();
   expect(await screen.findByText("«ПВАМ 0,50» перенесён во вкладку «Многожильные кабели», заполненные значения сохранены")).toBeInTheDocument();
 });
 
@@ -664,7 +678,7 @@ it("shows the cable lists read-only without the reference edit right", async () 
   fireEvent.click(await screen.findByText("RG316"));
   expect(screen.getByRole("dialog", { name: "Карточка кабеля RG316" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Править" })).toBeNull();
-  expect(screen.queryByLabelText("D1 кабеля")).toBeNull();
+  expect(screen.queryByLabelText("D1 жила, мм")).toBeNull();
   expect(screen.queryByRole("button", { name: "+ Запись" })).toBeNull();
 });
 
@@ -1121,9 +1135,10 @@ describe("columns of each cable list (БД.ПРОВ cable_kind)", () => {
     onTestFinished(() => { multi.record!.fields = was; });
     render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
     fireEvent.click(await screen.findByText("КСПВГ 4x0,20"));
-    expect(screen.getByLabelText("Поле Материал изоляции жилы")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Поле Цвета")).toBeNull();
-    expect(screen.queryByLabelText("Поле Полка проводов")).toBeNull();
+    const window_ = within(screen.getByRole("dialog", { name: "Запись КСПВГ 4x0,20" }));
+    expect(window_.getByLabelText("Материал изоляции жилы")).toHaveValue("ПВХ");
+    expect(window_.queryByLabelText("Цвета")).toBeNull();
+    expect(window_.queryByLabelText("Полка проводов")).toBeNull();
   });
 
   it("«+ Столбец» and the removal go to the list's own base (tab), «+ Запись» creates a row of that list", async () => {
@@ -1150,8 +1165,8 @@ describe("columns of each cable list (БД.ПРОВ cable_kind)", () => {
     await waitFor(() => expect(calls.find((call) => call.path.endsWith("/columns/remove"))?.body).toEqual({ tab: "cab_multi", name: "Полка многожильных" }));
 
     fireEvent.click(screen.getByRole("button", { name: "+ Запись" }));
-    fireEvent.change(screen.getByLabelText("Поле Марка"), { target: { value: "ПВС 3x1" } });
-    fireEvent.click(screen.getByRole("button", { name: "Добавить запись" }));
+    fireEvent.change(within(screen.getByRole("dialog", { name: "Новая запись кабеля" })).getByLabelText(/^Марка/), { target: { value: "ПВС 3x1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
     await waitFor(() => expect(calls.find((call) => call.path === "/api/references/tech-operations")?.body)
       .toMatchObject({ tab: "cab_multi", fields: { "Марка": "ПВС 3x1" } }));
   });
@@ -1196,14 +1211,15 @@ describe("columns removed from a list 25.10 (owner: «всё, что без га
     render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
     expect(screen.queryByRole("columnheader", { name: "Цвета" })).toBeNull();
     fireEvent.click(await screen.findByText("КСПВГ 4x0,20"));
-    expect(screen.getByLabelText("Поле Цвета")).toHaveValue("серый");
-    expect(screen.getByLabelText("Поле Источник данных")).toHaveValue("Паритет, 15.10.2026");
+    const window_ = within(screen.getByRole("dialog", { name: "Запись КСПВГ 4x0,20" }));
+    expect(window_.getByLabelText("Цвета")).toHaveValue("серый");
+    expect(window_.getByLabelText("Источник данных")).toHaveValue("Паритет, 15.10.2026");
 
     fireEvent.click(screen.getByRole("button", { name: "+ Запись" }));
     const dialog = screen.getByRole("dialog", { name: "Новая запись кабеля" });
-    expect(within(dialog).queryByLabelText("Поле Цвета")).toBeNull();
-    expect(within(dialog).queryByLabelText("Поле Источник данных")).toBeNull();
-    expect(within(dialog).getByLabelText("Поле Марка")).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText("Цвета")).toBeNull();
+    expect(within(dialog).queryByLabelText("Источник данных")).toBeNull();
+    expect(within(dialog).getByLabelText(/^Марка/)).toBeInTheDocument();
   });
 
   it("shows «Источник данных» in a монтажный wire's window, not in the table", async () => {
@@ -1216,7 +1232,7 @@ describe("columns removed from a list 25.10 (owner: «всё, что без га
     await screen.findByText("UL1061 22AWG", { selector: "td.key strong" });
     for (const name of ["Источник данных", "Закупок", "Дата цены", "Вкладка", "Почему здесь"]) expect(screen.queryByRole("columnheader", { name })).toBeNull();
     fireEvent.click(screen.getByText("UL1061 22AWG", { selector: "td.key strong" }));
-    expect(screen.getByLabelText("Источник")).toHaveValue("Склад ЦАР");
+    expect(screen.getByLabelText("Источник данных")).toHaveValue("Склад ЦАР");
     expect(screen.getByLabelText("Закупок")).toHaveValue("4");
   });
 });

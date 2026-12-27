@@ -3,7 +3,7 @@ import { api, failureText, type Principal } from "./api";
 import { DataTable, type DataColumn, type FrameMenuItem } from "./DataTable";
 import { hasAccess } from "./navigation";
 import { PageWindow } from "./PageWindow";
-import { fieldTitle } from "./referenceLabels";
+import { fileTitle } from "./referenceLabels";
 
 /* «Скачать для правки» / «Загрузить исправленную» (владелец 14.10: «во всех базах данных должна быть возможность скачать
    таблицу и вставить исправленную»). Файл .xlsx собирает сервер (references/roundtrip.py): «ID записи», все поля вкладки
@@ -112,7 +112,7 @@ export function useReferenceRoundtrip({ tab, principal, onApplied }: {
     setBusy(true); setError("");
     try {
       const { fields, titles } = await roundtripApi.fields(table, kind);
-      const shown = Object.fromEntries(fields.map((field) => [field, titles[field] ?? fieldTitle(field)]));
+      const shown = Object.fromEntries(fields.map((field) => [field, titles[field] ?? fileTitle(field)]));
       const file = await roundtripApi.exportFile(table, kind, shown);
       saveFile(file.file_name, file.content_type, file.content_base64);
     } catch (reason) {
@@ -241,11 +241,11 @@ export function RoundtripWindow({ table, fileName, content, close, onApplied }: 
       {busy && !report && <div className="empty">Проверяю файл…</div>}
       {report && <>
         {applied && <div className="success-banner" role="status">
-          Записано: изменено {records} {plural(records, "запись", "записи", "записей")}, добавлено {fresh}.
+          Записано: {plural(records, "изменена", "изменены", "изменено")} {records} {plural(records, "запись", "записи", "записей")}, добавлено {fresh}.
           {skipped.length > 0 && ` Пропущено строк: ${skipped.length}.`}</div>}
         <div className="chip-row" aria-label="Итог проверки">
-          <span className="chip-item"><b className="tnum">{records}</b> {applied ? "изменено" : "изменится"} ({changes.length} {plural(changes.length, "поле", "поля", "полей")})</span>
-          <span className="chip-item"><b className="tnum">{fresh}</b> {applied ? "добавлено" : "новых"}</span>
+          <span className="chip-item"><b className="tnum">{records}</b> {applied ? plural(records, "изменена", "изменены", "изменено") : plural(records, "изменится", "изменятся", "изменятся")} ({changes.length} {plural(changes.length, "поле", "поля", "полей")})</span>
+          <span className="chip-item"><b className="tnum">{fresh}</b> {applied ? "добавлено" : plural(fresh, "новая", "новые", "новых")}</span>
           <span className="chip-item"><b className="tnum">{report.unchanged}</b> без изменений</span>
           {report.conflicts.length > 0 && <span className="chip-item tone-warn"><b className="tnum">{report.conflicts.length}</b> изменены после скачивания</span>}
           {report.not_found.length > 0 && <span className="chip-item tone-warn"><b className="tnum">{report.not_found.length}</b> нет записи</span>}

@@ -383,6 +383,41 @@ def test_terminal_columns_under_the_screen_titles_read_back_even_when_moved(refe
     assert record["fields"]["terStep"] == "1,6"
 
 
+@pytest.mark.parametrize("table, maker, series, articles", [
+    ("lug", "КВТ", "НВИ 1.5", ("НВИ 1.5-3", "НВИ 1.5-4")),
+    ("ter", "JST", "GH", ("SSHL-002T-P0.2", "SSHL-003T-P0.2")),
+])
+def test_the_preview_names_a_lug_or_a_contact_by_its_article(references_api, table, maker, series, articles):  # noqa: F811
+    """REF-W26: the sizes of one series share «maker | series | series»; the preview names the row that changed."""
+    response = references_api.put("/api/references/tech-operations/snapshot", json={
+        "schema_version": 14,
+        "records": [{"tab": table, "display_text": f"{maker} | {series} | {series}", "source_sheet": "БД.ТЕР",
+                     "fields": {"Производитель": maker, "Series": series, "Артикул контакта (REEL)": article,
+                                "Материал контакта": "медь"}}
+                    for article in articles],
+    })
+    assert response.status_code == 200, response.text
+
+    changed = []
+
+    def change(rows):
+        changed[:] = [rows[1][_column(rows, "Артикул контакта (REEL)")]]
+        rows[1][_column(rows, "Материал контакта")] = "латунь"
+
+    for dry_run in (1, 0):
+        report = _upload(references_api, _edited(_download(references_api, table), change), dry_run=dry_run, table=table).json()
+        assert changed[0] in articles and [row["title"] for row in report["updated"]] == changed, report
+
+
+def test_a_file_with_the_sheets_old_unit_header_still_reads_back(references_api):  # noqa: F811
+    """REF-W21 is words on the screen: a file whose header says «мм2» loads as before, the field keeps its key."""
+    _seed(references_api)
+    content = _download(references_api, titles={"Сечение, мм2": "Сечение, мм2"})
+    report = _upload(references_api, content, dry_run=1).json()
+    assert report["ignored_columns"] == [] and report["updated"] == []
+    assert {"field": "Сечение, мм2", "title": "Сечение, мм2"} in report["columns"]
+
+
 def test_a_viewer_downloads_but_does_not_load_and_maps_stay_the_buyers(references_api):
     _seed(references_api)
     content = _download(references_api)

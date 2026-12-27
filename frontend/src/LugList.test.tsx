@@ -81,13 +81,13 @@ it("«Наконечники»: only lugs, in blocks by family, size then articl
   expect(screen.queryByText("SXH-001T-P0.6")).toBeNull();
   const heads = listHeads().map((head) => head.textContent?.trim());
   // «Наименование» (НКИ, НШВИ) — заголовок блока, колонкой не повторяется
-  expect(heads.slice(0, 5)).toEqual(["Производитель", "Серия", "Артикул", "Сечение, мм²", "AWG"]);
+  expect(heads.slice(0, 6)).toEqual(["Артикул", "Сечение, мм²", "AWG", "Аппликатор", "Производитель", "Серия"]);
   expect(heads).not.toContain("От мм2");
   expect(heads).not.toContain("Наименование");
   const rows = screen.getAllByRole("row").filter((row) => row.textContent?.includes("НКИ "));
-  expect(rows.map((row) => within(row).getAllByRole("cell")[2].textContent)).toEqual(["НКИ 1.5-4", "НКИ 2.5-4"]);
-  expect(within(rows[0]).getAllByRole("cell")[3].textContent).toBe("0,5–1,5");
-  expect(within(rows[0]).getAllByRole("cell")[4].textContent).toBe("20–16");
+  expect(rows.map((row) => within(row).getAllByRole("cell")[0].textContent)).toEqual(["НКИ 1.5-4", "НКИ 2.5-4"]);
+  expect(within(rows[0]).getAllByRole("cell")[1].textContent).toBe("0,5–1,5");
+  expect(within(rows[0]).getAllByRole("cell")[2].textContent).toBe("20–16");
   // its own «+ Столбец»: «Наконечники» is its own table (owner 28.10.2026), a column added here is not the terminals'
   expect(inColumns("+ Столбец")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Без аппликатора · 1/ })).toBeInTheDocument();
@@ -133,7 +133,7 @@ it("legacy personal and shared lug layouts cannot restore the packaging split; b
   render(<ColumnViewsProvider><ReferencesPage principal={admin} initialTab="lug" /></ColumnViewsProvider>);
   const article = await screen.findByText("НКИ-1 / НКИ-2");
   await waitFor(() => expect(calls.some((call) => call.path === "/api/references/column-views")).toBe(true));
-  expect(listHeads().map((head) => head.textContent?.trim())).toEqual(["Производитель", "Артикул"]);
+  expect(listHeads().map((head) => head.textContent?.trim())).toEqual(["Артикул", "Производитель"]);
   expect(window.localStorage.getItem("erp-table:db:lug")).toBe(JSON.stringify(legacy));
   fireEvent.click(article);
   // RD8: the record window — fields under their captions, grouped

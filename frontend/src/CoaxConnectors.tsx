@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { PageWindow } from "./PageWindow";
-import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
+import { cellContent, DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import type { TechOperationRecord } from "./api";
 import { fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { coaxShieldKind_ } from "./tcGenLogic";
@@ -154,6 +154,16 @@ const BUILT_IN = new Set(["Артикул поставщика", "HEX обжим
   "Волновое сопротивление, Ом", "Частота до, ГГц", "КСВ", "Наименование", "Источник данных", "Тип пина", "Тип экрана",
   "Полярность", "Примечание", DEPTH, DEPTH_SOURCE, BANDS, BANDS_SOURCE].map((name) => name.toLowerCase()));
 
+/** Текстовая колонка в узком окне режется «…» (coaxConnectors.css) — полный текст подсказкой (REF-W28). */
+function withFullText(column: DataColumn<TechOperationRecord>): DataColumn<TechOperationRecord> {
+  if (!column.wrap) return column;
+  return { ...column, render: (record) => {
+    const value = column.value(record);
+    const shown = column.render ? column.render(record) : cellContent(column, value);
+    return String(value ?? "") ? <span title={String(value)}>{shown}</span> : shown;
+  } };
+}
+
 /** Ссылка на карточку товара: видно сайт, полный адрес — в подсказке; клик открывает карточку, строку не выбирает. */
 function SiteLink({ href }: { href: string }) {
   if (!/^https?:\/\//i.test(href)) return <>{href || "—"}</>;
@@ -269,7 +279,7 @@ export function CoaxConnectors({ records, canEdit, onEdit, editOnClick = false, 
       <DataTable
         label="Коаксиальные разъёмы"
         rows={rows}
-        columns={columns}
+        columns={columns.map(withFullText)}
         rowKey={(record) => record.id}
         // Новый ключ — столбцы 25.10 (скрытых нет): раскладка, сохранённая до него, ни один не прячет. Общего набора нет.
         storageKey="db:coax-connectors-2510"
