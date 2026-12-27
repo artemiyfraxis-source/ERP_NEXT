@@ -67,6 +67,8 @@
   .pack-scroll .pack-table.intake-accept-table td.intake-place-cell { grid-column: 3 / 5; }
   .pack-scroll .pack-table.intake-accept-table td.intake-otk-cell { grid-column: 1 / -1; padding: 0; }
   .pack-scroll .pack-table.intake-beyond-table tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pack-scroll .pack-table.intake-beyond-table td.pack-name { grid-column: 2 / -1; }
+  .pack-scroll .pack-table.intake-beyond-table td.num { align-self: end; }
 }
 .intake-window-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 12px; }
 @media (pointer: coarse) {
@@ -315,8 +317,8 @@
 .board.ib .board-column-head { flex-wrap: wrap; gap: 0 8px; }
 /* Цех: «принято 80 из 90 · осталось 10» — рядом с номером КБ, а не отдельной строкой. */
 .board.ib .kb-list tr:not(:has(> .grn)) > td.n { flex: 1 1 0; min-width: 8em; }
-/* Планшет 1024: номер, количество и ГРН — одной строкой. */
-@media (min-width: 641px) and (max-width: 1100px) {
+/* Ноутбук и планшет, пять колонок с работой: номер, количество и ГРН — одной строкой. */
+@media (min-width: 641px) and (max-width: 1500px) {
   .board.ib .board-column-body { padding-inline: 4px; }
   .board.ib .board-card { padding-inline: 8px; }
   .board.ib .kb-list tr { gap: 2px 6px; }
