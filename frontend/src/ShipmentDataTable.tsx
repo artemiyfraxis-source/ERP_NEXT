@@ -1,3 +1,4 @@
+import { NOTHING, ServerSaid, type Result } from "./ServerSaid";
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
@@ -100,7 +101,7 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
         {options.map(([key, name]) => <option key={key} value={key}>{name}</option>)}
         {draft && !options.some(([key]) => key === draft) && <option value={draft}>{draft}</option>}</select>
       : <input {...common} type={kind === "date" ? "date" : kind} onChange={(event) => { setDraft(event.target.value); setError(""); }} />}
-    {dash !== undefined && <DashButton label={label} title={dash === DASH ? undefined : "УПД нет — отправляем без него"} onClick={() => void send(dash)} />}
+    {dash !== undefined && <DashButton label={label} text={hook ? (dash === DASH ? "нет данных" : "без УПД") : ""} title={dash === DASH ? undefined : "УПД нет — отправляем без него"} onClick={() => void send(dash)} />}
     {!error && kind !== "select" && warn?.(draft) && <span className="inline-field-warning tone-warn" role="status">{warn(draft)}</span>}
     {error && <span className="inline-field-error" role="alert">{error}</span>}
   </span>;
@@ -144,6 +145,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   const [local, setLocal] = useState<Record<string, DispatchShipment>>({});
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  const [result, setResult] = useState<Result>(NOTHING);
   // № и дата, подставленные из файла УПД: серая пометка «из файла».
   const [fromFile, setFromFile] = useState<Record<string, boolean>>({});
   // Строка, которую только что правили, не исчезает из «Моих действий», пока человек на экране: видно, что сохранилось.
@@ -214,9 +216,9 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     throw new Error(shippingFailureText(cause, "Не удалось сохранить отправку"));
   };
   const save = async (shipment: DispatchShipment, field: Field, value: string) => {
-    setError("");
+    setError(""); setNote(""); setResult(NOTHING);
     try {
-      const saved = await saveShipment(fresh(shipment), { [field.draft]: value });
+      const saved = await saveShipment(fresh(shipment), { [field.draft]: value }, {}, (said) => setResult({ done: `${shipmentTitle(shipment)}: сохранено`, said }));
       setLocal((current) => ({ ...current, [saved.id]: saved })); setKept((current) => ({ ...current, [saved.id]: true }));
       await reload();
     } catch (reason) { await fail(reason); }
@@ -278,6 +280,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     <p className="sd-legend"><span className="sd-swatch" />не хватает — нажмите на ячейку и впишите, или «—», если данных нет</p>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {confirmWindow}
+    <ServerSaid {...result} />
     {note && <p className="sd-legend" role="status">{note}</p>}
     {rows.length === 0
       ? <div className="empty">{mine && canEdit ? "Для вас внести нечего. Нажмите «Все отправки», чтобы увидеть остальные." : "Отправок нет."}</div>

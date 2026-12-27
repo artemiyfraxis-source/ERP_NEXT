@@ -4,8 +4,7 @@
 @media (max-width: 640px) { .delivery-fields { grid-template-columns: minmax(0, 1fr); } }
 .delivery-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .delivery-field.wide { grid-column: 1 / -1; }
-.delivery-field > label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-.delivery-label { color: var(--muted-foreground); font-size: 12px; }
+.delivery-label { color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
 .delivery-input { display: flex; gap: 6px; align-items: center; }
 .delivery-input > input { flex: 1; min-width: 0; }
 .delivery-field input, .delivery-field select { min-height: 36px; box-sizing: border-box; }
@@ -57,3 +56,29 @@
   .board-window .board-positions .board-table tr:first-child { margin-top: 8px; }
   .board-window .board-table .num { white-space: normal; }
 }
+/* Адрес и получатель из справочника заказчика (`CustomerPicker.tsx`). */
+.delivery-field { position: relative; }
+.delivery-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-height: 18px; }
+.delivery-panel { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+.intake-field-label .delivery-mark { font-weight: 600; }
+.delivery-head .link-button { margin-left: auto; padding: 0; font-size: 12px; line-height: 18px; }
+.delivery-head > .link-button + .delivery-choice > .link-button { margin-left: 0; }
+.delivery-mark { padding: 0 6px; border-radius: 999px; background: var(--chip-success-bg); color: var(--chip-success-fg); font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap; }
+.delivery-record { display: flex; align-items: center; gap: 4px; min-height: 36px; box-sizing: border-box; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); font-size: 14px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.delivery-choice { display: contents; }
+.delivery-record > span:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.delivery-record button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-foreground); font-size: 16px; line-height: 1; }
+.delivery-record button:hover { background: var(--accent); color: var(--foreground); }
+.delivery-pick { display: flex; align-items: center; width: 100%; min-height: 36px; box-sizing: border-box; padding: 4px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--muted-foreground); font-size: 14px; text-align: left; }
+.delivery-pick::after { content: "▾"; margin-left: auto; }
+.delivery-pick[aria-expanded="true"] { border-color: var(--primary); }
+.delivery-options { position: absolute; top: calc(100% + 4px); right: 0; left: 0; z-index: 5; max-height: 264px; margin: 0; padding: 4px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 8px 24px rgba(0, 26, 24, .16); list-style: none; }
+.delivery-options > li { padding: 6px 8px; border-radius: 6px; font-size: 13px; line-height: 1.35; cursor: pointer; overflow-wrap: anywhere; }
+.delivery-options > li[aria-selected="true"] { background: var(--bg-teal-8); }
+.delivery-options > li small { display: block; color: var(--muted-foreground); font-size: 12px; }
+.delivery-options > li.other { margin-top: 4px; border-top: 1px solid var(--border); border-radius: 0 0 6px 6px; color: var(--primary); font-weight: 600; }
+.delivery-owner { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; margin: 0; color: var(--muted-foreground); font-size: 12.5px; }
+.delivery-owner a { color: var(--primary); font-weight: 600; }
+.delivery-fields.wide-grid .delivery-options { right: auto; width: max(100%, 280px); }
+@media (max-width: 640px) { .delivery-fields.delivery-wide { grid-template-columns: minmax(0, 1fr); } .delivery-fields.wide-grid .delivery-options { right: 0; width: auto; } }
+@media (pointer: coarse) { .delivery-record, .delivery-pick { min-height: 44px; } .delivery-record button { width: 40px; height: 40px; } .delivery-options > li { padding: 10px 8px; } .delivery-head .link-button { min-height: 40px; margin-block: -10px; } .delivery-owner a { padding-block: 10px; margin-block: -10px; } }

@@ -364,7 +364,15 @@ it("«Взять данные КБ» — в «⋯» окна у активной
   openMenu();
   fireEvent.click(screen.getByRole("menuitem", { name: "Взять данные КБ" }));
   await waitFor(() => expect(writes()).toEqual([{ url: "/api/shipping/shipments/s1/head", method: "PUT", body: { version: 5, refresh_delivery: true } }]));
-  expect(await screen.findByText("Доставка обновлена. Перепечатайте этикетки и документы.")).toBeInTheDocument();
+  expect(await screen.findByText("Доставка обновлена")).toHaveClass("success-banner");
+  expect(screen.getByText("Перепечатайте этикетки и документы").closest(".warning-inline")).toBeInTheDocument();
+  cleanup();
+  fetcher.mockImplementation(async () => json({ shipment: shipment({ status: "Упакована", shipped_at: null }), warnings: ["Перепечатайте PL-1", "Проверьте трек"] }));
+  render(<ShipHost value={shipment({ status: "Упакована", shipped_at: null })} />);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Взять данные КБ" }));
+  expect(await screen.findByText("Доставка обновлена")).toHaveClass("success-banner");
+  expect([...screen.getByText("Проверьте трек").closest(".warning-inline")!.children].map((line) => line.textContent)).toEqual(["Перепечатайте PL-1", "Проверьте трек"]);
   cleanup();
   render(<ShipHost value={shipment()} />);
   openMenu();
