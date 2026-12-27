@@ -472,7 +472,7 @@ it("opens the item window at once when the search hit an exact factory number, a
   expect(calls.filter((path) => path.startsWith("/api/production/registry/kb")).at(-1)).toContain("limit=1");
   expect(screen.getByRole("tab", { name: /Все/ })).toHaveTextContent("1");
   // «Кол-во» в точном поиске — найдено из заказа КБ: строка согласна сама с собой.
-  expect(screen.getByText("Кабель ВЧ RG-316, SMA–SMA").closest("tr")).toHaveTextContent(/1 из 3/);
+  expect(screen.getAllByText("Кабель ВЧ RG-316, SMA–SMA").find((node) => node.closest("tr"))!.closest("tr")).toHaveTextContent(/1 из 3/);
   fireEvent.click(within(item).getAllByRole("button", { name: "Закрыть" })[0]);
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   // Вкладка статуса с тем же номером окно не повторяет; новый поиск того же номера — открывает снова.

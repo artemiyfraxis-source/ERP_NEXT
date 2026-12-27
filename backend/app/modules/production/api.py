@@ -2312,6 +2312,8 @@ def qc_rejections(
             "task_id": str(item["task_id"]), "project": item["project"],
             "item_index": str(item["item"] or "").strip().rsplit(".", 1)[-1],
             "by_items": item["by_items"],
+            # Кто забраковал коробку (решение — `decision.decided_by`) и отменено ли её задание: доска ОТК отменённых не ведёт.
+            "inspector": item["inspector"], "cancelled": item["cancelled"],
             # Почему «Использовать как есть» сервер не примет (класс дефекта СТО — та же проверка, что у команд), "" —
             # можно: «Исправить решение» закрывает вариант сразу, а не после заполненной формы. Замер КСВН — только при записи.
             "use_as_is_refusal": box_use_as_is_refusal(inspection),
