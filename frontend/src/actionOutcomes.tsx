@@ -11,6 +11,7 @@ import "./intakeCardWindow.css";
    — поздний ответ чужих строк не трогает: два отказа стоят рядом, каждый назван своим действием;
    — у одного действия прав тот ответ, чьё нажатие позже, а не тот, что позже пришёл: опоздавший отказ не встаёт поверх «Отгружено»,
      опоздавшая удача нового отказа не стирает, а встаёт рядом;
+   — отказ не стирает удачу того же действия: «изменилась» без «Отгружено» рядом читалось бы как «не уехала»;
    — просьба перепечатать документы стоит, пока её не закроют (×) или не напечатают документы этой отправки.
    Прочитанные удачи убирает новое нажатие человека, а не чей-то ответ; удача, которой он ещё не видел (её окно было под другим),
    ждёт показа. Всё, что пишет сюда, живёт дольше окна, из которого нажали:
@@ -41,11 +42,13 @@ export const actionName = (key: string) => NAMES[key.split(":")[0]] ?? "Дейс
 
 export interface Outcomes {
   lines: Line[];
-  /** Итог действия `key`: удача, отказ или и то и другое (часть сделана). `press` — номер его нажатия; нет — «сейчас»;
+  /** Итог действия `key`: удача, отказ или и то и другое (часть сделана). `press` — номер его нажатия, взятый до запроса;
    *  `null` — не попытка вовсе («подождите»): порядка не меняет. */
-  tell: (key: string, about: About | undefined, told: Told, press?: number | null) => void;
-  /** Строки действия больше нет: человек закрыл отказ (без `press`), или оно удалось молча. Просьба перепечатать остаётся. */
-  drop: (key: string, press?: number) => void;
+  tell: (key: string, about: About | undefined, told: Told, press: number | null) => void;
+  /** Действие удалось молча: его прежнего отказа больше нет. `done` — чем удалось, если об этом сказано в другой строке. */
+  drop: (key: string, press: number, done?: string) => void;
+  /** Человек закрыл отказ (×). */
+  close: (key: string) => void;
   /** Человек закрыл слова сервера (×). */
   hush: (key: string) => void;
   /** Печать документов отправки началась; вызвать ответ — напечатаны, просьба перепечатать, стоявшая до печати, снята. */
@@ -62,16 +65,21 @@ export function useOutcomes(): Outcomes {
   const [lines, setLines] = useState<Line[]>([]);
   // Функции не меняются от рендера к рендеру и состояния из него не держат: ответ, пришедший через минуту, пишет в то, что есть сейчас.
   const acts = useMemo(() => {
-    /** Последнее нажатие каждого действия, на которое уже ответили. */
-    const answered = new Map<string, number>();
-    const isLate = (key: string, press: number) => { const late = press < (answered.get(key) ?? 0); if (!late) answered.set(key, press); return late; };
+    /** На что у каждого действия уже ответили: последнее удавшееся и последнее отказанное нажатие; слова удачи и когда их сказали. */
+    const book = new Map<string, { ok: number; refused: number; done: string; at: number }>();
+    const bookOf = (key: string) => book.get(key) ?? { ok: 0, refused: 0, done: "", at: 0 };
     /** Что от строки остаётся, когда её итог прочитан: просьба перепечатать; нет её — и строки нет. */
     const asks = (line: Line): Line[] => { const said = line.said.filter(isReprint); return said.length ? [{ ...line, done: "", error: "", open: undefined, said }] : []; };
-    const drop: Outcomes["drop"] = (key, press) => {
-      if (press !== undefined && isLate(key, press)) return;
-      setLines((current) => current.flatMap((line) => line.key === key ? asks(line) : [line]));
+    /** Отказа больше нет; удача, стоявшая рядом, остаётся. */
+    const pardon = (line: Line): Line[] => line.done ? [{ ...line, error: "" }] : asks(line);
+    const change = (key: string, next: (line: Line) => Line[]) => setLines((current) => current.flatMap((line) => line.key === key ? next(line) : [line]));
+    const close = (key: string) => change(key, pardon);
+    const drop: Outcomes["drop"] = (key, press, done = "") => {
+      const was = bookOf(key), at = nextPress();
+      book.set(key, { ...was, ...(press >= was.ok ? { ok: press, done, at } : {}) });
+      if (press >= was.refused) change(key, pardon);
     };
-    const hush = (key: string) => setLines((current) => current.flatMap((line) => line.key !== key ? [line] : line.done || line.error ? [{ ...line, said: [] }] : []));
+    const hush = (key: string) => change(key, (line) => line.done || line.error ? [{ ...line, said: [] }] : []);
     const printing: Printing = (id) => {
       const press = nextPress();
       return () => setLines((current) => current.flatMap((line) => {
@@ -80,14 +88,23 @@ export function useOutcomes(): Outcomes {
         return line.done || line.error || said.length ? [{ ...line, said }] : [];
       }));
     };
-    const tell: Outcomes["tell"] = (key, about, { done = "", said = [], error = "", open, docs }, press = nextPress()) => {
-      const late = press !== null && isLate(key, press), at = nextPress();
-      if (late && !done && !said.length) return;  // опоздавший отказ: на то же уже ответили позже нажатому
+    const tell: Outcomes["tell"] = (key, about, { done = "", said = [], error = "", open, docs }, press) => {
+      const was = bookOf(key), at = nextPress();
+      const good = !error || Boolean(done);  // удалось, хотя бы частью
+      const newest = press === null || press >= was.ok;
+      const stale = press !== null && press < Math.max(was.ok, was.refused);  // на нажатое позже уже ответили: этот отказ запоздал
+      if (stale && !good && !said.some(isReprint)) return;
+      if (press !== null) book.set(key, { ok: good ? Math.max(was.ok, press) : was.ok, refused: error ? Math.max(was.refused, press) : was.refused,
+        done: good && newest ? done : was.done, at: good && newest ? at : was.at });
       setLines((current) => {
         const now = current.find((line) => line.key === key);
-        if (late && now?.done && !said.some(isReprint)) return current;
-        const kept = (now?.said ?? []).filter((text) => (late || isReprint(text)) && !said.includes(text));
-        const next: Line = { key, about, done: (late && now?.done) || done, said: [...kept, ...said], error: late ? now?.error ?? "" : error, open, docs: docs ?? (kept.length ? now?.docs : undefined), at };
+        const stood = now?.done ?? "";
+        // Удача стоит, пока её не прочли. Отказ нажатого раньше, чем она пришла, возвращает её и прочитанную: одного его мало — дело сделано.
+        const shown = good ? (newest ? done || stood : stood || done) : stood || (press !== null && press < was.at ? was.done : "");
+        const kept = (now?.said ?? []).filter((text) => (isReprint(text) || stale || (stood !== "" && shown === stood)) && !said.includes(text));
+        const next: Line = { key, about: about ?? now?.about, done: shown, said: [...kept, ...said], at,
+          error: (stale ? "" : error) || (now?.error && press !== null && press < was.refused ? now.error : ""),
+          open: open ?? (stood && shown === stood ? now?.open : undefined), docs: docs ?? (kept.length ? now?.docs : undefined) };
         return [...current.filter((line) => line.key !== key), next];
       });
     };
@@ -106,7 +123,7 @@ export function useOutcomes(): Outcomes {
       await reload();
       return !partial;
     };
-    return { tell, drop, hush, printing, begin, read, run };
+    return { tell, drop, close, hush, printing, begin, read, run };
   }, []);
   return { lines, ...acts };
 }
@@ -123,14 +140,14 @@ const names = (done: string, about: About) => done.includes(about.title) || Bool
 export function OutcomeLines({ outcomes, own, only, more = [], reads = [], onOpen }: {
   outcomes: Outcomes; own?: string; only?: string; more?: string[]; reads?: Array<{ name?: string; text: string; close?: () => void }>; onOpen?: (id: string) => void;
 }) {
-  const { drop, hush, read } = outcomes;
+  const { close, hush, read } = outcomes;
   const lines = only === undefined ? outcomes.lines : outcomes.lines.filter((line) => line.about?.id === only);
   const fresh = lines.filter((line) => !line.seen).map((line) => line.key).join("\n");
   useEffect(() => { if (fresh) read(fresh.split("\n")); }, [fresh, read]);
   const rest = more.filter((text) => !lines.some((line) => line.said.includes(text)));
-  const refusal = (key: string, name: string, text: string, close?: () => void) => <div key={key} className="act-refusal">
+  const refusal = (key: string, name: string, text: string, shut?: () => void) => <div key={key} className="act-refusal">
     <div className="error-banner" role="alert">{name && <><strong>{name}:</strong>{" "}</>}{text}</div>
-    {close && <button type="button" className="act-refusal-close" aria-label={`Закрыть сообщение${name ? `: ${name}` : ""}`} onClick={close}>×</button>}
+    {shut && <button type="button" className="act-refusal-close" aria-label={`Закрыть сообщение${name ? `: ${name}` : ""}`} onClick={shut}>×</button>}
   </div>;
   /** Слова сервера без зелёной строки над ними: чьи они и о чём — сказать больше некому. */
   const named = (line: Line) => {
@@ -140,7 +157,7 @@ export function OutcomeLines({ outcomes, own, only, more = [], reads = [], onOpe
   const doneText = (line: Line) => line.done && line.about && line.about.id !== own && !names(line.done, line.about) ? `${line.about.title}: ${line.done}` : line.done;
   return <>
     {reads.map((read, index) => read.text && refusal(`read:${index}`, read.name ?? "", read.text, read.close))}
-    {lines.map((line) => line.error && refusal(line.key, [actionName(line.key), line.about && line.about.id !== own ? line.about.title : ""].filter(Boolean).join(" · "), line.error, () => drop(line.key)))}
+    {lines.map((line) => line.error && refusal(line.key, [actionName(line.key), line.about && line.about.id !== own ? line.about.title : ""].filter(Boolean).join(" · "), line.error, () => close(line.key)))}
     {lines.map((line) => (line.done || line.said.length > 0) && <div key={line.key}>
       {line.said.some(isReprint)
         ? <><ServerSaid done={doneText(line)} /><div className="act-refusal act-ask"><ServerSaid said={named(line)} />

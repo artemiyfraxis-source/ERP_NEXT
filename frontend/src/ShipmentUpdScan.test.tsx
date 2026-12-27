@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Shipment, WarehouseReceiptScan } from "./api";
 import { setRightsPrincipal } from "./rights";
 import { forgetUnanswered } from "./scanReread";
+import type { Report } from "./ShipmentCard";
 import { ShipmentUpdScan } from "./ShipmentUpdScan";
 
 /* Сам сканер, опрос и склейка страниц — useUpdScan (проверен у приёмки); здесь — что делает карточка отправки с ответом. */
@@ -33,7 +34,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); setRightsPrincipal(null); vi.unstubAllGlobals(); });
 const show = (value = shipment()) => { 
-  const onApplied = vi.fn(), close = vi.fn(), onStale = vi.fn(), onLate = vi.fn();
+  const onApplied = vi.fn(), close = vi.fn(), onStale = vi.fn(), onLate = vi.fn<Report>();
   const view = (next: Shipment) => <ShipmentUpdScan shipment={next} close={close} onApplied={onApplied} onStale={onStale} onLate={onLate} />;
   const { rerender } = render(view(value));
   return { onApplied, close, onStale, onLate, update: (next: Shipment) => rerender(view(next)) };
@@ -108,7 +109,7 @@ it("окно закрыли во время «Вношу УПД…»: чем к�
     expect(screen.getByText("Вношу УПД в отправку…")).toBeInTheDocument();
     cleanup();
     finish(answer);
-    await waitFor(() => expect(onLate).toHaveBeenCalledWith(outcome));
+    await waitFor(() => expect(onLate).toHaveBeenCalledWith(outcome, expect.any(Number)));
   }
 });
 

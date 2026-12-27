@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { actionName, nextPress, OutcomeLines, useOutcomes, type Outcomes } from "./actionOutcomes";
+import store from "./actionOutcomes.tsx?raw";
 import type { DispatchShipment } from "./productionIntakeApi";
-import { NoUpdWindow, ShipWithoutDataWindow } from "./ShipmentCard";
+import { NoUpdWindow, ShipWithoutDataWindow, type Report } from "./ShipmentCard";
 
 /* Правило итогов — перебором, а не случаями: действия × порядок ответов × что закрыто × чем кончились. Окна настоящие,
    третье действие идёт через тот же `run`, что кнопки страницы и карточки. После обоих ответов каждый отказ стоит на экране и
@@ -35,7 +36,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 function Card({ outcomes }: { outcomes: Outcomes }) {
   const [open, setOpen] = useState<Key[]>(["bare", "noupd"]);
   const close = (key: Key) => () => setOpen((now) => now.filter((item) => item !== key));
-  const report = (key: Key) => async (told: Parameters<Outcomes["tell"]>[2]) => { outcomes.tell(`${key}:s1`, about, told); await reload(); };
+  const report = (key: Key) => async (told: Parameters<Outcomes["tell"]>[2], press: number) => { outcomes.tell(`${key}:s1`, about, told, press); await reload(); };
   return <>
     <button type="button" onClick={() => void outcomes.run("cancel:s1", about, async () => { const response = await fetch("/api/s1/cancel"); if (!response.ok) throw new Error((await response.json()).detail); return {}; }, `Заявка отменена: ${TITLE}`, reload)}>cancel</button>
     {(["bare", "noupd"] as const).map((key) => <button key={key} type="button" onClick={close(key)}>закрыть {key}</button>)}
@@ -98,8 +99,8 @@ const alerts = () => screen.queryAllByRole("alert").map((item) => item.textConte
 
 it("отказ снимает только своя удача или человек: чужая удача, новое нажатие и чужой отказ его не трогают", () => {
   render(<Board steps={({ tell, begin }) => ({
-    "отказ A": () => tell("bare:s1", about, { error: "нет даты" }), "удача A": () => tell("bare:s1", about, { done: "отмечена" }),
-    "отказ B": () => tell("pack:900К.1", undefined, { error: "нет места" }), "удача B": () => tell("pack:900К.1", undefined, { done: "упаковано" }), "новое нажатие": begin,
+    "отказ A": () => tell("bare:s1", about, { error: "нет даты" }, nextPress()), "удача A": () => tell("bare:s1", about, { done: "отмечена" }, nextPress()),
+    "отказ B": () => tell("pack:900К.1", undefined, { error: "нет места" }, nextPress()), "удача B": () => tell("pack:900К.1", undefined, { done: "упаковано" }, nextPress()), "новое нажатие": begin,
   })} />);
   press("отказ A"); press("отказ B");
   expect(alerts()).toEqual(["Отметить отгруженной без данных: нет даты", "Упаковать: нет места"]);
@@ -115,8 +116,8 @@ it("отказ снимает только своя удача или челов
 
 it("одно действие двух отправок — две строки; сделано частично — и удача, и отказ в одной; чтение и печать стоят отдельно", () => {
   render(<Board steps={({ tell }) => ({ go: () => {
-    tell("ship:s1", about, { error: "изменилась" }); tell("ship:s2", { id: "s2", title: "901К.1" }, { error: "нет трека" });
-    tell("pack:900К.1", undefined, { done: "Упаковано 1 КБ", said: ["перепечатайте PL"], error: "Не упаковано 1 КБ" });
+    tell("ship:s1", about, { error: "изменилась" }, nextPress()); tell("ship:s2", { id: "s2", title: "901К.1" }, { error: "нет трека" }, nextPress());
+    tell("pack:900К.1", undefined, { done: "Упаковано 1 КБ", said: ["перепечатайте PL"], error: "Не упаковано 1 КБ" }, nextPress());
   } })} />);
   press("go");
   expect(alerts()).toEqual(["Отгрузить: изменилась", "Отгрузить · 901К.1: нет трека", "Упаковать: Не упаковано 1 КБ"]);
@@ -126,8 +127,8 @@ it("одно действие двух отправок — две строки;
 
 it("печать журнала, таблицы и карточки снимает просьбу перепечатать; своё новое слово прежнюю просьбу не стирает", () => {
   render(<Board steps={({ tell, begin, printing, drop }) => ({
-    "просьба": () => tell("pack:s1:КБ1", about, { done: "Добавлено", said: ["перепечатайте PL", "проверьте УПД"] }), "нажатие": begin,
-    "то же без просьбы": () => tell("pack:s1:КБ1", about, { done: "Добавлено ещё", said: ["проверьте вес"] }), "тихая удача": () => drop("pack:s1:КБ1", nextPress()),
+    "просьба": () => tell("pack:s1:КБ1", about, { done: "Добавлено", said: ["перепечатайте PL", "проверьте УПД"] }, nextPress()), "нажатие": begin,
+    "то же без просьбы": () => tell("pack:s1:КБ1", about, { done: "Добавлено ещё", said: ["проверьте вес"] }, nextPress()), "тихая удача": () => drop("pack:s1:КБ1", nextPress()),
     "печать другой": () => printing("s2")(), "печать": () => printing("s1")(),
   })} />);
   const words = () => [...document.querySelectorAll(".warning-inline > div")].map((item) => item.textContent);
@@ -137,10 +138,87 @@ it("печать журнала, таблицы и карточки снимае
   expect(words()).toEqual(["Упаковать: перепечатайте PL"]);
   press("то же без просьбы");
   expect(words()).toEqual(["перепечатайте PL", "проверьте вес"]);
-  press("тихая удача"); press("печать другой");
+  press("нажатие"); press("тихая удача"); press("печать другой");
   expect(words()).toEqual(["Упаковать: перепечатайте PL"]);
   press("печать");
   expect(words()).toEqual([]);
+});
+
+/** Одно действие одной отправки нажато дважды: 1-е и 2-е. Перебор: в каком порядке ответили, чем, и нажал ли человек между ответами
+ *  другое (прочитанная удача уходит). Удача, раз пришла, стоит, пока не прочтут; отказ виден только последнего нажатия; один отказ,
+ *  когда дело сделано, не стоит никогда. */
+describe.each(["run", "report"])("два нажатия одного действия, итог через %s", (way) => {
+  describe.each([[1, 2], [2, 1]])("отвечают: %i, потом %i", (first, second) => {
+    describe.each(["подряд", "между ответами нажали другое"])("%s", (between) => {
+      it.each([[true, true], [true, false], [false, true], [false, false]])("удались: первое %s, второе %s", async (one, two) => {
+        const ok: Record<number, boolean> = { 1: one, 2: two }, answer: Record<number, () => void> = {};
+        const work = (n: number) => new Promise<unknown>((resolve, reject) => { answer[n] = () => ok[n] ? resolve({}) : reject(new Error(`отказ ${n}`)); });
+        const go = ({ run, tell, begin }: Outcomes, n: number) => () => {
+          if (way === "run") { void run("ship:s1", about, () => work(n), `Отгружено ${n}`, reload); return; }
+          begin();
+          const press = nextPress();
+          void work(n).then(() => tell("ship:s1", about, { done: `Отгружено ${n}` }, press), (reason: Error) => tell("ship:s1", about, { error: reason.message }, press));
+        };
+        render(<Board steps={(outcomes) => ({ "нажать 1": go(outcomes, 1), "нажать 2": go(outcomes, 2), "другое": outcomes.begin })} />);
+        const reply = (n: number) => act(async () => { answer[n](); await new Promise((resolve) => setTimeout(resolve, 0)); });
+        const shown = () => ({ done: [...document.querySelectorAll(".success-banner")].map((item) => item.textContent), refused: alerts() });
+        const done = (n: number) => [`Отгружено ${n}`], refused = (n: number) => [`Отгрузить: отказ ${n}`];
+        press("нажать 1"); press("нажать 2");
+        await reply(first);
+        expect(shown()).toEqual({ done: ok[first] ? done(first) : [], refused: ok[first] ? [] : refused(first) });
+        const read = between !== "подряд";
+        if (read) press("другое");
+        await reply(second);
+        // Прочитанную удачу возвращает отказ, нажатый до того, как она пришла; отказ первого после ответа на второе — запоздал.
+        const expected = ok[second] ? done(ok[first] && !read ? 2 : second) : ok[first] && (!read || second === 2) ? done(first) : [];
+        expect(shown()).toEqual({ done: expected, refused: ok[2] ? [] : refused(2) });
+      });
+    });
+  });
+});
+
+it("удача без своей строки («Отгружено 3 отправки») помнится: отказ другого нажатия встаёт вместе с ней; × убирает только отказ", () => {
+  const before = nextPress(), late = nextPress();
+  render(<Board steps={({ tell, drop }) => ({ "удача": () => drop("ship:s1", before, "Отгружено: s1"), "отказ": () => tell("ship:s1", about, { error: "изменилась" }, late) })} />);
+  press("удача"); press("отказ");
+  expect(alerts()).toEqual(["Отгрузить: изменилась"]);
+  expect(screen.getByText("Отгружено: s1")).toHaveClass("success-banner");
+  press("Закрыть сообщение: Отгрузить");
+  expect(alerts()).toEqual([]);
+  expect(screen.getByText("Отгружено: s1")).toBeInTheDocument();
+});
+
+/** Номер нажатия берут до запроса и отдают с ответом: взятый на ответе, он считал бы порядок прихода. Без номера не собирается (тип). */
+describe("каждая запись в хранилище — с номером своего нажатия", () => {
+  const sources = Object.entries(import.meta.glob("./**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }) as Record<string, string>)
+    .filter(([path]) => !/\.test\.tsx?$/.test(path) && path !== "./actionOutcomes.tsx");
+  const WRITE = /\.(?:tell|drop)\(|\b(?:report|onLate|onDone)\(/;
+  /** Номер взят отдельной строкой, и следом идёт запрос, а не сразу запись его итога. */
+  const wrong = (text: string) => [...text.matchAll(/nextPress\(\)/g)].filter(({ index }) => {
+    const rest = text.slice(index).split("\n").filter((row) => !/^\s*const \w+ = \(.*=>/.test(row)).join("\n");
+    const write = rest.search(WRITE), request = rest.search(/\bawait\b/);
+    return !/\w = $/.test(text.slice(0, index)) || request < 0 || (write >= 0 && write < request);
+  }).length;
+  it("во всех экранах", () => {
+    const takers = sources.filter(([, text]) => /nextPress\(\)/.test(text));
+    expect(takers.length).toBeGreaterThan(5);
+    expect(takers.filter(([, text]) => wrong(text) > 0).map(([path]) => path)).toEqual([]);
+    const loose = [...sources, ["./actionOutcomes.tsx", store] as const].filter(([, text]) => /\bpress\?:/.test(text)).map(([path]) => path);
+    expect(loose).toEqual([]);
+    expect(sources.filter(([, text]) => /outcomes\.tell\((?:[^()]|\([^()]*\))*, (?:undefined|0)\)/.test(text)).map(([path]) => path)).toEqual([]);
+  });
+  it("охрана ловит номер, взятый на ответе", () => {
+    expect(wrong("await send(); outcomes.tell(key, about, told, nextPress());")).toBe(1);
+    expect(wrong("await send(); const press = nextPress(); report(told, press); await reload();")).toBe(1);
+    expect(wrong("const press = nextPress(); await send(); report(told, press);")).toBe(0);
+  });
+  it("тип не пускает запись без номера", () => {
+    // @ts-expect-error номер нажатия обязателен
+    const tell: (outcomes: Outcomes) => void = (outcomes) => outcomes.tell("ship:s1", about, { done: "Отгружено" });
+    // @ts-expect-error номер нажатия обязателен
+    const report: (send: Report) => void = (send) => void send({ error: "отказ" });
+    expect([tell, report]).toHaveLength(2);
+  });
 });
 
 it("«подождите» — не попытка: удача той, что шла, его убирает", () => {

@@ -9,7 +9,7 @@ import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { correctionsOfActs, ItemCorrections, ItemCorrectionWindow, UndoCorrectionWindow, type FixAct } from "./ItemCorrection";
 import { FieldScope } from "./InlineField";
-import { OutcomeLines, useOutcomes, type Outcomes, type Printing } from "./actionOutcomes";
+import { OutcomeLines, useOutcomes, type Outcomes } from "./actionOutcomes";
 import { refreshed, ShipmentHistoryForm, updLabel } from "./ShipmentData";
 import { ShipmentStageChip } from "./ShipmentStageChip";
 import { ShipmentUpdScan } from "./ShipmentUpdScan";
@@ -147,19 +147,17 @@ function WindowMenu({ groups, label }: { groups: MenuItem[][]; label: string }) 
   </span>;
 }
 
-function ShipmentMenu({ shipment, past, rights, title, open, mutate, pick, onPrintError, printing, fix, confirm }: {
+function ShipmentMenu({ shipment, past, rights, title, open, mutate, pick, prints: told, fix, confirm }: {
   shipment: DispatchShipment;
   /** Уехала больше месяца назад: печать и недостающие документы — да, перевыпуск и откат — нет. */
   past: boolean;
-  rights: WindowRights; title: string; open: (rare: Rare) => void; mutate: Mutate; pick: PickState; onPrintError: (text: string) => void; printing: Printing;
+  rights: WindowRights; title: string; open: (rare: Rare) => void; mutate: Mutate; pick: PickState; prints: Parameters<typeof useShipmentPrint>[1];
   confirm: ReturnType<typeof useConfirm>[0];
   /** «Исправить позицию…»: нет — исправлять нечего или некому. */
   fix?: () => void;
 }) {
-  const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment, printing);
+  const { print, printLabels, canPrintDocs, dnGaps } = useShipmentPrint(shipment, told);
   const canScan = useCanScan();
-  const printed = useRef("");
-  useEffect(() => { if (printError || printed.current) onPrintError(printError); printed.current = printError; }, [printError]); // eslint-disable-line react-hooks/exhaustive-deps
   const got = shipment.lines.some((line) => num(line.picked) > 0);
   const shipped = SHIPPED.includes(shipment.status);
   // Старые отправки и неполные ответы приходят без `boxes` / `places` (как null в релизе 92): окно не должно падать.
@@ -312,6 +310,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   };
   /** Итог маленького окна, которое уже закрылось. */
   const reportOf = (key: string): Report => async (told, press) => { outcomes.tell(`${key}:${about.id}`, about, told, press); await onReload?.(); };
+  const printed = (document: string, error: string, press: number) => { const key = `print-${document}:${about.id}`; if (error) outcomes.tell(key, about, { error }, press); else outcomes.drop(key, press); };
   const edited = (next: DispatchShipment) => { outcomes.begin(); onShipment(next); };
   /** Перевыпуск и откат уводят от полей: несохранённую правку сначала спрашиваем. */
   const openRare = (next: Rare) => (next === "reissue" || next === "rollback" || next === "history" || rare === "history" ? leave(() => setRare(next), shipment?.id) : setRare(next));
@@ -359,7 +358,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <ShipmentStageChip shipment={shipment} />}
-      {shipment && <ShipmentMenu shipment={shipment} past={past} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={(text) => text ? outcomes.tell(`print:${about.id}`, about, { error: text }) : outcomes.drop(`print:${about.id}`)} printing={outcomes.printing} confirm={confirm}
+      {shipment && <ShipmentMenu shipment={shipment} past={past} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} prints={{ printing: outcomes.printing, report: printed }} confirm={confirm}
         fix={shipment && fixActs.length ? () => openFix(shipment.pl_number || shipment.number, fixActs) : undefined} />}
       <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>

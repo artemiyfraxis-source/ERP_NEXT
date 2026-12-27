@@ -263,8 +263,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   }
   /** Итог маленького окна доски, которое уже закрылось. */
   const reportOf = (key: string, shipment: Shipment): Report => async (told, press) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told, press); await reload(); };
-  async function rolledBack(message: string) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }); await reload(); }
-  async function accepted(pieceCount: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }); await reload(); }
+  async function rolledBack(message: string, press: number) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }, press); await reload(); }
+  async function accepted(pieceCount: number, press: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }, press); await reload(); }
 
   /** «Упаковать все разрешённые КБ» проекта: каждая КБ — на своё разрешение; по одной отправке на группу доставки, как в окне упаковки. */
   async function packAll(project: string, list: Array<{ kb: IntakeRow; quantity: number }>, skipped: number) {
@@ -281,6 +281,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (skipped ? ` Без разрешения пропущено: ${skipped} КБ.` : "");
     if (!window.confirm(question)) return;
     setBusy(`bulk-pack:${project}`); outcomes.begin();
+    const press = nextPress();
     const failed: string[] = []; const said = new Set<string>();
     let packedKb = 0; let packedPieces = 0;
     for (const entries of buckets.values()) {
@@ -308,7 +309,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     }
     outcomes.tell(`pack:${project}`, { id: `p:${project}`, title: project }, { said: [...said],
       ...(packedKb ? { done: `Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт` } : {}),
-      ...(failed.length ? { error: `Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}` } : {}) });
+      ...(failed.length ? { error: `Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}` } : {}) }, press);
     await reload();
     setBusy("");
   }
@@ -331,20 +332,21 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (others.length ? ` Отправка уезжает целиком: ${others.join("; ")}.` : "");
     if (!window.confirm(question)) return false;
     setBusy("bulk-ship"); outcomes.begin();
-    const gone: DispatchShipment[] = []; const said: string[] = []; let press = 0;
+    const all = nextPress();
+    const gone: Array<{ shipment: DispatchShipment; press: number }> = []; const said: string[] = [];
     for (const [index, shipment] of ready.entries()) {
       setShipProgress({ done: index, total: ready.length });
-      press = nextPress();
+      const press = nextPress();
       try {
         const answer = await shippingApi.action(shipment.id, "ship", shipment.version);
-        gone.push(shipment); outcomes.drop(`ship:${shipment.id}`, press);  // уехала — её прежний отказ снят
+        gone.push({ shipment, press }); outcomes.drop(`ship:${shipment.id}`, press, `${shippedText(1)}: ${shipmentTitle(shipment)}`);  // уехала — её прежний отказ снят
         said.push(...serverWords(answer).map((text) => `${shipmentTitle(shipment)}: ${text}`));  // уехала, но не закрылась — почему
       }
       catch (reason) { outcomes.tell(`ship:${shipment.id}`, aboutOf(shipment), { error: failureText(reason, "не отгружена") }, press); }
     }
     setShipProgress(null);
-    if (gone.length === 1) outcomes.tell(`ship:${gone[0].id}`, aboutOf(gone[0]), { done: `${shippedText(1)}: ${shipmentTitle(gone[0])}`, said }, ready.length === 1 ? press : undefined);
-    else if (gone.length) outcomes.tell("ship", undefined, { done: shippedText(gone.length), said });
+    if (gone.length === 1) outcomes.tell(`ship:${gone[0].shipment.id}`, aboutOf(gone[0].shipment), { done: `${shippedText(1)}: ${shipmentTitle(gone[0].shipment)}`, said }, gone[0].press);
+    else if (gone.length) outcomes.tell("ship", undefined, { done: shippedText(gone.length), said }, all);
     await reload();
     setBusy("");
     return gone.length > 0;
@@ -488,7 +490,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={latestOf(opened.shipment)} gaps={latestOf(opened.shipment).missing_ship} onStale={reload} report={reportOf("bare", opened.shipment)} close={() => setOpened(null)} />}
     {header === "printer" && <PrintSetupWindow kind="intake" readOnly={!canAct(principal, "warehouse")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
-    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment) => { outcomes.begin(); outcomes.tell(`request:${shipment?.id ?? ""}`, shipment ? aboutOf(shipment) : undefined, { ...done, open: shipment?.id }); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
+    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment, press) => { outcomes.begin(); outcomes.tell(`request:${shipment?.id ?? ""}`, shipment ? aboutOf(shipment) : undefined, { ...done, open: shipment?.id }, press); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject.project} items={permissionProject.items} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}

@@ -32,7 +32,7 @@ const today = () => shopToday();
 export const withoutUpd = (shipment: Shipment) => shipment.upd_type === "БЕЗ УПД";
 
 /** Чем кончилось действие маленького окна, когда самого окна уже нет, — в хранилище итогов экрана (`actionOutcomes.tsx`). */
-export type Report = (outcome: Result | { error: string }, press?: number) => Promise<void> | void;
+export type Report = (outcome: Result | { error: string }, press: number) => Promise<void> | void;
 
 /** Ошибки, сообщение и «занято» одного окна: окно поверх страницы, её баннеров не видно. */
 export function useMutate(reload: () => Promise<void> | void) {
@@ -103,15 +103,18 @@ export async function printShipment(id: string, document: "pl" | "dn" | "labels"
 }
 
 /** Печать PL, DN и этикеток коробов отправки: общая у карточки и окна «Документы». DN печатается, когда внесены данные
- *  (слова сервера `missing_data`). */
-export function useShipmentPrint(shipment: Shipment, printing?: Printing) {
+ *  (слова сервера `missing_data`). `told` — итоги печати пишет хранилище экрана; без него отказ — в `printError`. */
+export function useShipmentPrint(shipment: Shipment, told?: { printing: Printing; report: (document: "pl" | "dn" | "labels", error: string, press: number) => void }) {
   const [printError, setPrintError] = useState("");
   const canPrintDocs = useCanPrint();
   const dnGaps = ACTIVE.includes(shipment.status) ? shipment.missing_data ?? [] : [];
   const print = async (document: "pl" | "dn" | "labels") => {
     setPrintError("");
-    const printed = printing?.(shipment.id);
-    try { await printShipment(shipment.id, document); printed?.(); } catch (reason) { setPrintError((reason as Error).message); }
+    const press = nextPress();
+    const printed = told?.printing(shipment.id);
+    let error = "";
+    try { await printShipment(shipment.id, document); printed?.(); } catch (reason) { error = (reason as Error).message; }
+    if (told) told.report(document, error, press); else setPrintError(error);
   };
   const printLabels = () => print("labels");
   return { print, printLabels, printError, canPrintDocs, dnGaps };
@@ -151,7 +154,7 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, report, onStale }
       setError(await refusalOf(failure, "Отправка не отмечена", onStale)); setBusy(false); return;
     }
     if (live.current) close();  // закрыли раньше — на его месте уже может стоять другое окно
-    await report({ done: answer.closed ? `Отгружено и закрыто: ${shipmentTitle(shipment)}` : `Отмечена отгруженной без данных: ${shipmentTitle(shipment)}. Не заполнено: ${gaps.join(", ")}`, said: serverWords(answer) });
+    await report({ done: answer.closed ? `Отгружено и закрыто: ${shipmentTitle(shipment)}` : `Отмечена отгруженной без данных: ${shipmentTitle(shipment)}. Не заполнено: ${gaps.join(", ")}`, said: serverWords(answer) }, press);
   }
   // INT-10: одно название в меню, заголовке и кнопке; запись разрешения без УПД на ваше имя — предупреждением над кнопкой.
   return <PageWindow label={`Отметить отгруженной без данных · ${shipmentTitle(shipment)}`} close={close} size="s" dirty={Boolean(reason.trim()) || day !== start}>

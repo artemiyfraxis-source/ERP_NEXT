@@ -125,7 +125,7 @@ function useWindowActs(project: string, outcomes: Outcomes, reload: () => Promis
   const packing: Packing = (kbs, where, work) => single(`pack:${project}`, async () => {
     const set = [...kbs].sort().join(", "), press = nextPress();
     const keyOf = (shipment: Shipment | null) => `pack:${shipment?.id ?? `new-${project}`}:${set}`;
-    const told = (shipment: Shipment, result: Parameters<Outcomes["tell"]>[2]) => { outcomes.drop(keyOf(where), press); outcomes.tell(keyOf(shipment), aboutOf(shipment), result, press); };
+    const told = (shipment: Shipment, result: Parameters<Outcomes["tell"]>[2]) => { if (keyOf(where) !== keyOf(shipment)) outcomes.drop(keyOf(where), press); outcomes.tell(keyOf(shipment), aboutOf(shipment), result, press); };
     try {
       const made = await work();
       if (!made) return false;  // сверх заказа: окно спрашивает, ещё ничего не случилось

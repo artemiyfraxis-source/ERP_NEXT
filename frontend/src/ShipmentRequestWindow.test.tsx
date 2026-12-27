@@ -371,7 +371,7 @@ it("INT-07: the created request goes to the page with its number, stage and the 
   fill("Отгрузить КБ1", "10");
   fireEvent.click(create());
   await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
-  expect(done).toHaveBeenCalledWith({ done: "Заявка создана: 394К.10 · КБ1 · PL394К.10-3, этап «Упаковано»", said: [QUESTION] }, madeShipment);
+  expect(done).toHaveBeenCalledWith({ done: "Заявка создана: 394К.10 · КБ1 · PL394К.10-3, этап «Упаковано»", said: [QUESTION] }, madeShipment, expect.any(Number));
   expect(close).toHaveBeenCalledTimes(1);
 });
 
