@@ -1,9 +1,7 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { cellFailure, fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { DataTable, type DataCellEdit, type DataColumn } from "./DataTable";
 import {
-  cableTab,
-  failureText,
   referencesApi,
   type CableKind,
   type CableRow,
@@ -11,23 +9,24 @@ import {
   type CoaxCard,
   type HookupPayload,
   type HookupWire,
-  type TechOperationRecord,
   type WireGauge,
 } from "./api";
 import { canonicalColor, colorBackground, parseColors } from "./wireColors";
-import { ColorPicker, MakersInput } from "./WireFieldWidgets";
-import { MAKERS, STANDARD, makerSuggestions } from "./wireMakers";
+import { MAKERS, makerSuggestions } from "./wireMakers";
 import { arrangeCableColumns, knownCableColumn } from "./cableColumnOrder";
 import { CABLE_SORT_HINT, compareNames, compareNumbers } from "./refSort";
-import { EditWindow, type ArchiveTarget, type EditWindowControl } from "./RecordArchive";
+import { EditWindow, type ArchiveTarget } from "./RecordArchive";
+import { CABLE_KIND_LABELS, COLOR, MARK, STRANDS, cableGroups, cableLabel, formLabel, useCableForm, useOpenRow } from "./cableRecordForm";
+import { numberProblems, refuseIn, withPlainMinus } from "./cableNumbers";
+import { cableRecordsApi, windowFailure, type HookupPart } from "./cableRecordsApi";
+import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { useConfirm } from "./useConfirm";
 
 /* Structured cable reference (owner 10.10.2026: «наведи порядок в базах коаксиалов, монтажных проводов и сечений»):
    «Сечения AWG ↔ мм²» (one row per conductor size), «Монтажные провода» (series + conductor as a size row + insulation,
    outer Ø, voltage, temperature) and the coax card a tester reads at the VNA. Backend: references/cable_structure.py. */
 
-export const CABLE_KIND_LABELS: Record<CableKind, string> = {
-  coax: "Коаксиальные кабели", wire: "Монтажные провода", multi: "Многожильные кабели", lan: "Кабели Ethernet",
-};
+export { CABLE_KIND_LABELS };
 
 /** The columns of one list (owner 20.10.2026: «у каждого своя структура»): the list's own БД.ПРОВ columns and the ones the
     owner added to it — never another list's. A server without the per-list sets (an old answer) gives the shared ones. */
@@ -41,9 +40,18 @@ export function kindColumns(data: CablesResult, kind: CableKind): { columns: str
     25.10.2026 (no table column; the row keeps the value and takes edits to it). A new row — the list's columns only. */
 export const cardColumns = (columns: string[], removed: string[]): string[] => [...columns, ...removed.filter((name) => !columns.includes(name))];
 
-/** What a move keeps, said in the confirmation of the move. */
-export const moveText = (name: string, kind: CableKind) =>
-  `Перенести «${name}» в «${CABLE_KIND_LABELS[kind]}»? Заполненные значения строки сохранятся, у списка будут свои столбцы.`;
+/** A cell of the cable lists (REF-W24): an empty one is «—», a long text is cut with the whole of it on hover. */
+export function cellText(text: string, long = false): ReactNode {
+  if (!text.trim()) return <span className="cell-empty">—</span>;
+  return long ? <span className="cable-clip" title={text}>{text}</span> : text;
+}
+/** An address is «открыть», anything else — as a text cell. */
+export function datasheetCell(text: string, label: string, long = true): ReactNode {
+  const href = text.trim();
+  return /^https?:\/\/\S+$/i.test(href)
+    ? <a href={href} target="_blank" rel="noreferrer" title={href} aria-label={label} onClick={(event) => event.stopPropagation()}>открыть</a>
+    : cellText(text, long);
+}
 
 /** A number as the shop reads it: comma decimal, no trailing zeros. */
 export const num = (value: number | null | undefined): string =>
@@ -84,7 +92,6 @@ export const spanText = (card: CoaxCard): string =>
 
 // БД.ПРОВ cells the structure stands for: edited here only through the structure, so both stay the same.
 const MIRRORED = ["Сечение, мм2", "AWG", "Наружный диаметр, мм", "Изоляция", "Напряжение, В", "Темп. от, °C", "Темп. до, °C"];
-const MARK = "Марка";
 const TYPE = "Тип провода";
 
 function gaugeOption(gauge: WireGauge): string {
@@ -99,12 +106,14 @@ type GaugeDraft = { awg: string; section_mm2: string; conductor_d_mm: string; st
 const gaugeDraft = (gauge: WireGauge | null): GaugeDraft => ({
   awg: gauge?.awg ?? "", section_mm2: num(gauge?.section_mm2), conductor_d_mm: num(gauge?.conductor_d_mm), strands: gauge?.strands ?? "",
 });
+const GAUGE_TITLES: Record<string, string> = { awg: "AWG", section_mm2: "Сечение, мм²", conductor_d_mm: "Ø жилы, мм" };
 
-export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
+export function GaugeTable({ gauges, canEdit, onSaved }: {
   gauges: WireGauge[];
   canEdit: boolean;
   onSaved: (message: string) => Promise<void> | void;
-  onError: (message: string) => void;
+  /** Не используется с 27.12.2026: отказ остаётся в окне записи. */
+  onError?: (message: string) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [openId, setOpenId] = useState("");
@@ -112,7 +121,7 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
   // Owner 25.10.2026: «размер, затем наименование» — the section as a number, no section — last, then AWG.
   const ordered = useMemo(() => [...gauges].sort((a, b) => compareNumbers(a.section_mm2, b.section_mm2) || compareNames(a.awg, b.awg)), [gauges]);
   const columns: DataColumn<WireGauge>[] = [
-    { key: "awg", title: "AWG", value: (gauge) => gauge.awg, render: (gauge) => gauge.awg ? <strong>{gauge.awg}</strong> : <span className="muted">только ГОСТ</span> },
+    { key: "awg", title: "AWG", value: (gauge) => gauge.awg, render: (gauge) => gauge.awg ? <strong>{gauge.awg}</strong> : <span className="cell-empty" title="Только ГОСТ — номера AWG у этого сечения нет">—</span> },
     { key: "section", title: "Сечение, мм²", numeric: true, value: (gauge) => gauge.section_mm2, render: (gauge) => num(gauge.section_mm2) },
     // Ø жилы правится прямо в ячейке тем же сохранением, что форма сечения; AWG и сечение — ключ строки, в форме.
     { key: "dia", title: "Ø жилы, мм", numeric: true, value: (gauge) => gauge.conductor_d_mm ?? "", render: (gauge) => num(gauge.conductor_d_mm) || <span className="muted">—</span>,
@@ -125,14 +134,8 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
     { key: "wires", title: "Монтажных проводов", numeric: true, value: (gauge) => gauge.wires, render: (gauge) => gauge.wires || <span className="muted">—</span> },
   ];
   return <>
-    {adding && <EditWindow label="Новое сечение" title="Новое сечение" size="s" close={() => setAdding(false)}>
-      {(control) => <GaugeEditor gauge={null} control={control}
-        onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />}
-    </EditWindow>}
-    {opened && <EditWindow key={opened.id} label={`Сечение ${opened.label}`} title={`Сечение ${opened.label}`} size="s" close={() => setOpenId("")}>
-      {(control) => <GaugeEditor gauge={opened} control={control}
-        onSaved={async (message) => { setOpenId(""); await onSaved(message); }} onError={control.fail} onCancel={control.cancel} />}
-    </EditWindow>}
+    {adding && <GaugeWindow gauge={null} close={() => setAdding(false)} onDone={async (message) => { setAdding(false); await onSaved(message); }} />}
+    {opened && <GaugeWindow key={opened.id} gauge={opened} close={() => setOpenId("")} onDone={async (message) => { setOpenId(""); await onSaved(message); }} />}
     <DataTable
       label="Сечения AWG ↔ мм²"
       rows={ordered}
@@ -155,50 +158,38 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
   </>;
 }
 
-function GaugeEditor({ gauge, control, onSaved, onError, onCancel }: {
-  gauge: WireGauge | null;
-  control?: EditWindowControl;
-  onSaved: (message: string) => Promise<void> | void;
-  onError: (message: string) => void;
-  onCancel?: () => void;
-}) {
-  const [draft, setDraft] = useState<GaugeDraft>(() => gaugeDraft(gauge));
-  const [busy, setBusy] = useState(false);
-  const dirty = JSON.stringify(draft) !== JSON.stringify(gaugeDraft(gauge));
-  useEffect(() => control?.setDirty(dirty), [control, dirty]);
-  const field = (name: keyof GaugeDraft, label: string, decimal = false) => <label key={name}><small>{label}</small>
-    <input aria-label={label} inputMode={decimal ? "decimal" : undefined} value={draft[name]} onChange={(event) => setDraft({ ...draft, [name]: event.target.value })} />
-  </label>;
-  async function run(action: () => Promise<unknown>, message: string) {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await action();
-      await onSaved(message);
-    } catch (reason) {
-      onError(failureText(reason, "Сечение не сохранено"));
-    } finally {
-      setBusy(false);
-    }
+function GaugeWindow({ gauge, close, onDone }: { gauge: WireGauge | null; close: () => void; onDone: (message: string) => Promise<void> }) {
+  const [confirm, confirmWindow] = useConfirm();
+  const [refusal, setRefusal] = useState("");
+  async function save(edits: RecordEdit[], values: Record<string, string>) {
+    setRefusal("");
+    refuseIn([...((values.section_mm2 ?? "").trim() ? [] : ["section_mm2: заполните — по сечению провод находит жилу"]), ...numberProblems(edits)]);
+    const draft: GaugeDraft = { ...gaugeDraft(gauge), ...values };
+    let saved: WireGauge;
+    try { saved = await referencesApi.saveGauge(gauge?.id ?? null, draft); } catch (reason) { throw windowFailure(reason, "gauge", "Сечение не сохранено"); }
+    const name = draft.awg.trim() ? `${saved.awg || draft.awg.trim()} AWG` : `${draft.section_mm2.trim()} мм²`;
+    await onDone(gauge ? `Сечение ${name} сохранено` : `Сечение ${name} добавлено`);
   }
-  const name = draft.awg ? `${draft.awg} AWG` : `${draft.section_mm2} мм²`;
-  return <div className="cable-editor">
-    <div className="cable-form">
-      {field("awg", "AWG")}
-      {field("section_mm2", "Сечение, мм²", true)}
-      {field("conductor_d_mm", "Ø жилы, мм", true)}
-    </div>
-    <div className="form-actions cable-actions">
-      {gauge && gauge.wires === 0 && <button type="button" className="link-button danger-link" disabled={busy}
-        onClick={() => void run(() => referencesApi.deleteGauge(gauge.id), `Сечение ${gauge.label} удалено`)}>Удалить сечение</button>}
-      {gauge && gauge.wires > 0 && <span className="muted">На этом сечении монтажных проводов: {gauge.wires}</span>}
-      <button type="button" className="primary" disabled={busy || !draft.section_mm2.trim()}
-        onClick={() => void run(() => referencesApi.saveGauge(gauge?.id ?? null, draft), gauge ? `Сечение ${name} сохранено` : `Сечение ${name} добавлено`)}>
-        {gauge ? "Сохранить сечение" : "Добавить сечение"}
-      </button>
-      {onCancel && <button type="button" className="secondary" onClick={onCancel}>Отмена</button>}
-    </div>
-  </div>;
+  async function remove() {
+    if (!gauge || !await confirm({ title: `Удалить сечение ${gauge.label}?`, text: "Строка уйдёт из таблицы сечений; монтажных проводов на ней нет.", action: "Удалить сечение", danger: true })) return;
+    try { await referencesApi.deleteGauge(gauge.id); } catch (reason) { setRefusal(windowFailure(reason, "gauge", "Сечение не удалено").message); return; }
+    await onDone(`Сечение ${gauge.label} удалено`);
+  }
+  const values = gaugeDraft(gauge);
+  return <>
+    <RecordWindow
+      label={gauge ? `Сечение ${gauge.label}` : "Новое сечение"} title={gauge ? `Сечение ${gauge.label}` : "Новая запись · Сечения AWG ↔ мм²"}
+      crumb={`База данных · Сечения AWG ↔ мм²${gauge && !gauge.awg ? " · только ГОСТ" : ""}`}
+      values={{ awg: values.awg, section_mm2: values.section_mm2, conductor_d_mm: values.conductor_d_mm }} isNew={!gauge}
+      groups={[{ title: "Жила", fields: ["awg", "section_mm2", "conductor_d_mm"] }]} fieldTitle={(field) => GAUGE_TITLES[field] ?? field}
+      required={(field) => field === "section_mm2"} onSave={save} close={close}
+      danger={gauge && gauge.wires === 0 ? { label: "Удалить сечение…", run: () => void remove() } : undefined}
+      extra={gauge && (refusal || gauge.wires > 0) ? <div className="rw-extra">
+        {refusal && <p className="error-banner cr-gone" role="alert">{refusal}</p>}
+        {gauge.wires > 0 && <p className="muted cr-gone">Монтажных проводов на этом сечении: {gauge.wires}</p>}
+      </div> : undefined} />
+    {confirmWindow}
+  </>;
 }
 
 // --- «Монтажные провода» ---
@@ -223,6 +214,7 @@ const UNPARSED = "Не разобраны";
 // The columns come in the group order of `cableColumnOrder.ts` with the list's «Только нужные» (owner 23.10.2026); the
 // structure's «Изоляция» is no column (it repeats «Материал оболочки»), its value stays in the structure and the record.
 const LINK = "Ссылка";
+const DATASHEET = "Ссылка на datasheet";
 // The coax parameters (owner 19.10.2026: «эти параметры для монтажных не нужны») are not columns of this list at all.
 const COAX_ONLY = new Set(["Погонная ёмкость, пФ/м", "Радиус изгиба неподвижно, мм", "Радиус изгиба многократно, мм"]);
 const CORE_MATERIAL = "Материал жилы";
@@ -230,11 +222,12 @@ const JACKET_MATERIAL = "Материал оболочки";
 
 const EMPTY = <span className="muted">—</span>;
 
-export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, toolbar, removeColumn, onArchive, chips }: {
+export function HookupWireTable({ data, canEdit, onSaved, kindSelect, toolbar, removeColumn, onArchive, chips }: {
   data: CablesResult;
   canEdit: boolean;
   onSaved: (message: string) => Promise<void> | void;
-  onError: (message: string) => void;
+  /** Не используется с 27.12.2026: отказ остаётся в окне записи. */
+  onError?: (message: string) => void;
   /** The «Вкладка» control of a row (moving it to another list), from CableTables. */
   kindSelect: (row: CableRow, value: CableKind, onChange: (kind: CableKind) => void) => ReactNode;
   toolbar?: ReactNode;
@@ -246,7 +239,6 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
   chips?: ReactNode;
 }) {
   const [adding, setAdding] = useState(false);
-  const [openId, setOpenId] = useState("");
   const gauges = useMemo(() => data.gauges ?? [], [data.gauges]);
   const byId = useMemo(() => new Map(gauges.map((gauge) => [gauge.id, gauge])), [gauges]);
   // Grouped by series, sizes in a series by section as a number (the server's order is by text: 10, 16, 2,5, 4).
@@ -263,19 +255,10 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
   // rows (owner 25.10.2026: «у группировки есть параметры, а в таблице нет — наоборот надо»).
   const groupLabel = (name: string) => name;
   const gaugeOf = (row: CableRow) => row.hookup ? byId.get(row.hookup.gauge_id) ?? null : null;
-  // The structure is the mark's: a new colour of a structured mark takes it (`HookupEditor`).
+  // The structure is the mark's: a new colour of a structured mark takes it (`HookupWindow`).
   const hookupOf = (mark: string) => rows.find((item) => item.hookup && markKey(item.cable) === markKey(mark))?.hookup ?? null;
   const field = (row: CableRow, name: string) => row.record?.fields[name] ?? "";
   const clip = (text: string) => <span className="cable-clip" title={text}>{text}</span>;
-  // «открыть» — the supplier's page of the wire, as on the coax lists.
-  const supplierLink = (row: CableRow) => {
-    const href = field(row, LINK).trim();
-    if (!href) return null;
-    return /^https?:\/\//i.test(href)
-      ? <a href={href} target="_blank" rel="noreferrer" title={href} aria-label={`Открыть страницу ${row.cable} у поставщика`}
-        onClick={(event) => event.stopPropagation()}>открыть</a>
-      : clip(href);
-  };
   const { columns: kindCols, own, removed } = kindColumns(data, "wire");
   const rowCols = cardColumns(kindCols, removed);
   // Every value of a parsed wire is written from its cell the way the wire's window writes it: the whole structure with
@@ -337,8 +320,10 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
     { key: "voltage", title: "Напряжение, В", numeric: true, value: (row) => row.hookup?.voltage_v ?? "", render: (row) => row.hookup?.voltage_v ?? EMPTY, edit: hookupEdit("voltage_v") },
     { key: "temp", title: "Температура, °C", value: (row) => row.hookup ? range(row.hookup.temp_min_c, row.hookup.temp_max_c) : "", render: (row) => (row.hookup ? range(row.hookup.temp_min_c, row.hookup.temp_max_c) : "") || EMPTY, edit: tempEdit },
     ...kindCols.filter((name) => name !== MARK && name !== CORE_COLORS && name !== COLOR && name !== STRANDS && !MIRRORED.includes(name) && !COAX_ONLY.has(name)).map((name): DataColumn<CableRow> => ({
-      key: name, title: name, value: (row) => field(row, name),
-      render: (row) => (name === LINK ? supplierLink(row) : field(row, name) ? clip(field(row, name)) : null) ?? EMPTY,
+      key: name, title: cableLabel(name), value: (row) => field(row, name),
+      // «открыть» — the supplier's page and the maker's datasheet, as on the coax lists.
+      render: (row) => name === LINK ? datasheetCell(field(row, name), `Открыть страницу ${row.cable} у поставщика`)
+        : name === DATASHEET ? datasheetCell(field(row, name), `Открыть даташит ${row.cable}`) : cellText(field(row, name), true),
       // «Тип провода» is free text as in the window; the list a wire is in — the «Вкладка» cell.
       edit: !canEdit ? undefined : own.includes(name) ? ownCellEdit<CableRow>(name, (row) => row.record) : fieldCellEdit<CableRow>(name, (row) => row.record),
       remove: own.includes(name) ? removeColumn?.(name) : undefined,
@@ -348,20 +333,18 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
   // «Вкладка» / «Почему здесь» are the row window's «Вкладка», not columns); a column the owner just added is shown.
   const columns = arrangeCableColumns("wire", base, (key) => own.includes(key) && !knownCableColumn(key));
   const unparsed = rows.filter((row) => !row.hookup).length;
-  const opened = rows.find((row) => row.id === openId) ?? null;
+  const current = useOpenRow(rows);
+  const opened = current.row;
+  const form = { gauges, kindSelect, seriesColors, makerNames, hookupOf, own };
   return <>
-    {adding && <EditWindow label="Новый монтажный провод" title="Новый монтажный провод" close={() => setAdding(false)}>
-      {(control) => <HookupEditor row={null} columns={kindCols} gauges={gauges} control={control}
-        onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={control.fail} onCancel={control.cancel}
-        kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf} />}
-    </EditWindow>}
-    {opened && <EditWindow key={opened.id} label={`Провод ${opened.cable}`} title={opened.cable} close={() => setOpenId("")}>
-      {(control) => canEdit
-        ? <HookupEditor row={opened} columns={rowCols} gauges={gauges} control={control}
-          onSaved={async (message) => { if (message) setOpenId(""); await onSaved(message); }} onError={control.fail} onCancel={control.cancel}
-          kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf}
-          onRemove={opened.record && onArchive ? () => onArchive({ id: opened.record!.id, name: opened.cable }) : undefined} />
-        : <HookupCard row={opened} gauge={gaugeOf(opened)} columns={rowCols} />}
+    {adding && <HookupWindow {...form} row={null} columns={kindCols} reread={async () => { await onSaved(""); }} close={() => setAdding(false)}
+      onDone={async (message) => { setAdding(false); await onSaved(message); }} />}
+    {opened && canEdit && <HookupWindow key={opened.id} {...form} row={opened} columns={rowCols} gone={current.gone}
+      reread={() => current.reread(() => onSaved(""))} close={current.close}
+      onDone={async (message) => { current.close(); await onSaved(message); }}
+      onRemove={opened.record && onArchive ? () => onArchive({ id: opened.record!.id, name: opened.cable }) : undefined} />}
+    {opened && !canEdit && <EditWindow key={opened.id} label={`Провод ${opened.cable}`} title={opened.cable} close={current.close}>
+      {() => <HookupCard row={opened} gauge={gaugeOf(opened)} columns={rowCols} />}
     </EditWindow>}
     <DataTable
       label="Монтажные провода"
@@ -379,7 +362,7 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
       blocks
       pageSize={Infinity}
       exportName="Монтажные провода"
-      onRowClick={(row) => setOpenId(row.id)}
+      onRowClick={(row) => current.open(row.id)}
       presets={[
         ...(unparsed ? [{ label: "Не разобраны", test: (row: CableRow) => !row.hookup }] : []),
         { label: "Без Ø", test: (row: CableRow) => row.hookup?.outer_d_mm === null || row.hookup?.outer_d_mm === undefined },
@@ -400,157 +383,127 @@ function HookupCard({ row, gauge, columns }: { row: CableRow; gauge: WireGauge |
   const cells = row.record ? columns.filter((name) => row.record?.fields[name] && name !== MARK) : [];
   return <div className="reference-fields cable-card">
     <span><small>Жила</small>{gauge ? gaugeOption(gauge) : row.hookup_problem || "не выбрана"}</span>
-    {cells.map((name) => <span key={name}><small>{name}</small>{row.record?.fields[name]}</span>)}
+    {cells.map((name) => <span key={name}><small>{cableLabel(name)}</small>{datasheetCell(row.record?.fields[name] ?? "", `Открыть: ${cableLabel(name)} ${row.cable}`, false)}</span>)}
   </div>;
 }
 
-// A монтажный wire row has ONE colour («Цвет»); «Цвета» is the multicore list, no column of this list.
-const COLOR = "Цвет";
+// A монтажный wire row has ONE colour («Цвет», `cableRecordForm.COLOR`); «Цвета» is the multicore list, no column of this list.
 const CORE_COLORS = "Цвета";
 /** The ETK generator's cable key (backend `cable_key`): no case, spaces, hyphens. */
 const markKey = (mark: string) => mark.toLowerCase().replace(/[\s-]/g, "");
-const STRANDS = "Жила: проволок × диаметр, мм";
 // Short labels of the form; the cell keeps its column name.
-const CELL_LABELS: Record<string, string> = {
-  [STRANDS]: "Структура жилы: проволок × Ø, мм", "Цена посл., ₽/м без НДС": "Цена посл., ₽/м", "Ссылка на datasheet": "Datasheet",
-  "Источник данных": "Источник", "Волновое сопротивление, Ом": "Волновое, Ом", [STANDARD]: "Стандарт (ГОСТ / ТУ / UL)",
-  "Сечение, мм2": "Сечение, мм²",
-};
-// «Число жил», «Ток, А», «Экран» are no columns of the list since 23.10.2026 (one value for all, ≤ 5 % filled).
-const SECTION_CELLS = [[MARK, TYPE, STRANDS], [CORE_MATERIAL, JACKET_MATERIAL], ["Масса, г/м"],
-  ["Поставщик", "Цена посл., ₽/м без НДС", "Закупок", "Ссылка на datasheet", "Источник данных"]];
+const wireLabel = (name: string): string => name === STRANDS ? "Структура жилы: проволок × Ø, мм" : formLabel(name);
+const STRUCTURE = ["series", "gauge_id", "outer_d_mm", "voltage_v", "temp_min_c", "temp_max_c"] as const;
+const NEW_WIRE_TYPE = "монтажный";
 
-function HookupEditor({ row, columns, gauges, control, onRemove, onSaved, onError, onCancel, kindSelect, seriesColors, makerNames, hookupOf }: {
-  control?: EditWindowControl;
-  /** «В архив…»: окно — у страницы; нет обработчика — нет и кнопки. */
-  onRemove?: () => void;
-  seriesColors: (series: string) => string;
-  /** The structure of a mark already in the list (another colour of it), null — none. */
-  hookupOf?: (mark: string) => HookupWire | null;
-  makerNames: string[];
+/** The record of a монтажный wire in the window of the terminals (REF-W14): its cells, its structure (series, size, Ø, voltage,
+    temperature) and the move go in one request; a refusal stays in the window with the input (REF-W01). */
+function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, reread, close, onDone, kindSelect, seriesColors, makerNames, hookupOf }: {
   row: CableRow | null;
   columns: string[];
+  own: string[];
   gauges: WireGauge[];
-  onSaved: (message: string) => Promise<void> | void;
-  onError: (message: string) => void;
-  onCancel?: () => void;
+  /** «В архив…»: окно — у страницы; нет обработчика — нет и кнопки. */
+  onRemove?: () => void;
+  gone?: boolean;
+  reread: () => Promise<void>;
+  close: () => void;
+  onDone: (message: string) => Promise<void>;
   kindSelect: (row: CableRow, value: CableKind, onChange: (kind: CableKind) => void) => ReactNode;
+  seriesColors: (series: string) => string;
+  makerNames: string[];
+  /** The structure of a mark already in the list (another colour of it), null — none. */
+  hookupOf: (mark: string) => HookupWire | null;
 }) {
-  const original = hookupPayload(row?.hookup ?? row?.hookup_suggestion);
-  const ownFields = (record: TechOperationRecord | null) => record
-    ? Object.fromEntries(Object.entries(record.fields).filter(([name]) => !MIRRORED.includes(name) && columns.includes(name)))
-    : Object.fromEntries(columns.filter((name) => !MIRRORED.includes(name) && name !== CORE_COLORS).map((name) => [name, name === TYPE ? "монтажный" : ""]));
-  const [wire, setWire] = useState<HookupPayload>(original);
-  const [fields, setFields] = useState<Record<string, string>>(() => ownFields(row?.record ?? null));
-  const [kind, setKind] = useState<CableKind>(row?.kind ?? "wire");
-  const [busy, setBusy] = useState(false);
-  const [initial] = useState(() => JSON.stringify([original, ownFields(row?.record ?? null), row?.kind ?? "wire"]));
-  const dirty = JSON.stringify([wire, fields, kind]) !== initial;
-  useEffect(() => control?.setDirty(dirty), [control, dirty]);
+  const cells = row?.record?.fields ?? {};
+  // The mirrored cells are written by the structure; a coax parameter is shown only when the row holds one.
+  const names = [...new Set([MARK, ...columns])].filter((name) => !MIRRORED.includes(name) && name !== CORE_COLORS && name !== COLOR && name !== MAKERS
+    && (!COAX_ONLY.has(name) || Boolean((cells[name] ?? "").trim())) && (!row || columns.includes(name) || name in cells));
+  const extras = [COLOR, MAKERS].filter((name) => columns.includes(name) || name in cells);
+  const unparsed = Boolean(row?.record && !row.hookup);
+  const shown = hookupPayload(row?.hookup ?? row?.hookup_suggestion);
+  // The window shows and compares «Сечение» by its words (a colleague's change reads «20 AWG…» → «22 AWG…», not two ids);
+  // the id goes to the server. Every label seen is kept: a size edited meanwhile still leads to its row.
+  const gaugeIds = useRef(new Map<string, string>());
+  gauges.forEach((gauge) => gaugeIds.current.set(gaugeOption(gauge), gauge.id));
+  const gaugeId = (text: string) => gaugeIds.current.get(text) ?? text;
+  const gaugeName = (id: string) => { const found = gauges.find((gauge) => gauge.id === id); return found ? gaugeOption(found) : id; };
+  // `insulation` is no field of the form (owner 15.10.2026), but the structure is saved whole: it follows the row.
+  const values: Record<string, string> = { ...Object.fromEntries(names.map((name) => [name, cells[name] ?? ""])), ...shown, gauge_id: gaugeName(shown.gauge_id) };
+  const [structure, setStructure] = useState(false);
+  const form = useCableForm({ row, kind: "wire", extras, gone, seriesColors: seriesColors(shown.series), makerNames, kindSelect, reread });
   const sorted = useMemo(() => [...gauges].sort((a, b) => a.section_mm2 - b.section_mm2), [gauges]);
-  const changedWire = !row?.hookup || (Object.keys(wire) as Array<keyof HookupPayload>).some((name) => wire[name].trim() !== original[name].trim());
 
-  async function save() {
-    if (busy) return;
-    if (row?.record && kind !== row.kind && !window.confirm(moveText(row.cable, kind))) return;
-    setBusy(true);
-    let record = row?.record ?? null;
-    try {
-      if (!record) {
-        record = await referencesApi.createRecord(cableTab("wire"), fields);
-      } else {
-        const edits = Object.entries(fields)
-          .filter(([name, value]) => (record?.fields[name] ?? "") !== value)
-          .map(([name, value]) => ({ field: name, old: record?.fields[name] ?? "", value }));
-        if (edits.length) record = await referencesApi.editRecord(record.id, edits);
-      }
-      // a new colour of a structured mark: the mark's structure is the old one, written only when changed here
-      const shared = row ? null : hookupOf?.(fields[MARK] ?? "") ?? null;
-      const sharedChanged = shared && (Object.keys(wire) as Array<keyof HookupPayload>).some((name) => wire[name].trim() !== hookupPayload(shared)[name].trim());
-      if (changedWire && record && kind === "wire" && (!shared || sharedChanged)) {
-        await referencesApi.saveHookup(record.id, { ...wire, old: row?.hookup ? hookupPayload(row.hookup) : shared ? hookupPayload(shared) : null });
-      }
-      if (row?.record && kind !== row.kind) await referencesApi.moveRecord(row.record.id, cableTab(kind));
-      const mark = (fields[MARK] || record?.display_text || "").trim();
-      await onSaved(row ? kind !== row.kind ? `«${mark}» перенесён во вкладку «${CABLE_KIND_LABELS[kind]}», заполненные значения сохранены` : `«${mark}» сохранён` : `«${mark}» добавлен`);
-    } catch (reason) {
-      onError(failureText(reason, "Провод не сохранён"));
-      if (row || record) await onSaved("");
-    } finally {
-      setBusy(false);
-    }
+  function payload(typed: Record<string, string>, value: (name: keyof HookupPayload) => string, edits: RecordEdit[]): HookupPayload {
+    const all = { insulation: typed.insulation ?? "", ...Object.fromEntries(STRUCTURE.map((name) => [name, value(name)])) } as HookupPayload;
+    const empty = [["series", "заполните"], ["gauge_id", "выберите сечение из списка"]].filter(([name]) => !all[name as "series" | "gauge_id"].trim());
+    refuseIn([...empty.map(([name, words]) => `${name}: ${words}`), ...numberProblems(edits)]);
+    return all;
   }
 
-  const input = (name: keyof HookupPayload, label: string, decimal = false) => <label key={name}><small>{label}</small>
-    <input aria-label={label} inputMode={decimal ? "decimal" : undefined} value={wire[name]} onChange={(event) => setWire({ ...wire, [name]: event.target.value })} />
-  </label>;
-  const setCell = (name: string, value: string) => setFields({ ...fields, [name]: value });
-  // The materials are own БД.ПРОВ columns: a wire without a value has no such cell yet, the form still offers it.
-  const material = (name: string) => (name in fields || columns.includes(name)) && <label key={name}><small>{name}</small>
-    <input aria-label={name} value={fields[name] ?? ""} onChange={(event) => setCell(name, event.target.value)} />
-  </label>;
-  const cell = (name: string) => name in fields && <label key={name} className={name === MARK || name === TYPE ? "wide" : undefined}><small>{CELL_LABELS[name] ?? name}</small>
-    <input aria-label={CELL_LABELS[name] ?? name} value={fields[name] ?? ""} onChange={(event) => setCell(name, event.target.value)} />
-  </label>;
-  const grouped = new Set([...SECTION_CELLS.flat(), COLOR, STANDARD, MAKERS]);
-  const rest = Object.keys(fields).filter((name) => !grouped.has(name));
-  return <div className="cable-editor">
-    {row && !row.hookup && <div className="warning-inline">Не разобран: {row.hookup_problem || "жила не выбрана"}. Поля заполнены по строке БД.ПРОВ — проверьте и сохраните.</div>}
-    <section className="form-section"><h4>Основное</h4>
-      <div className="cable-form hookup-form">
-        {input("series", "Серия")}
-        {cell(MARK)}
-        {cell(TYPE)}
-        <label className="wide"><small>Сечение</small>
-          <select aria-label="Жила — сечение из таблицы" value={wire.gauge_id} onChange={(event) => setWire({ ...wire, gauge_id: event.target.value })}>
-            <option value="">— выберите сечение —</option>
-            {sorted.map((gauge) => <option key={gauge.id} value={gauge.id}>{gaugeOption(gauge)}</option>)}
-          </select>
-        </label>
-        {cell(STRANDS)}
-        {input("outer_d_mm", "Ø наружный, мм", true)}
-      </div>
-    </section>
-    <section className="form-section"><h4>Материалы и режим</h4>
-      <div className="cable-form">
-        {material(CORE_MATERIAL)}
-        {material(JACKET_MATERIAL)}
-        {input("voltage_v", "Напряжение, В", true)}
-        {input("temp_min_c", "Темп. от, °C", true)}
-        {input("temp_max_c", "Темп. до, °C", true)}
-      </div>
-    </section>
-    <section className="form-section"><h4>Доп. параметры</h4>
-      <div className="cable-form">
-        {cell("Масса, г/м")}
-      </div>
-      {COLOR in fields && <ColorPicker single label="Цвет" value={fields[COLOR] ?? ""} onChange={(value) => setCell(COLOR, value)} seriesColors={seriesColors(wire.series)} />}
-    </section>
-    <section className="form-section"><h4>Закупка и источник</h4>
-      <div className="cable-form">
-        {cell(STANDARD)}
-        {cell("Поставщик")}
-        {cell("Цена посл., ₽/м без НДС")}
-        {cell("Закупок")}
-        {cell("Ссылка на datasheet")}
-        {cell("Источник данных")}
-      </div>
-      {MAKERS in fields && <MakersInput value={fields[MAKERS] ?? ""} onChange={(value) => setCell(MAKERS, value)} suggestions={makerNames} />}
-    </section>
-    {rest.length > 0 && <details className="form-section"><summary>Ещё параметры</summary>
-      <div className="cable-form">{rest.map((name) => <label key={name}><small>{name}</small>
-        <input aria-label={`Поле ${name}`} value={fields[name] ?? ""} onChange={(event) => setCell(name, event.target.value)} />
-      </label>)}</div>
-    </details>}
-    <div className="form-actions cable-actions">
-      {onRemove && <button type="button" className="link-button" disabled={busy} onClick={onRemove}>В архив…</button>}
-      {row?.record && kindSelect(row, kind, setKind)}
-      <button type="button" className="primary" disabled={busy || (kind === "wire" && (!wire.gauge_id || !wire.series.trim())) || (!row && !(fields[MARK] ?? "").trim())} onClick={() => void save()}>
-        {row ? "Сохранить" : "Добавить провод"}
-      </button>
-      {onCancel && <button type="button" className="secondary" onClick={onCancel}>Отмена</button>}
-    </div>
-  </div>;
+  async function save(entered: RecordEdit[], asTyped: Record<string, string>) {
+    const [edits, typed] = withPlainMinus(entered, asTyped);
+    const of = (name: string) => name === "gauge_id" ? gaugeId((typed.gauge_id ?? "").trim()) : (typed[name] ?? "").trim();
+    const isStructure = (name: string) => (STRUCTURE as readonly string[]).includes(name);
+    if (!row) {
+      const mark = of(MARK);
+      // Another colour of a structured mark: the structure is the mark's — an empty field keeps its value, nothing changed is not sent.
+      const known = hookupOf(mark);
+      const shared = known ? hookupPayload(known) : null;
+      const wire = payload({ insulation: shared?.insulation ?? "" }, (name) => of(name) || (shared?.[name] ?? ""), edits);
+      const hookup: HookupPart | undefined = shared && STRUCTURE.every((name) => wire[name] === shared[name]) ? undefined : { ...wire, old: shared };
+      const fields = Object.fromEntries([...names, ...extras].map((name) =>
+        [name, (extras.includes(name) ? form.valueOf(name) : typed[name] ?? "").trim() || (name === TYPE ? NEW_WIRE_TYPE : "")]));
+      await form.send(() => cableRecordsApi.create("wire", fields, { hookup }), true);
+      return onDone(`«${mark}» добавлен`);
+    }
+    if (!row.record) return onDone("");
+    const own_ = [...edits.filter((edit) => !isStructure(edit.field)), ...form.edits];
+    const mark = of(MARK) || row.cable;
+    const renamed = markKey(mark) !== markKey(row.cable);
+    const known = renamed ? hookupOf(mark) : null;
+    const taken = () => new Error(`${MARK}: «${mark}» уже есть в списке со своим строением${known ? ` (${gaugeName(known.gauge_id)})` : ""}. Ничего не записано: откройте её или добавьте ей этот цвет новой записью`);
+    let hookup: HookupPart | undefined;
+    if (structure || edits.some((edit) => isStructure(edit.field))) {
+      // The server compares the structure with the one of the new mark: it could only answer «Провод уже поменяли», time after time.
+      if (known) throw taken();
+      const before = { ...typed, ...Object.fromEntries(edits.map((edit) => [edit.field, edit.old])) };
+      const was: Record<string, string> = { ...before, gauge_id: gaugeId(before.gauge_id ?? "") };
+      hookup = { ...payload(typed, of, edits), old: row.hookup ? { insulation: was.insulation ?? "", ...Object.fromEntries(STRUCTURE.map((name) => [name, was[name] ?? ""])) } as HookupPayload : null };
+    } else refuseIn(numberProblems(edits));
+    if (!await form.agreed(row.cable)) return;
+    try {
+      await form.send(() => cableRecordsApi.save(row.record!.id, own_, { hookup, moveTo: form.moves ? form.moveTo : undefined }), true);
+    } catch (reason) {
+      // The base keeps one structure per mark: the only row of its mark cannot take a mark that has one.
+      const collided = renamed && /изменён конкурентно/i.test((reason as Error).message);
+      if (collided && known) throw taken();
+      if (!collided && !(renamed && hookup && /^Провод уже поменяли/.test((reason as Error).message))) throw reason;
+      await reread(); // the list was behind: the new mark, or this wire, got another structure meanwhile
+      throw new Error(`${MARK}: строение «${mark}» или этого провода поменял коллега — список перечитан, проверьте и сохраните ещё раз`);
+    }
+    return onDone(form.moves ? `«${mark}» перенесён во вкладку «${CABLE_KIND_LABELS[form.moveTo]}», заполненные значения сохранены` : `«${mark}» сохранён`);
+  }
+
+  return <>
+    <RecordWindow
+      label={row ? `Провод ${row.cable}` : "Новый монтажный провод"}
+      title={row ? [row.cable, (cells[COLOR] ?? "").trim()].filter(Boolean).join(" · ") : "Новая запись · Монтажные провода"}
+      crumb={`База данных · Монтажные провода${unparsed ? ` · не разобран: ${row?.hookup_problem || "жила не выбрана"}` : ""}`}
+      values={values} isNew={!row}
+      groups={cableGroups([...names, ...STRUCTURE], (name) => own.includes(name) && !knownCableColumn(name))}
+      fieldTitle={wireLabel}
+      options={(name) => name === "gauge_id" ? [{ value: "", label: "— выберите сечение —" }, ...sorted.map((gauge) => ({ value: gaugeOption(gauge), label: gaugeOption(gauge) }))] : undefined}
+      required={(name) => name === MARK || name === "series" || name === "gauge_id"}
+      note={row ? undefined : `если пусто: «${TYPE}» — «${NEW_WIRE_TYPE}»; Ø, напряжение и температура — от марки, если её строение уже записано`}
+      pending={form.pending + (structure ? 1 : 0)} pendingLabel={structure && !form.pending ? "Записать строение" : form.pendingLabel} disabled={form.blocked}
+      danger={onRemove ? { label: "В архив…", run: onRemove } : undefined}
+      onSave={save} onStale={reread} close={close}
+      extra={form.extra(unparsed && <label className="cr-toggle"><input type="checkbox" checked={structure} onChange={(event) => setStructure(event.target.checked)} />
+        Серия, сечение, Ø, напряжение и температура взяты из строки базы — проверено, записать как строение провода</label>)}
+    />
+    {form.confirmWindow}
+  </>;
 }
 
 // --- «Коаксиальные кабели»: the card ---

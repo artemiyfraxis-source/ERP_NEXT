@@ -1,12 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
-import { PortionIssueWindow, typedQuantity } from "./FulfillmentPortion";
+import { typedQuantity } from "./FulfillmentPortion";
 import { historyReceiver } from "./FulfillmentReceiver";
 import { ReturnToStockWindow, ReturnWindow } from "./FulfillmentReturn";
 
 /* Обход 26.12.2026, «Комплектация»: «5,5» остаётся 5,5 при любом языке браузера, в возврате только выданные партии,
-   после выдачи — итог без формы, получатель — последний по этой КБ или заказу. */
+   получатель — последний по этой КБ или заказу. Окно выдачи — FulfillmentIssueWindow.test.tsx. */
 
 const lot = { id: "lot-1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "", storage_location: "1F4" };
 const line = (id: string, extra: Partial<FulfillmentLine> = {}): FulfillmentLine => ({
@@ -94,18 +94,6 @@ describe.each(["en-US", "ru-RU"])("браузер %s", (language) => {
     type(field, entered);
     expect(within(field.closest("td")!).getByRole("alert")).toHaveTextContent(/цел/);
     expect(submitStock()).toBeDisabled();
-  });
-
-  it.each(["5,5", "5.5", "1,000", ",5", "abc", "", "1 000", "0"])("«Выдать на N шт»: «%s» не выдаётся", async (entered) => {
-    locale();
-    serve();
-    render(<PortionIssueWindow requests={[kit({ status: "Укомплектован", kb_quantity: 20, pieces_issued: 0, pieces_covered: 20, executor: { staff_id: "volkov", name: "Волков Дмитрий" } })]} close={noop} done={noop} stale={noop} />);
-    const field = screen.getByLabelText("Выдать сейчас") as HTMLInputElement;
-    expect(field).toHaveAttribute("type", "text");
-    type(field, entered);
-    expect(field.value).toBe(entered);
-    expect(await screen.findByRole("alert")).toHaveTextContent("от 1 до 20");
-    expect(screen.getByRole("button", { name: /^Выдать на/ })).toBeDisabled();
   });
 });
 
@@ -211,122 +199,6 @@ it("таблица возврата на телефоне — карточки: 
   stockWindow(kit());
   expect(screen.getByRole("table", { name: "Что возвращается на склад" })).toHaveClass("fb-cards");
   expect(goodField().closest("td")).toHaveAttribute("data-label", "Вернуть годное");
-});
-
-it("«Спишется со склада» на телефоне — карточки с подписями", async () => {
-  serve();
-  render(<PortionIssueWindow requests={[kit({ status: "Укомплектован", kb_quantity: 20, pieces_issued: 0, pieces_covered: 20 })]} close={noop} done={noop} stale={noop} />);
-  const table = screen.getByRole("table", { name: "Спишется со склада" });
-  expect(table).toHaveClass("fb-cards");
-  expect((await within(table).findByText("FRX.26.0000001")).closest("td")).toHaveAttribute("data-label", "ГРН / партия");
-});
-
-const portionKit = (extra: Partial<FulfillmentRequest> = {}) => kit({ status: "Укомплектован", kb_quantity: 20, pieces_issued: 0, pieces_covered: 20, ...extra });
-const windowOf = (requests: FulfillmentRequest[]) => <PortionIssueWindow requests={requests} close={noop} done={noop} stale={noop} />;
-const receiverSelect = async () => (await screen.findByLabelText("Получил")) as HTMLSelectElement;
-
-async function handOut(pieces: string) {
-  type(screen.getByLabelText("Выдать сейчас"), pieces);
-  type(await receiverSelect(), "volkov");
-  await waitFor(() => expect(screen.getByRole("button", { name: `Выдать на ${pieces} шт` })).toBeEnabled());
-  const button = screen.getByRole("button", { name: `Выдать на ${pieces} шт` });
-  button.focus();
-  fireEvent.click(button);
-  expect(button).not.toHaveFocus();
-  await screen.findByRole("table", { name: "Списано со склада" });
-}
-
-it("после выдачи — только итог; «Выдать ещё» ждёт свежий список и возвращает форму с тем же получателем", async () => {
-  const done = handout(1, "volkov", "Волков Дмитрий");
-  const after = portionKit({ version: 4, status: "Выдана частично", pieces_issued: 5, handouts: [done] });
-  serve(after);
-  const view = render(windowOf([portionKit()]));
-  await handOut("5");
-  expect(posts[0].body).toEqual({ version: 3, pieces: 5, received_by: { staff_id: "volkov", name: "Волков Дмитрий" } });
-  const dialog = screen.getByRole("dialog");
-  expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
-  expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
-  expect(within(dialog).queryByRole("table", { name: "Спишется со склада" })).not.toBeInTheDocument();
-  expect(within(dialog).queryByRole("button", { name: /^Выдать на/ })).not.toBeInTheDocument();
-  expect(dialog).toHaveTextContent("Получил: Волков Дмитрий");
-  expect(dialog).toHaveTextContent("Осталось выдать: 15 шт");
-  expect(within(within(dialog).getByRole("table", { name: "Списано со склада" })).getByText("2,5")).toBeInTheDocument();
-  expect(within(dialog).getByRole("button", { name: "Готово" })).toBeInTheDocument();
-  expect(within(dialog).getByRole("button", { name: "Выдать ещё" })).toBeDisabled(); // список ещё не перечитан
-  view.rerender(windowOf([after]));
-  view.rerender(windowOf([{ ...after }])); // второе перечитывание ничего не меняет
-  expect(dialog).toHaveTextContent("Осталось выдать: 15 шт");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать ещё" }));
-  expect((screen.getByLabelText("Выдать сейчас") as HTMLInputElement).value).toBe("15");
-  expect((await receiverSelect()).value).toBe("volkov");
-  expect(posts).toHaveLength(1);
-});
-
-it("поздний ответ о выдаче не переносится на другую КБ: вкладки ждут, а пропавшая из списка КБ оставляет свой итог", async () => {
-  const fetch = serve();
-  const answer = fetch.getMockImplementation()!;
-  let release = () => {};
-  fetch.mockImplementation(async (input, init) => {
-    if (init?.method === "POST") await new Promise<void>((resolve) => { release = resolve; });
-    return answer(input, init);
-  });
-  const first = portionKit();
-  const second = portionKit({ id: "r-2", purpose: "614К.1 · КБ2 · Жгут" });
-  const view = render(windowOf([first, second]));
-  type(screen.getByLabelText("Выдать сейчас"), "5");
-  type(await receiverSelect(), "volkov");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Выдать на 5 шт" })).toBeEnabled());
-  fireEvent.click(screen.getByRole("button", { name: "Выдать на 5 шт" }));
-  expect(screen.getByRole("tab", { name: "КБ2" })).toBeDisabled();
-  view.rerender(windowOf([second])); // список перечитали, пока ответа нет, и КБ1 в нём уже нет
-  release();
-  await screen.findByRole("table", { name: "Списано со склада" });
-  const dialog = screen.getByRole("dialog");
-  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("Выдано · 614К.1 · КБ1");
-  expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
-  expect(within(dialog).queryByRole("button", { name: /Выдать/ })).not.toBeInTheDocument();
-  expect(posts.map((post) => post.path)).toEqual(["/api/issues/r-1/issue-portion"]);
-});
-
-it("после последней части — итог без «Выдать ещё» и без «все 0»", async () => {
-  const after = portionKit({ version: 4, status: "Готово", pieces_issued: 20 });
-  serve(after);
-  const view = render(windowOf([portionKit()]));
-  await handOut("20");
-  view.rerender(windowOf([after]));
-  const dialog = screen.getByRole("dialog");
-  expect(dialog).toHaveTextContent("Осталось выдать: 0 шт");
-  expect(within(dialog).queryByRole("button", { name: "Выдать ещё" })).not.toBeInTheDocument();
-  expect(dialog).not.toHaveTextContent(/все 0|Введите, на сколько/);
-});
-
-it("получатель: исполнитель, потом последний по КБ, потом по заказу; чужой заказ не подставляется", async () => {
-  serve();
-  const own = portionKit({ handouts: [handout(1, "volkov", "Волков Дмитрий"), handout(2, "smirnova", "Смирнова Елена")] });
-  const sibling = portionKit({ id: "r-2", purpose: "614К.1 · КБ2", handouts: [handout(3, "volkov", "Волков Дмитрий")] });
-  const foreign = portionKit({ id: "r-3", project: "708К.2", handouts: [handout(4, "office", "Абрамова О.")] });
-  const view = render(windowOf([own, sibling, foreign]));
-  const select = await receiverSelect();
-  await waitFor(() => expect(select.value).toBe("smirnova"));
-  // Перечитанный список с чужой выдачей по этой КБ не меняет фамилию под рукой.
-  view.rerender(windowOf([{ ...own, version: 4, handouts: [...own.handouts!, handout(5, "volkov", "Волков Дмитрий")] }, sibling, foreign]));
-  expect(select.value).toBe("smirnova");
-  // Цеховые первыми, остальные — ниже.
-  expect([...select.querySelectorAll("optgroup")].map((group) => group.label)).toEqual(["Цех", "Остальные сотрудники"]);
-  expect([...select.options].map((option) => option.value)).toEqual(["", "smirnova", "volkov", "office", "__other__"]);
-  cleanup();
-
-  const fresh = portionKit({ handouts: [] });
-  render(windowOf([fresh, sibling, foreign]));
-  await waitFor(async () => expect((await receiverSelect()).value).toBe("volkov")); // по КБ не выдавали — по заказу
-  cleanup();
-
-  render(windowOf([portionKit({ executor: { staff_id: "office", name: "Абрамова О." }, handouts: own.handouts })]));
-  await waitFor(async () => expect((await receiverSelect()).value).toBe("office")); // исполнитель главнее
-  cleanup();
-
-  render(windowOf([fresh, foreign]));
-  expect((await receiverSelect()).value).toBe(""); // никого
 });
 
 it("historyReceiver: разные заказы, уволенный, вписанный от руки — никого", () => {

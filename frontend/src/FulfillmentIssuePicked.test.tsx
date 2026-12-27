@@ -47,10 +47,10 @@ function mockApi(kits: FulfillmentRequest[], bodies: Array<{ path: string; body:
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === STAFF_PATH) return staff();
-    if (init?.method === "POST" && path.endsWith("/issue-picked")) {
+    if (init?.method === "POST" && path === "/api/issues/hand-out") {
       bodies.push({ path, body: JSON.parse(String(init.body)) });
       return json({
-        request: { ...kit, status: "КБ Выдана" }, extra: { ...kit, id: "extra-1", kind: "extra" },
+        requests: [{ ...kit, status: "Готово", version: 7 }], extras: [{ ...kit, id: "extra-1", kind: "extra" }],
         message: "Выдано позиций: 2 (КБ7 (REQ.26.0000100)). Остальное (2 поз.) — в довыдаче REQ.26.0000101.",
       });
     }
@@ -92,26 +92,30 @@ it("lists what is issued and what moves to «Довыдача», then sends the 
 
   await chooseIssuePicked();
 
-  const dialog = screen.getByRole("dialog", { name: "Выдать набранное · REQ.26.0000100" });
-  const given = within(within(dialog).getByRole("table", { name: "Выдаётся сейчас" }));
+  const dialog = screen.getByRole("dialog", { name: "Выдать в цех · 663К.1" });
+  const given = within(within(dialog).getByRole("table", { name: "Спишется со склада" }));
   expect(given.getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([
-    "CON-001Разъём2штFRX.26.0000001",
-    "TER-002Клемма4штесть, не заведено",
+    "1F4 · ЦАРРазъёмCON-001FRX.26.00000012 штшт",
+    "—КлеммаTER-002есть, не заведенобез списания штшт",
   ]);
   const moved = within(within(dialog).getByRole("table", { name: "В довыдачу" }));
   expect(moved.getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([
-    "BUS-003Втулка3штнет на складе",
-    "SLV-004Гильза1штждёт ГРН",
+    "ВтулкаBUS-003нет на складе3 штшт",
+    "ГильзаSLV-004ждёт ГРН1 штшт",
   ]);
-  expect(within(dialog).getByText(/без списания \(«есть, не заведено»\): 1/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("heading", { name: /^Спишется со склада: 1\s*позиция · без списания: 1\s*позиция$/ })).toBeInTheDocument();
+  // Другая КБ заказа рядом, но её никто не просил выдавать.
+  expect(within(dialog).getByLabelText("Выдать КБ1")).not.toBeChecked();
 
   // Заявка без `executor` (бэкенд пока его не присылает): получатель не выбран, и кнопка выключена, пока его не укажут.
-  expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Выдать: КБ7 — набранное" })).toBeDisabled();
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать: КБ7 — набранное" }));
 
-  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/kit-7/issue-picked", body: { version: 6, received_by: { staff_id: "staff-2", name: "Петров А." } } }]));
-  expect(await screen.findByText("Выдано позиций: 2 (КБ7 (REQ.26.0000100)). Остальное (2 поз.) — в довыдаче REQ.26.0000101.")).toBeInTheDocument();
+  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/hand-out", body: { requests: [{ id: "kit-7", version: 6, kind: "picked" }], received_by: { staff_id: "staff-2", name: "Петров А." } } }]));
+  expect(await within(dialog).findByRole("status")).toHaveTextContent("Остальное (2 поз.) — в довыдаче REQ.26.0000101.");
+  expect(within(dialog).queryByRole("table", { name: "В довыдачу" })).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Готово" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
@@ -121,7 +125,7 @@ it("«Получил» defaults to the executor only when the request carries `e
   await chooseIssuePicked();
   const dialog = screen.getByRole("dialog");
   await waitFor(() => expect(within(dialog).getByLabelText("Получил")).toHaveValue("staff-1"));
-  expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeEnabled();
+  expect(within(dialog).getByRole("button", { name: "Выдать: КБ7 — набранное" })).toBeEnabled();
 });
 
 it("«Другой (вписать)…» sends the typed name without a staff id", async () => {
@@ -130,7 +134,7 @@ it("«Другой (вписать)…» sends the typed name without a staff id
   await openKit();
   await chooseIssuePicked();
   const dialog = screen.getByRole("dialog");
-  const issue = within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" });
+  const issue = within(dialog).getByRole("button", { name: "Выдать: КБ7 — набранное" });
 
   await within(dialog).findByRole("option", { name: "Петров А. — Монтаж" });
   fireEvent.change(within(dialog).getByLabelText("Получил"), { target: { value: "__other__" } });
@@ -139,7 +143,7 @@ it("«Другой (вписать)…» sends the typed name without a staff id
   expect(issue).toBeEnabled();
   fireEvent.click(issue);
 
-  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/kit-7/issue-picked", body: { version: 6, received_by: { name: "Сидоров В." } } }]));
+  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/hand-out", body: { requests: [{ id: "kit-7", version: 6, kind: "picked" }], received_by: { name: "Сидоров В." } } }]));
 });
 
 it("a staff list that failed to load says so and falls back to typing the name", async () => {
@@ -151,12 +155,12 @@ it("a staff list that failed to load says so and falls back to typing the name",
 
   expect(await within(dialog).findByText("Список сотрудников не загрузился — впишите фамилию")).toBeInTheDocument();
   expect(within(dialog).queryByRole("combobox")).not.toBeInTheDocument();
-  const issue = within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" });
+  const issue = within(dialog).getByRole("button", { name: "Выдать: КБ7 — набранное" });
   expect(issue).toBeDisabled();
   fireEvent.change(within(dialog).getByLabelText("Получил"), { target: { value: "Сидоров В." } });
   fireEvent.click(issue);
 
-  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/kit-7/issue-picked", body: { version: 6, received_by: { name: "Сидоров В." } } }]));
+  await waitFor(() => expect(bodies).toEqual([{ path: "/api/issues/hand-out", body: { requests: [{ id: "kit-7", version: 6, kind: "picked" }], received_by: { name: "Сидоров В." } } }]));
 });
 
 it("an empty staff list also falls back to typing the name", async () => {
@@ -167,7 +171,7 @@ it("an empty staff list also falls back to typing the name", async () => {
 
   expect(await within(dialog).findByText("Список сотрудников пуст — впишите фамилию")).toBeInTheDocument();
   fireEvent.change(within(dialog).getByLabelText("Получил"), { target: { value: "Сидоров В." } });
-  expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeEnabled();
+  expect(within(dialog).getByRole("button", { name: "Выдать: КБ7 — набранное" })).toBeEnabled();
 });
 
 it("«Отмена» closes the window without a call", async () => {
@@ -188,16 +192,15 @@ it("follows the server's «набрано»: a lot holding less than the need is
   expect(partlyIssuable({ ...short, lines: [short.lines[1]] })).toBe(false); // the short lot alone is nothing picked
 });
 
-it("names the handout place and moves a short reserve with its ГРН", async () => {
+it("a short reserve stays in the new «Довыдача» with its ГРН", async () => {
   mockApi([{ ...kit, lines: [...kit.lines, line("l-short", "WIR-005", "Провод", { requirement: "10", reserved: "4", lot })] }], []);
   await openKit();
 
   await chooseIssuePicked();
 
   const dialog = screen.getByRole("dialog");
-  expect(within(dialog).getByText(/уйдёт на выдачу \(место: 1B3\)/)).toBeInTheDocument();
   const moved = within(within(dialog).getByRole("table", { name: "В довыдачу" }));
-  expect(moved.getAllByRole("row").at(-1)?.textContent).toBe("WIR-005Провод10штрезерв 4\u00a0шт на ГРН FRX.26.0000001");
+  expect(moved.getAllByRole("row").at(-1)?.textContent).toBe("ПроводWIR-005часть на FRX.26.0000001: 4 шт10 штшт");
 });
 
 it("shows no «Выдать набранное…» without the handout right, with nothing picked or on an extra", async () => {

@@ -1,5 +1,5 @@
 import { PageWindow } from "./PageWindow";
-import { TER_L_MINUS_HINT, TER_L_PLUS_HINT } from "./referenceLabels";
+import { TER_L_MINUS_HINT, TER_L_PLUS_HINT, valueLabel } from "./referenceLabels";
 import type { TechOperationRecord } from "./api";
 
 /** «База данных → Терминалы»: карточка контакта по протоколу v5.2 (владелец 12–13.10.2026) — справа от списка, как
@@ -35,10 +35,12 @@ export interface TerminalCardData {
   datasheet: string;
 }
 
-/** A «Терминалы» record as GET /api/references/tech-operations?tab=ter returns it: with its contact card. */
-export type TerminalRow = TechOperationRecord & { card?: TerminalCardData };
+/** A «Терминалы» record as GET /api/references/tech-operations?tab=ter returns it: with its contact card, the connector
+    series it stands under and the place of that series in the list (the same for everybody who reads it, REF-W20). */
+export type TerminalRow = TechOperationRecord & { card?: TerminalCardData; group?: string; group_order?: number };
 
-const GENDER: Record<string, string> = { Male: "Штырь (папа)", Female: "Гнездо (мама)" };
+// The gender in the words of the table («гнездо», «штырь»); a cell that says something else is not a gender.
+const genderWord = (gender: string) => { const word = valueLabel("Тип контакта", gender ?? ""); return word === gender ? "" : word; };
 
 // «-» / «—» in a sheet cell is an empty cell (null-spec), not a value.
 const trim = (value?: string) => {
@@ -100,10 +102,11 @@ export function terminalCardLines(card: TerminalCardData): { contact: Line[]; cr
   const lengths = [trim(card.l_plus) && `L+ ${trim(card.l_plus)}`, trim(card.l_minus) && `L− ${trim(card.l_minus)}`].filter(Boolean).join(" · ");
   return {
     contact: [
-      ["Пол", GENDER[card.gender] ?? ""],
-      ["Артикул REEL (катушка)", trim(card.article)],
-      ["Артикул BAG (россыпь)", trim(card.article_bag)],
-      ["Шаг, мм", trim(card.step)],
+      // the captions and words of the table (REF-W20): one thing has one name on the list and in the card
+      ["Тип контакта", genderWord(card.gender)],
+      ["Артикул контакта (катушка)", trim(card.article)],
+      ["Артикул контакта (пакет)", trim(card.article_bag)],
+      ["Шаг разъёма, мм", trim(card.step)],
       ["Материал / покрытие", trim(card.material)],
       ["Макс. ток, А", trim(card.max_current)],
       ["Даташит", trim(card.datasheet), { link: true }],
