@@ -145,6 +145,26 @@ def test_custom_columns_are_independent_versioned_and_journaled(catalog_api):
         assert any(row.details.get("before", {}).get("custom_fields", {}).get("Место") == "Полка 2" for row in events)
 
 
+def test_a_custom_cell_stored_with_spaces_is_edited_with_what_was_read(catalog_api):
+    client = catalog_api
+    assert client.post(ROOT + "/tech-operations/columns", json={"tab": "ob_measuring", "name": "Место"}).status_code == 201
+    item = first(client)
+    saved = client.patch(ROOT + "/instruments/" + item["id"], json={
+        "version": item["version"], "custom_fields": {**item["custom_fields"], "Место": "Полка 2 "}})
+    assert saved.status_code == 200, saved.text
+    [row] = [row for row in client.get(ROOT + "/tech-operations?tab=ob_measuring").json()["records"] if row["id"] == item["id"]]
+    assert row["fields"]["Место"] == "Полка 2 "
+
+    def edit(old, value):
+        return client.patch(ROOT + "/tech-operations/" + item["id"], json={
+            "version": row["version"], "edits": [{"field": "Место", "old": old, "value": value}]})
+
+    assert edit("Полка 1", "Полка 3").status_code == 409
+    answer = edit(row["fields"]["Место"], "Полка 3")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["fields"]["Место"] == "Полка 3"
+
+
 def test_legacy_create_clone_delete_move_and_identity_edits_are_closed(catalog_api):
     client = catalog_api
     entry = MANIFEST["entries"][0]
