@@ -77,7 +77,8 @@ const CONTACTS = [CRIMP_CODES, CRIMP_TARGETS, CONNECTOR_SERIES];
 const MATERIALS = [techPath("mat"), techPath("cov"), techPath("heat_shrink"), coveringPath("cov"), coveringPath("heat_shrink")];
 const TOUCHED = {
   ter: { now: [techPath("ter"), BASES], later: CONTACTS },
-  lug: { now: [techPath("lug"), BASES], later: CONTACTS },
+  // the groups of «Терминалы» are built over the lugs too (terminal_groups.py)
+  lug: { now: [techPath("lug"), BASES], later: [...CONTACTS, techPath("ter")] },
   coax: { now: [techPath("coax"), BASES], later: [CABLES, CONNECTOR_SERIES] },
   mat: { now: [techPath("mat"), BASES], later: MATERIALS },
   cov: { now: [techPath("cov"), coveringPath("cov"), BASES], later: MATERIALS },

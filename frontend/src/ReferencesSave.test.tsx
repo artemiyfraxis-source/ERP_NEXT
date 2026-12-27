@@ -69,6 +69,8 @@ function serve(rows = [row("t1", "SEH-1"), row("t2", "SEH-2")], maps: ReferenceM
       const answer = json({ metadata: null, columns: COLUMNS, records: structuredClone(db.rows) });
       return db.hold ? new Promise<Response>((resolve) => { db.held.push(() => resolve(answer)); }) : answer;
     }
+    if (path === "/api/references/tech-operations?tab=lug&limit=5000") return json({ metadata: null, columns: ["Product Name", REEL, STRIP], records: [
+      { id: "l1", tab: "lug", display_text: "НКИ 1.5-4", source_sheet: "", fields: { "Product Name": "НКИ", [REEL]: "НКИ 1.5-4", [STRIP]: "6" } }] });
     if (path.startsWith("/api/references/tech-operations/equipment-number")) return json({ inventory: "ОБ.105", row: "1" });
     if (/tab=ob(&|$)/.test(path)) return json({ metadata: null, columns: ["Тип", "Инв. номер", "Артикул", "Наименование"], records: [
       { id: "o1", tab: "ob", display_text: "Станок", source_sheet: "", fields: { Тип: "Оборудование", "Инв. номер": "ОБ.104", Наименование: "Станок", Артикул: "С-1" } }] });
@@ -214,6 +216,35 @@ it("REF-W11: a cable's cell reads the cables and the counts again, not the termi
   typeInCell(cellOf("КМ 4x0,2", "Число жил"), "57");
   await pause(900);
   expect(db.asked.slice(before).sort()).toEqual(["GET /api/references/bases", "GET /api/references/cables", "PATCH /api/references/tech-operations/k1"]);
+});
+
+it("a saved cell whose list does not come back says the list is the old one; the next good read takes the words away", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  await loaded();
+  db.fail = "/api/references/tech-operations?tab=ter";
+  typeInCell(cellOf("SEH-1", STRIP), "3,1");
+  expect(await screen.findByText(/Список не перечитан, на экране прежний: База занята/)).toBeInTheDocument();
+  expect(cellOf("SEH-1", STRIP)).toHaveTextContent("3,1"); // what was saved stays on the screen
+  db.fail = "";
+  typeInCell(cellOf("SEH-1", STRIP), "3,2");
+  await waitFor(() => expect(screen.queryByText(/Список не перечитан/)).toBeNull(), { timeout: 3000 });
+  expect(cellOf("SEH-1", STRIP)).toHaveTextContent("3,2");
+});
+
+it("an edited lug reads «Терминалы» again when that tab is opened: their groups are built over the lugs too", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="lug" />);
+  await screen.findByText("НКИ 1.5-4");
+  await loaded();
+  const before = db.asked.length;
+  typeInCell(cellOf("НКИ 1.5-4", STRIP), "3,1");
+  await pause(900);
+  expect(db.asked.slice(before).filter((path) => path.includes("tab=ter"))).toEqual([]);
+  openDbTab(/^Терминалы/);
+  await screen.findByText("SEH-1");
+  expect(db.asked.slice(before).filter((path) => path.includes("tab=ter"))).toHaveLength(1);
 });
 
 it("a list that does not come after a refusal leaves the one on the screen with its columns, and says so", async () => {
@@ -386,6 +417,22 @@ it("REF-W13: a copy of the old default gives way to the new one; a view a person
     if ("order" in own) expect(heads()[0]).toBe("Производитель");
     view.unmount();
   }
+});
+
+it("REF-W13: one rare column switched on in «Колонки» is the person's view: it stays on; the untouched copy gives way", async () => {
+  // 21 contacts, the bag article in one of them: the table hides such a column by itself
+  serve(Array.from({ length: 21 }, (_, at) => row(`t${at}`, `SEH-${at + 100}`, { [BAG]: at === 0 ? "BEH-1" : "" })));
+  const known = [...COLUMNS, "__crimp", "__awg", "__source"];
+  const open = async () => { const view = render(<ReferencesPage principal={admin} initialTab="ter" />); await screen.findByText("SEH-100"); return view; };
+  stored({ hidden: OLD_HIDDEN, known });
+  const own = await open();
+  expect(heads()).toContain("Артикул контакта (пакет)");
+  expect(heads()).toContain("Производитель");
+  own.unmount();
+  stored({ hidden: [...OLD_HIDDEN, BAG], known });
+  await open();
+  expect(heads()).not.toContain("Артикул контакта (пакет)");
+  expect(heads()).not.toContain("Производитель");
 });
 
 it("REF-W13: the view saved for everybody stands as it was saved, its order and its columns", async () => {

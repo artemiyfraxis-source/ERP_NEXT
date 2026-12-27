@@ -77,6 +77,7 @@ const VIEW_ONLY_TABS: DbTab[] = ["kab_coax"];
 const TAB_STORAGE = "erp-db-tab";
 /** After a saved cell the list is read again once the burst of saves is over. */
 const REFRESH_MS = 400;
+const NOT_REREAD = "Список не перечитан, на экране прежний";
 // Record fields are SUPPLYMAP DB_SCHEMA keys (TcOpsDb.gs, backend technology._TECH_SCHEMA); the sheet's own header
 // is what people know, so the column shows that. Unknown keys (БД.ПРОВ, БД.МАТ, СПР.КАБ) are headers already.
 
@@ -264,7 +265,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   }
 
   function showTech(next: TechOperationTab, records: TechOperationResult) {
-    if (next === "ter") adoptArticleFirst("db:ter", records.columns ?? [], records.records);
+    if (next === "ter") adoptArticleFirst("db:ter", records.columns ?? [], records.records, records.custom_columns);
     setTech(records);
     shownTech.current = next;
   }
@@ -282,7 +283,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     setTechReady(next);
   }
 
-  /** `quiet` — the list read again after a save the screen already shows: nothing blinks, a failed read keeps the rows. */
+  /** `quiet` — the list read again after a save the screen already shows: nothing blinks. */
   async function loadTech(next: TechOperationTab, quiet = false) {
     if (activeTechTab.current !== next) return;
     if (!quiet) { showPeeked(next); setError(""); }
@@ -295,6 +296,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       if (request !== techRequest.current || activeTechTab.current !== next) return;
       showTech(next, records);
       setTechFailed(null);
+      if (quiet) setError((said) => (said.startsWith(NOT_REREAD) ? "" : said)); // it came after all
       if (!quiet && (next === "ter" || next === "lug")) {
         void referencesApi.crimpCodes().then((result) => setToolOwners(result.owners)).catch(() => setToolOwners({}));
       }
@@ -314,9 +316,9 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         setCableDia(Object.fromEntries(cables.records.map((record) => [cableKey(Object.values(record.fields)[0] ?? ""), record.fields])));
       }
     } catch (reason) {
-      if (quiet || request !== techRequest.current || activeTechTab.current !== next) return;
+      if (request !== techRequest.current || activeTechTab.current !== next) return;
       // the list of this tab is on the screen already (read again after a save or a refusal): it stays, an open window keeps its fields
-      if (shownTech.current === next) { setError(`Список не перечитан, на экране прежний: ${failureText(reason, "нет ответа")}`); return; }
+      if (shownTech.current === next) { setError(`${NOT_REREAD}: ${failureText(reason, "нет ответа")}`); return; }
       setTech({ metadata: null, records: [] });
       setTechFailed({ tab: next, reason: failureText(reason, "") });
     } finally {

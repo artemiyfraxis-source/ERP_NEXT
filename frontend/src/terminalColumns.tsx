@@ -82,19 +82,29 @@ export function terminalColumns(columns: DataColumn<TechOperationRecord>[], fiel
 }
 
 const LAYOUT = "article-first";
+/** The columns the old table hid by itself: the fixed ones and, in a list of 20 rows or more, the almost empty ones (the
+ *  rule of `DataTable` `frame`: filled in under 5 % of the rows; never a supply column, the first one or an own one). */
+function oldDefaultHidden(fields: string[], records: TechOperationRecord[], own: string[]): Set<string> {
+  const filled = (field: string) => records.filter((record) => !["", "—", "-"].includes((record.fields[field] ?? "").trim())).length;
+  const rare = records.length < 20 ? [] : fields.filter((field, index) => index > 0 && !own.includes(field)
+    && !/поставщик|ссылк|цена/i.test(fieldTitle(field)) && filled(field) > 0 && filled(field) / records.length < 0.05);
+  return new Set([...fields.filter((field) => !own.includes(field) && TER_RARE.has(headerKey(field))),
+    ...Object.values(crimpFieldsOf(fields)).filter((field): field is string => Boolean(field)), ...rare, "__source"]);
+}
+
 /** The table writes the columns hidden by default into the browser as if the person had hidden them. A copy that is exactly
- *  the default before the article came first is nobody's choice: it is dropped once, so the new default shows. Any view a
- *  person or the shop set (an order, a width, a caption, another set of columns, the shared view) stays as it is. */
-export function adoptArticleFirst(storageKey: string, fields: string[], records: TechOperationRecord[]): void {
+ *  the default before the article came first — nothing more hidden, nothing less — is nobody's choice: it is dropped once,
+ *  so the new default shows. Any view a person or the shop set (an order, a width, a caption, one column switched on or
+ *  off, the shared view) stays as it is. */
+export function adoptArticleFirst(storageKey: string, fields: string[], records: TechOperationRecord[], own: string[] = []): void {
   const saved = readSaved(storageKey) as Saved & { layout?: string };
   if (saved.layout === LAYOUT || !records.length) return;
   const next = { ...saved, layout: LAYOUT };
   if (saved.hidden && !saved.order && !saved.widths && !saved.titles && !saved.sharedSig) {
+    const before = oldDefaultHidden(fields, records, own);
     const hidden = new Set(saved.hidden);
-    const known = new Set(saved.known ?? []);
-    const before = new Set([...fields.filter((field) => TER_RARE.has(headerKey(field))), ...Object.values(crimpFieldsOf(fields)).filter(Boolean) as string[], "__source"]);
-    const sparse = (field: string) => records.filter((record) => (record.fields[field] ?? "").trim()).length / records.length < 0.05;
-    if ([...before].every((key) => hidden.has(key) || !known.has(key)) && saved.hidden.every((key) => before.has(key) || sparse(key))) {
+    const known = new Set(saved.known ?? []); // a column the table had not seen then could not be hidden
+    if ([...before].every((key) => hidden.has(key) || !known.has(key)) && saved.hidden.every((key) => before.has(key))) {
       delete next.hidden;
       delete next.known;
     }
