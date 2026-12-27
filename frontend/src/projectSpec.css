@@ -1,6 +1,6 @@
 /* «Спецификация» проекта (обход 26.12.2026, F10; макет docs/design/project-spec-1227): слева один список КБ, справа таблица
    одной КБ. Уже 1100 px список складывается в поле выбора, чтобы таблица заняла всю ширину. */
-.ps { display: grid; gap: 12px; margin: 8px 0 16px; }
+.ps { display: grid; gap: 8px; margin: 8px 0 16px; }
 .ps > *, .ps-main > * { min-width: 0; margin: 0; }
 .ps .page-sub { margin: 0; }
 .ps-body { display: grid; grid-template-columns: 216px minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -28,7 +28,7 @@
 .ps-pick { display: none; }
 
 /* Полоса заявок: одна на проект; жёлтая — заявки надо пересчитать, серая — изготовленные, делать нечего. */
-.ps-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-radius: 8px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 13px; }
+.ps-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 12px; border-radius: 8px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 13px; }
 .ps-strip > b { font-weight: 600; }
 .ps-strip > .secondary { margin-left: auto; }
 .ps-jumps { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; }
@@ -41,7 +41,7 @@
 .ps-head h2 { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
 .ps-head .muted { font-size: 13px; font-variant-numeric: tabular-nums; }
 .ps-status { margin-left: auto; font-size: 12px; }
-.ps-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; border-radius: 8px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 13px; }
+.ps-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 4px 12px; border-radius: 8px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 13px; }
 .ps-stale > span { flex: 1 1 360px; min-width: 0; overflow-wrap: anywhere; }
 .ps-stale b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -51,8 +51,24 @@
 .ps td input, .ps td textarea.auto-textarea { width: 100%; min-width: 0; min-height: var(--control-h-cell); padding: 3px 8px; border-radius: 6px; font-size: 13px; line-height: 20px; }
 .ps td.num, .ps td.num input { text-align: right; font-variant-numeric: tabular-nums; }
 .ps .data-table .cell-wrap { max-width: none; }
+/* Строка — 32 px: поля 28 px и по 2 px сверху и снизу. */
+@media (min-width: 721px) {
+  .kit-pane.ps .data-table .table-wrap table.grid tbody td { padding: 2px 8px; }
+  .kit-pane.ps .data-table .table-wrap table.grid thead th { height: 28px; padding: 4px 8px; }
+  .ps-name { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
+  .ps .ps-name textarea.auto-textarea { flex: 1 1 96px; width: auto; }
+}
+.ps-name textarea.auto-textarea:not(:focus) { overflow: hidden !important; }
+.ps-link { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.ps-link > * { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0; color: var(--primary); font-size: 14px; text-decoration: none; }
+.ps-link > .link-button { color: var(--muted-foreground); }
+.ps-link > :is(a, button):hover { background: var(--accent); border-radius: 4px; }
+.ps-link > :is(a, button):focus-visible { outline: var(--focus-ring); }
+.ps td:has(> .ps-link-edit) { position: relative; overflow: visible; }
+.ps-link-edit { position: absolute; z-index: 4; top: 2px; right: 0; width: 420px; }
+.ps .ps-link-edit input { border-color: var(--primary); background: var(--card); box-shadow: 0 2px 8px rgba(0, 26, 24, .16); }
 .ps-name { flex: 1; min-width: 0; max-width: 760px; }
-.ps-lot { width: 100%; min-height: var(--control-h-cell); padding: 3px 8px; text-align: left; white-space: normal; line-height: 18px; font-variant-numeric: tabular-nums slashed-zero; }
+.ps-lot { width: 100%; min-height: var(--control-h-cell); padding: 2px 8px; text-align: left; white-space: normal; line-height: 18px; font-variant-numeric: tabular-nums slashed-zero; }
 .ps-lot > span { display: inline-block; }
 .ps-lot > .ps-held { font-weight: 400; }
 .ps-lot.is-short { color: var(--chip-warning-fg); }
@@ -67,6 +83,17 @@
 .issue-kbs li.ps-all { grid-template-columns: 20px minmax(0, 1fr); background: var(--accent); }
 .issue-kbs li.ps-all label { font-weight: 600; cursor: pointer; }
 
+@media (min-width: 721px) and (max-width: 1499px) {
+  .ps td input, .ps td textarea.auto-textarea, .ps .data-table .cell-wrap { font-size: 12px; line-height: 18px; }
+}
+/* Ноутбук: в списке — номер КБ и число позиций, обозначение в подсказке; ширина — таблице. */
+@media (max-width: 1499px) {
+  .ps-body { grid-template-columns: 96px minmax(0, 1fr); gap: 12px; }
+  .ps-kb { grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px; padding-right: 8px; padding-left: 5px; }
+  .ps-kb-name { display: none; }
+  .ps-rail-head { padding-right: 8px; padding-left: 8px; }
+  .ps-legend { padding: 0; }
+}
 @media (max-width: 1100px) {
   .ps-body { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .ps-rail { display: none; }
@@ -96,6 +123,7 @@
 }
 @media (pointer: coarse) {
   .ps-kb { min-height: 44px; }
+  .ps-link > :is(a, button) { min-width: 28px; min-height: 40px; }
   .ps td input, .ps td textarea.auto-textarea, .ps .ps-lot { min-height: 40px; }
   .issue-kbs input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; }
   .ps td textarea.auto-textarea { padding-top: 9px; padding-bottom: 9px; }

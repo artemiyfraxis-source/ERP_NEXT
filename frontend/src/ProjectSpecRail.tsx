@@ -24,7 +24,9 @@ export function kbIds(assemblies: KitsetAssembly[]): string[] {
 
 export type KbMarks = { stale: boolean; unsaved: number };
 const STALE = "заявка отличается от спецификации";
+const STALE_SHORT = "заявка отличается";
 const UNSAVED = "есть несохранённые строки";
+const UNSAVED_SHORT = "не сохранено";
 
 /** Список КБ проекта слева; на планшете и телефоне — поле выбора с «‹» и «›» (`KbPick`). */
 export function KbRail({ assemblies, current, marks, pick }: {
@@ -53,8 +55,8 @@ export function KbRail({ assemblies, current, marks, pick }: {
       </ul>
     </div>
     {all.some((item) => item.stale || item.unsaved) && <ul className="ps-legend">
-      {all.some((item) => item.unsaved) && <li><i className="ps-dot is-lost" aria-hidden="true" />{UNSAVED}</li>}
-      {all.some((item) => item.stale) && <li><i className="ps-dot" aria-hidden="true" />{STALE}</li>}
+      {all.some((item) => item.unsaved) && <li><i className="ps-dot is-lost" aria-hidden="true" />{UNSAVED_SHORT}</li>}
+      {all.some((item) => item.stale) && <li><i className="ps-dot" aria-hidden="true" />{STALE_SHORT}</li>}
     </ul>}
   </nav>;
 }

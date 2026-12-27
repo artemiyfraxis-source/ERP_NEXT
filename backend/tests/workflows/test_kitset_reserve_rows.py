@@ -103,6 +103,53 @@ def test_every_row_of_a_shared_lot_shows_its_own_share_of_the_reserve(env):
     assert [(row["reserve"]["quantity"], row["reserve"]["total"]) for row in rows(client)] == [("20", "35"), ("15", "35")]
 
 
+def notes(client) -> list[tuple[str, str] | None]:
+    return [tuple(row["lot_note"].values()) if "lot_note" in row else None for row in rows(client)]
+
+
+def test_a_picked_lot_without_a_reserve_says_why(env):
+    """«Резерв при комплектации» писали и там, где резервировать нечего: ячейка называет настоящую причину."""
+    client, engine = env
+    shelf = lot("FRX.26.0000001", "100")
+    put(shelf)
+    rows_of(part("2"))
+    edit(client, 0, lot=shelf)
+    assert notes(client) == [None] and rows(client)[0]["reserve"]["quantity"] == "20"  # held: nothing to explain
+
+    send(client)
+    assert notes(client) == [("в заявке 20 шт", "держит заявка REQ.26.0000001: 20 шт")]
+    other = lot("FRX.26.0000002", "100")
+    put(other)
+    edit(client, 0, lot=other)
+    assert notes(client) == [(
+        "в заявке нет", "КБ отправлена (REQ.26.0000001), под этой партией в заявке ничего не стоит — партию берут в «Наборе»")]
+
+
+@pytest.mark.parametrize(("quantity", "unit", "taken", "per", "said"), [
+    ("100", "шт", "100", "2", ("свободного нет", "в партии FRX.26.0000001 нет свободного остатка")),
+    ("100", "м", "0", "2", (
+        "партия в м", "партия FRX.26.0000001 учтена в другой единице (м, а позиция — шт): резерв не ставится")),
+    ("100", "шт", "0", "0", ("не нужен", "на партию нужно 0 — резервировать нечего")),
+])
+def test_why_nothing_is_held_on_a_lot_of_an_unsent_kb(env, quantity, unit, taken, per, said):
+    client, _engine = env
+    shelf = lot("FRX.26.0000001", quantity, unit=unit)
+    put(shelf.reserve(Decimal(taken)) if taken != "0" else shelf)
+    rows_of(part(per))
+    edit(client, 0, lot=shelf)
+    assert notes(client) == [said]
+
+
+def test_a_lot_bound_before_reserves_or_gone_from_the_stock(env):
+    client, _engine = env
+    shelf = lot("FRX.26.0000001", "100")
+    put(shelf)
+    rows_of(part("2", lot=KitLot(shelf.id, shelf.warehouse, shelf.grn)))  # bound, never saved since: no reserve
+    assert notes(client) == [("не в резерве", "в партии свободно 100 шт, под эту строку резерва нет")]
+    rows_of(part("2", lot=KitLot(None, "ЦАР", "FRX.26.0000099")))
+    assert notes(client) == [("нет на складе", "партии FRX.26.0000099 на складе нет")]
+
+
 def test_a_single_row_shows_its_reserve_as_before(env):
     client, _engine = env
     rows_of(part("2"))
@@ -111,7 +158,7 @@ def test_a_single_row_shows_its_reserve_as_before(env):
     edit(client, 0, lot=shelf)
     assert rows(client)[0]["reserve"] == {
         "quantity": "20", "unit": "шт", "lot_id": str(shelf.id), "warehouse": "ЦАР", "grn": shelf.grn, "package": ""}
-    assert not {"lot_from", "tolling"} & set(rows(client)[0])
+    assert not {"lot_from", "tolling", "lot_note"} & set(rows(client)[0])
 
 
 @pytest.mark.parametrize("picked", [False, True])

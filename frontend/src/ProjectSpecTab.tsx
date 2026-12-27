@@ -38,18 +38,20 @@ export function kitBatch(per: string, run: string, scrap: string, unit: string) 
   return unit === "шт" ? Math.ceil(batch) : batch;
 }
 
-/** Ячейка «ГРН склада»: выбранный ГРН и сколько из «на партию» уже в резерве под КБ. Выбран ГРН, а резерва нет
- *  (единицы партии и позиции не сходятся) — «резерв при комплектации». ГРН не выбран — пусто. */
-export function lotLabel(lot: KitsetLot | null, reserve: KitsetReserve | null | undefined, batch: number, unit = "") {
+/** Почему выбранный ГРН не в резерве: `short` — в ячейке, `text` — в подсказке. */
+export type LotNote = { short: string; text: string };
+
+/** Ячейка ГРН: выбранный ГРН и сколько из «на партию» уже в резерве под КБ; резерва нет — почему (`note` сервера).
+ *  ГРН не выбран — пусто. */
+export function lotLabel(lot: KitsetLot | null, reserve: KitsetReserve | null | undefined, batch: number, unit = "", note?: LotNote) {
   if (!lot?.grn) return "";
   const grn = `${lot.grn}${lot.package ? ` / ${lot.package}` : ""}`;
-  return reserve && reserve.grn === lot.grn
-    ? `${grn} · резерв ${formatNumber(heldBy(reserve))} из ${formatQty(batch, unit)}`
-    : `${grn} · резерв при комплектации`;
+  if (reserve && reserve.grn === lot.grn) return `${grn} · резерв ${formatNumber(heldBy(reserve))} из ${formatQty(batch, unit)}`;
+  return `${grn} · ${note?.text ?? "данных о резерве нет"}`;
 }
 
 /** `lot_from` — место первой строки артикула, чей ГРН держит и эту строку (один резерв на все). */
-type SpecComponent = KitsetComponent & { lot_from?: number; tolling?: boolean };
+type SpecComponent = KitsetComponent & { lot_from?: number; tolling?: boolean; lot_note?: LotNote };
 /** Сколько держит ГРН: у строк с общим ГРН `quantity` — доля строки, `total` — всё вместе. */
 const heldBy = (reserve: KitsetReserve) => (reserve as KitsetReserve & { total?: string }).total ?? reserve.quantity;
 
@@ -73,9 +75,33 @@ function rowTitle(assembly: KitsetAssembly, component: KitsetComponent) {
 /** «КБ1», «КБ 1» и «КБ1А» — один номер: заявка на комплектацию знает только его. */
 const kbNumber = (index: string) => /КБ[\s-]*(\d+)/i.exec(index)?.[1] ?? index.trim().toUpperCase();
 
+/** «Наименование»: в строке таблицы не выше двух строк (полный текст — в подсказке), при правке раскрывается целиком. */
+function NameInput({ lines, title, ...rest }: Parameters<typeof AutoTextarea>[0] & { lines: number }) {
+  const [open, setOpen] = useState(false);
+  return <AutoTextarea {...rest} title={title} maxRows={open ? 6 : lines}
+    onFocus={() => setOpen(true)} onBlur={(event) => { setOpen(false); rest.onBlur?.(event); }} />;
+}
+
+/** «Ссылка» значком: «↗» открывает, «✎» раскрывает поле с адресом поверх строки; уход фокуса и Enter — готово. */
+function LinkCell({ link, title, disabled, onChange, onDone }: {
+  link: string; title: string; disabled: boolean; onChange: (link: string) => void; onDone: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const web = /^https?:\/\//i.test(link);
+  if (open) return <div className="ps-link-edit">
+    <input autoFocus aria-label={`Ссылка ${title}`} value={link} placeholder="https://…" onChange={(event) => onChange(event.target.value)}
+      onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} onBlur={() => { setOpen(false); onDone(); }} />
+  </div>;
+  return <div className="ps-link">
+    {web ? <a href={link} target="_blank" rel="noopener" title={link} aria-label={`Открыть ссылку ${title}`}>↗</a> : <span title={link || undefined}>{link ? "…" : ""}</span>}
+    {!disabled && <button type="button" className="link-button" title={link ? `Изменить ссылку: ${link}` : "Добавить ссылку"}
+      aria-label={`${link ? "Изменить" : "Добавить"} ссылку ${title}`} onClick={() => setOpen(true)}>{link ? "✎" : "+"}</button>}
+  </div>;
+}
+
 /** Ступени ширины: на ноутбуке рядом со списком КБ «Тип» уходит в «Колонки», на 27" ссылка и ГРН — одной строкой. */
-function useSpecWidth(): "narrow" | "wide" | "huge" {
-  const read = (): "narrow" | "wide" | "huge" => { const width = typeof window === "undefined" ? 1366 : window.innerWidth; return width < 1500 ? "narrow" : width < 2200 ? "wide" : "huge"; };
+function useSpecWidth(): "phone" | "narrow" | "wide" | "huge" {
+  const read = (): "phone" | "narrow" | "wide" | "huge" => { const width = typeof window === "undefined" ? 1366 : window.innerWidth; return width <= 720 ? "phone" : width < 1500 ? "narrow" : width < 2200 ? "wide" : "huge"; };
   const [width, setWidth] = useState(read);
   useEffect(() => {
     const onResize = () => setWidth(read());
@@ -542,38 +568,48 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     return Boolean(lead && draftOf(assembly, lead).lot);
   }
   const lotText = (assembly: KitsetAssembly, component: SpecComponent) => component.lot_from !== undefined ? "общий с первой строкой"
-    : lotLabel(draftOf(assembly, component).lot, component.reserve, needOf(assembly, component), component.unit);
+    : draftOf(assembly, component).lot?.grn !== component.lot?.grn ? draftOf(assembly, component).lot?.grn ?? ""  // выбран только что: о резерве скажет карточка
+    : lotLabel(draftOf(assembly, component).lot, component.reserve, needOf(assembly, component), component.unit, component.lot_note);
+  /** В ячейке — коротко (полностью в подсказке): «60 из 60 шт», «свободного нет». */
+  const lotShort = (assembly: KitsetAssembly, component: SpecComponent) => {
+    const { lot } = draftOf(assembly, component);
+    if (!lot?.grn || lot.grn !== component.lot?.grn) return "";
+    if (component.reserve?.grn === lot.grn) return `${formatNumber(heldBy(component.reserve))} из ${formatQty(needOf(assembly, component), component.unit)}`;
+    return component.lot_note?.short ?? "";
+  };
+  const tight = width === "narrow";
 
   const specColumns: DataColumn<SpecRow>[] = [
-    { key: "art", title: "Артикул КД", width: width === "huge" ? 200 : width === "wide" ? 160 : 136, wrap: true, value: ({ component }) => component.art },
-    { key: "type", title: "Тип", width: 104, filter: true, hidden: width === "narrow", export: true, value: ({ component }) => component.type },
+    { key: "art", title: "Артикул КД", width: width === "huge" ? 200 : width === "wide" ? 160 : 140, wrap: true, value: ({ component }) => component.art },
+    { key: "type", title: "Тип", width: 104, filter: true, hidden: tight || width === "phone", export: true, value: ({ component }) => component.type },
     { key: "name", title: "Наименование", value: ({ assembly, component }) => draftOf(assembly, component).name,
       render: ({ assembly, component }) => {
         const draft = draftOf(assembly, component);
         // One wrapper: in a phone card the cell is a flex row, the note has to stay under the input.
         return <div className="ps-name">
-          <AutoTextarea aria-label={`Наименование ${rowTitle(assembly, component)}`} value={draft.name} disabled={!editable(assembly)} onChange={(name) => edit(assembly, component, { name })} onBlur={() => void save(assembly, component)} />
+          <NameInput aria-label={`Наименование ${rowTitle(assembly, component)}`} lines={width === "phone" ? 6 : 2} title={draft.name || undefined} value={draft.name} disabled={!editable(assembly)} onChange={(name) => edit(assembly, component, { name })} onBlur={() => void save(assembly, component)} />
           {/* The server decides what a mark is: a changed name or a picked ГРН drops the note until the card is re-read. */}
           {component.printer_mark && !draft.lot && draft.name === component.name
             && <div className="cell-wrap muted">расходник маркиратора — в набор не идёт</div>}
         </div>;
       } },
-    { key: "link", title: "Ссылка", width: width === "huge" ? 300 : width === "wide" ? 160 : 112, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
+    { key: "link", title: "Ссылка", width: width === "huge" ? 300 : width === "wide" ? 160 : 64, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
       const link = draftOf(assembly, component).link;
+      if (tight) return <LinkCell link={link} title={rowTitle(assembly, component)} disabled={!editable(assembly)} onChange={(next) => edit(assembly, component, { link: next })} onDone={() => void save(assembly, component)} />;
       return <div className="kit-link">
         <input aria-label={`Ссылка ${rowTitle(assembly, component)}`} value={link} title={link || undefined} placeholder="—" disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { link: event.target.value })} onBlur={() => void save(assembly, component)} />
         {/^https?:\/\//i.test(link) && <a href={link} target="_blank" rel="noopener" title="Открыть" aria-label={`Открыть ссылку ${rowTitle(assembly, component)}`}>↗</a>}
       </div>;
     } },
-    { key: "per", title: "На 1 шт", width: 80, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).per,
+    { key: "per", title: "На 1 шт", width: tight ? 68 : 80, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).per,
       render: numberCell("per", "На 1 шт") },
     // Запас на брак сейчас не добавляется («выдаём вровень»): колонка ни на что не влияет — в «Колонках» и в Excel.
     { key: "scrap", title: "% брака", width: 76, numeric: true, hidden: !KIT_SCRAP_APPLIED, export: true, hint: KIT_SCRAP_APPLIED ? undefined : "Пока не добавляется к «На партию»: выдаём вровень, нехватку довыдают",
       value: ({ assembly, component }) => draftOf(assembly, component).scrap, render: numberCell("scrap", "% брака") },
-    { key: "batch", title: "На партию", width: 92, numeric: true, value: ({ assembly, component }) => batchOf(assembly, component),
+    { key: "batch", title: "На партию", width: tight ? 88 : 92, numeric: true, value: ({ assembly, component }) => batchOf(assembly, component),
       render: ({ assembly, component }) => formatQty(batchOf(assembly, component), component.unit) },
     { key: "unit", title: "Ед.", width: 48, hidden: true, export: true, value: ({ component }) => component.unit },
-    { key: "lot", title: "ГРН склада", width: width === "huge" ? 320 : width === "wide" ? 276 : 184, value: ({ assembly, component }) => lotText(assembly, component),
+    { key: "lot", title: "ГРН · в резерве", width: width === "huge" ? 320 : width === "wide" ? 256 : 224, value: ({ assembly, component }) => lotText(assembly, component),
       render: ({ assembly, component }: { assembly: KitsetAssembly; component: SpecComponent }) => {
         const text = lotText(assembly, component);
         const twins = twinsOf(assembly, component.art);
@@ -581,10 +617,11 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
           return <span className="ps-lot-shared">{text || noLotReason(component, twins[0])}</span>;
         }
         const reserved = component.reserve && draftOf(assembly, component).lot?.grn === component.reserve.grn ? toQuantity(heldBy(component.reserve)) : null;
-        const [grn, held] = text.split(" · ");
-        return <button type="button" className={reserved !== null && reserved < needOf(assembly, component) ? "secondary small ps-lot is-short" : "secondary small ps-lot"}
-          disabled={!editable(assembly)} aria-label={`${text || "выбрать со склада"}${twins.length > 1 ? ` — ${component.art}, на ${twins.length} строки` : ""}`} onClick={() => setPicking({ assembly, component })}>
-          {text ? <><span>{grn} ·</span> <span className="ps-held">{held}</span></> : "выбрать со склада"}
+        const { lot } = draftOf(assembly, component);
+        const held = lotShort(assembly, component);
+        return <button type="button" className={(reserved !== null && reserved < needOf(assembly, component)) || component.lot_note?.short === "свободного нет" ? "secondary small ps-lot is-short" : "secondary small ps-lot"}
+          title={text || undefined} disabled={!editable(assembly)} aria-label={`${text || "выбрать со склада"}${twins.length > 1 ? ` — ${component.art}, на ${twins.length} строки` : ""}`} onClick={() => setPicking({ assembly, component })}>
+          {lot?.grn ? <><span>{lot.grn}{lot.package ? ` / ${lot.package}` : ""}</span>{held && <> <span className="ps-held">· {held}</span></>}</> : "выбрать со склада"}
         </button>;
       } },
   ];
@@ -620,7 +657,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         Пересчитать {recountable.length} {plural(recountable.length, ["заявку", "заявки", "заявок"])}…
       </button>}
     </div>}
-    <MadeKits kits={made} />
+    <MadeKits kits={made.filter((kit) => kit.only_marks)} />
     {bulk && <RecountWindow project={card.project} kits={bulk} done={bulkDone} close={() => setBulk(null)} run={() => void recount(bulk)} />}
     {picking && <LotPicker project={card.project} component={picking.component} batch={needOf(picking.assembly, picking.component)}
       parts={sharers(picking.assembly, picking.component).map((item) => ({ name: draftOf(picking.assembly, item).name || item.art, batch: batchOf(picking.assembly, item) }))}
@@ -644,10 +681,10 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         </div>
         {current.excluded && <p className="kb-off-note">Снята с заказа: {exclusionText(current.excluded)}. На комплектацию не отправляется, строки только для просмотра.</p>}
         {kits.filter((kit) => kit.index === current.index).map((kit) => <div key={kit.no} className="ps-stale" role="status">
-          <span>Заявка на комплектацию {kit.no} ({kit.status}) по {kit.index}<StaleReason kit={kit} />
+          <span>Заявка {kit.no} ({kit.status})<StaleReason kit={kit} />
             {!kit.resizable && " Комплект уже на выдаче или выдан — недостающее оформите «Довыдачей» в «Комплектации»."}</span>
-          {canEdit && canRecount(kit) && <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => void recount([kit])}>
-            {recounting === kit.index ? "Пересчитываю…" : `Пересчитать заявку ${kit.no}`}
+          {canEdit && canRecount(kit) && <button type="button" className="secondary small" disabled={Boolean(recounting)} aria-label={`Пересчитать заявку ${kit.no}`} onClick={() => void recount([kit])}>
+            {recounting === kit.index ? "Пересчитываю…" : "Пересчитать заявку"}
           </button>}
         </div>)}
         {namedHere.map((item) => <div key={`${item.no}-${item.reason}`} className="ps-stale" role="status"><span>
@@ -671,6 +708,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         {canEdit && !current.excluded && <p className="ps-quiet">ГРН резервируется сразу при выборе; без ГРН позиция ждёт поставки.</p>}
       </div>
     </div>}
+    <MadeKits kits={made.filter((kit) => !kit.only_marks)} />
   </div>;
 }
 

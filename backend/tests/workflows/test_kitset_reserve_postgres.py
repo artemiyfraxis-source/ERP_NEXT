@@ -262,6 +262,51 @@ def test_a_reserve_written_after_a_send_holds_nothing_next_to_the_request(stand)
     settled(stand, item, "801К.1")
 
 
+@pytest.mark.parametrize("moment", ["before the request is read", "after the request is read"])
+def test_a_manual_request_with_the_lot_between_the_reads(stand, moment):
+    """Ручная заявка КБ с этой партией (`POST /api/issues` с `lot_ids`) замок проекта не берёт: записалась до чтения
+    заявки — видна в нём, после — партия сдвинута, запись резерва отказана и считается заново."""
+    item = shelf(stand, "500")
+    card(stand, "801К.1", item)
+    done = []
+
+    def manual():
+        if not done:
+            done.append(True)
+            line = FulfillmentLine.create(article=ART, name=ART, unit="м", requirement=Decimal("50"))
+            create_fulfillment(CreateFulfillmentCommand(
+                idempotency_key=f"manual:{uuid4()}", purpose="801К.1 · КБ1 · Жгут", deadline=date(2027, 1, 15), lines=(line,),
+                lot_ids=(item.id,), actor=BY, now=NOW), stand.stock())
+
+    def factory():
+        uow = stand.stock()
+        enter = uow.__enter__
+
+        class Raced:
+            def __enter__(self):
+                enter()
+                read = uow.fulfillment.live_kit_request
+
+                def raced(*kit):
+                    if moment.startswith("before"):
+                        manual()
+                    found = read(*kit)
+                    if moment.startswith("after"):
+                        manual()
+                    return found
+
+                uow.fulfillment.live_kit_request = raced
+                return uow
+
+            def __exit__(self, *error):
+                return uow.__exit__(*error)
+
+        return Raced()
+
+    assert resync(stand, "801К.1", factory) == [] and done == [True]
+    settled(stand, item, "801К.1")
+
+
 def test_an_edit_of_the_row_and_a_send_at_once(stand):
     item = shelf(stand, "500")
     for turn in range(4):

@@ -155,6 +155,68 @@ def row_reserves(
     return found
 
 
+def lot_notes(
+    kitset: Kitset, requests: Iterable[Any], held: Mapping[RowKey, list[KitReserve]],
+    fulfillment_uow: Callable[[], Any] | None, reference_units: Mapping[str, str] | None = None,
+) -> dict[tuple[int, int], dict[str, str]]:
+    """For the card: (place of the assembly, place of the row) with a picked ГРН and no techcard reserve on it → why, as it
+    is: `short` for the cell, `text` for its hint. Rows that take the ГРН of the first row are not listed. Reads only."""
+    notes: dict[tuple[int, int], dict[str, str]] = {}
+    if fulfillment_uow is None:
+        return notes
+    live = kit_requests_of(requests, kitset.project)
+    ordered = {id(item) for item in kitset.live_assemblies}
+    with fulfillment_uow() as uow:
+        for at, assembly in enumerate(kitset.assemblies):
+            leads = lot_leads(assembly, reference_units)
+            for place, row in enumerate(assembly.components):
+                if row.lot is None or place in leads or any(
+                        _same_binding(row.lot, KitLot(item.lot_id, item.warehouse, item.grn, item.package))
+                        for item in held.get(row_key(assembly.index, row.article)) or ()):
+                    continue
+                short, text = _why_no_reserve(uow, kitset.project, assembly, row, live.get(item_index_key(assembly.index)),
+                                              id(assembly) in ordered, reference_units)
+                notes[at, place] = {"short": short, "text": text}
+    return notes
+
+
+def _why_no_reserve(
+    uow, project: str, assembly: KitAssembly, row: KitComponent, request: Any, ordered: bool,
+    reference_units: Mapping[str, str] | None,
+) -> tuple[str, str]:
+    grn, unit = row.lot.grn, component_unit(row, reference_units)
+    if not ordered:
+        return "КБ снята", "КБ снята с заказа — резерва нет"
+    if row.tolling:
+        return "давальческий", "давальческий материал — со склада не берётся"
+    need = row.batch(assembly.run, unit=unit)
+    if need <= 0:
+        return "не нужен", "на партию нужно 0 — резервировать нечего"
+    if request is not None:
+        lines = [line for line in request.lines if line.lot is not None
+                 and line.article.strip().casefold() == row.article.strip().casefold()
+                 and _same_binding(row.lot, KitLot(line.lot.lot_id, line.lot.warehouse, line.lot.grn, line.lot.package or ""))]
+        issued = sum((line.issued for line in lines), Decimal("0"))
+        reserved = sum((line.reserved for line in lines if line.issued <= 0), Decimal("0"))
+        if reserved > 0:
+            return f"в заявке {_amount(reserved, unit)}", f"держит заявка {request.number}: {_amount(reserved, unit)}"
+        if issued > 0:
+            return f"выдано {_amount(issued, unit)}", f"выдано по заявке {request.number}: {_amount(issued, unit)}"
+        return "в заявке нет", f"КБ отправлена ({request.number}), под этой партией в заявке ничего не стоит — партию берут в «Наборе»"
+    stock = _resolve_lot(uow, row.lot)
+    if stock is None:
+        return "нет на складе", f"партии {grn} на складе нет"
+    if not same_unit(unit, stock.unit):
+        return f"партия в {stock.unit}", f"партия {grn} учтена в другой единице ({stock.unit}, а позиция — {unit}): резерв не ставится"
+    covered = (project_reserve_by_lot(uow, [stock], project).get(stock.id, Decimal("0")) - sum(
+        (item.quantity for item in active_kit_reserves(uow, project) if item.lot_id == stock.id), Decimal("0")))
+    if covered >= need:
+        return "держит закупка", "партию держит резерв «Со склада» закупки этого проекта"
+    if stock.available <= 0:
+        return "свободного нет", f"в партии {grn} нет свободного остатка"
+    return "не в резерве", f"в партии свободно {_amount(stock.available, stock.unit)}, под эту строку резерва нет"
+
+
 def lot_leads(assembly: KitAssembly, reference_units: Mapping[str, str] | None = None) -> dict[int, int]:
     """For the card: place of a row → place of the article's first row whose ГРН it takes. Rows with a ГРН picker of their
     own (every first row) are not listed."""
@@ -287,8 +349,13 @@ def _sync_rows(
             try:
                 with fulfillment_uow() as uow:
                     stock = None
-                    if want is not None and want.lot is not None and not _kit_sent(uow, project, key[0]):
+                    if want is not None and want.lot is not None:
+                        _lock_project(uow, project)
+                        # The lot first, the request second: a manual request with lots takes no project lock. Written
+                        # before the second read it is seen there, after it — it moved the lot, and our write is refused.
                         stock = _resolve_lot(uow, want.lot)
+                        if stock is not None and _kit_sent(uow, project, key[0]):
+                            stock = None
                     hold_kit_reserve(HoldKitReserveCommand(
                         project=project, item_index=want.item_index if want else key[0], article=key[1],
                         lot_id=stock.id if stock is not None else None,
@@ -309,13 +376,16 @@ def _sync_rows(
     return errors
 
 
-def _kit_sent(uow, project: str, kb: str) -> bool:
-    """The КБ has its kit request, read in the transaction that writes the reserve, under the project lock the creation of
-    a request takes (`_StillOrdered`): a request created first is seen here and the row holds nothing next to it; one
-    created after us finds our reserve and takes it over."""
+def _lock_project(uow, project: str) -> None:
+    """The project lock «Отправить на комплектацию» creates a request under (`_StillOrdered`): a request created first is
+    seen by `_kit_sent` and the row holds nothing next to it; one created after us finds our reserve and takes it over."""
     session = getattr(uow, "session", None)
     if session is not None:
         lock_project_run(session, project)
+
+
+def _kit_sent(uow, project: str, kb: str) -> bool:
+    """The КБ has its kit request, read in the transaction that writes the reserve."""
     kit = kit_key(f"{project} · {kb}")
     return kit is not None and uow.fulfillment.live_kit_request(*kit) is not None
 

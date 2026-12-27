@@ -428,6 +428,7 @@ def _card(request: Request, kitset: Kitset) -> dict:
     reserves = reserve_flow.reserves_by_row(kitset.project, fulfillment_factory(request))
     units = flow.material_units(flow.reference_records(references_factory(request)))
     stale, made = _kit_stale(kitset, facts.fulfillment, facts.goods, units)
+    lot_notes = _lot_notes(request, kitset, facts.fulfillment, reserves, units)
     with techcards_factory(request)() as uow:
         documents = uow.kitsets.documents(kitset.project)
         holds = uow.techcards.project_holds(kitset.project)
@@ -478,9 +479,11 @@ def _card(request: Request, kitset: Kitset) -> dict:
                 "pos": pos,
                 # The row takes the ГРН of the article's first row (its place): one reserve covers both.
                 **({"lot_from": leads[pos]} if pos in leads else {}),
+                # A picked ГРН without a reserve: why (the kit holds it, nothing free on the lot, another unit…).
+                **({"lot_note": lot_notes[at, pos]} if (at, pos) in lot_notes else {}),
                 **({"tolling": True} if component.tolling else {}),  # the customer's material: never from our stock
             } for pos, component in enumerate(assembly.components)],
-        } for assembly in kitset.assemblies
+        } for at, assembly in enumerate(kitset.assemblies)
           for leads, held in ((reserve_flow.lot_leads(assembly, units), reserve_flow.row_reserves(assembly, reserves, units)),)],
         # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
         "kit_stale": stale,
@@ -518,6 +521,14 @@ def _told_apart(kitset: Kitset, kits, requests, goods, units) -> tuple[list[dict
         open_.append({**kit, "changes": [
             {**item, "was": _number(item["was"]), "need": _number(item["need"])} for item in changes.get(kb, [])]})
     return open_, done
+
+
+def _lot_notes(request: Request, kitset: Kitset, requests, reserves, units) -> dict[tuple[int, int], dict[str, str]]:
+    try:
+        return reserve_flow.lot_notes(kitset, requests, reserves, fulfillment_factory(request), units)
+    except Exception:  # noqa: BLE001 — as `_kit_stale`: a hint never keeps the card shut
+        logging.exception("kitset card %s: lots without a reserve", kitset.project)
+        return {}
 
 
 def _kit_names(kitset: Kitset, requests) -> list[dict[str, Any]]:

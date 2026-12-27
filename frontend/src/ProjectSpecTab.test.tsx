@@ -118,7 +118,7 @@ describe("SpecTab — сохранение строк по очереди", () =
     show({ setNote });
 
     type("На 1 шт XHP-4", "4");
-    expect(await screen.findByText(/Заявка на комплектацию REQ\.26\.0000001 \(К выдаче\) по КБ1 осталась со старым количеством/)).toBeInTheDocument();
+    expect(await screen.findByText(/Заявка REQ\.26\.0000001 \(К выдаче\) осталась со старым количеством/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Пересчитать заявку REQ.26.0000001" }));
 
     await waitFor(() => expect(setNote).toHaveBeenCalledWith("Заявка REQ.26.0000001 пересчитана по спецификации КБ1."));
@@ -403,7 +403,7 @@ describe("SpecTab — сохранение строк по очереди", () =
   it("позиции названы не как в спецификации: сказано, что сделает пересчёт, и какие это наименования", async () => {
     const renamed = (names: string[], extra: object = {}) => ({ ...card, kit_stale: [{ index: "КБ1", no: "REQ.26.0000001", status: "Новая", old_quantities: false, other_names: names, ...extra }] }) as unknown as KitsetCard;
     const view = show({ card: renamed(["Синий", "Красный"]) });
-    expect(await screen.findByText(/REQ\.26\.0000001 \(Новая\) по КБ1: 2 поз\. названы не как в спецификации \(«Синий», «Красный»\)\. «Пересчитать» заменит ожидающие; позиции под ГРН сначала освободите в «Комплектации»\./)).toBeInTheDocument();
+    expect(await screen.findByText(/REQ\.26\.0000001 \(Новая\): 2 поз\. названы не как в спецификации \(«Синий», «Красный»\)\. «Пересчитать» заменит ожидающие; позиции под ГРН сначала освободите в «Комплектации»\./)).toBeInTheDocument();
     expect(screen.queryByText(/осталась со старым количеством/)).toBeNull();
     expect(screen.getByRole("button", { name: "Пересчитать заявку REQ.26.0000001" })).toBeEnabled();
     view.unmount();
@@ -468,8 +468,8 @@ describe("SpecTab — несколько строк одного артикул�
   it("ГРН первой строки держит обе: числа с запятой и единицей, у второй — «общий с первой строкой»", async () => {
     vi.spyOn(kitsetsApi, "lots").mockResolvedValue({ lots: [] });
     show({ card: twins() });
-    const pick = screen.getByRole("button", { name: /резерв/ });
-    expect(pick).toHaveTextContent("PPM.26.000003 · резерв 14,4 из 14,4 м");  // (0,48 + 0,24) × 20
+    const pick = screen.getByRole("button", { name: /^PPM\.26\.000003 · резерв 14,4 из 14,4\sм/ });
+    expect(pick).toHaveTextContent("PPM.26.000003 · 14,4 из 14,4 м");  // (0,48 + 0,24) × 20
     expect(pick).not.toHaveClass("is-short");
     expect(screen.getByText("общий с первой строкой")).toBeInTheDocument();
     fireEvent.click(pick);
@@ -498,6 +498,18 @@ describe("SpecTab — несколько строк одного артикул�
     expect(screen.getByText("давальческий материал — со склада не берётся")).toBeInTheDocument();
   });
 
+  it("ГРН без резерва: в ячейке коротко и как есть, полностью — в подсказке", () => {
+    const one = (patch: Record<string, unknown>) => ({ ...card, assemblies: [{ ...assembly, components: [twin({ lot, ...patch })] }] }) as unknown as KitsetCard;
+    const view = show({ card: one({ lot_note: { short: "свободного нет", text: "в партии PPM.26.000003 нет свободного остатка" } }) });
+    const cell = screen.getByRole("button", { name: "PPM.26.000003 · в партии PPM.26.000003 нет свободного остатка" });
+    expect(cell).toHaveTextContent("PPM.26.000003 · свободного нет");
+    expect(cell).toHaveClass("is-short");
+    view.unmount();
+    show({ card: one({ lot_note: { short: "в заявке 60 м", text: "держит заявка REQ-7: 60 м" } }) });
+    expect(screen.getByRole("button", { name: /держит заявка REQ-7: 60 м/ })).not.toHaveClass("is-short");
+    expect(screen.queryByText(/резерв при комплектации/)).toBeNull();
+  });
+
   it("неверные числа обеих строк: у каждой свой текст, введённое названо, ячейка указывает на свой отказ", async () => {
     vi.spyOn(projectSpecApi, "saveLines").mockRejectedValue(new ApiError("Количество на 1 шт — число от 0 до 100 000.", 422, { message: "Количество на 1 шт — число от 0 до 100 000.", field: "per" }));
     show({ card: twins() });
@@ -519,6 +531,36 @@ describe("SpecTab — несколько строк одного артикул�
     show({ card: twins(), reload });
     type("На 1 шт PLT-1M, строка 2 из 2", "1");
     await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("SpecTab — ноутбук и телефон", () => {
+  const at = (width: number) => { Object.defineProperty(window, "innerWidth", { configurable: true, value: width }); };
+  const linked = () => ({ ...card, assemblies: [{ ...assembly, components: [{ ...component("XHP-4", "1"), link: "https://shop.example/x" }] }] }) as unknown as KitsetCard;
+  afterEach(() => at(1024));
+
+  it("1366: ссылка значком с адресом в подсказке; «✎» открывает поле, уход фокуса сохраняет", async () => {
+    at(1366);
+    const saveLines = vi.spyOn(projectSpecApi, "saveLines").mockResolvedValue(ok());
+    show({ card: linked() });
+    expect(screen.getByRole("link", { name: "Открыть ссылку XHP-4" })).toHaveAttribute("title", "https://shop.example/x");
+    expect(screen.queryByLabelText("Ссылка XHP-4")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Изменить ссылку XHP-4" }));
+    type("Ссылка XHP-4", "https://shop.example/y");
+    await waitFor(() => expect(saveLines).toHaveBeenCalledTimes(1));
+    expect(saveLines.mock.calls[0][1][0]).toMatchObject({ link: "https://shop.example/y", base: { link: "https://shop.example/x" } });
+    expect(screen.queryByLabelText("Ссылка XHP-4")).toBeNull();
+    expect(screen.getByRole("link", { name: "Открыть ссылку XHP-4" })).toHaveAttribute("href", "https://shop.example/y");
+  });
+
+  it("телефон и 27 дюймов: поле с адресом на месте; полное наименование — в подсказке", () => {
+    for (const width of [390, 2560]) {
+      at(width);
+      const view = show({ card: linked() });
+      expect(screen.getByLabelText("Ссылка XHP-4")).toHaveValue("https://shop.example/x");
+      expect(screen.getByLabelText("Наименование XHP-4")).toHaveAttribute("title", "Имя XHP-4");
+      view.unmount();
+    }
   });
 });
 
@@ -590,7 +632,7 @@ describe("SpecTab — заявки, которые отличаются", () => 
     expect(screen.getByText("Заявки 3 КБ отличаются от спецификации")).toBeInTheDocument();
     expect(screen.queryByText(/осталась со старым количеством/)).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "КБ10" })[0]);
-    expect(screen.getByText(/REQ-10 \(Новая\) по КБ10/)).toHaveTextContent("осталась со старым количеством: Корпус — было 14,4, нужно 21 м.");
+    expect(screen.getByText(/REQ-10 \(Новая\)/)).toHaveTextContent("осталась со старым количеством: Корпус — было 14,4, нужно 21 м.");
   });
 
   it("«Пересчитать 3 заявки»: по одной, отказ в середине называется и остальных не останавливает", async () => {

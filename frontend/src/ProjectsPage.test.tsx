@@ -1109,7 +1109,7 @@ describe("ProjectsPage", () => {
     const lotsCall = vi.mocked(fetch).mock.calls.find(([url]) => decodeURIComponent(String(url)).startsWith("/api/techcards/kitsets/lots"));
     expect(decodeURIComponent(String(lotsCall?.[0]))).toContain("&project=708К.4");  // its own «Со склада» reserve counts as free
     fireEvent.click(screen.getByRole("button", { name: "Выбрать" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "FRX.26.0000001 · резерв при комплектации" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("button", { name: "FRX.26.0000001" })).toBeTruthy());
     const lotCall = vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/lines")).at(-1);
     expect(JSON.parse(String(lotCall?.[1]?.body)).edits[0].lot).toEqual({ lot_id: "l1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "" });
   });
@@ -1143,10 +1143,10 @@ describe("ProjectsPage", () => {
       expect(screen.queryByText(/при отправке на комплектацию;/)).toBeNull();
     });
 
-    it("says «резерв при комплектации» when a ГРН is picked but nothing is held", async () => {
+    it("a ГРН with nothing held and no reason from an older server promises no reserve", async () => {
       serve(withLot(null));
       await openSpec();
-      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · резерв при комплектации" })).toBeTruthy();
+      expect(await screen.findByRole("button", { name: "FRX.26.0000001 · данных о резерве нет" })).toBeTruthy();
     });
 
     it("sends the lot version from the list with the pick", async () => {
