@@ -60,8 +60,8 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
       latest.current = saved.shipment;
       seen.current = seenUpd(saved.shipment);
       onApplied(saved.shipment);
-      const done = { done: !saved.found ? "Скан УПД приложен, № в документе не найден — впишите его в карточке" : saved.kept ? `Скан УПД приложен, № оставлен прежний — ${typed || saved.shipment.upd_number}`
-        : `УПД № ${saved.found} внесён${saved.invoice ? `, № счёта ${saved.invoice} — в проект` : ""}`, said: serverWords(saved) };
+      const done = { done: saved.remark ? "Скан УПД приложен, № и дата не внесены" : !saved.found ? "Скан УПД приложен, № в документе не найден — впишите его в карточке" : saved.kept ? `Скан УПД приложен, № оставлен прежний — ${typed || saved.shipment.upd_number}`
+        : `УПД № ${saved.found} внесён${saved.invoice ? `, № счёта ${saved.invoice} — в проект` : ""}`, said: [...serverWords(saved), ...(saved.remark ? [saved.remark] : [])] };
       if (live.current) setResult(done); else void onLate(done, press);
     } catch (reason) {
       const stale = reason instanceof StaleShipment || (reason instanceof ApiError && reason.status === 409);

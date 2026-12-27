@@ -852,6 +852,194 @@ it("«Принять по УПД» refuses 21 sheets the same way", async () => 
   expect(calls.filter((call) => call.path.endsWith("/scan"))).toHaveLength(0);
 });
 
+// a sheet that is no УПД (server: scan_foreign.py): 1 2 3 — sheets of the УПД, С — a bill, О — a blank back
+
+const SHEET: Record<string, [string, string]> = { "1": ["XH-2P", "10"], "2": ["PH-3", "6"], "3": ["KK-7", "2"], "С": ["Ч-1", "7"] };
+const named = (document: string) => [...document].filter((sheet) => sheet !== "О").map((sheet) => SHEET[sheet]);
+/** The server's answer for the sheets so far, e.g. «1С2»: `main`'s — header of the first sheet that has one, the rows of all — and
+ *  the question beside it. */
+function sheets(document: string, file: string): ReadScan {
+  const lines = named(document);
+  const bill = { upd_number: "СЧ-900", supplier: "ООО «Чужой»" };
+  const answer = reading(lines, { scan_file: file }, !lines.length ? { supplier: "", upd_number: "", upd_date: "" } : document.replaceAll("О", "")[0] === "С" ? bill : {});
+  const at = [...document].map((sheet, index) => [sheet, index + 1] as const).filter(([sheet]) => sheet !== "О");
+  const marks = at.flatMap(([sheet, place], index) => (sheet === "С" ? [[index, `лист ${place} «счёт.pdf»`] as [number, string]] : []));
+  if (!marks.length) return answer;
+  return { ...answer, foreign: { marks, words: marks.length === document.length ? "Документ не похож на УПД" : `${marks.map(([, sheet]) => sheet).join(", ").replace(/^л/, "Л")} — не УПД` } };
+}
+/** A server that reads the sheets one by one and glues them; the reread gives `document` whole. */
+function foreignServer(document: string): Handlers {
+  let taken = 0;
+  return {
+    "POST /api/stock/receipts/scan": () => { taken += 1; return json(job(sheets(document[taken - 1], `/f/${taken}`), `s${taken}`)); },
+    "POST /api/stock/receipts/scan-merge": (call) => json(job(sheets(document.slice(0, (call.body!.files as string[]).length), "/f/glued"), "m")),
+    [`POST ${REREAD}`]: () => json(job({ ...sheets(document, "/f/glued"), reread: { shown: "new", rows: 9, rows_before: 1 } }, "r")),
+  };
+}
+const number = () => (screen.getByLabelText(/^№ УПД/) as HTMLInputElement).value;
+const placeAll = () => screen.queryByRole("button", { name: /^Внести всё/ });
+const marked = () => within(table()).queryAllByText(/с листа \d «счёт\.pdf», не УПД/).map((mark) => mark.closest("tr")!.querySelector<HTMLInputElement>(".wr-col-article input")!.value);
+/** The same document with the question taken away: what `main` lays, by the same way in. */
+function asMain(handlers: Handlers): Handlers {
+  return Object.fromEntries(Object.entries(handlers).map(([route, handler]) => [route, async (call: Call) => {
+    const answer = await (await handler(call))!.json();
+    return json({ ...answer, result: { ...answer.result, foreign: null } });
+  }]));
+}
+async function comeIn(way: string, document: string, calls: Call[]) {
+  if (way === "sheet by sheet") {
+    for (let count = 1; count <= document.length; count += 1) {
+      upload(`${count}.pdf`);
+      await waitFor(() => expect(screen.getByRole("link", { name: "открыть" })).toHaveAttribute("href", count === 1 ? "/f/1" : "/f/glued"));
+      await waitFor(() => expect(screen.getByText(`${count} стр. ·`, { exact: false })).toBeInTheDocument());
+      await settle();
+    }
+    return;
+  }
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: pdfs(document.length) } });
+  await waitFor(() => expect(key()).toBeEnabled());
+  await settle();
+  if (way !== "read again") return;
+  fireEvent.click(key());
+  await waitFor(() => expect(posted(calls)).toHaveLength(1));
+  await settle();
+}
+
+it.each(["together", "sheet by sheet", "read again"].flatMap((way) => ["С12", "1С2", "12С", "С", "СС", "1ОС"].map((document) => [way, document])))(
+  "a document with a sheet that is no УПД — %s, %s: nothing is laid before the press, after it — what would have been", async (way, document) => {
+    if (way !== "together" && document.length < 2) return;
+    // without the question, into an empty table
+    await openSupply(asMain(foreignServer(document)));
+    fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: pdfs(document.length) } });
+    await waitFor(() => expect(rows()).toHaveLength(named(document).length));
+    const main = { rows: rows(), number: number(), supplier: (screen.getByLabelText("Поставщик") as HTMLInputElement).value };
+    cleanup(); vi.restoreAllMocks(); forgetUnanswered();
+
+    const calls = await openSupply(foreignServer(document));
+    await comeIn(way, document, calls);
+    const laid = way === "sheet by sheet" ? document.slice(0, document.indexOf("С")) : ""; // the УПД's sheets that came before it
+    expect(await screen.findByText(/Из этого чтения ничего не внесено/)).toBeInTheDocument();
+    expect(rows()).toEqual(laidRows(named(laid)));
+    expect(number()).toBe(named(laid).length ? "771" : "");
+    expect(question()).toBeNull();
+    expect(marked()).toEqual([]);
+    const list = within(beside()!).getAllByRole("row").slice(1).map((row) => row.textContent ?? "");
+    const all = [...document].every((sheet) => sheet === "С");
+    expect(list).toHaveLength(named(document).length);
+    if (!all) expect(list[0]).toMatch(/Разъём Ч-1 · с листа \d «счёт\.pdf», не УПД/); // in sight without a scroll
+
+    expect(placeAll()).toHaveTextContent(new RegExp(`^Внести всё \\(${named(document).length} строк`));
+    fireEvent.click(placeAll()!);
+    if (laid) fireEvent.click(within(await screen.findByRole("dialog", { name: "Заменить строки?" })).getByRole("button", { name: /^Заменить/ }));
+    await waitFor(() => expect(rows()).toEqual(main.rows));
+    expect([number(), (screen.getByLabelText("Поставщик") as HTMLInputElement).value]).toEqual(laid ? ["771", "ООО «Ромашка»"] : [main.number, main.supplier]);
+    expect(marked()).toEqual(all ? [] : ["Ч-1"]);
+    expect(placeAll()).toBeNull();
+    expect(screen.getByText(all ? "Документ не похож на УПД: проверьте № и поставщика" : /— не УПД: чужие строки помечены, лишние уберите; проверьте № и поставщика$/)).toBeInTheDocument();
+    if (all) return;
+    fireEvent.click(screen.getByRole("button", { name: `Убрать строку ${main.rows.indexOf("Ч-1|7|") + 1}` })); // the person takes the bill's row out
+    expect(rows()).toEqual(laidRows(named(document.replaceAll("С", ""))));
+    expect(marked()).toEqual([]);
+  }, 20000);
+
+it("the scanner, sheet by sheet, the bill first: the УПД that follows is not laid over its head", async () => {
+  const agent = { id: "pc", pc: "СКЛАД", version: "2.6.0", live: true, scanners: [{ id: "s", name: "Pantum" }] };
+  let started = 0;
+  await openSupply({ ...foreignServer("С1"),
+    "GET /api/stock/scan/agents": () => json({ agents: [agent] }),
+    "POST /api/stock/receipts/scan-jobs": () => { started += 1; return json(job(sheets("С1"[started - 1], `/f/${started}`), `a${started}`)); } });
+  fireEvent.click(await screen.findByRole("button", { name: "Сканировать" }));
+  expect(await screen.findByText(/^Документ не похож на УПД\. Из этого чтения ничего не внесено/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "+ Страница" }));
+  expect(await screen.findByText(/^Лист 1 «счёт\.pdf» — не УПД\. Из этого чтения ничего не внесено/)).toBeInTheDocument();
+  expect(rows()).toEqual([]);
+  expect(number()).toBe("");
+  expect(placeAll()).toHaveTextContent("Внести всё (2 строки)");
+});
+
+it("a blank back scanned as its own sheet asks nothing: the rows lie down as ever", async () => {
+  await openSupply(foreignServer("О1О2"));
+  await comeIn("sheet by sheet", "О1О2", []);
+  expect(rows()).toEqual(laidRows(named("12")));
+  expect(beside()).toBeNull();
+  expect(screen.queryByText(/не УПД|не похож/)).toBeNull();
+});
+
+it("a marked row accepted as it is goes with its source line", async () => {
+  const answer = sheets("1С", FILE);
+  answer.lines = answer.lines.map((line, index) => ({ ...line, file_id: "f-1", source_line_key: `line:${index + 1}`, original: { article: line.article, name: line.name, quantity: line.quantity, unit: line.unit } as never }));
+  const calls = await openSupply({ ...uploaded(answer), ...ACCEPTS });
+  upload();
+  fireEvent.click(await screen.findByRole("button", { name: "Внести всё (2 строки)" }));
+  await waitFor(() => expect(marked()).toEqual(["Ч-1"]));
+  fireEvent.change(cell("Место", 2), { target: { value: "1F4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять строку 2" }));
+  await screen.findByText("✓ принято");
+  expect(calls.find((call) => call.path.endsWith("/r1/accept"))!.body).toMatchObject({ article: "Ч-1", learning: { file_id: "f-1", source_line_key: "line:2" } });
+});
+
+it("only a header was read of the bill: it is not taken either, «Внести шапку» takes it", async () => {
+  const answer = { ...reading([], {}, { upd_number: "СЧ-900" }), foreign: { words: "Документ не похож на УПД", marks: [] } } as ReadScan;
+  await openSupply(uploaded(answer));
+  upload();
+  await screen.findByText(/^Документ не похож на УПД\. Из этого чтения ничего не внесено/);
+  expect(number()).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Внести шапку" }));
+  await waitFor(() => expect(number()).toBe("СЧ-900"));
+});
+
+it("a continued delivery keeps the words of its document", async () => {
+  const receipt = { ...continuedWithScan, scan_remark: "Лист 2 «счёт.pdf» — не УПД" };
+  await openSupply({ ...CONTINUED, "GET /api/stock/receipts/r9": () => json({ receipt, lots: [] }) });
+  await goToOther();
+  expect(screen.getByText("Лист 2 «счёт.pdf» — не УПД")).toBeInTheDocument();
+});
+
+it("a table somebody started takes nothing of such a document, by a press neither", async () => {
+  await openSupply(foreignServer("1С"));
+  fireEvent.change(cell("Артикул", 1), { target: { value: "HAND" } });
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: pdfs(2) } });
+  expect(await screen.findByText(/Из этого чтения ничего не внесено\. Таблица уже начата: недостающее внесите вручную/)).toBeInTheDocument();
+  expect(rows()).toEqual(["HAND||"]);
+  expect(placeAll()).toBeNull();
+});
+
+it("«Оставить как есть» returns to the question with the sheet still named", async () => {
+  await openSupply(foreignServer("1С"));
+  await comeIn("sheet by sheet", "1С", []);
+  fireEvent.click(placeAll()!);
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Заменить строки?" })).getByRole("button", { name: "Оставить как есть" }));
+  expect(rows()).toEqual(laidRows(named("1")));
+  expect(screen.getByText(/^Лист 2 «счёт\.pdf» — не УПД\. Из этого чтения ничего не внесено/)).toBeInTheDocument();
+});
+
+it.each(["С1", "1С", "С"])("«Принять по УПД», %s: no delivery opens by itself; «Внести всё» asks the waiting list as ever, the row is marked", async (document) => {
+  const calls = await openByUpd(sheets(document, FILE));
+  expect(await screen.findByText(/Из этого чтения ничего не внесено/)).toBeInTheDocument();
+  await settle();
+  const asked = () => calls.filter((call) => call.path === "/api/receiving/upd/proposal");
+  expect(asked()).toHaveLength(0);
+  fireEvent.click(placeAll()!);
+  await waitFor(() => expect(asked()).toHaveLength(1));
+  expect((asked()[0].body!.lines as Array<{ article: string }>).map((row) => row.article)).toEqual(named(document).map(([article]) => article));
+  if (document === "С") return;
+  await screen.findByRole("heading", { name: "Поставка: ООО «Ромашка»" });
+  expect(byUpdQuantity()).toHaveValue(10);
+  expect(screen.getByText(/— не УПД: чужие строки помечены/)).toBeInTheDocument();
+});
+
+it("«Принять по УПД»: a reread that finds a stranger leaves the opened delivery and asks", async () => {
+  await openByUpd(reading([["XH-2P", "1"]]), { [`POST ${REREAD}`]: () => json(job({ ...sheets("1С", FILE), reread: { shown: "new", rows: 2, rows_before: 1 } }, "r")) });
+  await screen.findByRole("heading", { name: "Поставка: ООО «Ромашка»" });
+  fireEvent.click(key());
+  expect(await screen.findByText(/^Лист 2 «счёт\.pdf» — не УПД\. Из этого чтения ничего не внесено/)).toBeInTheDocument();
+  expect(byUpdQuantity()).toHaveValue(1);
+  fireEvent.click(placeAll()!);
+  expect(byUpdQuantity()).toHaveValue(1);
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Заменить строки?" })).getByRole("button", { name: "Заменить 1 строку" }));
+  await waitFor(() => expect(byUpdQuantity()).toHaveValue(10));
+});
+
 it("a continued delivery whose document is an ЭДО file has no «Прочитать заново»; an older server says nothing — it has", async () => {
   for (const [edo, buttons] of [[true, 0], [undefined, 1]] as const) {
     const receipt = { ...continuedWithScan, ...(edo === undefined ? {} : { scan_edo: edo }) };

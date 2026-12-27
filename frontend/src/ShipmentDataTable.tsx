@@ -239,7 +239,8 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
       const saved = result.shipment as DispatchShipment;
       setLocal((current) => ({ ...current, [saved.id]: saved })); setKept((current) => ({ ...current, [saved.id]: true }));
       setFromFile((current) => ({ ...current, [saved.id]: result.fresh }));
-      if (!result.recognised) setNote(`${shipmentTitle(saved)}: файл приложен, № и дату распознать не удалось — внесите их вручную.`);
+      if (result.remark) setNote(`${shipmentTitle(saved)}: ${result.remark}`);
+      else if (!result.recognised) setNote(`${shipmentTitle(saved)}: файл приложен, № и дату распознать не удалось — внесите их вручную.`);
       await reload();
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) { await reload(); throw new Error(CONFLICT_TEXT); }

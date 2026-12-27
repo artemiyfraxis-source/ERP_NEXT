@@ -107,6 +107,8 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   ruleNote?: string;
   /** the storekeeper confirmed a second lot identical to an accepted row of this delivery («Принять ещё раз?») */
   confirm_duplicate?: boolean;
+  /** the sheet a scanned row stands on, when that one is no УПД («лист 2 «счёт.pdf»») */
+  foreign?: string;
   /** a row the УПД reading laid, as it laid it (gone with the first edit of a cell): `rereadRule` */
   asRead?: Record<string, string>;
 };
@@ -543,7 +545,8 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
       model: MODEL_KEYS.filter((key) => line[key].trim() && !(key === "manufacturer" && scanned.maker_printed)),
     });
     // The article read off the УПД is the maker's (split from an «@maker» like the cell), the «Код товара» the seller's.
-    let result: ReceiptLine = { ...marked, maker_article: text(scanned.article) ? marked.article : "", supplier_article: text(scanned.supplier_code) };
+    let result: ReceiptLine = { ...marked, maker_article: text(scanned.article) ? marked.article : "", supplier_article: text(scanned.supplier_code),
+      ...((scanned as { sheet?: string }).sheet ? { foreign: (scanned as { sheet?: string }).sheet } : {}) };
     if (scanned.file_id && scanned.source_line_key && scanned.original) {
       result = {
         ...result, original: scanned.original, acceptance_id: acceptanceId(),

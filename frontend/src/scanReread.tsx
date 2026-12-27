@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, failureText, type WarehouseReceiptScan, type WarehouseScanJob } from "./api";
 import { formatDate, plural } from "./format";
 import { PageWindow } from "./PageWindow";
+import { HandKey } from "./VnaHandKey";
 
 /** A reading with what the server may add to it; an older answer has none of the three. */
 export type ReadScan = WarehouseReceiptScan & {
@@ -14,7 +15,37 @@ export type ReadScan = WarehouseReceiptScan & {
   settled?: boolean;
   /** «Прочитать заново»: which of the two readings stayed, and their row counts */
   reread?: { shown: "old" | "new"; rows: number; rows_before: number } | null;
+  /** a sheet of the document is no УПД: the reading is what it would be, but it is not laid by itself. `marks` — [the row in
+   *  `lines`, the sheet it stands on] */
+  foreign?: { words: string; marks: Array<[number, string]> } | null;
 };
+
+/** «1 строка»; `whom` — «заменить 1 строку». */
+export const rowsWord = (count: number, whom = false) => `${count} ${plural(count, [whom ? "строку" : "строка", "строки", "строк"])}`;
+
+type MarkedLine = WarehouseReceiptScan["lines"][number] & { sheet?: string };
+export const markedLines = (answer: ReadScan): MarkedLine[] => answer.lines ?? [];
+/** «с листа 2 «счёт.pdf», не УПД» */
+export const fromSheet = (sheet: string) => `${sheet.replace(/^лист /, "с листа ")}, не УПД`;
+
+/** The whole of such a reading, as a person agreed to lay it: every row that would have been laid, the ones of the sheet that is
+ *  no УПД marked — he takes them out before «Принять» — and the words stay with the delivery. */
+export function wholeReading(answer: ReadScan): ReadScan {
+  if (!answer.foreign) return answer;
+  const { words, marks } = answer.foreign;
+  const lines = markedLines(answer);
+  const some = marks.length > 0 && marks.length < lines.length; // all of them — the words say it once
+  const sheets = new Map(some ? marks : []);
+  return { ...answer, foreign: null, lines: lines.map((line, index) => (sheets.has(index) ? { ...line, sheet: sheets.get(index) } : line)),
+    remark: [answer.remark, `${words}: ${some ? "чужие строки помечены, лишние уберите; " : ""}проверьте № и поставщика`].filter(Boolean).join(". ") };
+}
+
+/** What «Внести всё» would lay: rows, or at least a header; "" — nothing. */
+export function offerOf(answer: ReadScan): string {
+  const rows = answer.lines?.length ?? 0;
+  if (rows) return `Внести всё (${rowsWord(rows)})`;
+  return Object.values(answer.recognised ?? {}).some(Boolean) ? "Внести шапку" : "";
+}
 
 const POLL_MS = 1500;
 /** As the wait for a first reading: a model reads a page in 8–100 s, its fallback longer. */
@@ -27,9 +58,6 @@ export function keepUnanswered(job: Pick<WarehouseScanJob, "id" | "status" | "re
   if (job.scan_file && !job.result && job.status !== "failed") unanswered.set(job.scan_file, job.id);
 }
 export const forgetUnanswered = () => unanswered.clear();
-
-/** «1 строка»; `whom` — «заменить 1 строку». */
-export const rowsWord = (count: number, whom = false) => `${count} ${plural(count, [whom ? "строку" : "строка", "строки", "строк"])}`;
 
 /** WHY a reading is not whole, for the storekeeper; "" — it is (or nothing says otherwise). */
 export function scanTrouble(answer: ReadScan): string {
@@ -72,9 +100,13 @@ export function ReplaceQuestion({ count, answer, text, also, onKeep, onReplace }
 }
 
 /** The new reading beside a table it did not change: the person compares and types by hand. `ending` — what became of
- *  the rows, when it is not «Строки не изменены». */
-export function NewReading({ answer, text, ending }: { answer: ReadScan; text: string; ending?: string }) {
-  const rows = answer.lines ?? [];
+ *  the rows, when it is not «Строки не изменены». A document with a sheet that is no УПД — a question instead: nothing of it
+ *  is laid; `onPlace` — it may be, by a press (absent — here it may not). */
+export function NewReading({ answer, text, ending, onPlace }: { answer: ReadScan; text: string; ending?: string; onPlace?: () => void }) {
+  const { foreign } = answer;
+  // the rows of the sheet in question first: they are what is asked about
+  const rows = [...markedLines(wholeReading(answer))].sort((one, other) => Number(Boolean(other.sheet)) - Number(Boolean(one.sheet)));
+  const marked = rows.filter((row) => row.sheet).length;
   // the box shows only the first rows of a long reading: how many are below is said in words
   const box = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState({ needed: false, below: 0 });
@@ -94,14 +126,18 @@ export function NewReading({ answer, text, ending }: { answer: ReadScan; text: s
   const dated = (what: string, number?: string, date?: string) => (number ? `${what} № ${number}${date ? ` от ${formatDate(date)}` : ""}` : "");
   const head = [supplier, dated("УПД", upd_number, upd_date), dated("счёт", invoice_number, invoice_date)].filter(Boolean).join(" · ");
   return <div className="wr-reading">
-    <p className="wr-scan-status" role="status">{text}. {ending ?? `Строки не изменены${rows.length ? ` — сверьте с ${kept(answer) ? "сохранённым" : "новым"} чтением` : ""}`}</p>
+    {foreign ? <>
+      <p className="warning-inline wr-expected" role="status">{foreign.words}. Из этого чтения ничего не внесено{ending ? `. ${ending}` : ""}</p>
+      {onPlace && <p className="wr-scan-status wr-reading-place"><HandKey className="secondary small" disabled={false} onPress={onPlace}>{offerOf(answer)}</HandKey>
+        {marked > 0 && " чужие строки будут помечены — лишние уберите до «Принять»"}</p>}
+    </> : <p className="wr-scan-status" role="status">{text}. {ending ?? `Строки не изменены${rows.length ? ` — сверьте с ${kept(answer) ? "сохранённым" : "новым"} чтением` : ""}`}</p>}
     {rows.length > 0 && <details open onToggle={measure}>
-      <summary>{kept(answer) ? "Сохранённое чтение" : "Новое чтение"} · {rowsWord(rows.length)}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
+      <summary>{foreign ? "Прочитано" : kept(answer) ? "Сохранённое чтение" : "Новое чтение"} · {rowsWord(rows.length)}{marked > 0 && `, из них не УПД — ${marked}`}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
       <div ref={box} className="wr-reading-scroll" role="region" aria-label="Новое чтение" tabIndex={0} onScroll={measure}>
         <table>
           <thead><tr><th>Наименование</th><th>Артикул</th><th className="num">Кол-во</th><th>Ед.</th></tr></thead>
           <tbody>{rows.map((row, index) => <tr key={index}>
-            <td title={row.upd_name && row.upd_name !== row.name ? `По УПД: ${row.upd_name}` : undefined}>{row.name || row.upd_name || "—"}</td>
+            <td title={row.upd_name && row.upd_name !== row.name ? `По УПД: ${row.upd_name}` : undefined}>{row.name || row.upd_name || "—"}{row.sheet && <span className="wr-status-warn"> · {fromSheet(row.sheet)}</span>}</td>
             <td className="code">{row.article || "—"}</td>
             <td className="num">{row.quantity || "не прочитано"}{row.check && row.quantity ? <span className="wr-status-warn"> · проверьте</span> : null}</td>
             <td>{row.unit}</td>

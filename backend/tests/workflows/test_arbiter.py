@@ -53,6 +53,7 @@ from app.modules.techcards.application import (
     rebuild_project_techcard,
 )
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.kitsets import KitAssembly, Kitset
 from app.modules.warehouse.domain import StockLot
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, create_schema
@@ -98,21 +99,29 @@ def erp():
 # ── Действия модулей — их собственными сценариями, со своими событиями журнала ──
 
 
-def issue_techcard(erp, index="КБ1", now=at(20)):
+def issue_techcard(erp, index="КБ1", now=at(20), batch=None):
     card = create_project_techcard(CreateProjectTechcardCommand(
         project=PROJECT, item_index=index, product_name="Жгут питания", source_calculation="", deadline=None,
         actor=ACTOR, now=now,
     ), erp.techcards())
     card = rebuild_project_techcard(RebuildProjectTechcardCommand(
         card_id=card.id, expected_version=card.version, actor=ACTOR, now=now,
-        document={"operations": [{"code": "10", "connector": "A", "name": "Резка"}]},
+        document={"operations": [{"code": "10", "connector": "A", "name": "Резка"}],
+                  **({"kit": {"part_quantity": str(batch)}} if batch is not None else {})},
     ), erp.techcards())
     return issue_project_techcard(ChangeProjectTechcardCommand(
         card_id=card.id, expected_version=card.version, actor=ACTOR, now=now,
     ), erp.techcards())
 
 
-def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now=at(22), kind=FulfillmentKind.MAIN):
+def set_run(sessions, run, project=PROJECT, now=at(22)):
+    """Тираж КБ1 в карточке проекта — тот, по которому считают доска и предел запуска."""
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.kitsets.save(Kitset(project, "ООО Заказчик", "", (KitAssembly("КБ1", "Жгут", Decimal(run), ()),), now, "Технолог", now))
+        uow.commit()
+
+
+def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now=at(22), kind=FulfillmentKind.MAIN, kb_quantity=None):
     lot = StockLot.create(
         warehouse="ЦАР", grn=f"FRX.26.{uuid4().int % 10**7:07d}", package="П1", name="Корпус Molex",
         item_type="Комплектующие", purpose="Склад", unit="шт", quantity=Decimal("10"), storage_location="1F4",
@@ -124,7 +133,7 @@ def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now
     kit = create_fulfillment(CreateFulfillmentCommand(
         idempotency_key=f"arbiter:{uuid4()}", purpose=purpose, deadline=date(2026, 10, 20),
         lines=(FulfillmentLine.create(article="43025-0400", name="Корпус Molex", unit="шт", requirement=Decimal("4")),),
-        actor=ACTOR, now=now, kind=kind,
+        actor=ACTOR, now=now, kind=kind, kb_quantity=kb_quantity,
     ), erp.fulfillment())
     kit = bind_lot(BindLotCommand(
         request_id=kit.id, expected_version=kit.version, line_id=kit.lines[0].id, lot_id=lot.id, actor=ACTOR, now=now,
@@ -559,6 +568,35 @@ def test_a_second_kit_while_another_kits_job_runs_keeps_its_launch_task(erp):
     assert task.kind == "launch_task" and task.subject_id != first.id
     assert close_followed_up(at(30), erp.sessions) == 0
     assert tasks(erp)[0].is_open and closes(erp) == []
+
+
+@pytest.mark.parametrize("run_now, rest", [(2, 0), (6, 4)], ids=["тираж прежний", "тираж подняли на вторую партию"])
+def test_a_second_batch_of_a_counted_kit_asks_for_what_the_run_still_needs(erp, run_now, rest):
+    """То же с количеством: 2 шт выданы и запущены. Довыдача при прежнем тираже — не вторая партия, доска запускать не даёт;
+    тираж 6 — четыре ещё не запущены, хотя первое задание идёт. Количество заявки после выдачи остаётся 2."""
+    set_run(erp.sessions, 2)
+    first = issue_kit(erp, now=at(21), kb_quantity=2)
+    launch(erp, first, now=at(21, 12))
+    set_run(erp.sessions, run_now, now=at(21, 13))
+    issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания · Довыдача: вторая партия", now=at(22), kind=FulfillmentKind.EXTRA)
+
+    run(erp)
+
+    assert [task.title for task in tasks(erp)] == (
+        [f"Задание можно запускать: {PROJECT} КБ1 — осталось запустить {rest} шт"] if rest else [])
+    assert close_followed_up(at(30), erp.sessions) == 0
+
+
+def test_without_a_run_in_the_project_card_the_batch_of_the_issued_techcard_counts(erp):
+    """Как у доски (`launchable.kb_runs`): в наборе тиража нет — партия выданной ЭТК, а не количество заявки."""
+    issue_techcard(erp, now=at(20), batch=3)
+    issue_kit(erp, now=at(22), kb_quantity=2)
+    launch(erp, now=at(23))  # 2 шт
+
+    run(erp)
+
+    assert [task.title for task in tasks(erp) if task.kind == "launch_task"] == [
+        f"Задание можно запускать: {PROJECT} КБ1 — осталось запустить 1 шт"]
 
 
 def test_a_finished_kitless_job_before_the_kit_does_not_close_the_launch_task(erp):

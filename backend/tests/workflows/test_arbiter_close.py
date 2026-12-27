@@ -27,7 +27,7 @@ from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWo
 from app.modules.operations.application import CloseProjectTaskCommand, reopen_project_task
 from app.modules.operations.domain import ProjectTask
 from app.modules.operations.infrastructure import ProjectTaskRow, SqlAlchemyOperationsUnitOfWork
-from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.infrastructure import ProductionTaskRow, SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.application import (
     AcceptGoodCommand,
     CreateShipmentCommand,
@@ -43,7 +43,10 @@ from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShipp
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, create_schema
+from app.workflows import arbiter
 from app.workflows.arbiter import (
+    LAUNCH,
+    PLAN,
     PORTIONS_SINCE,
     REOPENED_BY_RULE_EVENT,
     close_followed_up,
@@ -52,6 +55,7 @@ from app.workflows.arbiter import (
     main,
     plan_pass,
     preview,
+    reopen_candidates,
     run_command,
 )
 from tests.workflows.test_arbiter import (
@@ -66,6 +70,7 @@ from tests.workflows.test_arbiter import (
     launch,
     register,
     run,
+    set_run,
     ship,
     tasks,
 )
@@ -428,6 +433,94 @@ def test_the_cut_off_of_the_portion_rule_is_shop_midnight(erp):
     assert feed_triggers(PORTIONS_SINCE + second, erp.sessions) == 2
     with erp.sessions() as session:
         assert set(session.scalars(select(OutboxMessageRow.id))) == {events["at"], events["whole"]}
+
+
+def test_a_reorder_of_a_counted_kb_names_what_is_left_to_launch(erp):
+    """Дозаказ КБ с количеством: 2 сделаны и приняты, тираж подняли до 5, выдали «Довыдачу» — осталось запустить 3."""
+    set_run(erp.sessions, 2)
+    good = register(erp)
+    set_good(erp, good, ordered="2")
+    kit = issue_kit(erp, now=at(21), kb_quantity=2)
+    launch(erp, kit, now=at(21, 12))
+    accept_n(erp, good, "2", at(21, 13))
+    run(erp)
+    assert [task.kind for task in tasks(erp)] == ["ship_goods"]
+
+    set_run(erp.sessions, 5)
+    set_good(erp, good, ordered="5")
+    issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания · Довыдача", now=at(26), kind=FulfillmentKind.EXTRA)
+    run(erp, now=at(30, 9))
+
+    assert [task.title for task in tasks(erp) if task.kind == "launch_task"] == [
+        f"Задание можно запускать: {PROJECT} КБ1 — осталось запустить 3 шт"]
+    assert close_followed_up(at(30), erp.sessions) == 0
+
+
+@pytest.mark.parametrize("in_card", [True, False], ids=["тираж в карточке", "только количество заявки"])
+def test_the_rest_is_counted_and_rewritten_in_the_database(erp, in_card):
+    """Тот же путь на PostgreSQL: тираж 5, запущено 2 — остаток в тексте 3, запущено ещё 2 и 2 — задача закрыта."""
+    if in_card:
+        set_run(erp.sessions, 5)
+    issue_kit(erp, now=at(22), kb_quantity=5)
+    run(erp)
+
+    def titles():
+        return [(task.title, task.status.value) for task in tasks(erp)]
+
+    text = f"Задание можно запускать: {PROJECT} КБ1 выдана полностью — осталось запустить "
+    assert titles() == [(f"{text}5 шт", "open")]
+    launch(erp, now=at(23))
+    assert close_followed_up(at(24), erp.sessions) == 1
+    assert titles() == [(f"{text}3 шт", "open")]
+    assert close_followed_up(at(24, 11), erp.sessions) == 0
+    launch(erp, now=at(25))
+    last = launch(erp, now=at(26))
+
+    assert close_followed_up(at(27), erp.sessions) == 1
+    assert titles() == [(f"{text}3 шт", "done")]
+    assert [(rule, job) for _task, rule, job in closes(erp)] == [("run_launched", last.number)]
+
+
+def test_the_scan_of_tasks_closed_as_made_reads_runs_only_where_the_kb_is_not_made_any_more(erp, monkeypatch):
+    """Закрытые «КБ принята целиком» проверяются каждый проход, а их только прибавляется. Ответ — как у полной проверки всех
+    признаков, но тиражи читаются только у КБ, которая принята уже не целиком."""
+    cases = {"КБ1": ("принята", 0), "КБ2": ("дозаказ, запущено всё", 5), "КБ3": ("дозаказ, запущена часть", 2),
+             "КБ4": ("приёмка откачена, не запускали", 0), "КБ5": ("принята, запущено", 5)}
+    goods = {}
+    with erp.operations() as uow:
+        for index in cases:
+            for kind in (PLAN, LAUNCH):
+                uow.project_tasks.add(ProjectTask.create(
+                    project=PROJECT, item_index=index, module=kind.module, kind=kind.key, title=kind.text(PROJECT, index),
+                    source_event_id=uuid4(), source_type="test", subject_id=None, created_at=at(20)))
+        uow.commit()
+    for index in cases:
+        issue_kit(erp, purpose=f"{PROJECT} · {index} · Жгут", now=at(20), kb_quantity=5)
+        goods[index] = register(erp, index)
+        set_good(erp, goods[index], ordered="5", accepted="5")
+    assert close_followed_up(at(21), erp.sessions) == 10
+    assert {rule for _task, rule, _job in closes(erp)} == {"kb_made"}
+    for index in ("КБ2", "КБ3"):
+        set_good(erp, goods[index], ordered="9")
+    set_good(erp, goods["КБ4"], accepted="0")
+    for index, (_what, launched) in cases.items():
+        if launched:
+            job = launch(erp, item=index, now=at(19))
+            with erp.sessions() as session:
+                session.get(ProductionTaskRow, job.id).quantity = launched
+                session.commit()
+
+    read = []
+    real = arbiter._runs_of
+    monkeypatch.setattr(arbiter, "_runs_of", lambda session, asked: read.append({task.item_index for task in asked}) or real(session, asked))
+    with erp.sessions() as session:
+        found = {(task.kind, task.item_index) for task, _rule in reopen_candidates(session)}
+        assert read == [{"КБ2", "КБ3", "КБ4"}]
+        full = {(task.kind, task.item_index) for kind in (PLAN, LAUNCH)
+                for group in [[task for task in tasks(erp) if task.kind == kind.key]]
+                for task in group if task.id not in kind.done(session, group)}
+    assert found == full == {("plan_item", "КБ2"), ("plan_item", "КБ3"), ("plan_item", "КБ4"),
+                             ("launch_task", "КБ3"), ("launch_task", "КБ4")}
 
 
 # ── Команда для прогона на копии базы ────────────────────────────────────
