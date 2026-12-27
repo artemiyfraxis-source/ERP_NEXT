@@ -456,7 +456,7 @@ it.each([[1, "accepted"], [2, "rejected"]] as const)("keeps the VNA on item %i (
   read.mockResolvedValue({ ...card, measurements: [measurementOf(position, "2026-11-27T16:02:00+01:00")] });
   await askFrom(position);
   await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(before));   // панель нашла готовый результат — карточка перечитана
-  await waitFor(() => expect(aimLine()).toHaveTextContent("замер записан 27.11 16:02, КСВН 1,27"));
+  await waitFor(() => expect(aimLine()).toHaveTextContent("последний замер: 27.11 16:02, КСВН 1,27"));
   expect(aimLine()).toHaveTextContent(`FRX.831К.КБ1.${position}`);
   expect(await screen.findByRole("button", { name: `Измерить заново: FRX.831К.КБ1.${position}` })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Измерить: / })).toBeNull();   // кнопки замера другого изделия нет
@@ -477,9 +477,10 @@ it.each([[1, "accepted"], [2, "rejected"], [3, "waiting"]] as const)("stays on i
   await askFrom(position);
   const press = await screen.findByRole("button", { name: `Измерить: FRX.831К.КБ1.${position}` });
   await waitFor(() => expect(press).toBeEnabled());
+  expect(aimLine()).not.toHaveTextContent("последний замер");   // замеров ещё нет — сказать нечего
   fireEvent.click(press);
   await waitFor(() => expect(aimLine()).toHaveTextContent(`FRX.831К.КБ1.${position}`));
-  await waitFor(() => expect(aimLine()).toHaveTextContent("замер записан 27.11 16:10, КСВН 1,27"));
+  await waitFor(() => expect(aimLine()).toHaveTextContent("последний замер: 27.11 16:10, КСВН 1,27"));
   expect(screen.queryByText("Следующее:")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: `Дальше по очереди: FRX.831К.КБ1.${queue}` }));
   expect(screen.queryByText(/^ВАЦ запишет замер изделию:/)).toBeNull();
@@ -507,4 +508,26 @@ it("lets the target go when a person opens another item, by its tile or by the a
   await shut();
   expect(screen.queryByText(/^ВАЦ запишет замер изделию:/)).toBeNull();
   expect(screen.getByText("Следующее:").parentElement).toHaveTextContent("FRX.831К.КБ1.3");
+});
+
+// Окно изделия после «Годно» само открывает следующее ждущее — это не выбор человека: на кабелях всё ещё то, что просили измерить.
+it("holds the target when the window itself moves to the next item after «Годно»", async () => {
+  serveItems();
+  const items = card.items.map((one) => (one.serial_id === "s4" ? tile(4, "waiting") : one));
+  vi.mocked(qualityApi.task).mockResolvedValue({ ...card, items });
+  vi.mocked(qualityApi.item).mockImplementation(async (id) => ({ ...itemCard, item: { ...itemCard.item, ...items.find((one) => one.serial_id === id)!, can_check: true, can_measure: true }, vswr, checks: [vswrCheck],
+    nav: { prev: null, next: { serial_id: "s4", short: ".КБ1.4" }, index: 3, total: 4, next_waiting: id === "s3" ? { serial_id: "s4", short: ".КБ1.4" } : null } }) as QcItemCard);
+  const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(benchWith([]));
+  open();
+  await askFrom(3);
+  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.3 — ждёт" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Годно → КБ1.4" }));
+  const moved = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.4" });
+  expect(decided).toHaveBeenCalledWith("s3", { version: 0, decision: "accept" });
+  fireEvent.click(within(moved).getByRole("button", { name: "Закрыть" }));
+  expect(screen.getByRole("button", { name: "FRX.831К.КБ1.4 — ждёт" })).toHaveAttribute("aria-pressed", "true");   // окно ушло на КБ1.4 …
+  expect(aimLine()).toHaveTextContent("FRX.831К.КБ1.3");   // … а ВАЦ — на КБ1.3
+  expect(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Измерить: FRX.831К.КБ1.4" })).toBeNull();
 });

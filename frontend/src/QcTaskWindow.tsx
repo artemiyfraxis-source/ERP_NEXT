@@ -321,7 +321,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
           {aimed ? <>
             <span>ВАЦ запишет замер изделию: <button type="button" className="link-button tabular" onClick={() => openItem(aimed.serial_id)}>{itemNumber(aimed)}</button>
               {aimed.state !== "waiting" && aimed.state !== "open" && <span className="muted"> · {aimed.state_name}</span>}
-              {recorded && <span className="muted" role="status"> · замер записан {formatMoment(recorded.measured_at)}, КСВН {vswr2(recorded.max_vswr)}</span>}</span>
+              {recorded && <span className="muted" role="status"> · последний замер: {formatMoment(recorded.measured_at)}, КСВН {vswr2(recorded.max_vswr)}</span>}</span>
             {queued && <button type="button" className="secondary small" onClick={() => { setAim(""); setSelected(queued.serial_id); }}>Дальше по очереди: {itemNumber(queued)}</button>}
           </> : next ? <span>Следующее: <button type="button" className="link-button tabular" onClick={() => openItem(next.serial_id)}>{itemNumber(next)}</button></span>
             : <span className="muted">{nothingToMeasure(card)}</span>}
