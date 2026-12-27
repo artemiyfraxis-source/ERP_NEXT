@@ -14,7 +14,7 @@ import { compareShipments } from "./shipmentOrder";
 import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeRow } from "./productionIntakeApi";
 import { Banners, BoxesEditor, readyForTrack, readyToShip, useMutate, useShipmentPrint, type CardRights, type Mutate } from "./ShipmentCard";
 import { DASH, filledText, gapCodes } from "./ShipmentData";
-import { ShipmentDataWindow } from "./ShipmentData";
+import { shipmentStageLabel } from "./dispatchStage";
 import { GapCell } from "./ShipmentDataTable";
 import { saveShipment } from "./shipmentSaves";
 import { serverWords } from "./ServerSaid";
@@ -43,11 +43,11 @@ const OPEN = ["Новая", "Собрана", "Упакована"];
 const cmp = (value: unknown) => String(value ?? "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
 const projectsOf = (shipment: DispatchShipment) => [...new Set(shipment.lines.map((line) => line.project.trim().toUpperCase()))].sort().join("|");
 const docName = (shipment: DispatchShipment) => shipment.pl_number || shipmentTitle(shipment);
-/** «PL503К.7-1 · упакована · КБ2» — строка выбора «Куда упаковать». */
+/** «PL503К.7-1 · упаковано · КБ2» — строка выбора «Куда упаковать». */
 export function shipmentOption(shipment: DispatchShipment): string {
   const taken = shipment.lines.filter((line) => num(line.picked) > 0);
   const kbs = [...new Set((taken.length ? taken : shipment.lines).map((line) => line.item_index))];
-  return [docName(shipment), shipment.status.toLowerCase(), kbs.join(", ")].filter(Boolean).join(" · ");
+  return [docName(shipment), shipmentStageLabel(shipment).toLowerCase(), kbs.join(", ")].filter(Boolean).join(" · ");
 }
 type BoxBody = { kind: string; dims: string; net: string; gross: string; seal: string; items: Array<{ item_index: string; quantity: string }> };
 const boxBodyOf = (box: Shipment["boxes"][number]): BoxBody => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal,
@@ -75,23 +75,23 @@ function useNoScanPress() {
   }, []);
 }
 
-export function PackWindow({ project, rows, shipments, rights, reload, close, onPrintLabel, onOpenShipment, forShipment }: {
+export function PackWindow({ project, rows, shipments, rights, reload, close, onPrintLabel, onOpenShipment, forShipment, aimed }: {
   project: string; rows: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights;
   reload: () => Promise<void> | void; close: () => void;
   /** ГРН в таблице — ссылка на печать этикетки; без неё — просто текст. */
   onPrintLabel?: (grn: string) => void;
-  /** PL в «Упаковано, ждёт отгрузки» открывает карточку отправки у страницы; без неё — прежнее окно данных отправки. */
-  onOpenShipment?: (shipment: DispatchShipment) => void;
+  /** PL в «Упаковано, ждёт отгрузки» открывает карточку отправки у страницы. */
+  onOpenShipment: (shipment: DispatchShipment) => void;
   /** id отправки, из меню которой открыли окно: добавляют в неё и ни в какую другую, а что добавить — отмечает человек. */
   forShipment?: string;
+  /** Окно уже открыто, а его снова позвали с карточки отправки: число растёт — «Куда упаковать» встаёт на `forShipment`. */
+  aimed?: number;
 }) {
   const { busy, error, notice, said: acted, mutate } = useMutate(reload);
   // Новая попытка упаковки убирает зелёное «Упаковано…» прошлой, даже если её отказал сам экран, а не сервер.
   const [dismissed, setDismissed] = useState("");
-  const [dataFor, setDataFor] = useState<string | null>(null);
   const candidates = rows.filter((row) => packable(row) > 0 && row.good_id);
   const open = shipments.filter((shipment) => ["Новая", "Собрана", "Упакована"].includes(shipment.status)).sort(compareShipments);
-  const dataShipment = shipments.find((shipment) => shipment.id === dataFor) ?? null;
   // Набранное в форме упаковки: Esc и × спрашивают, прежде чем его выбросить.
   const [dirty, setDirty] = useState(false);
   // Паковать нечего — считает форма (она знает про начатую упаковку); окно только прячет подсказку и нумерует шаги.
@@ -103,15 +103,14 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
   // Стоят до следующей упаковки — и при сбое шага, и после «Не повторять» (форма может уже закрыться).
   const [said, setSaid] = useState<string[]>([]);
 
-  const packed = open.length > 0 && <PackedTable no={!candidates.length && !started ? null : nothing ? 2 : 4} shipments={open} rights={rights} busy={busy} error={error} mutate={mutate} reload={reload} openData={onOpenShipment ?? ((shipment) => setDataFor(shipment.id))} />;
+  const packed = open.length > 0 && <PackedTable no={!candidates.length && !started ? null : nothing ? 2 : 4} shipments={open} rights={rights} busy={busy} error={error} mutate={mutate} reload={reload} openData={onOpenShipment} />;
   return <PageWindow label={`Упаковка ${project}`} close={close} size="table" dirty={dirty}>
     <section className="panel intake-window intake-pack pack-window" onKeyDownCapture={noScanPress}>
       <header className="page-head"><h2>Упаковка · {project}</h2>
         <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <Banners error={error} notice={notice === dismissed ? "" : notice} said={[...acted, ...said]} />
-      {dataShipment && <ShipmentDataWindow key={dataShipment.id} shipment={dataShipment} canEdit={rights.canManage || rights.canWarehouse} close={() => setDataFor(null)} onSaved={reload} />}
       {candidates.length > 0 || started
-        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} onStarted={setStarted} onSaid={setSaid} forShipment={forShipment}>{packed}</PackForm>
+        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} onStarted={setStarted} onSaid={setSaid} forShipment={forShipment} aimed={aimed}>{packed}</PackForm>
         : <div className="pack-body"><div className="empty">Принятого и не упакованного по проекту нет.</div>{packed}</div>}
     </section>
   </PageWindow>;
@@ -125,10 +124,10 @@ type PackStep = "Короба" | "Данные отправки" | "PL" | "DN";
 /** Доставка, с которой нажали «Упаковать»: что дали КБ или отправка, чьи записи справочника, что подставлено от заказчика. */
 interface Collected { given: Partial<DeliveryValues> | undefined; stored: RecordIds; usual: Partial<DeliveryDraft> }
 
-function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing, onStarted, onSaid, forShipment, children }: {
+function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing, onStarted, onSaid, forShipment, aimed, children }: {
   project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
   reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void; onDirty: (dirty: boolean) => void; onNothing: (nothing: boolean) => void;
-  onStarted: (started: boolean) => void; onSaid: (said: string[]) => void; forShipment?: string;
+  onStarted: (started: boolean) => void; onSaid: (said: string[]) => void; forShipment?: string; aimed?: number;
   /** Шаг 4 — под полями, над закреплённой строкой действий. */
   children?: ReactNode;
 }) {
@@ -147,6 +146,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const [refreshFailed, setRefreshFailed] = useState(false);
   // «Куда упаковать»: null — по умолчанию (последняя открытая отправка проекта с той же доставкой), "new" — новая.
   const [choice, setChoice] = useState<string | null>(forShipment ?? null);
+  // Позвали с карточки другой отправки: набранное остаётся, адрес — её, а не прежний выбор.
+  useEffect(() => { if (forShipment) setChoice(forShipment); }, [forShipment, aimed]);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже заведённую отправку, а не заведёт вторую.
   const packKey = useRef(crypto.randomUUID());
   const packSignature = useRef("");
@@ -436,6 +437,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
           {noUpd && <span className="tone-warn">без УПД</span>}
           {open.length > 0 && <span className="tone-warn">не внесено: {open.join(", ")}</span>}</>
           : <span className="muted">Отметьте КБ и укажите, сколько упаковать</span>}
+        {own && target && !pending && <span role="status">добавится в {docName(target)}</span>}
         {problem && <span className="tone-danger" role="alert">{problem}</span>}</span>
       {targets.length > 0 && <label className="pack-into">Куда упаковать
         <select className="pack-input" aria-label="Куда упаковать" value={target?.id ?? "new"} disabled={Boolean(busy) || Boolean(pending)}
@@ -535,7 +537,7 @@ function PackedRow({ shipment, rights, busy, mutate, reload, openData, reissue, 
       `Объединено в ${other}. Перепечатайте PL, DN и этикетки коробов.`);
   };
   return <tr>
-    <td data-label="PL"><button type="button" className="link-button pw-pl" aria-label={`Данные отправки ${title}`} onClick={openData}>{shipment.pl_number || "без PL"}</button></td>
+    <td data-label="PL"><button type="button" className="link-button pw-pl" aria-label={`Открыть ${title}`} onClick={openData}>{shipment.pl_number || "без PL"}</button></td>
     <td data-label="DN">{shipment.dn_number || <span className="muted">—</span>}</td>
     <td data-label="КБ">{kbs.join(", ") || "—"}</td>
     <td className="num" data-label="Кол-во">{formatNumber(pieces)} шт</td>
