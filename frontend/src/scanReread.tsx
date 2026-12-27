@@ -87,7 +87,7 @@ export function ReplaceQuestion({ count, answer, text, also, onKeep, onReplace }
 export function NewReading({ answer, text, ending, onPlace }: { answer: ReadScan; text: string; ending?: string; onPlace?: () => void }) {
   const own = answer.lines ?? [];
   const { foreign } = answer;
-  const rows: Array<WarehouseReceiptScan["lines"][number] & { sheet?: string }> = [...own, ...(foreign?.rows ?? [])];
+  const rows: Array<WarehouseReceiptScan["lines"][number] & { sheet?: string }> = [...(foreign?.rows ?? []), ...own]; // the stranger's first: they are what is asked about
   // the box shows only the first rows of a long reading: how many are below is said in words
   const box = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState({ needed: false, below: 0 });

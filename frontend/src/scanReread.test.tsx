@@ -910,6 +910,7 @@ it.each(["together", "sheet by sheet", "read again"].flatMap((way) => ["С12", "
     const list = within(beside()!).getAllByRole("row").slice(1).map((row) => row.textContent);
     expect(list.filter((row) => /с листа \d «счёт\.pdf», не УПД/.test(row ?? ""))).toHaveLength([...document].filter((sheet) => sheet === "С").length);
     expect(list).toHaveLength(document.length);
+    expect(list[0]).toMatch(/не УПД/); // in sight without a scroll
 
     const own = document.replaceAll("С", "");
     if (!own || own === laid) { expect(place()).toBeNull(); return; }

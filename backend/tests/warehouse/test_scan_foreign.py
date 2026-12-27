@@ -14,6 +14,7 @@ from app.modules.warehouse.scan_foreign import merge_sheets, set_aside
 from app.modules.warehouse.scan_reading import ScanReading, merge_readings, model_view, reading_from_json, reading_json
 from app.modules.warehouse.upd_lines import item_line
 from app.shared.doc_reader import pages as doc_pages
+from app.shared.doc_reader import reader
 from app.shared.doc_reader.transport import Cause
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401  (fixture)
 from tests.warehouse.test_receipt_llm import KEY, PAGE_1, PAGE_2, SETTINGS, _png, _reply, api, stand  # noqa: F401  (fixtures)
@@ -32,7 +33,8 @@ PAGES = {"У": PAGE_1, "у": PAGE_2, "С": BILL, "О": BLANK, "!": None}
 
 def _clean(answer: dict) -> None:
     """Nothing of the stranger in what a screen could place."""
-    placed = json.dumps({key: answer[key] for key in ("recognised", "source_supplier", "lines")} | {"missing": answer.get("missing", "")}, ensure_ascii=False)
+    lines = [{key: value for key, value in line.items() if key != "file_id"} for line in answer["lines"]]  # a random id may hold «900»
+    placed = json.dumps({"lines": lines} | {key: answer[key] for key in ("recognised", "source_supplier")} | {"missing": answer.get("missing", "")}, ensure_ascii=False)
     assert not [word for word in FOREIGN if word in placed], placed
 
 
@@ -69,6 +71,9 @@ def _drawn(monkeypatch) -> None:
             paths.append(path)
         return paths
     monkeypatch.setattr(doc_pages, "_pdf_pages", draw)
+    # the pages are asked for in parallel; the made-up model answers in the order it is asked
+    pool = reader.ThreadPoolExecutor
+    monkeypatch.setattr(reader, "ThreadPoolExecutor", lambda *_args, **_more: pool(1))
 
 
 def _plan(document: str) -> list:
