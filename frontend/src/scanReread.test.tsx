@@ -107,6 +107,8 @@ it("says why a reading is not whole and what came of another one, also from an o
   expect(scanTrouble(reading([["A", "1"]], { note: "Строки прочитаны со скана (1)" }))).toBe("");
   expect(scanTrouble(reading([], { note: "Текст не распознан — заполните вручную" }))).toBe("Текст не распознан — заполните вручную");
   expect(scanTrouble(reading([]))).toBe("");
+  expect(scanTrouble(reading([["A", "1"]], { note: "Прочитать заново лучше не получилось (строк стало меньше: 0, было 1)", reread: { shown: "old", rows: 0, rows_before: 1 } })))
+    .toBe("Прочитать заново лучше не получилось (строк стало меньше: 0, было 1)");
   expect(rereadResult(reading([["A", "1"], ["B", "2"]]), false).text).toBe("Прочитано заново: 2 строки");
   expect(rereadResult(reading([["A", "1"]]), true).text).toBe("Дочитано прежнее чтение: 1 строка");
 });

@@ -33,8 +33,9 @@ export function scanTrouble(answer: ReadScan): string {
   if (answer.settled) return "";
   const reason = answer.failure?.reason || [...new Set((answer.failure?.causes ?? []).map((cause) => cause.reason).filter(Boolean))].join("; ");
   const rows = answer.lines?.length ?? 0;
-  if (!reason && rows) return "";
+  if (!reason && rows && answer.reread?.shown !== "old") return "";
   const note = (answer.note ?? "").trim().replace(/\.$/, "");
+  if (answer.reread?.shown === "old" && note) return note; // the server starts it with why the new one is not better
   if (!note) return reason ? `${rows ? "Прочитано не всё" : "Скан не прочитан"}: ${reason}` : "";
   return reason && !note.toLocaleLowerCase("ru").includes(reason.toLocaleLowerCase("ru")) ? `${note}. Причина: ${reason}` : note;
 }
