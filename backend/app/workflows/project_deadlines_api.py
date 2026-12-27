@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -72,16 +72,26 @@ class Step:
     place: str
 
 
+def blocking_steps(steps: Sequence[str], **facts: Any) -> tuple[Step, ...]:
+    """Шаги проекта, у каждого — чей он и где делается: слова «Дальше» (`project_now.next_actions`) через `blocking_step`.
+    Отправка на комплектацию (менеджер) идёт параллельно остальному: она первой, а нормы, ЭТК и раздача ПФ остаются своим
+    людям."""
+    parallel = project_now.SEND_TO_KITTING in steps and not facts["blocker"]
+    rest = next((text for text in steps if text != project_now.SEND_TO_KITTING), "")
+    held = blocking_step(next_step=rest, **facts)
+    return (*((Step(project_now.SEND_TO_KITTING, MANAGER, PLACE_PROJECT),) if parallel else ()), *((held,) if held else ()))
+
+
 def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_operations: int, no_etk: bool,
                   unassigned: int) -> Step | None:
     """Шаг, который держит проект, по порядку: блокер журнала → закрытие отгруженного → нормы времени → ЭТК →
-    нераспределённые операции запущенных заданий → следующий шаг лестницы этапов (`project_now.next_step`)."""
+    нераспределённые операции запущенных заданий → следующий шаг (`project_now.next_actions`)."""
     if blocker:
         text = f"Проект на {blocker}" + (f": {blocker_text}" if blocker_text else "")
         owner = BLOCKER_OWNERS.get(blocker, MANAGER)
         return Step(text, owner, PLACE_SUPPLY if owner == SUPPLY else PLACE_PROJECT)
-    if next_step == project_now.CLOSE_PROJECT or next_step.startswith("Остаток"):
-        return Step(next_step, MANAGER, PLACE_PROJECT)  # всё сделанное уехало: ни норм, ни ЭТК ему уже не надо
+    if next_step == project_now.CLOSE_PROJECT:
+        return Step(next_step, MANAGER, PLACE_PROJECT)  # весь тираж уехал: ни норм, ни ЭТК ему уже не надо
     if unknown_operations:
         return Step(f"Задать нормы времени: {unknown_operations} оп.", TECHNOLOGIST, PLACE_TECHCARDS)
     if no_etk or next_step == "Выпустить ТК":
@@ -98,13 +108,14 @@ def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_op
         return Step(next_step, QC, PLACE_QC)
     if next_step == "Принять на склад ГП":
         return Step(next_step, WAREHOUSE, PLACE_INTAKE)
-    if next_step.startswith("Отгрузить") or next_step == project_now.SEND_TO_KITTING:
+    if next_step.startswith(("Отгрузить", "Остаток")):
         return Step(next_step, MANAGER, PLACE_PROJECT)
     return None
 
 
 # Одно состояние — одно слово (как у «Загрузки»); «неполные нормы» и «нет часов» — это «нет прогноза» с причиной.
 NO_FORECAST = "нет прогноза"
+SHIPPED = "весь тираж отгружен — осталось закрыть проект"
 LATE, RISK, ON_TIME = "не успевает", "риск", "в срок"
 STATE_ORDER = (LATE, RISK, NO_FORECAST, ON_TIME, "без срока")
 RISK_WORK_DAYS = 3
@@ -281,9 +292,7 @@ def deadlines(
     journal = summarize_journal(facts.events)
     in_plan = plan_projects(facts.projects, kitsets, facts.cards, journal)
     kitset_of = {normalize_project_number(kitset.project): kitset for kitset in kitsets}
-    # «Отправить на комплектацию» — тому, кто это делает (правка «Проектов»), как в карточке и списке.
-    sends = fulfillment_factory is not None and section_allowed(principal, ("projects",), "edit")
-    requests = project_now.requests_by_project(facts.fulfillment) if sends else None
+    requests = None if fulfillment_factory is None else project_now.requests_by_project(facts.fulfillment)
     # Этапы — по карточкам проектов и по проектам плана без карточки (только КБ их техкарт), как у плана.
     stages = project_stages([
         *((kitset.project, [assembly.index for assembly in kitset.live_assemblies]) for kitset in kitsets),
@@ -317,6 +326,9 @@ def deadlines(
     cards_of: dict[str, list] = {}
     for card in facts.cards:
         cards_of.setdefault(normalize_project_number(card.project), []).append(card)
+    tasks_of: dict[str, list] = {}
+    for task in tasks:
+        tasks_of.setdefault(normalize_project_number(task.project), []).append(task)
     unassigned = unassigned_pf(tasks, done_by_operation, grouped)
     plan_end = planned_finish(tasks, done_by_operation)
     # Нормы без времени — только у проектов без строки «Загрузки» (там их считает сама «Загрузка»).
@@ -337,35 +349,46 @@ def deadlines(
             continue
         made = extra.get(kitset.project) if kitset else None
         markers = project_markers(stage, plan_marks.get(project)) if stage is not None else None
-        next_text = project_now.next_step(
+        own_tasks = tasks_of.get(project, [])
+        words = [text for text, _place in project_now.next_actions(
             stage_name, terminal=False, tc_ready=bool(markers and markers.tc_ready),
             kit_picked=bool(markers and markers.kit_picked), ordered=made.ordered if made else ZERO,
             made=made.made if made else ZERO, shipped=made.shipped if made else ZERO,
-            by_hand=project_now.held_by_hand(stage),
             to_send=bool(kitset and project_now.unsent_kbs(kitset, stage, requests)),
-        ) if stage is not None else ""
+            remainder=made is not None and project_now.remainder_open(made, stage, lambda: project_now.handed_in_pieces(
+                stage, tasks=own_tasks, boxes=facts.boxes, inspected=facts.inspected, journal=facts.box_journal,
+                delivered={key: item for key, item in delivered.items() if item.project == project})),
+        )] if stage is not None else []
         state, ready, why = forecast_of(work, no_etk=project in no_etk, stage=stage_name, zero=zero.get(project, 0))
         due = project_deadline(entry, snapshot, cards_of.get(project, []))
         left, hot, _slack = timing(due, None, today, days_off, weekdays)
         state, ready, why, slack, lower_bound, basis = finish_of(
             state, ready, why, plan_end.get(project), due, unassigned.get(project, 0), today, days_off, weekdays)
-        if made_facts := (extra.get(kitset.project) if kitset else None):
-            hot = made_facts.burning  # та же строка, что в «Проектах»
-        step = blocking_step(
-            blocker=blocker, blocker_text=entry.blocker.text if entry and entry.blocker else "",
-            next_step=next_text,
+        if made is not None:
+            hot = made.burning  # та же строка, что в «Проектах»
+        plan_day, spare = plan_end.get(project), unassigned.get(project, 0)
+        if made is not None and made.all_shipped:
+            # Весь тираж уехал: срок выполнен, ни прогноза, ни плана, ни раздачи ПФ у проекта больше нет.
+            left, state, ready, why, slack, lower_bound = None, NO_FORECAST, None, SHIPPED, None, False
+            plan_day, spare = None, 0
+        steps = blocking_steps(
+            words, blocker=blocker, blocker_text=entry.blocker.text if entry and entry.blocker else "",
             unknown_operations=(work or {}).get("unknown_operations", 0) or (zero.get(project, 0) if not work else 0),
-            no_etk=project in no_etk, unassigned=unassigned.get(project, 0),
+            no_etk=project in no_etk, unassigned=spare,
         )
         rows.append({
             "project": name,
             "customer": (work or {}).get("customer") or (snapshot.customer if snapshot else "") or (kitset.customer if kitset else ""),
             "deadline": due.isoformat() if due else None, "work_days_left": left, "burning": hot,
-            "ready": ready, "ready_lower_bound": lower_bound, "slack_basis": basis, "planned_finish": plan_end[project].isoformat() if project in plan_end else None, "state": state, "no_forecast": why,
+            "ready": ready, "ready_lower_bound": lower_bound, "slack_basis": basis, "planned_finish": plan_day.isoformat() if plan_day else None, "state": state, "no_forecast": why,
             "slack_days": slack, "hours": (work or {}).get("hours"),
-            "stage": stage_name, "unassigned": unassigned.get(project, 0),
-            "step": step.text if step else "", "owner": step.owner if step else "", "place": step.place if step else "",
-            "can": bool(step) and section_allowed(principal, PLACE_SECTIONS[step.place], "edit"),
+            "stage": stage_name, "unassigned": spare,
+            # Строкой — все шаги и люди (поиск, Excel, прежний экран); `steps` — каждый шаг со своим местом и правом.
+            "step": " · ".join(step.text for step in steps), "owner": ", ".join(step.owner for step in steps),
+            "place": steps[0].place if steps else "",
+            "can": bool(steps) and section_allowed(principal, PLACE_SECTIONS[steps[0].place], "edit"),
+            "steps": [{"step": step.text, "owner": step.owner, "place": step.place,
+                       "can": section_allowed(principal, PLACE_SECTIONS[step.place], "edit")} for step in steps],
         })
     rows.sort(key=lambda row: (
         STATE_ORDER.index(row["state"]) if row["state"] in STATE_ORDER else 99,

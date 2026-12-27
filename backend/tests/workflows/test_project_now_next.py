@@ -11,10 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.modules.fulfillment.domain import item_index_key
 from app.modules.production.plan import KitStage, ProjectStage
 from app.modules.techcards.kitsets import KitAssembly, KitComponent
 from app.workflows import project_now
-from app.workflows.project_deadlines_api import MANAGER, PLACE_PROJECT, blocking_step
+from app.workflows.project_deadlines_api import blocking_step, blocking_steps
 
 
 def _next(stage, *, tc_ready, kit_picked=False):
@@ -44,42 +45,100 @@ def test_the_kit_word_follows_the_request_and_the_stage_never_says_picked():
     assert project_now.kit_word(None, picked=False, manual=True) == "набрана · отмечено вручную"
 
 
-# ── Отгруженный проект (PRJ-15, обход 26.12.2026) ───────────────────────────────────────────────────────────────────────
+# ── «Дальше»: одна таблица случаев на сервер и на кнопки карточки (`ProjectCardView.test.tsx`) ─────────────────────────────
 
 
-def _step(stage, ordered, made, shipped, **more):
-    return project_now.next_action(stage, terminal=False, tc_ready=False, kit_picked=True, ordered=Decimal(ordered),
-                                   made=Decimal(made), shipped=Decimal(shipped), **more)
+def _table(name):
+    return json.loads((Path(__file__).parents[3] / f"frontend/src/{name}.cases.json").read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize(("stage", "ordered", "made", "shipped", "by_hand", "expected"), [
-    # Весь тираж уехал — закрыть, какой бы этап ни стоял и кто бы его ни поставил.
-    ("Готово", "70", "70", "70", True, ("Закрыть проект", "close")),
-    ("В работе", "70", "70", "70", False, ("Закрыть проект", "close")),
-    # Сделанное уехало, тираж не добран, «Готово» поставлено руками: решает человек.
-    ("Готово", "90", "80", "80", True, ("Остаток 10: доделать или закрыть", "close")),
-    ("Готово", "70", "50", "50", True, ("Остаток 20: доделать или закрыть", "close")),
-    ("ОТК пройден", "70", "50", "50", True, ("Остаток 20: доделать или закрыть", "close")),
-    # На складе ничего не осталось — «Отгрузить» нечего.
-    ("Упаковано", "70", "50", "50", False, ("Остаток 20: доделать или закрыть", "close")),
-    # «Готово» по фактам цеха: остаток сделан и ждёт ОТК.
-    ("Готово", "90", "80", "80", False, ("Сдать в ОТК", "shop")),
-    # Часть ещё на складе — её отгружают, а не закрывают.
-    ("Упаковано", "70", "50", "30", True, ("Отгрузить 20 шт", "stock")),
-    ("Готово", "70", "50", "30", True, ("Сдать в ОТК", "shop")),
-    # «Готово» руками, а на склад ничего не приняли: этап человека остаётся.
-    ("Готово", "70", "0", "0", True, ("Сдать в ОТК", "shop")),
-    # Тиража нет — закрывать нечего.
-    ("Готово", "0", "0", "0", True, ("Сдать в ОТК", "shop")),
-    ("Отгружено", "70", "70", "70", False, ("", "")),
+NEXT = _table("projectNextStep")
+
+
+@pytest.mark.parametrize("case", NEXT, ids=[case["name"] for case in NEXT])
+def test_the_next_step_names_what_holds_the_project(case):
+    facts = {name: Decimal(case[name]) for name in ("ordered", "made", "shipped")}
+    steps = project_now.next_actions(
+        case["stage"], terminal=False, tc_ready=case["tc_ready"], kit_picked=case["kit_picked"], **facts,
+        remainder=case["remainder"], to_send=case["to_send"], to_ship=case["shelf"] > 0,
+    )
+    assert [list(step) for step in steps] == case["steps"]
+    assert {place for _text, place in steps} <= set(project_now.STEP_PLACES)
+
+
+@pytest.mark.parametrize("case", [case for case in NEXT if case["shelf"]], ids=lambda case: case["name"])
+def test_the_list_says_how_many_to_ship_instead_of_the_button_words(case):
+    """Список проектов кнопки не знает: там «Отгрузить N шт» ссылкой, как и было."""
+    facts = {name: Decimal(case[name]) for name in ("ordered", "made", "shipped")}
+    text, _place = project_now.next_action(case["stage"], terminal=False, tc_ready=case["tc_ready"], kit_picked=case["kit_picked"],
+                                           to_send=case["to_send"], **facts)
+    words = [step[0] for step in case["steps"]]
+    assert text == (f"Отгрузить {facts['made'] - facts['shipped']} шт" if words == ["Заявка на отгрузку"] else " · ".join(words))
+
+
+# ── «Остаток N: доделать или закрыть» — по каждой КБ и только когда сдавать больше нечего ─────────────────────────────────
+
+
+@pytest.mark.parametrize(("stage", "kbs", "handed", "expected"), [
+    # (тираж, принято, уехало, этап КБ) каждой КБ; сдано цехом / проверено ОТК по КБ
+    ("Готово", [(90, 80, 80, "Готово")], {}, True),
+    ("Готово", [(90, 80, 80, "Готово")], {"КБ1": 80}, True),
+    ("Готово", [(60, 60, 60, "Отгружено"), (70, 50, 50, "Готово")], {}, True),
+    # Сдано или проверено больше принятого — это шаг ОТК или приёмки.
+    ("Готово", [(70, 50, 50, "Готово")], {"КБ1": 70}, False),
+    ("Готово", [(60, 60, 60, "Отгружено"), (70, 50, 50, "Готово")], {"КБ2": 51}, False),
+    ("ОТК", [(70, 50, 50, "ОТК")], {"КБ1": 70}, False),
+    ("ОТК пройден", [(70, 50, 50, "ОТК пройден")], {}, False),
+    ("Готово", [(10, 10, 10, "Отгружено"), (70, 50, 50, "ОТК пройден"), (5, 1, 1, "Готово")], {}, False),
+    # КБ1 уехала вся, КБ2 «Готово» руками и на склад не сдана ни разу.
+    ("Готово", [(60, 60, 60, "Отгружено"), (40, 0, 0, "Готово")], {}, False),
+    # Принятое ещё не всё уехало — отстающей или соседней КБ.
+    ("Готово", [(70, 50, 30, "Готово")], {}, False),
+    ("Готово", [(60, 60, 0, "Принято складом"), (70, 50, 50, "Готово")], {}, False),
+    ("В работе", [(70, 50, 50, "В работе")], {}, False),
+    ("Упаковано", [(70, 50, 50, "Упаковано")], {}, False),
+    ("Готово", [(70, 70, 70, "Готово")], {}, False),
 ])
-def test_a_shipped_project_is_never_sent_back_to_quality_control(stage, ordered, made, shipped, by_hand, expected):
-    assert _step(stage, ordered, made, shipped, by_hand=by_hand) == expected
+def test_the_remainder_is_a_choice_only_when_nothing_more_was_handed_in(stage, kbs, handed, expected):
+    names = [f"КБ{number}" for number in range(1, len(kbs) + 1)]
+    facts = _facts(_kitset(*(str(run) for run, *_rest in kbs)), [
+        SimpleNamespace(project="801К.1", item_index=name, accepted=Decimal(accepted), shipped=Decimal(sent), sent=Decimal(sent))
+        for name, (_run, accepted, sent, _stage) in zip(names, kbs)])
+    ladder = ProjectStage(stage, tuple(KitStage(name, kb[3], manual=True) for name, kb in zip(names, kbs)))
+    pieces = {item_index_key(name): Decimal(value) for name, value in handed.items()}
+    assert project_now.remainder_open(facts, ladder, lambda: pieces) is expected
 
 
-def test_work_with_every_made_piece_shipped_still_says_how_many_to_make():
-    assert project_now.next_action("В работе", terminal=False, tc_ready=True, kit_picked=True, ordered=Decimal("1000"),
-                                   made=Decimal("80"), shipped=Decimal("80")) == ("Изготовить 920 шт", "shop")
+def test_pieces_given_from_stock_do_not_hide_what_the_shop_handed_in():
+    """Из 50 принятых 30 передали из запаса: цех сдал 25 — пять ждут ОТК или приёмки."""
+    good = SimpleNamespace(project="801К.1", item_index="КБ1", accepted=Decimal(50), shipped=Decimal(50), sent=Decimal(50), transferred=Decimal(30))
+    facts = _facts(_kitset("70"), [good])
+    stage = ProjectStage("Готово", (KitStage("КБ1", "Готово", manual=True),))
+    assert project_now.remainder_open(facts, stage, lambda: {item_index_key("КБ1"): Decimal(25)}) is False
+    assert project_now.remainder_open(facts, stage, lambda: {item_index_key("КБ1"): Decimal(20)}) is True
+
+
+def test_the_shop_is_read_only_when_the_rest_already_agrees():
+    def read():
+        raise AssertionError("читать нечего")
+    facts = _facts(_kitset("70"), [_good("30")])
+    for status in ("В работе", "ОТК"):
+        assert project_now.remainder_open(facts, ProjectStage(status, ()), read) is False
+
+
+def test_handed_in_takes_the_largest_of_the_shop_the_boxes_and_the_manual_quantities():
+    from app.modules.production.plan import KbProgress
+    from app.modules.production.traceability import BoxStatus
+    final = SimpleNamespace(id="op")
+    task = SimpleNamespace(id="t", item="КБ1", quantity=70, status=SimpleNamespace(value="Запущено"), final_operation=final)
+    box = SimpleNamespace(id="b", task_id="t", operation_id="op", status=BoxStatus.OPERATOR_CLOSED, quantity=20)
+    kit = KitStage("КБ1", "Готово", progress=KbProgress(run=70, started=70, done=60, qc=55))
+    delivered = {"801К.1|1": SimpleNamespace(item_index="КБ1", delivered=Decimal(50))}
+
+    def count(**facts):
+        values = {"tasks": [task], "delivered": {}, "boxes": [box], **facts}
+        return project_now.handed_in_pieces(values.pop("stage", ProjectStage("Готово", ())), **values)[item_index_key("КБ1")]
+    assert (count(), count(delivered=delivered), count(delivered=delivered, stage=ProjectStage("Готово", (kit,)))) == (20, 50, 60)
 
 
 def _kitset(*runs):
@@ -112,36 +171,43 @@ def test_a_partly_shipped_project_keeps_burning_and_a_plain_one_ships_nothing_ab
     assert two.all_shipped is False and two.over_shipped == Decimal("230")
 
 
-def test_the_stage_is_held_by_hand_only_when_no_fact_holds_it():
-    def stage(*kits):
-        return ProjectStage("Готово", tuple(KitStage(f"КБ{n}", status, manual) for n, (status, manual) in enumerate(kits, 1)))
-    assert project_now.held_by_hand(stage(("Готово", True), ("Отгружено", False))) is True
-    assert project_now.held_by_hand(stage(("Готово", True), ("Готово", False))) is False
-    assert project_now.held_by_hand(ProjectStage("Готово", (), manual=True)) is True
+# ── «Сроки проектов»: чей шаг ────────────────────────────────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("text", ["Закрыть проект", "Остаток 10: доделать или закрыть", "Отправить на комплектацию"])
-def test_the_deadlines_screen_keeps_the_new_steps(text):
-    step = blocking_step(blocker="", blocker_text="", next_step=text, unknown_operations=0, no_etk=False, unassigned=0)
-    assert step is not None and (step.text, step.owner, step.place) == (text, MANAGER, PLACE_PROJECT)
+@pytest.mark.parametrize(("words", "facts", "expected"), [
+    # Отправка на комплектацию и выпуск ТК идут параллельно: у каждого шага свой человек.
+    (["Отправить на комплектацию", "Выпустить ТК"], {"no_etk": True}, [("Отправить на комплектацию", "менеджер", "project"), ("Выпустить ТК", "технолог", "techcards")]),
+    (["Отправить на комплектацию", "Выпустить ТК"], {}, [("Отправить на комплектацию", "менеджер", "project"), ("Выпустить ТК", "технолог", "techcards")]),
+    (["Отправить на комплектацию"], {"no_etk": True}, [("Отправить на комплектацию", "менеджер", "project"), ("Выпустить ТК", "технолог", "techcards")]),
+    (["Отправить на комплектацию"], {}, [("Отправить на комплектацию", "менеджер", "project")]),
+    (["Отправить на комплектацию", "Изготовить 34 шт"], {"unassigned": 2}, [("Отправить на комплектацию", "менеджер", "project"), ("Распределить 2 ПФ", "мастер", "plan")]),
+    (["Отправить на комплектацию", "Выпустить ТК"], {"blocker": "СТОП"}, [("Проект на СТОП", "менеджер", "project")]),
+    # Отгруженный — закрыть, что бы ни оставалось незаполненным; «Остаток» — после норм, ЭТК и раздачи ПФ.
+    (["Закрыть проект"], {"no_etk": True, "unknown_operations": 3, "unassigned": 2}, [("Закрыть проект", "менеджер", "project")]),
+    (["Остаток 10: доделать или закрыть"], {"unknown_operations": 3}, [("Задать нормы времени: 3 оп.", "технолог", "techcards")]),
+    (["Остаток 10: доделать или закрыть"], {"no_etk": True}, [("Выпустить ТК", "технолог", "techcards")]),
+    (["Остаток 10: доделать или закрыть"], {"unassigned": 2}, [("Распределить 2 ПФ", "мастер", "plan")]),
+    (["Остаток 10: доделать или закрыть"], {}, [("Остаток 10: доделать или закрыть", "менеджер", "project")]),
+    (["Отгрузить 30 шт"], {}, [("Отгрузить 30 шт", "менеджер", "project")]),
+    ([], {}, []),
+])
+def test_every_step_of_the_deadlines_screen_has_its_owner(words, facts, expected):
+    values = {"blocker": "", "blocker_text": "", "unknown_operations": 0, "no_etk": False, "unassigned": 0, **facts}
+    assert [(step.text, step.owner, step.place) for step in blocking_steps(words, **values)] == expected
 
 
-# ── «Отправить на комплектацию»: «Дальше» и главная кнопка — одно правило ────────────────────────────────────────────────
+@pytest.mark.parametrize(("stage", "terminal", "ordered", "shipped", "over"), [
+    ("Готово", False, 70, 70, True), ("Готово", False, 70, 69, False), ("Отгружено", False, 70, 0, True), ("Отменён", False, 70, 0, True),
+    ("В работе", True, 70, 0, True), ("Новый", False, 0, 0, False),
+])
+def test_one_rule_says_there_is_no_more_work(stage, terminal, ordered, shipped, over):
+    assert project_now.work_over(stage, terminal=terminal, ordered=Decimal(ordered), shipped=Decimal(shipped)) is over
 
 
-@pytest.mark.parametrize("stage", ["Новый", "В работе"])
-@pytest.mark.parametrize("tc_ready", [True, False])
-def test_an_unsent_kb_is_the_next_step_like_the_main_button(stage, tc_ready):
-    def step(**more):
-        values = {"ordered": Decimal("40"), "made": Decimal("0"), "kit_picked": False, "to_send": True, **more}
-        return project_now.next_action(stage, terminal=False, tc_ready=tc_ready, shipped=Decimal("0"), **values)
-    assert step() == ("Отправить на комплектацию", "send")
-    # Кнопки нет, когда набор отмечен набранным или всё уже изготовлено, — «Дальше» про неё тоже молчит.
-    for silent in ({"kit_picked": True}, {"made": Decimal("40")}, {"to_send": False}):
-        assert step(**silent)[0] != "Отправить на комплектацию"
+# ── «Можно отправить на комплектацию»: сервер и экран ────────────────────────────────────────────────────────────────────
 
 
-CASES = json.loads((Path(__file__).parents[3] / "frontend/src/sendToKitting.cases.json").read_text(encoding="utf-8"))
+CASES = _table("sendToKitting")
 
 
 @pytest.mark.parametrize("case", CASES, ids=[case["name"] for case in CASES])
@@ -195,16 +261,6 @@ def test_manual_quantities_and_task_runs_make_one_number(launched, started, acce
     row = project_now.kb_rows(kitset, rights=project_now.NowRights(work=True), delivered=delivered, goods=goods,
                               progress={"КБ1": KbProgress(run=60, started=started)})[0]
     assert row.payload()["in_work"] == in_work
-
-
-@pytest.mark.parametrize(("stage", "made", "shipped"), [("В работе", "22", "2"), ("Принято складом", "40", "0"), ("Новый", "5", "0")])
-def test_goods_on_the_shelf_are_the_next_step_of_who_ships_them(stage, made, shipped):
-    """Главная кнопка карточки — «Заявка на отгрузку», пока на складе ГП лежит неупакованное: «Дальше» — те же слова."""
-    def step(to_ship):
-        return project_now.next_action(stage, terminal=False, tc_ready=True, kit_picked=True, ordered=Decimal("40"),
-                                       made=Decimal(made), shipped=Decimal(shipped), to_ship=to_ship)
-    assert step(True) == ("Заявка на отгрузку", "ship")
-    assert step(False)[0] != "Заявка на отгрузку"
 
 
 def test_the_shelf_counts_only_the_kbs_in_the_order_and_never_below_zero():

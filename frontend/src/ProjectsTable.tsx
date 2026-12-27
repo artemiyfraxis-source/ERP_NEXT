@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import type { Principal } from "./api";
 import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
-import { NextStep } from "./ProjectNextStep";
+import { NextSteps } from "./ProjectNextStep";
 import { formatDay, formatNumber, toNumber } from "./format";
 import { ProjectStatus } from "./ProjectStatus";
 import { StatusChip } from "./StatusChip";
-import type { ProjectList, ProjectRow } from "./projectsApi";
+import { nextSteps, type ProjectList, type ProjectRow } from "./projectsApi";
 import "./projectsList.css";
 
 /* «Проекты» плотной таблицей (UX-проход 09.12.2026, макет manager 01; erp-dense-ui): одна строка — один проект, щелчок
@@ -48,6 +48,12 @@ export function isClosed(row: ProjectRow): boolean {
   return Boolean(row.terminal) || row.status === "Отгружено" || row.status === "Отменён";
 }
 
+/** Работы больше нет (`project_now.work_over`): закрыт или весь тираж уехал. Отгруженный остаётся в «Открытых», пока его не закрыли, но
+ *  срок ему не горит, а дедлайн, ТК и комплект не нужны — как на главной. */
+export function workOver(row: ProjectRow): boolean {
+  return row.work_over ?? (isClosed(row) || (num(row.ordered) > 0 && num(row.shipped) >= num(row.ordered)));
+}
+
 /** «снята КБ4» / «сняты КБ3, КБ4» — КБ проекта, снятые с заказа; пусто — таких нет. */
 export function excludedText(row: ProjectRow): string {
   const kbs = row.excluded_kbs ?? [];
@@ -79,7 +85,7 @@ export function kitPicked(row: ProjectRow): boolean {
 }
 
 export function burning(row: ProjectRow): boolean {
-  return !isClosed(row) && Boolean(row.burning);
+  return !workOver(row) && Boolean(row.burning);
 }
 
 /** Проверка выданных ТК одной строкой: КБ с погрешностями, затем не проверенные; пока ТК выданы не на все КБ — сколько
@@ -172,19 +178,19 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
       hint: "Активный блокер; причина — рядом и в подсказке",
     },
     { key: "blocker_text", title: "Причина блокера", value: (row) => row.blocker_text ?? "", hidden: true },
-    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => <NextStep project={row.project} step={row.next_step} place={row.next_place} principal={principal} className="projects-next" />, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 110 : 130 } : { maxWidth: 130 }),
-      hint: "Чего проект ждёт следующим шагом — по этапу проекта" },
+    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => <NextSteps project={row.project} steps={nextSteps(row)} principal={principal} className="projects-next" />, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 110 : 130 } : { maxWidth: 130 }),
+      hint: "Что держит завершение проекта; два шага — их делают разные люди сразу" },
     { key: "updated", title: "Обновлён", value: (row) => row.updated_at, render: (row) => formatDay(row.updated_at), hidden: true, align: "right" },
   ];
   const presets: DataPreset<ProjectRow>[] = [
     { label: "Открытые", test: (row) => !isClosed(row) },
     { label: "Горят", test: burning },
-    { label: "Без техкарты", test: (row) => !isClosed(row) && !tcIssued(row) },
-    { label: "ТК не проверены", test: (row) => !isClosed(row) && tcNotChecked(row) },
-    { label: "Ждут комплект", test: (row) => !isClosed(row) && !kitPicked(row) },
+    { label: "Без техкарты", test: (row) => !workOver(row) && !tcIssued(row) },
+    { label: "ТК не проверены", test: (row) => !workOver(row) && tcNotChecked(row) },
+    { label: "Ждут комплект", test: (row) => !workOver(row) && !kitPicked(row) },
     { label: "С блокером", test: (row) => !isClosed(row) && Boolean(row.blocker) },
     { label: "В работе", test: (row) => row.status === "В работе" },
-    { label: "Без срока", test: (row) => !isClosed(row) && !row.deadline },
+    { label: "Без срока", test: (row) => !workOver(row) && !row.deadline },
     { label: "Закрытые", test: isClosed },
   ];
   // Ближайший срок сверху, без срока — в конце: так сразу видно, что горит.

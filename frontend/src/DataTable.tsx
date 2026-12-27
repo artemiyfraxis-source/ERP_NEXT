@@ -123,6 +123,10 @@ export interface DataTableProps<T> {
   presets?: DataPreset<T>[];
   /** Чип, открытый по умолчанию (пока пользователь не выбрал другой чип; «Все» не запоминается). */
   defaultPreset?: string;
+  /** Выбранное «Все» тоже запоминается (без него «Все» при следующем открытии уступает `defaultPreset`). */
+  rememberAll?: boolean;
+  /** Поиск нашёл и то, что скрыл чип: слова о скрытом («ещё 3 в задачах»), рядом — «показать»; пустая строка — молчать. */
+  presetHides?: (count: number, preset: string) => string;
   /** Счётчики чипов — по строкам, прошедшим поиск и фильтры колонок (без самого чипа), как issFilterRender_ в
       SUPPLYMAP. По умолчанию — по всем строкам. */
   presetCountsFollowSearch?: boolean;
@@ -571,6 +575,8 @@ export function DataTable<T>({
   label = "Таблица",
   presets = [],
   defaultPreset = "",
+  rememberAll = false,
+  presetHides,
   presetCountsFollowSearch = false,
   presetCountBy,
   emptiesLast = false,
@@ -685,7 +691,7 @@ export function DataTable<T>({
   const [query, setQuery] = useState(initialQuery ?? searchSeed);
   const [filters, setFilters] = useState<Record<string, string>>({});
   const [sort, setSort] = useState<Sort>(saved.sort ?? null);
-  const [preset, setPreset] = useState(saved.preset || defaultPreset);
+  const [preset, setPreset] = useState(rememberAll ? saved.preset ?? defaultPreset : saved.preset || defaultPreset);
   const defaultHidden = () => columns.filter((column) => column.hidden).map((column) => column.key);
   const hiddenFrom = (stored: Saved) => {
     if (!stored.hidden) return defaultHidden();
@@ -797,7 +803,7 @@ export function DataTable<T>({
         setWidths(stored.widths ?? {});
         setTitles(stored.titles ?? {});
         if (stored.sort !== undefined) setSort(stored.sort);
-        if (stored.preset !== undefined) setPreset(stored.preset || defaultPreset);
+        if (stored.preset !== undefined) setPreset(rememberAll ? stored.preset : stored.preset || defaultPreset);
       } else {
         // What this browser kept before this page wrote its copy, if it is more than the table's default.
         const own = saved.order || saved.widths || saved.titles || saved.sort
@@ -1979,6 +1985,9 @@ export function DataTable<T>({
     <span>{nothingText}</span> <button type="button" className="secondary small" onClick={showAgain}>{searched.length > 0 ? "Показать все" : "Сбросить"}</button>
     {emptyHint && <small className="dt-nothing-hint">{emptyHint}</small>}
   </div> : emptyText;
+  // Часть найденного под чипом не видна: иначе «не нашлось» читается как «этого нет».
+  const hiddenWords = presetHides && query.trim() && activePreset && filtered.length > 0 && filtered.length < searched.length
+    ? presetHides(searched.length - filtered.length, activePreset.label) : "";
   const columnsButton = <button type="button" className="secondary small" aria-expanded={choosingColumns} onClick={() => setChoosingColumns((current) => !current)}>Колонки</button>;
   // `frame`: one «Excel ▾» — the list as it is shown, then what the screen adds (a file for editing, its upload, a journal).
   const exportMenu = exportName ? <RowActionMenu label={`Excel: ${label}`} caption="Excel ▾" buttonClass="secondary small dt-excel-menu"
@@ -2081,6 +2090,7 @@ export function DataTable<T>({
         </fieldset>
       )}
       {!frame && presetChips}
+      {hiddenWords && <p className="muted dt-preset-hides" role="status">{hiddenWords} — <button type="button" className="link-button" onClick={() => setPreset("")}>показать</button></p>}
       {selectable && selectedRows.length > 0 && (
         <div className="bulk-bar" role="toolbar" aria-label="Действия с выбранными">
           <span>Выбрано: {selectedRows.length}</span>

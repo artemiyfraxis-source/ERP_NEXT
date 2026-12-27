@@ -1,5 +1,7 @@
 /* Карточка проекта (UX-проход 09.12.2026, макет manager 02): шапка с одной главной кнопкой, строка фактов, «Где сейчас». */
-.kit-head .kit-head-end { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.page-head.kit-head { flex-wrap: wrap; }
+.kit-head .kit-head-end { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
+.kit-head button { white-space: nowrap; }
 .pf-strip { display: flex; flex-wrap: wrap; margin: 0 0 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
 .pf-fact { display: grid; align-content: start; gap: 4px; padding: 8px 12px; min-width: 0; border-right: 1px solid var(--border); }
 .pf-fact:last-child { border-right: 0; }
@@ -7,6 +9,15 @@
 .pf-label { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
 .pf-value { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pf-value .link-button.pf-edit { padding: 0; min-height: 0; height: auto; font: inherit; font-weight: 600; max-width: 100%; vertical-align: baseline; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: underline; text-underline-offset: 3px; }
+/* «Дальше» бывает из двух шагов: переносится, а не обрезается. */
+.pf-wrap .pf-value, .pf-wrap .pf-value .link-button.pf-edit { white-space: normal; }
+/* С 1440 px — одна строка всегда: длинное имя заказчика и доставка сжимаются с «…» (полностью — в подсказке). */
+@media (min-width: 1440px) {
+  .pf-strip { flex-wrap: nowrap; }
+  .pf-fact { flex: none; }
+  .pf-strip .pf-wide { flex: 1 1 160px; }
+  .pf-strip .pf-wrap { flex: 0 1 auto; min-width: 160px; max-width: 248px; }
+}
 /* До 1440 px восемь фактов в строку не помещаются: два ровных ряда, а не один факт-сирота под строкой. Без «Доставки» фактов
    семь — «Заказчик» занимает две клетки. */
 @media (max-width: 1439px) {
@@ -106,15 +117,19 @@ tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
 .now-kbs .now-manual { max-width: 144px; padding-left: 9px; font-size: 11px; line-height: 14px; white-space: normal; }
 .now-kbs .now-manual .stage-skipped-mark { display: inline-block; margin: 1px 0 0; line-height: 13px; }
 .now-table .now-link strong { font-weight: inherit; }
-.now-kbs select.now-stage { width: 144px; min-width: 0; height: 24px; min-height: 0; padding: 0 4px 0 8px; border: 1px solid transparent; border-radius: 999px; color: var(--chip-neutral-fg); background-color: var(--chip-neutral-bg); font-size: 12px; font-weight: 600; text-overflow: ellipsis; vertical-align: middle; }
+/* Слово этапа видно целиком: ширина — по самому длинному, «Принято складом» (ширину по содержимому браузер считает с подписями групп). */
+.now-kbs select.now-stage { width: 132px; min-width: 0; height: 24px; min-height: 0; padding: 0 2px 0 6px; border: 1px solid transparent; border-radius: 999px; color: var(--chip-neutral-fg); background-color: var(--chip-neutral-bg); font-size: 12px; font-weight: 600; text-overflow: ellipsis; vertical-align: middle; }
 .now-kbs select.now-stage[data-tone="success"] { color: var(--chip-success-fg); background-color: var(--chip-success-bg); }
 .now-kbs select.now-stage[data-tone="info"] { color: var(--chip-info-fg); background-color: var(--chip-info-bg); }
 .now-kbs select.now-stage[data-tone="warning"] { color: var(--chip-warning-fg); background-color: var(--chip-warning-bg); }
 .now-kbs select.now-stage[data-tone="danger"] { color: var(--chip-danger-fg); background-color: var(--chip-danger-bg); }
 .now-kbs select.now-stage:hover { border-color: currentColor; }
 .now-kbs select.now-stage option { color: var(--foreground); background: var(--card); font-weight: 400; }
-.now-kbs .kd-add { color: var(--muted-foreground); }
-.now-kbs .kd-add:hover, .now-kbs .kd-add:focus-visible { color: var(--primary); }
+.now-kbs .kd-none { color: var(--muted-foreground); }
+.now-kbs .kd-none:hover, .now-kbs .kd-none:focus-visible { color: var(--primary); }
+.now-kbs .now-kd-cell { justify-content: flex-start; }
+.dt-preset-hides { margin: 0 0 8px; font-size: 13px; }
+.dt-preset-hides .link-button { padding: 0; }
 .now-kbs .now-first, .now-kbs .now-last { position: sticky; z-index: 1; }
 .now-kbs .now-first { left: 0; }
 .now-kbs .now-last { right: 0; text-align: right; }
@@ -138,15 +153,19 @@ tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
   .now-kbs.table-wrap .grid th, .now-kbs.table-wrap .grid td { padding-left: 6px; padding-right: 6px; }
   .now-kbs.table-wrap .grid tbody td.now-name { min-width: 174px; }
   .now-kbs .now-roomy { display: none; }
-  .now-kbs select.now-stage { width: 120px; }
+  .now-kbs .kit-run-edit .now-pen { display: none; }
+  .now-kbs .kit-run-edit { color: var(--primary); }
+  .now-kbs .now-tc .now-link { white-space: normal; }
   .now-kbs .kb-menu-button { min-width: 28px; padding: 0 6px; }
 }
-@media (min-width: 721px) and (max-width: 1100px) {
-  .now-kbs .now-kd, .now-kbs .kit-run-edit .now-pen { display: none; }
-  .now-kbs .kit-run-edit { color: var(--primary); }
+@media (max-width: 1399px) {
   .now-kbs.table-wrap .grid th, .now-kbs.table-wrap .grid td { padding-left: 4px; padding-right: 4px; }
-  .now-kbs .now-tc .now-link { white-space: normal; }
-  .now-kbs select.now-stage { width: 112px; }
+  .now-kbs .status-chip { padding: 0 6px; }
+}
+@media (min-width: 721px) and (max-width: 1100px) {
+  .now-kbs .now-kd { display: none; }
+  .now-kbs.table-wrap .grid thead th { font-size: 11px; }
+  .now-kbs .now-tc .now-link { font-size: 12px; }
   .now-kbs.table-wrap .grid tbody td.now-name { min-width: 170px; }
 }
 .kd-list .kb-act { white-space: nowrap; }
@@ -165,7 +184,7 @@ a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-deco
   .now-kbs .link-button, .kd-list .link-button, .now-kbs .kit-run-edit { min-height: 44px; }
   .now-kbs .now-pen:is(button) { min-width: 32px; }
   .now-kbs select.now-stage { height: 40px; min-height: 40px; }
-  .now-kbs .kb-menu-button { min-width: 44px; height: 40px; }
+  .now-kbs .kb-menu-button { min-width: 40px; height: 40px; }
   .more-menu-list.kb-menu button { height: auto; min-height: 44px; }
   .kb-picker select { height: 40px; }
 }

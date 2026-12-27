@@ -73,8 +73,8 @@ it("КД in a row is one counter; the file list, «＋ файл» and «Созд
   expect(screen.getByRole("button", { name: "Создать в редакторе" })).toBeInTheDocument();
 });
 
-it("a КБ without КД offers «Добавить» that opens the empty list window", () => {
+it("a КБ without КД says «нет» that opens the empty list window", () => {
   show([assembly("КБ1"), assembly("КБ2")]);
-  fireEvent.click(screen.getAllByRole("button", { name: "Добавить КД КБ1" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "КД КБ1: нет" })[0]);
   expect(screen.getByRole("dialog", { name: "КД КБ1" })).toHaveTextContent("файлов нет");
 });

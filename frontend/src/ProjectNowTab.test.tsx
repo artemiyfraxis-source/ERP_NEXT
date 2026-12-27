@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectNowTab } from "./ProjectNowTab";
 import { kitsetsApi, type KitsetAssembly, type KitsetCard } from "./api";
@@ -30,7 +30,7 @@ const cardOf = (value: ProjectNow | null, patch: Partial<KitsetCard> = {}): Kits
   assemblies: (value?.kbs ?? []).map((row) => assemblyOf(row)), ...patch,
 });
 type TabProps = Parameters<typeof ProjectNowTab>[0];
-const tab = (value: ProjectNow | null, patch: Partial<TabProps> = {}) => <ProjectNowTab card={cardOf(value)} now={value} canEdit={false} canGen={false} canManage permitPacking={vi.fn()} refreshKey={0}
+const tab = (value: ProjectNow | null, patch: Partial<TabProps> = {}) => <ProjectNowTab card={cardOf(value)} now={value} canEdit={false} canGen={false} canManage permitPacking={vi.fn()} closeProject={vi.fn()} refreshKey={0}
   reload={vi.fn(async () => undefined)} setNote={vi.fn()} setError={vi.fn()} setWarning={vi.fn()} openGen={vi.fn()} openTc={vi.fn()} openDrawing={vi.fn()} {...patch} />;
 
 const shipment = (id: string, status: string, picked: string, extra: Record<string, unknown> = {}) => ({
@@ -154,32 +154,48 @@ describe("ProjectNowTab", () => {
 
   const shippedAll = { next_step: "Закрыть проект", next_place: "close", ordered: "70", made: "70", shipped: "70", over_shipped: "230", kbs: [kb({ index: "КБ1", run: "70", accepted: "300", waiting_pack: "0", packed: "0", sent: "300" })] };
 
-  it("a fully shipped project offers to close it by the stage window; nothing closes by itself (PRJ-15)", async () => {
-    const preview = vi.spyOn(kitsetsApi, "stagePreview").mockResolvedValue({ value: "Отгружено", kb: "", direction: "forward", reason_required: false, error: "", kbs: [], warnings: [], leaves: [], close: [], keep: [], preview_token: "tok" } as never);
-    const set = vi.spyOn(kitsetsApi, "setStatus").mockResolvedValue({ events: 1, card: {} } as never);
-    const [setNote, reload] = [vi.fn(), vi.fn(async () => undefined)];
-    const value = now(shippedAll);
-    render(tab(value, { canEdit: true, setNote, reload }));
+  it("a fully shipped project says so; the button is the card's main one, not a second here (PRJ-15)", () => {
+    render(tab(now(shippedAll), { canEdit: true }));
     expect(screen.getByText(/Весь тираж отгружен/).parentElement).toHaveTextContent("70 из 70 шт. Сверх тиража уехало 230 шт.");
     expect(screen.getByTitle("Отгружено больше тиража на 230 шт")).toHaveTextContent("+230");
-    expect(preview).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Закрыть проект…" }));
-    const confirm = within(await screen.findByRole("dialog", { name: "Смена этапа" })).getByRole("button", { name: "Сменить этап" });
-    await waitFor(() => expect(confirm).toBeEnabled());
-    expect(preview).toHaveBeenCalledWith("614К.1", "Отгружено");
-    fireEvent.click(confirm);
-    await waitFor(() => expect(setNote).toHaveBeenCalledWith("Проект 614К.1 закрыт: этап «Отгружено»."));
-    expect(set).toHaveBeenCalledWith("614К.1", { action: "status", value: "Отгружено", reason: "", preview_token: "tok" });
-    expect(reload).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /Закрыть проект/ })).toBeNull();
   });
 
-  it("a remainder is the person's choice; a viewer sees the words without the button; other steps show no notice", () => {
-    const { unmount } = render(tab(now({ ...shippedAll, next_step: "Остаток 10: доделать или закрыть", ordered: "90", made: "80", shipped: "80", over_shipped: "0" })));
+  it("a remainder is the person's choice, closed here; a viewer sees the words without the button; other steps show no notice", () => {
+    const closeProject = vi.fn();
+    const rest = now({ ...shippedAll, next_step: "Остаток 10: доделать или закрыть", ordered: "90", made: "80", shipped: "80", over_shipped: "0" });
+    render(tab(rest, { canEdit: true, closeProject }));
     expect(screen.getByText(/Всё сделанное отгружено/).parentElement).toHaveTextContent("80 из 90 шт. Остаток 10 шт: доделать или закрыть проект.");
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть проект…" }));
+    expect(closeProject).toHaveBeenCalled();
+    cleanup();
+    render(tab(rest));
+    expect(screen.getByText("Закрывает менеджер проекта.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Закрыть проект…" })).toBeNull();
-    unmount();
+    cleanup();
     render(tab(now({ next_step: "Отправить на комплектацию", next_place: "send", ordered: "80", made: "40", shipped: "40" }), { canEdit: true }));
     expect(screen.queryByText(/отгружен/)).toBeNull();
+  });
+
+  it("«КД» says what is there: the count or «нет» opens the window, «＋» beside it picks a file at once", async () => {
+    const value = now({ kbs: [kb({ index: "КБ1" }), kb({ index: "КБ2" })] });
+    const assemblies = [assemblyOf(value.kbs[0], { kd: [{ id: "d1", name: "КБ1 — чертёж.pdf", kind: "drawing", stored: true, url: "" }] as never }), assemblyOf(value.kbs[1])];
+    const add = vi.spyOn(kitsetsApi, "addDocument").mockResolvedValue({ res: { name: "a.pdf" } } as never);
+    const [setNote, reload] = [vi.fn(), vi.fn(async () => undefined)];
+    render(tab(value, { canEdit: true, card: cardOf(value, { assemblies }), setNote, reload }));
+    expect(screen.getByRole("button", { name: /^КД КБ1: 1\sфайл$/ })).toHaveTextContent("1");
+    expect(screen.getByRole("button", { name: "КД КБ2: нет" })).toHaveTextContent("нет");
+    const picker = screen.getByTestId("kd-file");
+    const click = vi.spyOn(picker, "click").mockImplementation(() => undefined);
+    fireEvent.click(screen.getByRole("button", { name: "Добавить файл КД КБ2" }));
+    expect(click).toHaveBeenCalled();
+    fireEvent.change(picker, { target: { files: [new File(["x"], "a.pdf", { type: "application/pdf" })] } });
+    await waitFor(() => expect(add).toHaveBeenCalledWith("614К.1", expect.objectContaining({ index: "КБ2", file_name: "a.pdf" })));
+    await waitFor(() => expect(setNote).toHaveBeenCalledWith("КБ2: КД приложена — a.pdf"));
+    cleanup();
+    render(tab(value, { card: cardOf(value, { assemblies }) }));  // читатель: «нет» — просто слово
+    expect(screen.queryByRole("button", { name: /КД КБ2/ })).toBeNull();
+    expect(screen.getAllByText("нет").length).toBeGreaterThan(0);
   });
 
   it("goods that may not be packed are named once, with one button for the project", async () => {

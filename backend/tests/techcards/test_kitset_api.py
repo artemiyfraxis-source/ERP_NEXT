@@ -1637,32 +1637,60 @@ def test_where_now_shows_only_numbers_of_sections_the_reader_can_open(kitset_api
 
 
 def _next_everywhere(client, project="708К.4"):
-    """«Дальше» списка и карточки — один шаг и одно место; вернуть его."""
+    """«Дальше» списка и карточки — одни шаги в одних местах; вернуть их."""
     now = client.get(f"/api/techcards/kitsets/{project}/now").json()
     tile = _list_tile(client, project)
-    assert (tile["next_step"], tile["next_place"]) == (now["next_step"], now["next_place"])
+    fields = ("next_step", "next_place", "next_steps")
+    assert [tile[name] for name in fields] == [now[name] for name in fields]
+    assert now["next_step"] == " · ".join(step["step"] for step in now["next_steps"])
     return now["next_step"]
 
 
-def test_the_next_step_names_the_send_button_only_to_who_has_it(kitset_api):
-    """Обход 26.12.2026: главная кнопка «Отправить на комплектацию», а «Дальше» звало выпускать ТК. Шаг держится, пока есть
-    неотправленная КБ; без правки проектов кнопки нет — и шаг прежний."""
+def _deadline_row(client, project="708К.4"):
+    return next(item for item in client.get("/api/production/deadlines").json()["rows"] if item["project"] == project)
+
+
+def test_kitting_never_takes_the_techcard_step_away(kitset_api):
+    """Отправка на комплектацию (менеджер) и выпуск ТК (технолог) идут параллельно: пока открыты оба, названы оба, отправка
+    первой, — кто бы ни смотрел. Счёт «Выпустить ТК» от комплектации не меняется ни в списке, ни в «Сроках проектов»."""
     client, _lot = kitset_api
-    _load(client)
+    for number in ("708К.4", "709К.1", "710К.1"):
+        assert _load(client, number=number).status_code == 200
+    everything = _principal({name: "edit" for name in ("projects", "production", "fulfillment", "techcards")})
+    app.dependency_overrides[authenticated_principal] = everything
     issue = "/api/techcards/kitsets/708К.4/issue"
 
     def sendable():  # правило экрана `canSendKb` над тем же ответом, что читает окно отправки
         return [row["index"] for row in client.get(issue).json()["assemblies"]
                 if not row["request"] and row["has_items"] and not row["nothing_to_pick"]]
 
-    assert sendable() == ["КБ1", "КБ2"] and _next_everywhere(client) == "Отправить на комплектацию"
-    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view"})
-    assert _next_everywhere(client) == "Выпустить ТК"
-    app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
+    def techcards():
+        items = client.get("/api/techcards/kitsets").json()["items"]
+        rows = client.get("/api/production/deadlines").json()["rows"]
+        return (sum("Выпустить ТК" in item["next_step"] for item in items),
+                sum(any(step["step"] == "Выпустить ТК" and step["owner"] == "технолог" for step in row["steps"]) for row in rows))
+
+    both = "Отправить на комплектацию · Выпустить ТК"
+    kitting = app.state.fulfillment_uow_factory
+    app.state.fulfillment_uow_factory = None
+    alone = techcards()
+    app.state.fulfillment_uow_factory = kitting
+    assert alone[0] == 3 and techcards() == alone
+    assert sendable() == ["КБ1", "КБ2"] and _next_everywhere(client) == both
+    row = _deadline_row(client)
+    assert (row["step"], row["owner"], row["place"]) == (both, "менеджер, технолог", "project")
+    # Чей шаг — один ответ каждому, кто смотрит; своё — только «может ли он его сделать».
+    for permissions in ({"projects": "view", "production": "view"}, {"projects": "view", "production": "edit", "techcards": "edit"}):
+        app.dependency_overrides[authenticated_principal] = _principal(permissions)
+        assert _next_everywhere(client) == both
+        assert [(step["step"], step["owner"]) for step in _deadline_row(client)["steps"]] == [(step["step"], step["owner"]) for step in row["steps"]]
+    assert [step["can"] for step in _deadline_row(client)["steps"]] == [False, True]
+    app.dependency_overrides[authenticated_principal] = everything
     assert client.post(issue, json={"deadline": "2026-10-10", "indexes": ["КБ1"]}).status_code == 200
-    assert sendable() == ["КБ2"] and _next_everywhere(client) == "Отправить на комплектацию"
+    assert sendable() == ["КБ2"] and _next_everywhere(client) == both
     assert client.post(issue, json={"deadline": "2026-10-10", "indexes": ["КБ2"]}).status_code == 200
     assert sendable() == [] and _next_everywhere(client) == "Выпустить ТК"
+    assert techcards() == alone
 
 
 def test_a_shipped_project_marked_done_by_hand_asks_to_close_it_on_every_screen(kitset_api):
@@ -1672,14 +1700,16 @@ def test_a_shipped_project_marked_done_by_hand_asks_to_close_it_on_every_screen(
 
     client, _lot = kitset_api
     _load(client)
-    everything = {name: "edit" for name in ("projects", "production", "shipping", "fulfillment")}
+    everything = {name: "edit" for name in ("projects", "production", "shipping", "fulfillment", "techcards")}
     app.dependency_overrides[authenticated_principal] = _principal(everything)
     client.post("/api/techcards/kitsets/708К.4/journal", json={"kind": "deadline", "text": "", "deadline": "2026-09-30"})
     runs = {assembly["index"]: Decimal(assembly["run"]) for assembly in client.get("/api/techcards/kitsets/708К.4").json()["assemblies"]}
 
+    def home():
+        return {row["key"]: row["count"] for row in client.get("/api/today/projects").json()["rows"]}
+
     def hot():
-        found = {row["key"]: row for row in client.get("/api/today/projects").json()["rows"]}
-        return found["deadlines_hot"]["count"]
+        return home()["deadlines_hot"]
 
     assert _list_tile(client)["burning"] is True and hot() == 1
 
@@ -1698,9 +1728,18 @@ def test_a_shipped_project_marked_done_by_hand_asks_to_close_it_on_every_screen(
 
     done_by_hand()
     ship("КБ1", runs["КБ1"])
-    rest = runs["КБ2"]
+    # КБ2 «Готово» руками и на склад не сдавалась ни разу: её шаг — ОТК, а не «Остаток».
+    assert _next_everywhere(client) == "Сдать в ОТК"
+    ship("КБ2", Decimal("2"))
+    rest = runs["КБ2"] - 2
     assert _next_everywhere(client) == f"Остаток {rest.normalize():f}: доделать или закрыть"
-    assert _list_tile(client)["burning"] is True and hot() == 1  # остаток заказчику ещё должны
+    assert _list_tile(client)["burning"] is True and _list_tile(client)["work_over"] is False and hot() == 1  # остаток ещё должны
+    # Внесли, что проверено больше, чем принято: остаток уже сделан — его сдают, а не закрывают.
+    progress = "/api/techcards/kitsets/708К.4/progress/КБ2"
+    seen = client.get(progress).json()
+    saved = client.post(progress, json={"counts": {"done": int(runs["КБ2"])}, "expected_sequence": seen["sequence"], "expected_run": seen["run"]})
+    assert saved.status_code == 200, saved.text
+    assert _next_everywhere(client) == "Сдать в ОТК"
 
     ship("КБ2", runs["КБ2"] + 7)
     assert _next_everywhere(client) == "Закрыть проект"
@@ -1708,9 +1747,11 @@ def test_a_shipped_project_marked_done_by_hand_asks_to_close_it_on_every_screen(
     assert (tile["status"], tile["burning"], tile["work_days_left"], tile["over_shipped"]) == ("Готово", False, None, "7")
     assert (now["shipped"], now["ordered"], now["over_shipped"]) == (tile["ordered"], tile["ordered"], "7")
     assert now["kbs"][1]["sent"] == str((runs["КБ2"] + 7).normalize())
-    assert hot() == 0
-    row = next(item for item in client.get("/api/production/deadlines").json()["rows"] if item["project"] == "708К.4")
-    assert row["burning"] is False and (row["step"], row["owner"]) == ("Закрыть проект", "менеджер")
+    # Работы больше нет: на главной проекта нет ни в «Сроки горят», ни в «Задать дедлайн», ни в «Собрать ЭТК проекта».
+    assert tile["work_over"] is True and home() == {"deadlines_hot": 0, "no_deadline": 0, "etk_draft": 0, "no_techcard": 0}
+    row = _deadline_row(client)
+    assert (row["step"], row["owner"], row["burning"]) == ("Закрыть проект", "менеджер", False)
+    assert (row["work_days_left"], row["state"], row["slack_days"], row["ready"]) == (None, "нет прогноза", None, None)
     # «Закрыть проект» — этап «Отгружено» всему проекту: шаг дальше не нужен нигде.
     closed = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Отгружено"})
     assert closed.status_code == 200, closed.text

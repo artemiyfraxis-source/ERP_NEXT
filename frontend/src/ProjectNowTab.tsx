@@ -42,40 +42,39 @@ function shipmentPieces(shipment: DispatchShipment, key: string) {
   return shipment.lines.filter((line) => normalizeProjectNumber(line.project) === key).reduce((sum, line) => sum + num(line.picked), 0);
 }
 
-/** Сделанное уехало (PRJ-15): что с проектом дальше, решает человек. «Закрыть проект» — этап «Отгружено» через то же окно, что и
- *  меню этапа; само ничего не закрывается. */
-function ShippedNotice({ card, now, canEdit, reload, setNote }: {
-  card: KitsetCard; now: ProjectNow; canEdit: boolean; reload: () => Promise<void>; setNote: (text: string) => void;
-}) {
-  const [closing, setClosing] = useState(false);
+const CLOSED_STAGE = "Отгружено";
+
+/** «Закрыть проект» — этап «Отгружено» всему проекту через то же окно, что и меню этапа; само ничего не закрывается (PRJ-15). */
+export function CloseProjectWindow({ project, status, close, done }: { project: string; status: string; close: () => void; done: (text: string) => void }) {
+  return <StageChangeDialog project={project} current={status} value={CLOSED_STAGE} onClose={close}
+    loadPreview={() => kitsetsApi.stagePreview(project, CLOSED_STAGE)}
+    apply={async (reason, token, confirmCancel, confirmNotReady) => {
+      await kitsetsApi.setStatus(project, { action: "status", value: CLOSED_STAGE, reason, preview_token: token,
+        ...(confirmCancel ? { confirm_cancel: true } : {}), ...(confirmNotReady ? { confirm_not_ready: true } : {}) });
+      done(`Проект ${project} закрыт: этап «${CLOSED_STAGE}».`);
+    }} />;
+}
+
+/** Сделанное уехало: что с проектом дальше. Весь тираж — закрывает главная кнопка карточки; остаток решает человек, кнопка — здесь. */
+function ShippedNotice({ now, canEdit, closeProject }: { now: ProjectNow; canEdit: boolean; closeProject: () => void }) {
   if (now.next_place !== "close") return null;
   const [ordered, shipped, over] = [num(now.ordered), num(now.shipped), num(now.over_shipped)];
   const all = shipped >= ordered;
-  async function apply(reason: string, token: string, confirmCancel: boolean, confirmNotReady: boolean) {
-    await kitsetsApi.setStatus(card.project, { action: "status", value: CLOSED_STAGE, reason, preview_token: token,
-      ...(confirmCancel ? { confirm_cancel: true } : {}), ...(confirmNotReady ? { confirm_not_ready: true } : {}) });
-    setClosing(false);
-    setNote(`Проект ${card.project} закрыт: этап «${CLOSED_STAGE}».`);
-    await reload();
-  }
   return <div className="now-notice" role="status">
     <span><strong>{all ? "Весь тираж отгружен" : "Всё сделанное отгружено"}:</strong> {formatNumber(now.shipped)} из {formatNumber(now.ordered)} шт.
       {all ? "" : ` Остаток ${formatNumber(ordered - shipped)} шт: доделать или закрыть проект.`}
       {over > 0 && ` Сверх тиража уехало ${formatNumber(over)} шт.`}</span>
-    {canEdit ? <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setClosing(true)}>Закрыть проект…</button>
-      : <span className="muted">Закрывает менеджер проекта.</span>}
-    {closing && <StageChangeDialog project={card.project} current={card.status} value={CLOSED_STAGE}
-      loadPreview={() => kitsetsApi.stagePreview(card.project, CLOSED_STAGE)} apply={apply} onClose={() => setClosing(false)} />}
+    {!canEdit ? <span className="muted">Закрывает менеджер проекта.</span>
+      : !all && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={closeProject}>Закрыть проект…</button>}
   </div>;
 }
-const CLOSED_STAGE = "Отгружено";
 
 const NO_RIGHTS = { work: false, quality: false, shipping: false, kitting: false };
 
-export function ProjectNowTab({ card, now, canEdit, canGen, canManage, permitPacking, refreshKey, reload, setNote, setError, setWarning, openGen, openTc, openDrawing }: {
+export function ProjectNowTab({ card, now, canEdit, canGen, canManage, permitPacking, closeProject, refreshKey, reload, setNote, setError, setWarning, openGen, openTc, openDrawing }: {
   card: KitsetCard;
   /** Ещё не прочитан или не прочитался — таблица стоит без чисел разделов. */
-  now: ProjectNow | null; canEdit: boolean; canGen: boolean; canManage: boolean; permitPacking: () => void; refreshKey: number;
+  now: ProjectNow | null; canEdit: boolean; canGen: boolean; canManage: boolean; permitPacking: () => void; closeProject: () => void; refreshKey: number;
   reload: () => Promise<void>; setNote: (text: string) => void; setError: (text: string) => void; setWarning: (text: string) => void;
   openGen: (index: string) => void; openTc: (index: string) => void; openDrawing: (index: string) => void;
 }) {
@@ -119,7 +118,7 @@ export function ProjectNowTab({ card, now, canEdit, canGen, canManage, permitPac
   const hidden = [!rights.work && "«Ресурсное планирование»", !rights.quality && "«ОТК»", !rights.shipping && "«Приёмка с производства»", !rights.kitting && "«Комплектация»"].filter(Boolean);
 
   return <div className="kit-pane now-pane">
-    {now && <ShippedNotice card={card} now={now} canEdit={canEdit} reload={reload} setNote={setNote} />}
+    {now && <ShippedNotice now={now} canEdit={canEdit} closeProject={closeProject} />}
     {forbidden.length > 0 && <div className="now-notice" role="status">
       <span><strong>Упаковка не разрешена:</strong> {forbidden.map((kb) => kb.index).join(", ")} — {formatNumber(forbidden.reduce((sum, kb) => sum + num(kb.waiting_pack), 0))} шт на складе ГП.</span>
       <button type="button" className="secondary small" aria-haspopup="dialog" onClick={permitPacking}>Разрешить упаковку…</button>

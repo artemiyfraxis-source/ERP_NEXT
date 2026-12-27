@@ -1,5 +1,14 @@
 import { api, type KitsetRunResult, type KitsetTile } from "./api";
 
+/** Шаг «Дальше» и где он делается. Шагов два, когда их делают разные люди сразу: отправка на комплектацию и выпуск ТК.
+ *  `next_step` — они же одной строкой, `next_place` — место первого; прежний сервер присылает только их. */
+export interface NextStepItem { step: string; place: string }
+
+/** Шаги «Дальше» из ответа, и прежнего тоже. */
+export function nextSteps(row: { next_step?: string; next_place?: string; next_steps?: NextStepItem[] } | null | undefined): NextStepItem[] {
+  return row?.next_steps ?? (row?.next_step ? [{ step: row.next_step, place: row.next_place ?? "" }] : []);
+}
+
 /** Строка таблицы «Проекты» (UX-проход 09.12.2026, макет manager 01): плитка проекта плюс срок, остаток рабочих дней,
  *  тираж / изготовлено (принято на склад ГП) / отгружено (уехало) и ожидаемый приход комплектующих. Числа — строками
  *  без лишних нулей, как у остальных количеств API. */
@@ -12,6 +21,10 @@ export interface ProjectRow extends KitsetTile {
   next_step?: string;
   /** Где делается шаг: tc · kit · shop · qc · stock · send · close (`project_now.next_action`); пусто — шага нет. */
   next_place?: string;
+  next_steps?: NextStepItem[];
+  /** Работы по проекту больше нет: отменён, этап «Отгружено» или весь тираж уехал (`project_now.work_over`) — срок не горит, ТК и
+   *  комплект ему не нужны. Прежний сервер не присылает. */
+  work_over?: boolean;
   ordered?: string;
   made?: string;
   shipped?: string;
@@ -61,6 +74,7 @@ export interface ProjectNow {
   burning: boolean;
   next_step: string;
   next_place: string;
+  next_steps?: NextStepItem[];
   ordered: string;
   made: string;
   shipped: string;

@@ -169,7 +169,7 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
   const [runPick, setRunPick] = useState<KitsetAssembly | null>(null);
   const [defectsPick, setDefectsPick] = useState<KitsetAssembly | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const [kdIndex, setKdIndex] = useState("");
+  const kdIndex = useRef("");
   // Окно списка КД одной КБ и окно «эту КБ снять нельзя» (причина — в окне, а не в подсказке: на планшете наведения нет).
   const [kdPick, setKdPick] = useState<string | null>(null);
   const [lastKbInfo, setLastKbInfo] = useState(false);
@@ -213,15 +213,18 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
     } catch (reason) { setError(message(reason, "Отметка не записана")); }
   }
 
+  const pickFile = (index: string) => { kdIndex.current = index; fileRef.current?.click(); };
+
   async function upload(file: File | undefined) {
-    if (!file || !kdIndex) return;
+    const index = kdIndex.current;
+    if (!file || !index) return;
     setNote(`Загружаю ${file.name}…`);
     try {
       const { res } = await kitsetsApi.addDocument(card.project, {
-        index: kdIndex, file_name: file.name, content_type: file.type || "application/octet-stream",
+        index, file_name: file.name, content_type: file.type || "application/octet-stream",
         content_b64: await readFileBase64(file),
       });
-      setNote(`КД приложена: ${res.name}`);
+      setNote(`${index}: КД приложена — ${res.name}`);
       await reload();
     } catch (reason) { setError(message(reason, "КД не приложена")); }
   }
@@ -256,14 +259,17 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
   const hasSheet = (assembly: KitsetAssembly) => Boolean(assembly.techcard && assembly.techcard.stages > 0);
   const toIntake = () => goToSection("intake", { q: card.project });
 
-  /** КД в строке — одно число со стрелкой: список файлов и действия над ними в окне (PRJ-18, владелец: файлы — окном). */
+  /** КД в строке: сколько файлов есть или «нет» — открывает окно со списком и редактором (PRJ-18, владелец: файлы — окном), рядом «＋» —
+   *  сразу выбор файла. */
   const kdCell = (assembly: KitsetAssembly) => {
     const files = kdCount(assembly);
-    if (!files) return editable(assembly)
-      ? <button type="button" className="link-button kd-count kd-add" aria-label={`Добавить КД ${assembly.index}`} title="Добавить КД" onClick={() => setKdPick(assembly.index)}>＋</button>
-      : dash;
-    return <button type="button" className="link-button kd-count" aria-haspopup="dialog" aria-label={`КД ${assembly.index}: ${kdCountLabel(assembly)}`} title={kdCountLabel(assembly)}
-      onClick={() => setKdPick(assembly.index)}>{files} ▾</button>;
+    if (!files && !editable(assembly)) return <span className="muted">нет</span>;
+    const words = files ? kdCountLabel(assembly) : "нет";
+    return <span className="now-cell-act now-kd-cell">
+      <button type="button" className={`link-button kd-count${files ? "" : " kd-none"}`} aria-haspopup="dialog" aria-label={`КД ${assembly.index}: ${words}`} title={files ? words : "Файлов КД нет — открыть окно КД"}
+        onClick={() => setKdPick(assembly.index)}>{files || "нет"}</button>
+      {editable(assembly) && <button type="button" className="link-button now-pen" aria-label={`Добавить файл КД ${assembly.index}`} title="Добавить файл КД" onClick={() => pickFile(assembly.index)}>＋</button>}
+    </span>;
   };
 
   /** Этап КБ перескочили ручной сменой («сделали вживую»): метка с перечнем пропущенных. */
@@ -389,7 +395,7 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
     </table></div>}
     {kdAssembly && <KdFilesWindow project={card.project} assembly={kdAssembly} canEdit={editable(kdAssembly)} close={() => setKdPick(null)}
       openDrawing={() => { setKdPick(null); openDrawing(kdAssembly.index); }}
-      addFile={() => { setKdIndex(kdAssembly.index); fileRef.current?.click(); }}
+      addFile={() => pickFile(kdAssembly.index)}
       unlinkHarness={() => setAsk({ title: `Отвязать чертёж жгута от ${kdAssembly.index}`, text: "Чертёж останется в КД отвязанным — вернуть его можно кнопкой «Вернуть».", verb: "Отвязать", run: () => unlinkHarness(kdAssembly.index) })}
       restoreHarness={(document) => void restoreHarness(kdAssembly.index, document.id)}
       removeUnlinked={(document) => setAsk({ title: `Удалить отвязанный чертёж ${kdAssembly.index}`, text: `Отвязанный чертёж жгута (сохранён ${formatDate(document.uploaded_at)}) удалится вместе с историей версий. Вернуть его будет нельзя.`, verb: "Удалить чертёж", run: () => removeUnlinked(kdAssembly.index, document) })}

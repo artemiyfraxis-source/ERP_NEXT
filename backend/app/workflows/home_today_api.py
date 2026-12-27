@@ -33,7 +33,7 @@ from app.modules.production.api import production_read_uow_factory, shipped_task
 from app.modules.production.infrastructure import ProductionInstrumentRow
 from app.modules.production.instrument_validity import due_day
 from app.modules.production.plan import (
-    PROJECT_TERMINALS, kit_key_from_purpose, kit_stage_key, summarize_journal, work_days_left,
+    kit_key_from_purpose, kit_stage_key,
 )
 from app.modules.production.qc_items import final_boxes, in_qc, latest_reviews
 from app.modules.production.domain import ProductionStatus
@@ -52,7 +52,6 @@ from app.shared.http_auth import Principal, authenticated_principal, section_all
 from app.shared.project_number import normalize_project_number
 from app.workflows import project_kitset, project_now
 from app.workflows.procurement_today import settings_of, today_facts
-from app.workflows.production_plan import plan_project_closed, project_deadline
 from app.workflows.production_today_api import PICKED, _fulfillment, shop_today
 from app.workflows.project_deadlines import burning, shop_calendar
 from app.workflows.project_deadlines_api import grouped_operations, shown_projects, unassigned_pf
@@ -425,13 +424,9 @@ def _instruments(session: Session, today: date) -> dict:
 # --- Проекты (менеджер) и техкарты (технолог) ------------------------------------------------------------------------
 
 
-_CLOSED_STAGES = frozenset({"Отгружено", *PROJECT_TERMINALS})
-
-
 class _Project:
-    """Проект списка «Проекты» (карточка набора) с теми же фактами, что у списка и плана: срок — журнал → реестр →
-    техкарты (`project_deadline`), закрыт — запись журнала сильнее реестра (`plan_project_closed`), этап
-    «Отгружено» / «Отменён» по лестнице (`kitset_stages`) или весь тираж уехал (`project_now.all_shipped`, как «Горят»)."""
+    """Проект списка «Проекты» (карточка набора) с фактами его строки (`project_now.project_facts`): срок, остаток дней и
+    `closed` — работы по нему больше нет (`project_now.work_over`)."""
 
     __slots__ = ("project", "deadline", "days_left", "closed", "has_card", "kbs", "since")
 
@@ -458,25 +453,17 @@ def _plan_projects(request: Request, facts: project_kitset.KitsetFacts | None, t
     production = production_read_uow_factory(request)
     kitsets = list(facts.kitsets)
     stages = project_kitset.kitset_stages(kitsets, facts)
-    journal = summarize_journal(facts.events)
-    snapshots = {normalize_project_number(item.project): item for item in facts.projects}
-    cards: dict[str, list] = {}
-    for card in facts.cards:
-        cards.setdefault(normalize_project_number(card.project), []).append(card)
-    goods: dict[str, list] = {}
-    for good in facts.goods:
-        goods.setdefault(normalize_project_number(good.project), []).append(good)
+    cards = {normalize_project_number(card.project) for card in facts.cards}
     holidays, weekdays = shop_calendar(production)
+    # Срок, остаток дней и «работы больше нет» — теми же правилами, что у строк списка «Проекты».
+    extra = project_now.project_facts(kitsets, events=facts.events, snapshots=facts.projects, cards=facts.cards,
+                                      goods=facts.goods, today=today, holidays=holidays, weekdays=weekdays)
     projects = []
     for kitset in kitsets:
         canon = normalize_project_number(kitset.project)
-        entry, snapshot = journal.get(canon), snapshots.get(canon)
-        deadline = project_deadline(entry, snapshot, cards.get(canon, ()))
-        stage = stages[kitset.project][0]
+        row, stage = extra[kitset.project], stages[kitset.project][0]
         projects.append(_Project(
-            kitset.project, deadline, work_days_left(deadline, today, holidays, weekdays),
-            plan_project_closed(snapshot, entry) or stage.status in _CLOSED_STAGES
-            or project_now.all_shipped(kitset, goods.get(canon, ())), canon in cards,
+            kitset.project, row.deadline, row.work_days_left, row.work_over(stage.status), canon in cards,
             len(kitset.live_assemblies), _day(kitset.created_at),
         ))
     projects.sort(key=lambda item: (item.deadline or date.max, item.project))
