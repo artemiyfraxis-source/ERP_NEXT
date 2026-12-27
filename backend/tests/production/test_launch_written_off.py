@@ -388,7 +388,11 @@ def test_the_workload_keeps_the_hours_of_a_replacement_until_it_is_made(file_api
         _as_master()
         answer = shop.client.get("/api/production/workload")
         assert answer.status_code == 200, answer.text
-        return sum(row["hours"] for row in answer.json()["projects"])
+        total = sum(row["hours"] for row in answer.json()["projects"])
+        # «Сроки проектов» считают той же «Загрузкой»; у проекта без часов работы в строке нет.
+        rows = shop.client.get("/api/production/deadlines").json()["rows"]
+        assert sum(row["hours"] or 0 for row in rows if row["project"] == PROJECT) == total
+        return total
 
     assert hours() == 5
     task = shop.launch(5)

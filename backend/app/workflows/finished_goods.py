@@ -211,7 +211,8 @@ class KbProduction:
     run: Decimal
     delivered: Decimal
     tasks: tuple[TaskShare, ...] = ()
-    # Из сданного списано ОТК и снова в остатке к запуску (`launchable.launch_facts`): эти штуки ещё делать.
+    # Из сданного списано ОТК и снова в остатке к запуску (`launchable.launch_facts`): эти штуки ещё делать. Для часов
+    # «Загрузки»; единица работы без проверок ОТК (приёмка на склад ГП, отгрузка) их не читает — там 0.
     written_off: int = 0
 
 
@@ -266,8 +267,11 @@ def read_delivered(uow, tasks: Iterable[ProductionTask]) -> dict[str, KbProducti
     for output in uow.outputs.active_for_tasks(tuple(finals)):
         if finals.get(output.task_id) == output.operation_id:
             final_good[output.task_id] = final_good.get(output.task_id, ZERO) + Decimal(output.good_quantity)
+    delivered = shop_delivered(live, by_site, final_good)
+    if getattr(uow, "qc_reviews", None) is None:
+        return delivered
     written_off = written_off_quantity(live, launch_facts(uow, live))
-    return {key: replace(kb, written_off=written_off.get(key, 0)) for key, kb in shop_delivered(live, by_site, final_good).items()}
+    return {key: replace(kb, written_off=written_off.get(key, 0)) for key, kb in delivered.items()}
 
 
 def _goods_by_key(goods: Iterable[FinishedGood]) -> dict[str, FinishedGood]:
