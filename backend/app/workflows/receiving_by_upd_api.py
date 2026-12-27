@@ -5,7 +5,7 @@ Every route is the receiving edit right (ID-6: a view-only «Приёмка» is
 - the scan, as «Склад → Поставка» reads it (the same queue of the warehouse PC agent, the same files and answers —
   `warehouse.scan_jobs_api`): `POST /api/receiving/upd/scan-jobs` (scanner), `GET|DELETE /api/receiving/upd/scan-jobs/
   {id}`, `POST /api/receiving/upd/scan` (multipart `file`: PDF / photo / ЭДО XML / ZIP), `POST /api/receiving/upd/
-  scan-merge` `{files}` («+ Страница»);
+  scan-merge` `{files}` («+ Страница»), `POST /api/receiving/upd/scan-reread` `{file}` («Прочитать заново»);
 - `POST /api/receiving/upd/proposal` `{recognised, lines, warehouse?, supplier?}` (the scan's answer; `supplier` — the
   «Ожидаются» group it was started from) → the delivery pre-filled: `{warehouse, other_warehouses, invoice_numbers,
   lines: [{line, ticked, document_quantity, confidence, by_invoice, rows, warnings,
@@ -79,7 +79,8 @@ def _factory(request: Request, name: str) -> Callable | None:
 
 
 # «Сканирование документов» (owner 28.10.2026): the scanner job routes take it on top of the receiving edit right;
-# «Файл…» and the page merge stay under the receiving right alone (a file is no scanning).
+# «Файл…», the page merge, «Прочитать заново» and the answers of their jobs stay under the receiving right alone (a file
+# is no scanning; `scan_jobs_api.scan_job` keeps a scanner's job to the scanning right).
 Scans = [Depends(scan_jobs_api.scan_edit_principal)]
 
 
@@ -89,7 +90,7 @@ def new_scan_job(request: Request, principal: Editor, now: Now, uow_factory: War
     return scan_jobs_api.new_scan_job(request, principal, now, uow_factory, payload)
 
 
-@router.get("/scan-jobs/{job_id}", dependencies=Scans)
+@router.get("/scan-jobs/{job_id}")
 def scan_job(job_id: UUID, request: Request, background: BackgroundTasks, principal: Editor, now: Now,
              uow_factory: WarehouseFactory) -> dict:
     return scan_jobs_api.scan_job(job_id, request, background, principal, now, uow_factory)
@@ -110,6 +111,12 @@ async def scan_document(request: Request, background: BackgroundTasks, principal
 async def merge_scans(payload: scan_jobs_api.ScanMergeInput, request: Request, background: BackgroundTasks,
                       principal: Editor, now: Now, uow_factory: WarehouseFactory) -> dict:
     return await scan_jobs_api.merge_receipt_scans(payload, request, background, principal, now, uow_factory)
+
+
+@router.post("/scan-reread")
+def reread_scan(payload: scan_jobs_api.ScanRereadInput, request: Request, background: BackgroundTasks, principal: Editor,
+                now: Now, uow_factory: WarehouseFactory) -> dict:
+    return scan_jobs_api.reread_scan(payload, request, background, principal, now, uow_factory)
 
 
 class RecognisedInput(BaseModel):

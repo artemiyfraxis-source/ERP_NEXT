@@ -524,7 +524,8 @@ def test_a_view_only_receiving_is_refused_every_route(stand):  # noqa: F811
     _as("view")
     routes = [("POST", "/api/receiving/upd/scan-jobs"), ("GET", f"/api/receiving/upd/scan-jobs/{uuid4()}"),
               ("DELETE", f"/api/receiving/upd/scan-jobs/{uuid4()}"), ("POST", "/api/receiving/upd/scan"),
-              ("POST", "/api/receiving/upd/scan-merge"), ("POST", "/api/receiving/upd/proposal"),
+              ("POST", "/api/receiving/upd/scan-merge"), ("POST", "/api/receiving/upd/scan-reread"),
+              ("POST", "/api/receiving/upd/proposal"),
               ("POST", "/api/receiving/upd/accept")]
     for method, path in routes:
         assert client.request(method, path, json={}).status_code == 403, (method, path)
@@ -560,12 +561,14 @@ def test_the_receiving_edit_right_starts_a_scanner_job_on_the_warehouse_queue(st
 def test_receiving_edit_without_the_scan_right_is_refused_the_scan_routes_only(stand):  # noqa: F811
     client, _ = stand
     _as("edit", scan="")
-    scan_routes = [("POST", "/api/receiving/upd/scan-jobs"), ("GET", f"/api/receiving/upd/scan-jobs/{uuid4()}"),
+    scan_routes = [("POST", "/api/receiving/upd/scan-jobs"),
                    ("DELETE", f"/api/receiving/upd/scan-jobs/{uuid4()}")]
     for method, path in scan_routes:
         response = client.request(method, path, json={})
         assert response.status_code == 403 and "Сканирование" in response.text, (method, path)
-    for path in ("/api/receiving/upd/scan", "/api/receiving/upd/scan-merge", "/api/receiving/upd/proposal"):
+    # the answer of a file's job is no scanning either; a scanner's one is refused in the route (test_scan_reread)
+    assert client.get(f"/api/receiving/upd/scan-jobs/{uuid4()}").status_code == 404
+    for path in ("/api/receiving/upd/scan", "/api/receiving/upd/scan-merge", "/api/receiving/upd/scan-reread", "/api/receiving/upd/proposal"):
         assert client.post(path, json={}).status_code != 403, f"{path}: «Файл…», the merge and the matching stay receiving's"
 
 
