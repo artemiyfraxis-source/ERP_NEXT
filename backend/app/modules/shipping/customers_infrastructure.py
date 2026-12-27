@@ -459,19 +459,50 @@ class SqlAlchemyCustomerDirectory:
         self.session.flush()
         return True
 
-    def forget_projects(self, customer: CustomerRow, projects: Iterable[str], now: datetime) -> list[str]:
-        """Проекты от заказчика ушли — уходит и накопленное из них, чего нет в оставшихся его карточках и отправках. Что человек уже
-        добавил в справочник, остаётся — ответ называет."""
+    def values_known(self, customer_id: UUID) -> dict[str, list]:
+        """Накопленное заказчика сейчас: номер → [раз, последний проект, когда]. Пишется в журнал решения о названии."""
+        return {str(use.id): [use.uses, use.last_project, use.last_used_at.isoformat()] for use in self.session.scalars(
+            select(CustomerUseRow).where(CustomerUseRow.customer_id == customer_id).order_by(CustomerUseRow.id))}
+
+    def _known_before(self, customer_id: UUID, name: str) -> Callable[[str], dict[str, list] | None]:
+        """Проект → что у заказчика было накоплено до решения, которое отдало ему этот проект; None — решение принято до 0282 и
+        этого не записало."""
+        key = customer_key(name)
+        told = [row.details for row in self.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.aggregate_id == customer_id,
+            AuditEventRow.event_type.in_(("shipping.customer_name_added", "shipping.customer_projects_given")),
+        ).order_by(AuditEventRow.occurred_at.desc())) if customer_key(row.details.get("source")) == key]
+
+        def known(project: str) -> dict[str, list] | None:
+            for details in told:
+                given = details.get("project")  # названы — решение только о них; иначе — обо всём названии
+                if given is None or project in {normalize_project_number(item) for item in given.split(", ")}:
+                    return details.get("known_values")
+            return None
+
+        return known
+
+    def forget_projects(self, customer: CustomerRow, projects: Iterable[str], name: str, now: datetime) -> list[str]:
+        """Проекты с названием `name` от заказчика ушли — уходит и накопленное только из них. Значение, которое было у него и до этого
+        решения, остаётся с прежним счётом: его источник другой, хотя бы в карточках его давно не было. Не известно, было ли, —
+        остаётся: убрать лишнее может человек, вернуть потерянное — никто. Что уже добавлено в справочник, остаётся — ответ
+        называет."""
         from .infrastructure import ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow
 
         gone, added = {normalize_project_number(project) for project in projects}, []
         # На значение может ссылаться отправка на бумаге: возврат решения её не трогал — и значение остаётся.
         marked = {found for table in (ProjectAddresseeRow, ItemAddresseeRow, ShipmentRow) for mark in (table.address_value_id, table.contact_value_id)
                   for found in self.session.scalars(select(mark).where(mark.is_not(None)))}
+        known_before = self._known_before(customer.id, name)
         for use in self.session.scalars(select(CustomerUseRow).where(CustomerUseRow.customer_id == customer.id).order_by(CustomerUseRow.id)):
-            if normalize_project_number(use.last_project) not in gone:
+            project = normalize_project_number(use.last_project)
+            if project not in gone:
                 continue
-            if use.decision is None and use.id not in marked:
+            known = known_before(project)
+            had = known.get(str(use.id)) if known is not None else None
+            if had is not None:
+                use.uses, use.last_project, use.last_used_at = had[0], had[1], datetime.fromisoformat(had[2])
+            elif use.decision is None and use.id not in marked and known is not None:
                 self.session.delete(use)
             elif use.decision == "added":
                 added.append(", ".join(filter(None, (use.value, use.extra))))

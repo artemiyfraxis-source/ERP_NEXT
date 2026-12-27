@@ -320,6 +320,12 @@ describe("записанный ИНН меняется только после �
   });
 });
 
+it("служебное решения о названии («что было накоплено до него») в истории не показывается", () => {
+  const event = { id: "e", event_type: "shipping.customer_name_added", actor: "Менеджер", occurred_at: "2026-12-27T10:00:00+01:00",
+    details: { customer: "ООО «Ромашка»", source: "Приборы", projects: 1, known_values: { "0f0c": [3, "901К.1", "2026-12-25T10:00:00"] } } };
+  expect(historyLines(event, DAISY)).toEqual(["как на проекте: Приборы", "привязано проектов: 1"]);
+});
+
 describe("карточка", () => {
   it("факты, порядок блоков и одна главная кнопка", async () => {
     const card = await openCard("ООО «Берёзка»");

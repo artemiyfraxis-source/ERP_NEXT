@@ -566,6 +566,34 @@ def test_a_card_saved_while_the_claim_is_undone(sessions, save_first):
     assert (_count(sessions, CustomerProjectRow), _count(sessions, CustomerUseRow)) == (0, 0)
 
 
+@pytest.mark.parametrize("undo_first", [True, False])
+@pytest.mark.parametrize("step", ["archive", "rename"])
+def test_a_claim_undone_while_its_customer_is_archived_or_renamed(sessions, step, undo_first):
+    """Одни замки у обеих команд: проигравшая либо видит решение первой, либо отказывает; проект — ровно в одном месте."""
+    _project(sessions, "Приборы")
+    mine = UUID(_alone(sessions, create_customer, {"name": "ООО «Ромашка»"}).id)
+    _alone(sessions, claim_customer_name, mine, "Приборы")
+
+    def undo(uow):
+        return release_customer_name(mine, "Приборы", BY, uow)
+
+    def change(uow):
+        return archive_customer(mine, 1, True, BY, uow) if step == "archive" else edit_customer(mine, 1, {"name": "ООО «Лютик»"}, BY, uow)
+
+    results = race(sessions, *((undo, change) if undo_first else (change, undo)))
+    assert not isinstance(results[0], HTTPException), results
+    if isinstance(results[1], HTTPException):
+        assert results[1].status_code == 409, results[1].detail
+        if undo_first:
+            change(SqlAlchemyShippingUnitOfWork(sessions))
+    archived_first = step == "archive" and not undo_first
+    assert isinstance(results[1], HTTPException) or not archived_first  # в архиве не меняется ничего, кроме возврата
+    assert _stands(sessions) == ([], ["Приборы"])
+    with sessions() as session:
+        assert [row.customer_id for row in session.scalars(select(CustomerProjectRow))] == ([mine] if archived_first else [])
+        assert session.get(CustomerRow, mine).version == 2
+
+
 def test_two_twins_take_one_project(sessions):
     """Проект подходит двоим, и двое менеджеров отдают его разным: чей первый — тот и держит, второму — отказ с именем."""
     first, second = [UUID(_alone(sessions, create_customer, {"name": "ООО «Ирис»", "inn": inn}).id) for inn in (INN, "7700000023")]

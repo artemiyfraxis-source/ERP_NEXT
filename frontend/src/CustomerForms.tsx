@@ -45,7 +45,7 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
   const [values, setValues] = useState(() => ({ ...current, ...suggested }));
   const fields = fieldsOf(values);
   // Чужая правка — отказ всей записи, а не поля.
-  const place = (text: string) => /после загрузки|повторите действие|уже отнесено/.test(text) ? "" : fields.find((field) => field.refusal.test(text))?.key ?? "";
+  const place = (text: string) => /после загрузки|повторите действие|уже отнесено|^Заказчик возвращён/.test(text) ? "" : fields.find((field) => field.refusal.test(text))?.key ?? "";
   const refusalOf = (text: string): Record<string, string> => (text ? { [place(text)]: text } : {});
   const [errors, setErrors] = useState<Record<string, string>>(() => refusalOf(error));
   const [behind, setBehind] = useState<string[]>([]);

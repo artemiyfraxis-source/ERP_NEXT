@@ -28,7 +28,8 @@ export function candidatesOf(item: LooseName, customers: Customer[]): Candidate[
       if (pickup || foreign || !row) return "";
       if (inn && !row.inn) return "inn";
       if (archived) return "restore";
-      return item.reason === "ambiguous" && named.has(id) && !item.projects.length ? "" : "same";
+      // Подходит нескольким — отдать можно только одному из них: просто похожему сервер откажет.
+      return item.reason === "ambiguous" && (!named.has(id) || !item.projects.length) ? "" : "same";
     };
     return { id, name, facts: factsOf(row), mark: archived ? "в архиве" : foreign ? "другой ИНН" : "", act: act() };
   });

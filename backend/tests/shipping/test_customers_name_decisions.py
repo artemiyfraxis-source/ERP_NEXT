@@ -7,10 +7,12 @@ import pytest
 
 from app.modules.shipping.customers import Likeness
 from app.modules.shipping.customers_backfill import backfill
-from app.modules.shipping.customers_infrastructure import CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, DismissedNameRow
-from app.modules.shipping.infrastructure import ProjectAddresseeRow, ShipmentRow
+from app.modules.shipping.customers_infrastructure import (
+    CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, DismissedNameRow, SqlAlchemyCustomerDirectory,
+)
+from app.modules.shipping.infrastructure import ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow
 from app.shared.persistence import AuditEventRow
-from tests.shipping.test_customers_master import INN, INN_2, INN_IP, URL, create, edit, env, events, links, ok, refused  # noqa: F401
+from tests.shipping.test_customers_master import INN, INN_2, INN_IP, NOW, URL, create, edit, env, events, links, ok, refused  # noqa: F401
 from tests.shipping.test_customers_names import (
     NAME, OTHER, PERSON, PLACE, PROJECT, THIRD, from_name, good, loose, notice, rows, same_as, save_card, ship,
     write_customer,
@@ -153,6 +155,98 @@ def test_what_was_already_added_to_the_directory_stays_and_is_named(env):
     assert loose(client)["Приборы"]["projects"] == [OTHER]
 
 
+def test_an_undone_project_no_longer_follows_the_records_of_the_wrong_customer(env):
+    """«Это он» по ошибке → адрес и получателя разобрали, ссылки встали в карточку и КБ → «Отменить». Потом у того заказчика правят
+    адрес и телефон: доставка чужого проекта не меняется ни в карточке, ни у КБ, ни у новой отправки."""
+    client, sessions = env
+    mine = world(client)
+    with sessions() as session:
+        session.add(ItemAddresseeRow(project_key=OTHER, item_index="КБ1", version=1, override_fields="shipping_point", shipping_point=PLACE,
+                                     updated_at=NOW, **dict.fromkeys(("receiver", "contact", "phone", "carrier", "updated_by"), "")))
+        session.commit()
+
+    def delivery():
+        with sessions() as session:
+            card, item = session.get(ProjectAddresseeRow, OTHER), session.get(ItemAddresseeRow, (OTHER, "КБ1"))
+            return [(row.shipping_point, row.contact, row.phone, row.version) for row in (card, item)], [
+                getattr(row, name) for row in (card, item) for name in ("address_id", "contact_id", "address_value_id", "contact_value_id")]
+
+    text, empty = delivery()
+    claimed = ok(same_as(client, mine, "Приборы"))
+    for kind, value in (("address", PLACE), ("contact", PERSON)):
+        item = next(item for item in claimed["unsorted"] if item["value"] == value)
+        claimed = ok(client.post(f"{URL}/{mine['id']}/values/{item['id']}/add", json={"version": item["version"]}))
+    assert delivery()[0] == text and sum(found is not None for found in delivery()[1]) == 6  # адрес у обоих, получатель у карточки, с отметками
+    answer = take_back(client, mine, "Приборы")
+    assert "карточек и КБ: 2" in notice(answer) and delivery() == (text, empty)
+    assert events(sessions, "shipping.customer_name_removed")[-1][1]["released"] == "2"
+    after = ok(answer)
+    record, person = after["address_records"][0], after["contact_records"][0]
+    ok(client.put(f"{URL}/{mine['id']}/addresses/{record['id']}", json={"version": record["version"], "text": "г. Пермь, ул. Чужая, д. 1"}))
+    ok(client.put(f"{URL}/{mine['id']}/contacts/{person['id']}", json={"version": person["version"], "phone": "+7 900 000-00-09"}))
+    assert delivery() == (text, empty)
+    sent = ship(client, good(client, OTHER, "Приборы", "КБ2"), customer="Приборы")
+    assert (sent["shipping_point"], sent["contact"]) == (PLACE, PERSON)
+
+
+def test_a_project_given_to_another_customer_drops_the_records_of_the_former(env):
+    """То же правило для всякого ухода: «это тот же» забрал проект у E — ссылка на адрес E снята, текст прежний; у проекта, который
+    остался у E, — на месте."""
+    client, sessions = env
+    old = ok(edit(client, create(client, "ООО «Клевер»"), name="ООО «Большой Клевер»"))
+    old = ok(client.post(f"{URL}/{old['id']}/addresses", json={"text": PLACE}))
+    for project, name in ((PROJECT, "Клевер"), (OTHER, "Большой Клевер")):
+        good(client, project, name)
+        save_card(client, project, address_id=old["address_records"][0]["id"])
+    fresh = create(client, "ООО «Клевер»")
+    ok(same_as(client, fresh, "Клевер"))
+    with sessions() as session:
+        cards = {row.project: (row.address_id is not None, row.shipping_point) for row in session.query(ProjectAddresseeRow)}
+    assert cards == {PROJECT: (False, PLACE), OTHER: (True, PLACE)}
+
+
+OLD_PLACE = "г. Клин, Опытный пр-д, д. 14"
+
+
+@pytest.mark.parametrize("saved_again", [False, True])
+def test_a_value_known_before_the_claim_survives_the_undo(env, saved_again):
+    """Адрес был у заказчика и раньше, хотя в карточках его давно нет; тот же адрес — у чужого проекта. Отмена его не уносит: счёт и
+    последний проект — прежние, сколько бы раз чужую карточку ни сохраняли."""
+    client, _ = env
+    mine = create(client, NAME)
+    good(client)
+    for number in range(3):
+        save_card(client, shipping_point=OLD_PLACE, contact=PERSON, note=str(number))
+    save_card(client, shipping_point="г. Тверь, ул. Новая, д. 9", contact="Свой Человек")
+
+    def stands():
+        return {item["value"]: (item["uses"], item["last_project"], item["last_used_at"]) for item in card(client, mine)["unsorted"]}
+
+    before = stands()
+    assert before[OLD_PLACE][:2] == (3, PROJECT)
+    good(client, OTHER, "Приборы")
+    save_card(client, OTHER, shipping_point=OLD_PLACE, contact="Чужой Человек")
+    ok(same_as(client, mine, "Приборы"))
+    if saved_again:
+        for number in range(2):
+            save_card(client, OTHER, shipping_point=OLD_PLACE, contact="Чужой Человек", note=str(number))
+    assert stands()[OLD_PLACE][1] == OTHER and "Чужой Человек" in stands()
+    ok(take_back(client, mine, "Приборы"))
+    assert {value: row[:2] for value, row in stands().items()} == {value: row[:2] for value, row in before.items()}
+    assert stands()[OLD_PLACE] == before[OLD_PLACE]
+
+
+def test_a_claim_made_before_the_journal_knew_loses_nothing(env, monkeypatch):
+    """Решение принято раньше, чем журнал стал помнить накопленное: чьё значение, не известно — остаётся всё."""
+    client, sessions = env
+    mine = world(client)
+    monkeypatch.setattr(SqlAlchemyCustomerDirectory, "values_known", lambda *_: None)  # прежняя запись журнала: переписать её нельзя
+    ok(same_as(client, mine, "Приборы"))
+    assert events(sessions, "shipping.customer_name_added")[-1][1]["known_values"] is None
+    after = ok(take_back(client, mine, "Приборы"))
+    assert after["projects"] == [PROJECT] and {PLACE, PERSON} <= {item["value"] for item in after["unsorted"]}
+
+
 def test_the_name_goes_back_to_whom_it_was_taken_from(env):
     """C назван так, как раньше звали E, и забрал его проекты; отмена возвращает их E, а «Клевер» остаётся названием C."""
     client, sessions = env
@@ -236,7 +330,7 @@ def test_a_project_given_to_one_twin_stays_his(env):
     row = loose(client)["Ирис"]
     assert (row["projects"], row["shipments"], row["reason"]) == ([OTHER], 0, "ambiguous")
     history = client.get(f"{URL}/{second['id']}/history").json()["events"]
-    assert (history[0]["event_type"], history[0]["details"]) == (
+    assert (history[0]["event_type"], {key: value for key, value in history[0]["details"].items() if key != "known_values"}) == (
         "shipping.customer_projects_given", {"customer": "ООО «Ирис»", "source": "Ирис", "projects": 1, "project": PROJECT})
     refused(same_as_projects(client, first, "Ирис", [PROJECT]), 409, f"Проект {PROJECT} уже у заказчика", "обновите список")
     refused(same_as_projects(client, first, "Ирис", ["999К.9"]), 409, "другое название")

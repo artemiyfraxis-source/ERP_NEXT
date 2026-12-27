@@ -1737,6 +1737,10 @@ class SqlAlchemyDirectoryReferences:
         """Все тексты с этой ссылкой (или отметкой разбора), карточки завершённых проектов тоже, — кроме уехавших отправок."""
         return self._texts(lambda row_class: getattr(row_class, column) == value)
 
+    def of_projects(self, projects) -> list[DeliveryText]:
+        """Карточки и доставка КБ этих проектов (ключи), у завершённых тоже; отправок здесь нет."""
+        return [text for text in self._texts() if text.place != "shipment" and normalize_project_number(text.project) in projects]
+
     def _texts(self, where=None) -> list[DeliveryText]:
         def rows(row_class, *order, **_):
             query = select(row_class).order_by(*order)

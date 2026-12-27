@@ -49,6 +49,7 @@ WRITERS = {
     "modules/shipping/application.py:_set_project_addressee": DIRECTORY,  # выбор в карточке и «Отгрузить»; без выбора — HAND
     "modules/shipping/customers_application.py:_follow_record": DIRECTORY,
     "modules/shipping/customers_application.py:sort_value": DIRECTORY,
+    "modules/shipping/customers_application.py:_Reach._let_records_go": DIRECTORY,  # проект ушёл от заказчика: ссылки на его записи сняты
     "modules/shipping/customers_application.py:return_value": DIRECTORY,
     "modules/shipping/application.py:rollback_shipped": DIRECTORY,  # откат отгрузки снимает устаревшую ссылку
     "modules/shipping/application.py:freeze_papers": RULE,
@@ -248,6 +249,18 @@ def undo(client, sessions, customer, good, kind):
     assert card_of(client, PROJECT)[f"{kind}_id"] is None
 
 
+def name_taken_off(client, sessions, customer, good, kind):
+    """Проект стоял у чужого заказчика по ошибке («это он»), адрес разобрали, решение отменили — ссылки сняты, печать та же."""
+    customer = _sorted_all(client, customer, kind)
+    customer = ok(client.put(f"{URL}/{customer['id']}", json={"version": customer["version"], "name": "ООО «Лютик»"}))  # «Заказчик» — прежнее написание
+    with sessions() as session:  # ссылка в карточке есть, а снимков ещё нет — как у прежних отправок
+        session.execute(update(ShipmentRow).where(ShipmentRow.inherited_fields != "").values(delivery_snapshot_at=None))
+        session.commit()
+    assert card_of(client, PROJECT)[f"{kind}_id"]
+    ok(client.post(f"{URL}/{customer['id']}/names/remove", json={"source": "Заказчик"}))
+    assert card_of(client, PROJECT)[f"{kind}_id"] is None
+
+
 def left_with_a_record(client, sessions, customer, kind):
     """Уехали со ссылкой на запись, текст которой с тех пор другой."""
     record = _added(client, customer, kind)
@@ -269,7 +282,7 @@ def unship(client, sessions, customer, good, kind):
 
 # (действие, функции `WRITERS`, через которые оно пишет)
 DIRECTORY_WRITERS = ((edit_record, "_follow_record"), (pick, "_set_project_addressee"), (project_ship, "_set_project_addressee"),
-                     (settle, "sort_value"), (undo, "return_value"), (unship, "rollback_shipped"))
+                     (settle, "sort_value"), (undo, "return_value"), (name_taken_off, "_Reach._let_records_go"), (unship, "rollback_shipped"))
 
 
 @pytest.mark.parametrize("kind", ["address", "contact"])

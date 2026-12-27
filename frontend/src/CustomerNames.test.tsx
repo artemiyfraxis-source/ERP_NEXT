@@ -113,6 +113,8 @@ it("действия — только те, что сервер может пр�
   expect(acts({ ...CLOVER, similar: [pion, daisy] })).toEqual([["p", "", "same"], ["r", "", "same"]]);
   expect(acts({ ...ASTRA, candidates: [...ASTRA.candidates, { id: "i1", name: "x" }] })).toEqual([["g", "в архиве", "restore"], ["i1", "", "same"]]);
   expect(acts({ ...ASTRA, candidates: [{ id: "неизвестен", name: "x" }] })).toEqual([["неизвестен", "в архиве", ""]]);
+  // Подходит нескольким: «Это он» — только у тёзок; просто похожему сервер всегда откажет.
+  expect(acts({ ...TWINS, similar: [pion] })).toEqual([["i1", "", "same"], ["i2", "", "same"], ["p", "", ""]]);
   const sent = { ...TWINS, projects: [], shipments: 1 };
   expect([acts(sent).map(([, , act]) => act), emptyNote(sent, candidatesOf(sent, known))]).toEqual([["", ""], "только на отправках: заказчика выбирают в самой отправке"]);
   expect([ways(loose("Самовывоз")), acts(loose("Самовывоз", "unknown", { similar: [pion] })), emptyNote(loose("Самовывоз"), [])]).toEqual([[], [["p", "", ""]], "это способ доставки"]);
@@ -383,14 +385,19 @@ describe("в названии ИНН, у заказчика он не запис
     const form = await screen.findByRole("dialog", { name: "Вписать ИНН: ООО «Астра Приборы»" });
     const back = { ...GONE, archived_at: null, version: 4 };
     let refuse = true;
+    const taken = "ИНН 7700000030 уже записан у заказчика «ООО «Пион»»";
     answer = (call) => call.url.endsWith("/restore") ? accept("", back) : call.method !== "PUT" ? undefined
-      : refuse ? json({ detail: "Сбой ERP" }, 500) : accept(SOURCE, { ...back, inn: "7700000030", version: 5, projects: ["926К.1"] });
+      : refuse ? json({ detail: taken }, 409) : accept(SOURCE, { ...back, inn: "7700000030", version: 5, projects: ["926К.1"] });
     fireEvent.click(within(form).getByRole("button", { name: "Вернуть из архива и сохранить" }));
-    expect(await within(form).findByText(/Сбой ERP/)).toBeInTheDocument();
+    // Возврат уже записан — отказ говорит обо всём, что произошло.
+    expect(await within(form).findByText(`Заказчик возвращён из архива, а ИНН не вписан: ${taken}`)).toBeInTheDocument();
+    expect(within(form).queryByRole("button", { name: "Вернуть из архива и сохранить" })).toBeNull();
+    fireEvent.click(await within(form).findByRole("button", { name: "Сохранить" }));
+    expect(await within(form).findByText(taken)).toBeInTheDocument();  // второй раз возвращать нечего
     refuse = false;
     fireEvent.click(await within(form).findByRole("button", { name: "Сохранить" }));
     expect(await screen.findByText("ИНН вписан: ООО «Астра Приборы», отнесён 1 проект")).toBeInTheDocument();
-    expect(writes().map((call) => [call.url, call.body.version])).toEqual([[`${URL_}/g/restore`, 3], [`${URL_}/g`, 4], [`${URL_}/g`, 4]]);
+    expect(writes().map((call) => [call.url, call.body.version])).toEqual([[`${URL_}/g/restore`, 3], [`${URL_}/g`, 4], [`${URL_}/g`, 4], [`${URL_}/g`, 4]]);
   });
 
   it("ИНН у архивного тот же — «Вернуть и отнести»", async () => {

@@ -191,9 +191,12 @@ export function CustomersPage({ principal }: { principal: Principal }) {
   /** ИНН с проекта — заказчику: форма открыта с ним, сохраняет человек; название после этого находит заказчика само. */
   const writeInn = (item: LooseName, id: string, fields: Record<string, string>) => settleName(item, async () => {
     let customer = rows?.find((row) => row.id === id);
+    const restored = Boolean(customer?.archived_at);
     if (customer?.archived_at) { customer = (await customersApi.archive(customer, false)).customer; changed(customer, true); }
     if (!customer) throw new ApiError("Заказчика нет в списке: обновите страницу", 404);
-    return customersApi.edit(customer, nullable(fields, "inn", "kpp", "default_terms"));
+    return customersApi.edit(customer, nullable(fields, "inn", "kpp", "default_terms")).catch((reason) => {
+      throw restored ? new ApiError(`Заказчик возвращён из архива, а ИНН не вписан: ${failureText(reason, "сбой ERP")}`, reason instanceof ApiError ? reason.status : 0) : reason;
+    });
   }, (now) => {
     const his = item.projects.filter((project) => now.projects.includes(project)).length;
     return `${now.inn === innInName(item.name) ? `ИНН вписан: ${now.name}` : `Сохранено: ${now.name}, другой ИНН`}${his ? `, ${his === 1 ? "отнесён" : "отнесено"} ${countLabel(his, PROJECTS)}` : item.projects.length ? "; проекты остались в списке" : ""}`;

@@ -26,7 +26,7 @@ from .customers import (
     CustomerSummary, NameUndo, address_fields, address_key, check_defaults, clean_name, comment_text, contact_fields, contact_key, customer_key,
     extract_inn, is_generic_name, is_pickup, master_carrier, master_inn, master_kpp, master_name, matching_inn, spelling as _spelling,
 )
-from .customers_references import project_customer, project_customer_name, without_stale_records
+from .customers_references import KINDS, project_customer, project_customer_name, without_stale_records
 from .domain import MARKS, PICKUP_HIDES, DeliveryTerms, ShipmentStatus, ShippingValidationError
 
 ADDRESS, CONTACT, CARRIER = "address", "contact", "carrier"
@@ -230,6 +230,11 @@ class _Reach:
         for project, holder in self.stood.items():
             if holder is not None and directory.for_project(project) is None:
                 self.uow.customers.link_project(project, holder, now)
+        self.linked = {normalize_project_number(project): self._linked(project) for project in self.stood}
+
+    def _linked(self, project: str) -> UUID | None:
+        held = self.uow.customers.for_project(project)
+        return held.id if held is not None else None
 
     def shipments(self) -> list:
         return [item for item in self.uow.customers.shipments_read() if item.customer and self._covers(item.customer, self.keys)]
@@ -270,6 +275,8 @@ class _Reach:
                 moves.setdefault((before, owner), []).append(project)
         if came or any(directory.shipment_holder(item) is customer and self.shipped[item.id] is not customer for item in self.shipments()):
             takers[customer.id] = customer
+        if not archive:
+            self._let_records_go(by)  # раньше накопления: текст, который больше не из справочника, копится у нового хозяина
         for owner in takers.values():
             customers.lock_values(owner.id)
             customers.gather(owner, by.now)
@@ -288,9 +295,30 @@ class _Reach:
         left = [project for projects in stale.values() for project in projects]
         if left:
             lines.append(f"Больше не у этого заказчика — в «Названиях без заказчика»: {_few(left)}")
+        if self.released:
+            lines.append(f"Текст доставки этих проектов прежний, но больше не из справочника прежнего заказчика — карточек и КБ: {self.released}")
         if not archive:
             self._no_longer_dismissed(directory, by, source)
         return len(came), _joined(*lines)
+
+    released = 0  # сколько карточек и КБ отпустили записи прежнего заказчика
+
+    def loosened(self) -> dict:
+        return {"released": str(self.released)} if self.released else {}
+
+    def _let_records_go(self, by: By) -> None:
+        """Проект ушёл от заказчика — его карточка и КБ больше не ссылаются на записи прежнего: иначе правка чужого адреса переписала бы
+        доставку этого проекта (`_follow_record`). Текст остаётся; бумага сперва получает снимок. Отправки не трогаются: в них
+        заказчик записан сам."""
+        now = {project: held for project, was in self.linked.items() if (held := self._linked(project)) != was}
+        for text in self.uow.references.of_projects(now) if now else ():
+            foreign = [column for column, kind in KINDS.items() if (record_id := getattr(text, column)) is not None
+                       and self.uow.customers.record_by_id(kind, record_id).customer_id != now[normalize_project_number(text.project)]]
+            if foreign:
+                _freeze_before_mark(self.uow, text, by)
+                for column in foreign:
+                    self.uow.references.release(text, column)
+                self.released += 1
 
     def _no_longer_dismissed(self, directory: Any, by: By, source: str | None) -> None:
         """Название, которому человек дал заказчика, больше не «не заказчик»: иначе, уйди заказчик в архив, оно пропало бы из списка.
@@ -332,7 +360,7 @@ def _new_customer(uow: UnitOfWork, fields: Mapping[str, Any], by: By, reach: _Re
     projects, told = reach.settle(row, by, source)
     _audit(uow, row.id, "shipping.customer_created", by, {
         **{key: _plain(value) for key, value in values.items() if key != "name_key" and value not in (None, "")},
-        **({"source": source} if source is not None else {}), **({"projects": projects} if projects else {})})
+        **({"source": source} if source is not None else {}), **({"projects": projects} if projects else {}), **reach.loosened()})
     return row, _joined(notice, told)
 
 
@@ -369,7 +397,7 @@ def edit_customer(customer_id: UUID, version: int, fields: Mapping[str, Any], by
         if reach is not None:
             projects, told = reach.settle(row, by)
             notice = _joined(notice, told)
-            details = {**details, **({"projects": projects} if projects else {})}
+            details = {**details, **({"projects": projects} if projects else {}), **reach.loosened()}
         _audit(uow, row.id, "shipping.customer_edited", by, {"customer": row.name, **details})
         return replace(_done(uow, row.id), notice=notice)
 
@@ -1082,10 +1110,13 @@ def claim_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork, p
         given = [project for project in asked if (held := directory.for_project(project)) is None or held.id != customer.id]
         if not known:
             uow.customers.claim_name(customer, by.now, source.text)
+        had = uow.customers.values_known(customer.id)
         count, told = reach.settle(customer, by, source.text, only=asked)
         _audit(uow, customer.id, "shipping.customer_projects_given" if twin else "shipping.customer_name_added", by, {
             "customer": customer.name, "source": source.text, **({"projects": count} if count else {}),
-            **({"project": ", ".join(given)} if known and given else {})})
+            **({"project": ", ".join(given)} if known and given else {}), **reach.loosened(),
+            # Что было накоплено до этого решения: отмена вернёт счётчики и не примет своё за пришедшее с чужими проектами.
+            "known_values": had})
         undo = NameUndo(source.text, tuple(given) if known else None) if given or not known else None
         return replace(_done(uow, customer.id), notice=_joined(source.notice, told), undo=undo)
 
@@ -1134,11 +1165,11 @@ def release_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork,
         # Отправка с этим названием в чужом проекте — тоже ушла вместе с тем, что в неё вписано.
         sent = {key for item in reach.shipments() if reach.shipped[item.id] is customer and now.shipment_holder(item) is not customer
                 for key in item.projects if now.for_project(key) is not customer}
-        added = uow.customers.forget_projects(customer, {*gone, *sent}, by.now)
+        added = uow.customers.forget_projects(customer, {*gone, *sent}, source.text, by.now)
         kept = [item.number or "без номера" for item in uow.customers.shipments_read()
                 if item.customer_id == customer.id and item.customer and customer_key(item.customer) == key and item.status != ShipmentStatus.CANCELLED.value]
         _audit(uow, customer.id, "shipping.customer_name_removed" if projects is None else "shipping.customer_projects_returned", by, {
-            "customer": customer.name, "source": source.text, **({"project": ", ".join(gone)} if gone else {})})
+            "customer": customer.name, "source": source.text, **({"project": ", ".join(gone)} if gone else {}), **reach.loosened()})
         return replace(_done(uow, customer.id), notice=_joined(
             told, f"Из этих проектов в справочник уже добавлено: {'; '.join(added)} — уберите, если это не его" if added else "",
             f"Остались у него отправки, где заказчика выбрали в самой отправке: {_few(kept)}" if kept else ""))
