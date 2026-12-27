@@ -39,6 +39,7 @@ import { SupplyTab } from "./ProjectSupplyTab";
 import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
 import { specSaves } from "./projectSpecApi";
 import { ProjectPrintWindow } from "./ProjectPrintWindow";
+import { NoticeLines } from "./NoticeLines";
 import { ProjectWindow } from "./ProjectWindow";
 
 // Редактор чертежа жгута — отдельным куском, вкладкой карточки проекта («Чертёж КБn»).
@@ -268,7 +269,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     setRefreshing(true); setError(""); setWarning("");
     try {
       const { res } = await kitsetsApi.load({ url: card.calc_source, number: card.project });
-      setWarning([...(res.notes ?? []), res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`].filter(Boolean).join(" "));
+      setWarning([...(res.notes ?? []), res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`].filter(Boolean).join("\n"));
       await load();
     } catch (reason) { setError(message(reason, "Расчёт не прочитан")); }
     finally { setRefreshing(false); }
@@ -375,7 +376,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     ...(canEdit && (card.calc_source || card.folder_url) ? [{ label: pullingKd ? "Подтягиваю КД…" : "Подтянуть КД из папки", run: () => void pullKd(), disabled: pullingKd }] : []),
     ...(canEdit && card.calc_source ? [{ label: refreshing ? "Читаю расчёт…" : "Обновить из расчёта", run: () => void refresh(), disabled: refreshing }] : []),
     ...(canRequest && card.calc_source ? [{ label: "Оформить заявку из расчёта", run: () => openSection("newrequest", { calc_url: card.calc_source, calc_project: card.project }) }] : []),
-    ...(canEdit && primary?.label !== "Отправить на комплектацию" && kitLeft ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
+    ...(canEdit && primary?.label !== "Отправить на комплектацию" ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
     ...(managesShipping && primary?.label !== "Заявка на отгрузку" && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
     ...(canEdit ? [{ label: "Ссылка на папку проекта…", run: () => setFolderOpen(true) }] : []),
     // Удаление — только там, где пройдёт: сервер заранее говорит, что держит проект. Старый ответ без этих полей — как раньше, решает сервер.
@@ -420,7 +421,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       <p className="pw-refusal">{card.delete_refusal}</p>
     </ProjectWindow>}
     {error && <div className="error-banner" role="alert">{error}</div>}
-    {warning && <div className="warning-banner" role="alert">{warning}</div>}
+    {warning && <div className="warning-banner" role="alert"><NoticeLines text={warning} /></div>}
     <div className="seg-tabs" role="tablist">
       {tabs.map(([key, label]) => { const on = KB_TABS.some(([kind]) => key.startsWith(`${kind}:`) && tab.startsWith(`${kind}:`)) || tab === key;
         return <button key={label} role="tab" aria-selected={on} className={on ? "on" : ""} onClick={() => setTab(key)}>{label}</button>; })}

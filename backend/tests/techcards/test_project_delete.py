@@ -3,6 +3,7 @@
 
 import base64
 import re
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
@@ -245,8 +246,17 @@ def test_a_kb_off_the_order_or_gone_from_the_calculation_still_holds(env):
     app.state.kitset_sheets_reader = FakeSheets({name: [row for row in rows if "кб1" not in [cell.lower() for cell in row]]
                                                  for name, rows in sheets.items()})
     assert env.client.post("/api/techcards/kitsets/load", json={"url": CALC, "number": PROJECT}).status_code == 200
-    assert [item["index"] for item in env.client.get(URL).json()["assemblies"]] == ["КБ2"]
+    # A КБ gone from the calculation stays in the card, off the order (27.12.2026)…
+    assert [(item["index"], bool(item["excluded"])) for item in env.client.get(URL).json()["assemblies"]] == [
+        ("КБ2", False), ("КБ1", True)]
+    assert env.client.delete(URL).status_code == 409
 
+    # …a card refreshed before that does not list it at all: its ETK holds the project all the same.
+    with app.state.techcards_uow_factory() as uow:
+        card = uow.kitsets.get(PROJECT)
+        uow.kitsets.save(replace(card, assemblies=card.assemblies[:1], version=card.version + 1))
+        uow.commit()
+    assert [item["index"] for item in env.client.get(URL).json()["assemblies"]] == ["КБ2"]
     refused = env.client.delete(URL)
     assert refused.status_code == 409 and "1 (КБ1)" in refused.json()["detail"]
     assert env.count(TechcardRevisionRow) == 1
