@@ -502,19 +502,21 @@ def _texts_under_lock(uow: UnitOfWork, pick: Callable[[], list]) -> Callable[[],
 
 
 def _hides_from(kind: str, terms: DeliveryTerms | None) -> bool:
-    """Карточка или КБ на самовывозе: адрес, который в них с прежних времён остался, никто не видит — и правка адреса в
-    справочнике до него не доходит."""
+    """Карточка, КБ или отправка на самовывозе: адрес, который в ней с прежних времён остался, никто не видит — и правка адреса
+    в справочнике до него не доходит."""
     return kind == ADDRESS and terms == DeliveryTerms.PICKUP
 
 
 def _with_hidden(before: Any, after: Any, terms: DeliveryTerms | None) -> Any:
-    """Правка получателя на самовывозе меняет только получателя: спрятанные адрес и перевозчик — ровно как были записаны.
-    Обычная правка карточки или КБ их стирает, но её просит человек, а эту — справочник."""
+    """ОДНО ПРАВИЛО для всякого, кто идёт за записью справочника, — КБ, карточки, неупакованной отправки: правка получателя на
+    самовывозе меняет только получателя, а спрятанные адрес и перевозчик, ссылка адреса и отметки «своё» / «из карточки» — ровно
+    как были записаны. Обычная правка их стирает, но её просит человек, а эту — справочник."""
     if terms != DeliveryTerms.PICKUP:
         return after
     hidden = {key: getattr(before, key) for key in (*PICKUP_HIDES, COLUMN[ADDRESS], MARKS[COLUMN[ADDRESS]])}
-    if hasattr(before, "overridden"):  # у КБ — и отметка, что они свои
-        hidden["overridden"] = after.overridden | before.overridden & set(PICKUP_HIDES)
+    for marks in ("overridden", "inherited"):  # у КБ — что своё, у отправки — что из карточки
+        if hasattr(before, marks):
+            hidden[marks] = getattr(after, marks) - set(PICKUP_HIDES) | getattr(before, marks) & set(PICKUP_HIDES)
     return replace(after, **hidden)
 
 
@@ -523,7 +525,7 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
     вместе с ней, с «было → стало» в их журнале. Карточка — не документ: она идёт за записью и у завершённого проекта.
     Упакованная и всякая с выданным документом или треком остаётся как на бумаге: идущая за карточкой сперва получает
     снимок (`freeze_papers`), ссылка на исправленную запись снята; их называет `notice`. Уехавшие, закрытые и отменённые не
-    трогаются. На самовывозе карточка и КБ берут из справочника получателя, а спрятанный адрес остаётся как был
+    трогаются. На самовывозе КБ, карточка и отправка берут из справочника получателя, а спрятанный адрес остаётся как был
     (`_hides_from`, `_with_hidden`); о пропущенном говорит `notice`. Порядок один: доставка КБ, карточка и за ней её отправки
     без снимка, затем остальные — каждая читается заново и меняется один раз."""
     column, mark = COLUMN[kind], MARKS[COLUMN[kind]]
@@ -567,8 +569,12 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
             uow.addressees.add(updated)
             written("card", _addressee_id(text.project), current, updated, where)
             for shipment in uow.shipments.open_for_project(text.project):
-                followed = shipment.follow(updated)
-                if followed is not shipment and not shipment.holds_text:
+                if _hides_from(kind, shipment.terms):
+                    if shipment.shipping_point and "shipping_point" in shipment.inherited and not shipment.holds_text:
+                        hidden.append(f"отправки {shipment.label}")
+                    continue
+                followed = _with_hidden(shipment, shipment.follow(updated), shipment.terms)
+                if replace(followed, version=shipment.version) != shipment and not shipment.holds_text:
                     uow.shipments.add(followed)
                     written("shipment", shipment.id, shipment, followed, where)
         else:
@@ -584,11 +590,15 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
                 audit_frozen(current, loosened, fields, by.actor, by.now, uow)
                 kept.append(paper_label(current))
                 continue
-            updated = current.edit_head(fields, uow.addressees.get(text.project), chosen(current), current.customer_id)
+            if _hides_from(kind, current.terms):
+                hidden.append(f"отправки {current.label}")
+                continue
+            updated = _with_hidden(
+                current, current.edit_head(fields, uow.addressees.get(text.project), chosen(current), current.customer_id), current.terms)
             uow.shipments.add(updated)
             written("shipment", current.id, current, updated, where)
     return changed, _joined(
-        f"У {_few(hidden)} под самовывозом сохранён прежний адрес — не изменён" if hidden else "",
+        f"У {_few(list(dict.fromkeys(hidden)))} под самовывозом сохранён прежний адрес — не изменён" if hidden else "",
         kept_notice(kept, "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался").replace(
             "Нужна новая — выберите её", "Нужен новый — выберите его"))
 
