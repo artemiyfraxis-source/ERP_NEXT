@@ -20,7 +20,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
+from app.modules.production.api import _box_result, _execution, _kb_run, production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.domain import ProductionStatus, ProductionValidationError
 from app.modules.production.autoplan_api import references_uow_factory
@@ -1325,14 +1325,20 @@ def qc_replace_box_decision(inspection_id: UUID, payload: ReplaceBoxDecisionInpu
                             factory: Factory, techcards: Techcards) -> dict:
     """«Исправить решение» по браку коробки (`qc_pieces.replace_box_decision`): право — как у решения (правка
     производства); «Использовать как есть» — через проверку класса дефекта и годного замера КСВН (409 с причиной).
-    → {decision, pieces, box (коробка C допуска или null), version}."""
+    → {decision, pieces, box (коробка C допуска или null), version, overrun (null; иначе «Списание» сняли, когда замену уже
+    запустили: launched, run, over, replacements, text — предупреждение, решение записано)}."""
 
     result = _execution(lambda: replace_box_decision(ReplaceBoxDecisionCommand(
         inspection_id=inspection_id, disposition=payload.disposition, act_reference=payload.act_reference,
         version=payload.version, actor=principal.actor, now=now, use_as_is_refusal=box_use_as_is_refusal,
-        accepted_guard=box_vswr_guard(techcards)), factory()))
+        accepted_guard=box_vswr_guard(techcards),
+        kb_run=(lambda task: _kb_run(techcards, task.project, task.item)) if techcards is not None else None), factory()))
+    overrun = result.overrun
     return {"decision": _decision_result(result.decision), "pieces": result.pieces,
-            "box": _box_result(result.box) if result.box is not None else None, "version": result.version}
+            "box": _box_result(result.box) if result.box is not None else None, "version": result.version,
+            "overrun": None if overrun is None else {
+                "launched": overrun.launched, "run": overrun.run, "over": overrun.over,
+                "replacements": list(overrun.replacements), "text": overrun.text}}
 
 
 # --- Доработка у монтажника («Мои задания») ---------------------------------------------------------------------------

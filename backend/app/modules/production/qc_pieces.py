@@ -54,8 +54,10 @@ from app.shared.clock import shop_day
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
-from .application import ConcurrentProductionUpdate
+from .application import ConcurrentProductionUpdate, _tasks_of_kb
 from .domain import ProductionStatus, ProductionTask, ProductionValidationError
+from .launchable import launch_facts, launched_quantity
+from .plan import kit_stage_key
 from .traceability import (
     BoxStatus,
     DefectDisposition,
@@ -748,6 +750,26 @@ class ReplaceBoxDecisionCommand:
     # Те же проверки, что у первого решения «как есть» (`decide_qc_rejection`): класс дефекта СТО и замер КСВН.
     use_as_is_refusal: Callable[[QcInspection], str] | None = None
     accepted_guard: AcceptedGuard | None = None
+    # Тираж КБ задания (`launchable.kb_runs`; None — не задан): сказать, что с исправлением запущено больше него.
+    kb_run: Callable[[ProductionTask], int | None] | None = None
+
+
+@dataclass(frozen=True)
+class RunOverrun:
+    """Списанное сняли, а вместо него уже запустили: по КБ запущено больше тиража. Исправлению не мешает."""
+    kb: str
+    launched: int
+    run: int
+    replacements: tuple[str, ...]  # не отменённые задания КБ, запущенные после списания
+
+    @property
+    def over(self) -> int:
+        return self.launched - self.run
+
+    @property
+    def text(self) -> str:
+        return (f"По {self.kb} теперь запущено {self.launched} из {self.run} шт — на {self.over} больше тиража"
+                + (f": замена уже запущена ({', '.join(self.replacements)})" if self.replacements else ""))
 
 
 @dataclass(frozen=True)
@@ -756,6 +778,14 @@ class ReplaceResult:
     pieces: int
     box: ProductionBox | None
     version: str
+    overrun: RunOverrun | None = None
+
+
+def _kb_tasks(uow, task: ProductionTask) -> tuple[list[ProductionTask], int]:
+    """Задания КБ и сколько по ней запущено — тем же счётом, что предел запуска и доска (`launch_facts`)."""
+    key = kit_stage_key(task.project, task.item)
+    tasks = _tasks_of_kb(task.project, key, uow)
+    return tasks, launched_quantity(tasks, launch_facts(uow, tasks)).get(key, 0)
 
 
 def _concession_box(uow, reject: BoxReject) -> str:
@@ -823,6 +853,11 @@ def replace_box_decision(command: ReplaceBoxDecisionCommand, uow) -> ReplaceResu
         if decision.disposition is command.disposition:
             raise ProductionValidationError(f"Решение по браку {reject.label} уже «{decision.disposition.value}»")
         pieces = _affected(uow, reject, command.disposition)
+        # Снятое «Списание» снова занимает тираж. Замок задания держит и замок проекта (`production.lock`): запуск замены
+        # либо уже виден здесь, либо дождётся исправления и получит отказ по тиражу.
+        frees = decision.disposition is DefectDisposition.SCRAP and command.kb_run is not None
+        run = command.kb_run(reject.task) if frees else None
+        before = _kb_tasks(uow, reject.task)[1] if run is not None else 0
         concession = None
         if command.disposition is DefectDisposition.USE_AS_IS:
             if command.use_as_is_refusal is not None and (refusal := command.use_as_is_refusal(reject.inspection)):
@@ -843,6 +878,14 @@ def replace_box_decision(command: ReplaceBoxDecisionCommand, uow) -> ReplaceResu
             waiting = uow.boxes.fresh(box_id)
             if waiting is not None and waiting.status in (BoxStatus.OPERATOR_CLOSED, BoxStatus.CONFIRMED):
                 uow.boxes.save(replace(waiting, version=waiting.version + 1))
+        overrun = None
+        if run is not None:
+            tasks, launched = _kb_tasks(uow, reject.task)
+            if launched > max(run, before):
+                overrun = RunOverrun(str(reject.task.item).rsplit(".", 1)[-1], launched, run, tuple(
+                    task.number for task in sorted(tasks, key=lambda item: item.number)
+                    if task.status is not ProductionStatus.CANCELLED and task.id != reject.task.id
+                    and task.created_at >= decision.decided_at))
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=reject.inspection.id, event_type=QC_REJECTION_REPLACED, actor=command.actor,
             occurred_at=command.now, details={
@@ -853,10 +896,12 @@ def replace_box_decision(command: ReplaceBoxDecisionCommand, uow) -> ReplaceResu
                 "disposition": command.disposition.value, "act_reference": act, "pieces": len(pieces),
                 "concession_box": (concession.code or concession.number) if concession is not None else None,
                 "serial_ids": [str(piece.serial_id) for piece in pieces],
+                **({"launched": overrun.launched, "run": overrun.run, "over_run": overrun.over,
+                    "replacements": ", ".join(overrun.replacements)} if overrun is not None else {}),
             }))
         version = pieces_version(after, uow.qc.rejected_pieces_of(reject.inspection.id))
         uow.commit()
-        return ReplaceResult(after, len(pieces), concession, version)
+        return ReplaceResult(after, len(pieces), concession, version, overrun)
 
 
 # --- «Списать остаток доработки» -------------------------------------------------------------------------------------

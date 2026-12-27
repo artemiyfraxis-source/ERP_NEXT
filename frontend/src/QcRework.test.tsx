@@ -309,6 +309,31 @@ it("corrects the decision with the act and the version, only the possible direct
   expect(await screen.findByText("Решение по браку Б-0047 исправлено: Списание")).toBeInTheDocument();
 });
 
+it("keeps the window with the warning when the correction puts the КБ over its run, and takes the board's message only after it is read", async () => {
+  const text = "По КБ4 теперь запущено 51 из 50 шт — на 1 больше тиража: замена уже запущена (ПЗ-0902)";
+  const calls = serve([pieces([])], {
+    "/api/production/qc/rejections/r47/replace-decision": () => json({ decision: { ...row().decision, disposition: "Доработка" }, pieces: 2, box: null, version: "v2",
+      overrun: { launched: 51, run: 50, over: 1, replacements: ["ПЗ-0902"], text } }),
+  });
+  const { onChanged } = tab([row({ pieces: { ...ZERO, scrapped: 2 }, rework_boxes: [], decision: { ...row().decision!, disposition: "Списание" } })], { filter: "closed" });
+  press(line("Б-0047", "Списано"), "Исправить…");
+  const dialog = await screen.findByRole("dialog", { name: "Исправить решение Б-0047" });
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Доработка" }));
+  fireEvent.change(within(dialog).getByLabelText("Акт для Б-0047"), { target: { value: "Акт 2" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на «Доработка»" }));
+
+  const warning = await within(dialog).findByText(text);
+  expect(warning).toHaveFocus();   // не кнопка: Enter сканера предупреждение не закроет
+  expect(within(dialog).getByText(/^Решение исправлено/)).toHaveTextContent("Решение исправлено: Доработка · акт Акт 2");
+  expect(within(dialog).queryByRole("radio")).toBeNull();
+  expect(posts(calls)).toHaveLength(1);
+  expect(onChanged).toHaveBeenCalledTimes(1);   // решение записано — доска перечитана сразу
+  fireEvent.click(within(dialog).getByRole("button", { name: "Понятно" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByText("Решение по браку Б-0047 исправлено: Доработка")).toBeInTheDocument();
+  expect(posts(calls)).toHaveLength(1);
+});
+
 it("writes off the rest of the rework with the count the person saw and the reason; a 422 stays in the window", async () => {
   let refuse = true;
   const calls = serve([pieces([piece(17, "rework"), piece(31, "rework")])], {
