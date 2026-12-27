@@ -7,7 +7,6 @@ import { shortOrgName } from "./orgName";
 import { normalizePhone, trackWarning } from "./phone";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { useFieldGuard, useFocusAfterRefusal } from "./InlineField";
-import { recentShipment, SHIPPED_DAYS } from "./intakeStages";
 import { compareShipments } from "./shipmentOrder";
 import { editableKeys, PartialSaveError, saveShipment, type DraftKey } from "./shipmentSaves";
 import { DASH, DashButton, attachUpdFile, UPD_TYPES, filledText, updLabel } from "./ShipmentData";
@@ -139,10 +138,9 @@ const FIELDS: Field[] = [
 type View = "mine" | "open" | "all";
 const VIEWS: ReadonlyArray<readonly [View, string, string]> = [
   ["mine", "Мои действия", "Отправки, где не хватает данных, которые вносите вы"],
-  ["open", "Открытые", `Незакрытые отправки; отгруженные — за ${SHIPPED_DAYS} дней`],
-  ["all", "Все", "Вместе с закрытыми и отгруженными раньше; без отменённых"],
+  ["open", "Открытые", "Незакрытые отправки, сколько бы времени ни прошло"],
+  ["all", "Все", "Вместе с закрытыми; без отменённых"],
 ];
-const ACTIVE = ["Новая", "Собрана", "Упакована"];
 
 export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   shipments: DispatchShipment[];
@@ -166,7 +164,8 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   const [confirm, confirmWindow] = useConfirm();
   /** Пробелы отправки, которые может закрыть этот человек. */
   const myGaps = (shipment: DispatchShipment) => shipmentGapCells(shipment).filter((gap) => (gap.role === "manager" ? rights.canManage : rights.canWarehouse));
-  const isOpen = (shipment: DispatchShipment) => ACTIVE.includes(shipment.status) || (shipment.status === "Отгружена" && recentShipment(shipment));
+  // Давняя отгрузка без файла или трека тоже ждёт: срока у незакрытой нет.
+  const isOpen = (shipment: DispatchShipment) => !["Закрыта", "Отменена"].includes(shipment.status);
   const belongs = (shipment: DispatchShipment, view: View) => view === "all" ? shipment.status !== "Отменена"
     : view === "open" ? isOpen(shipment) : Boolean(kept[shipment.id]) || (isOpen(shipment) && myGaps(shipment).length > 0);
   // Внести нечего — человек сразу видит открытые отправки, а не пустую таблицу. Дальше вид выбирает он сам.

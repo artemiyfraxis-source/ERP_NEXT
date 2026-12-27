@@ -604,6 +604,45 @@ it("INT-06: отказ и успех действия экрана видны в
   await waitFor(() => expect(writes()).toHaveLength(1));
 });
 
+it("INT-06: правка на месте снимает прежний итог — «Не отгружена…» после исправления не висит", async () => {
+  const clear = vi.fn();
+  const packed = shipment({ status: "Упакована", shipped_at: null, track_number: "", missing_ship: ["трек-номер"], missing_ship_codes: ["track_number"], ready_for_track: true });
+  render(<ShipHost value={packed} onOwnAction={clear} rights={{ ...FULL, canManage: true }} />);
+  // Свой прежний отказ карточки…
+  fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input).endsWith("/cancel") ? json({ detail: "Заявку уже отгружают" }, 409) : json({ shipment: { ...packed, version: 6, track_number: "1048822031" } }));
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "Отменить заявку…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отменить заявку" }));
+  expect(await screen.findByText("Заявку уже отгружают")).toBeInTheDocument();
+  clear.mockClear();
+  // …и итог экрана уходят, когда поле сохранено.
+  fireEvent.click(screen.getByRole("button", { name: /^внести: Трек-номер/ }));
+  const input = screen.getByRole("textbox", { name: "Трек-номер" });
+  fireEvent.change(input, { target: { value: "1048822031" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(screen.queryByText("Заявку уже отгружают")).toBeNull());
+  expect(clear).toHaveBeenCalledOnce();
+});
+
+it("INT-06: «Подождите: сохраняется…» виден и поверх итога экрана — тот снимается", async () => {
+  fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input).includes("/lines/") ? new Promise<Response>(() => undefined) : json({ shipment: shipment() }));
+  function Live() {
+    const [page, setPage] = useState({ error: "", result: { done: "", said: [] as string[] } });
+    return <><button type="button" onClick={() => setPage({ error: "Не отгружена 900К.1", result: { done: "", said: [] } })}>отказ экрана</button>
+      <ShipHost value={short({ lines: [line({ requested: "15", picked: "5", shortage: "10" })] })} page={page} onOwnAction={() => setPage({ error: "", result: { done: "", said: [] } })} /></>;
+  }
+  render(<Live />);
+  fireEvent.click(screen.getByRole("button", { name: "Изменить: Заказано КБ2" }));
+  const input = screen.getByLabelText("Заказано КБ2");
+  fireEvent.change(input, { target: { value: "20" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  fireEvent.click(screen.getByRole("button", { name: "отказ экрана", hidden: true }));
+  expect(screen.getByRole("alert")).toHaveTextContent("Не отгружена 900К.1");
+  fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад КБ2" }));
+  expect(await screen.findByText(/Подождите: сохраняется «Заказано»/)).toBeInTheDocument();
+  expect(screen.queryByText("Не отгружена 900К.1")).toBeNull();
+});
+
 it("INT-07: отмена заявки говорит, какая отправка отменена", async () => {
   render(<ShipHost value={shipment({ status: "Собрана", shipped_at: null, pl_number: "PL900К.1-1" })} rights={{ ...FULL, canManage: true }} />);
   openMenu();

@@ -37,8 +37,14 @@ export function shipmentDispatchStage(shipment: { status: string; ready_to_ship?
   return stageRank(own) > stageRank("accepted") ? "accepted" : own;
 }
 
-/** Слово этапа отправки — колонка доски, в которой она стоит; отменённая — «Отменена». */
-export const shipmentStageLabel = (shipment: { status: string; ready_to_ship?: boolean }) => stageLabel(shipmentDispatchStage(shipment, "Принято складом"));
+/** Заявка или её строка, в которую ещё ничего не набрано. */
+export const NOT_PICKED = "Не набрано";
+/** Слово этапа отправки — колонка доски, в которой она стоит; отменённая — «Отменена». Пустая заявка ждёт в «Принято», но
+ *  принятого в ней нет: «Не набрано», как у её строк. */
+export function shipmentStageLabel(shipment: { status: string; ready_to_ship?: boolean; lines?: Array<{ picked: string | number }> }): string {
+  if (shipment.status === "Новая" && !shipment.lines?.some((line) => Number(String(line.picked).replace(",", ".")) > 0)) return NOT_PICKED;
+  return stageLabel(shipmentDispatchStage(shipment, "Принято складом"));
+}
 
 /** Что значит статус записи — подсказка к слову этапа: закрытая и ждущая документов обе «Отгружено». */
 const STATUS_HINT: Record<string, string> = {

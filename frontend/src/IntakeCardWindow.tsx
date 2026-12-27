@@ -299,11 +299,16 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   // Один запрос окна за раз: `busy` из замыкания старого рендера его не держит (уход из «Заказано» и клик по «Вернуть…»
   // в одном движении). Действие во время сохранения получает понятный отказ, а не 409 с прежней версией.
   const inFlight = useRef(false);
+  /** Правка на месте сохранена — прежний итог уже не о том, что на экране; следующий итог карточки его снова покажет. */
+  const [quiet, setQuiet] = useState(false);
+  const own = () => { onOwnAction?.(); setQuiet(false); };
+  const refuse = (text: string) => { own(); setRareError(text); };
+  const edited = (next: DispatchShipment) => { onOwnAction?.(); setQuiet(true); onShipment(next); };
   const mutate: Mutate = async (key, operation, message) => {
-    onOwnAction?.();
-    if (inFlight.current) { setRareError("Подождите: сохраняется предыдущая правка — повторите действие после неё"); return false; }
+    own();
+    if (inFlight.current) { refuse("Подождите: сохраняется предыдущая правка — повторите действие после неё"); return false; }
     inFlight.current = true;
-    try { return await plainMutate(key, operation, message); } finally { inFlight.current = false; }
+    try { return await plainMutate(key, operation, message); } finally { inFlight.current = false; setQuiet(false); }
   };
   /** Перевыпуск и откат уводят от полей: несохранённую правку сначала спрашиваем. */
   const openRare = (next: Rare) => (next === "reissue" || next === "rollback" || next === "history" || rare === "history" ? leave(() => setRare(next), shipment?.id) : setRare(next));
@@ -326,7 +331,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const pageSaid = Boolean(said.error || said.result.done || said.result.said.length);
   /** Последний итог — один: действие экрана или самой карточки. */
   const banners = (more: string[] = []) => pageSaid ? <Banners error={said.error} notice={said.result.done} said={[...new Set([...said.result.said, ...more])]} />
-    : <Banners error={rareError} notice={rareNotice} said={[...new Set([...rareSaid, ...more])]} />;
+    : <Banners error={quiet ? "" : rareError} notice={quiet ? "" : rareNotice} said={[...new Set([...(quiet ? [] : rareSaid), ...more])]} />;
 
   const bulk = takeable.filter((kb) => chosen.has(kb.item_index));
   // Досрочно — цех ещё ничего не сдал и КБ не дошла до «Готово»: те же слова, что в «⋯» карточки.
@@ -355,7 +360,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <ShipmentStageChip shipment={shipment} />}
-      {shipment && <ShipmentMenu shipment={shipment} past={past} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={(text) => { onOwnAction?.(); setRareError(text); }} confirm={confirm}
+      {shipment && <ShipmentMenu shipment={shipment} past={past} rights={rights} title={title} open={openRare} mutate={mutate} pick={pickState(shipment, rights.canWarehouse, freeOf)} onPrintError={refuse} confirm={confirm}
         fix={shipment && fixActs.length ? () => openFix(shipment.pl_number || shipment.number, fixActs) : undefined} />}
       <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>
@@ -462,7 +467,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const rowActs = (line: ShipmentLine) => fixActs.length && corrected.has(line.item_index) ? actsOf([line], joined) : [];
   const fixable = lines.some((line) => rowActs(line).length > 0);
   const unpick = async (line: ShipmentLine) => {
-    if (inFlight.current) { setRareError("Подождите: сохраняется «Заказано» — повторите «Вернуть на склад» после сохранения"); return; }
+    if (inFlight.current) { refuse("Подождите: сохраняется «Заказано» — повторите «Вернуть на склад» после сохранения"); return; }
     if (await confirm({ title: `Вернуть на склад ${line.item_index}?`, text: `Набранное снимется с отправки: ${pieces(num(line.picked), line.unit)}.`, action: `Вернуть ${pieces(num(line.picked), line.unit)}` }))
       void mutate(`unpick:${line.id}`, () => shippingApi.unpick(shipment.id, shipment.version, line.id), `Позиция возвращена на склад: ${line.item_index}`);
   };
@@ -472,7 +477,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     {head}
     {leaveWindow}
     {banners()}
-    <ShipmentHistoryForm shipment={shipment} close={() => leave(closeRare, shipment.id)} onSaved={async () => { onOwnAction?.(); await onReload?.(); }} onState={setHistory} />
+    <ShipmentHistoryForm shipment={shipment} close={() => leave(closeRare, shipment.id)} onSaved={async () => { own(); await onReload?.(); }} onState={setHistory} />
   </section></div></PageWindow>;
   // Перевыпуск — большая сетка коробов: она встаёт на место тела окна. Откат — строка причины над карточкой, отправка видна под ней.
   if (rare === "reissue") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
@@ -490,7 +495,8 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     {fixWindows}
     {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} />}
     {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}
-    {rare === "scan" && <ShipmentUpdScan shipment={shipment} close={() => { closeRare(); void onReload?.(); }} onApplied={(next) => onShipment(next as DispatchShipment)} />}
+    {rare === "scan" && <ShipmentUpdScan shipment={shipment} close={() => { closeRare(); void onReload?.(); }} onApplied={(next) => edited(next as DispatchShipment)}
+      onStale={async () => { await onReload?.(); }} onLate={(outcome) => { if ("error" in outcome) refuse(outcome.error); else void mutate("upd-late", async () => null, () => outcome); }} />}
     {rare === "rollback" && <RollbackForm shipment={shipment} title={title} busy={allBusy} mutate={mutate} done={closeRare} />}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}
@@ -524,7 +530,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     </div>
     {correctionList}
     <IntakeShipmentInfo shipment={shipment} gaps={gaps} rights={{ canEdit: rights.canEdit, canHistory: rights.canHistory }}
-      pl={docLink(shipment, "pl")} dn={docLink(shipment, "dn")} onShipment={onShipment} onHistory={() => openRare("history")} onConflict={onConflict}
+      pl={docLink(shipment, "pl")} dn={docLink(shipment, "dn")} onShipment={edited} onHistory={() => openRare("history")} onConflict={onConflict}
       deliveryButton={canFill && !past && items.length ? <button type="button" className="link-button" aria-label={`Доставка КБ ${title}`} onClick={() => onDelivery(card)}>Доставка КБ…</button> : null} />
     {foot}
   </section></div></PageWindow></FieldScope.Provider>;

@@ -254,12 +254,12 @@ const LONG_AGO = "2026-01-10";
 it("INT-10: a storekeeper with nothing to enter sees the open shipments at once; each view says how many it holds and shows them", () => {
   const waitsManager = ship({ missing_ship: ["№ УПД"] });
   const closed = ship({ id: "s3", pl_number: "PL9-1", status: "Закрыта", shipped_at: LONG_AGO });
-  const old = ship({ id: "s4", pl_number: "PL8-1", status: "Отгружена", shipped_at: LONG_AGO, upd_number: "1" });
+  const old = ship({ id: "s4", pl_number: "PL8-1", status: "Отгружена", shipped_at: LONG_AGO, upd_number: "1", track_number: "T" });
   const cancelled = ship({ id: "s5", pl_number: "PL7-1", status: "Отменена" });
   render(<ShipmentDataTable shipments={[waitsManager, closed, old, cancelled]} rights={storekeeper} reload={vi.fn()} />);
   expect(chip("Открытые")).toHaveAttribute("aria-pressed", "true");
   expect(screen.getByText("PL663К.1-5")).toBeInTheDocument();
-  for (const [name, count] of [["Мои действия", 0], ["Открытые", 1], ["Все", 3]] as const) {
+  for (const [name, count] of [["Мои действия", 0], ["Открытые", 2], ["Все", 3]] as const) {
     fireEvent.click(chip(name));
     expect(chip(name)).toHaveTextContent(`${name} · ${count}`);
     expect(screen.queryAllByRole("row").length).toBe(count ? count + 1 : 0);
@@ -283,6 +283,7 @@ it("INT-12: a shipment without a PL opens too, and «Новая» is among the o
   const onOpen = vi.fn();
   const fresh = ship({ status: "Новая", pl_number: "", dn_number: "", missing_ship: [] });
   render(<ShipmentDataTable shipments={[fresh]} rights={manager} reload={vi.fn()} onOpen={onOpen} />);
+  expect(document.querySelector(".sd-grid .status-chip")).toHaveTextContent("Принято");  // 5 шт набрано
   const link = screen.getByRole("button", { name: /^Открыть 663К\.1/ });
   expect(link).toHaveTextContent("без PL");
   fireEvent.click(link);
@@ -336,4 +337,18 @@ it("INT-09: a refused edit keeps the cursor in the field; Esc cancels the field 
 it("the УПД file link wears the app's style", () => {
   render(<ShipmentDataTable shipments={[ship({ upd_url: "/api/shipping/files/f1" })]} rights={manager} reload={vi.fn()} />);
   expect(screen.getByRole("link", { name: /Открыть файл УПД/ })).toHaveClass("link-button");
+});
+
+it("a shipment that left long ago and still has gaps stays in «Мои действия» of whoever fills them, and among the open ones", () => {
+  const old = ship({ status: "Отгружена", shipped_at: LONG_AGO, upd_number: "1", track_number: "T" });
+  render(<ShipmentDataTable shipments={[old, ship({ id: "s2", pl_number: "PL2-1", status: "Закрыта", shipped_at: LONG_AGO })]} rights={manager} reload={vi.fn()} />);
+  expect(chip("Мои действия")).toHaveTextContent("Мои действия · 1");
+  expect(cellOf("загрузить: Файл УПД")).toBeInTheDocument();
+  expect(chip("Открытые")).toHaveTextContent("Открытые · 1");
+});
+
+it("an empty request is «Не набрано» here too, not a green «Принято»", () => {
+  render(<ShipmentDataTable shipments={[ship({ status: "Новая", pl_number: "", missing_ship: [], lines: [{ id: "l1", project: "663К.1", item_index: "КБ1", picked: "0" }] as never })]} rights={manager} reload={vi.fn()} />);
+  const word = document.querySelector(".sd-grid .status-chip")!;
+  expect([word.textContent, word.getAttribute("data-tone")]).toEqual(["Не набрано", "neutral"]);
 });

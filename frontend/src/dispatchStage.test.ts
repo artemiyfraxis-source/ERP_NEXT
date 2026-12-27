@@ -25,8 +25,10 @@ describe("dispatchStage", () => {
 
   it("one word and one colour for every status a shipment can have; the status itself stays in the hint", () => {
     const words = (["Новая", "Собрана", "Упакована", "Отгружена", "Закрыта", "Отменена"] as const).map((status) => shipmentStageLabel({ status }));
-    expect(words).toEqual(["Принято", "Принято", "Упаковано", "Отгружено", "Отгружено", "Отменена"]);
+    expect(words).toEqual(["Не набрано", "Принято", "Упаковано", "Отгружено", "Отгружено", "Отменена"]);
     for (const status of ["Собрана", "Упакована"]) expect(shipmentStageLabel({ status, ready_to_ship: true })).toBe("На отгрузку");
+    expect([[], [{ picked: "0" }], [{ picked: "0" }, { picked: "2,5" }]].map((lines) => shipmentStageLabel({ status: "Новая", lines }))).toEqual(["Не набрано", "Не набрано", "Принято"]);
+    expect(statusTone("Не набрано")).toBe("neutral");  // пустая заявка не зелёная: принятого в ней нет
     for (const [stage] of DISPATCH_STAGES) expect([stage, isKnownStatus(stageLabel(stage))]).toEqual([stage, true]);
     expect(DISPATCH_STAGES.map(([, word]) => statusTone(word))).toEqual(["neutral", "info", "success", "success", "info", "info", "success"]);
     expect(shipmentStageHint({ status: "Закрыта" })).toBe("Статус «Закрыта»: уехала, документы на месте");

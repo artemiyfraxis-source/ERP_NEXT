@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectAddressee, Shipment } from "./api";
+import { shipmentStageLabel } from "./dispatchStage";
 import { dataGaps, grnText, IntakePositions, roomLayout, stageGaps } from "./IntakePositionsWindow";
 import { forgetPersonalViews } from "./personalViews";
 import type { IntakeRow } from "./productionIntakeApi";
@@ -91,6 +92,10 @@ describe("«Все позиции»", () => {
     expect([chip("828К.").textContent, chip("828К.").getAttribute("data-tone")]).toEqual(["Упаковано", "info"]);
     expect(chip("828К.").getAttribute("title")).toContain("«Упакована»");
     expect(chip("777К.1").textContent).toBe("На отгрузку");
+    cleanup();
+    const empty = shipment({ id: "s9", status: "Новая", pl_number: "", dn_number: "", lines: [{ ...shipment().lines[0], id: "l9", project: "778К.1", picked: "0", shortage: "45" }] });
+    render(<IntakePositions {...props({ shipments: [empty] })} />);
+    expect(chip("778К.1").textContent).toBe(shipmentStageLabel(empty));
   });
 });
 

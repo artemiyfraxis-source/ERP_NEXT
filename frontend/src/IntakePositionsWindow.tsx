@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { failureText, shippingApi, type ItemAddressee, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
-import { shipmentStageHint, stageLabel, type DispatchStage } from "./dispatchStage";
+import { NOT_PICKED, shipmentStageHint, stageLabel, type DispatchStage } from "./dispatchStage";
 import { actShares, dataRows, type DataRow } from "./dispatchPositionRows";
 import { isPickupShipment, needsTrack, termsText } from "./carriers";
 import { formatDay, formatNumber, NBSP } from "./format";
@@ -50,7 +50,7 @@ export function grnText(row: DataRow, source?: IntakeRow, shipments: Shipment[] 
   return list.length ? list.join(", ") : row.grn;
 }
 
-const rowStageLabel = (row: DataRow) => row.stage === null && row.shipment?.status !== "Отменена" ? "Не набрано" : stageLabel(row.stage);
+const rowStageLabel = (row: DataRow) => row.stage === null && row.shipment?.status !== "Отменена" ? NOT_PICKED : stageLabel(row.stage);
 const deciding = (row: DataRow) => !row.shipment && (row.stage === "ready" || row.stage === "accepted");
 
 export interface PositionsProps {

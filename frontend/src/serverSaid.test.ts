@@ -75,8 +75,9 @@ it("почему отправка не закрылась — тоже слов�
 it("каждый экран, который может закрыть отправку, показывает, почему она не закрылась", () => {
   const closing = /\b(?:shippingApi\.(?:documents|correctHistory|action)\([^)]*(?:"ship"|payload|\{)|shippingApi\.shipWithoutData\b|attachUpdFile\(|saveShipment\()/;
   const found = screens.filter(([, text]) => closing.test(text)).map(([name]) => name);
-  expect(found.sort()).toEqual(["IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProductionIntakePage.tsx", "ShipmentCard.tsx", "ShipmentData.tsx", "ShipmentDataTable.tsx", "shipmentSaves.ts"]);
-  for (const name of found) expect([name, /\bserverWords\(|\bnotClosed\(|\bsaveShipment\(/.test(files[name])]).toEqual([name, true]);
+  expect(found.sort()).toEqual(["IntakeShipmentInfo.tsx", "PackWindow.tsx", "ProductionIntakePage.tsx", "ShipmentCard.tsx", "ShipmentData.tsx", "ShipmentDataTable.tsx", "shipmentSaves.ts", "updSheets.ts"]);
+  // `updSheets.ts` — общая запись УПД без экрана: причину она отдаёт в самой отправке, показывают карточка и окно сканера.
+  for (const name of found.filter((name) => name !== "updSheets.ts")) expect([name, /\bserverWords\(|\bnotClosed\(|\bsaveShipment\(/.test(files[name])]).toEqual([name, true]);
 });
 
 it("ответ с `warnings`, с одиночным `warning` и прежний без них", () => {
