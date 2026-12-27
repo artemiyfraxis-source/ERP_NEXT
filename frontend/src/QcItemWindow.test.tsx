@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, splitGaps, vswrDefectText, vswrLine } from "./QcItemWindow";
+import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, dimensionDefect, lossCriterion, lossLine, remainingText, splitGaps, vswrDefectText, vswrLine } from "./QcItemWindow";
 import { productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
@@ -759,4 +759,130 @@ it("«Годно» stays put when every other piece is shipped", async () => {
   await waitFor(() => expect(decided).toHaveBeenCalled());
   await waitFor(() => expect(qualityApi.item).toHaveBeenCalledTimes(2));
   expect(onNavigate).not.toHaveBeenCalled();
+});
+
+// ── Обход 26.12.2026, полоса F15 ──
+const batchRow = (row: QcItemCheck): QcItemCheck => ({ ...row, required: false, value: "партией", result: null });
+const acceptedCard = (byBatch: boolean, measurements = [{ ...vswr, max_vswr: 1.2 }]) => card({ vswr: null, measurements, checks: card().checks.map((row) =>
+  row.kind === "vswr" ? { ...row, required: !byBatch, result: "ok" as const, value: "1.20" } : byBatch ? batchRow(row) : { ...row, result: "ok" as const }) },
+{ state: "accepted", state_name: "Годен", can_check: false, decided_at: "2026-12-26T10:00:00+01:00" });
+
+it.each([["one by one", false], ["by the batch", true]])("shows the VSWR of an item accepted %s in its tile", async (_name, byBatch) => {
+  open(acceptedCard(byBatch));
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  const tile = await waitFor(() => dialog.querySelector(".qci-strip .qci-tile") as HTMLElement);
+  expect(within(tile).getByText("1,20")).toHaveClass("tone-ok");
+  expect(tile).toHaveTextContent("годно · СИ.002 Planar S50180");
+  expect(tile).toHaveClass("ok");
+});
+
+it("keeps the dash for an accepted item that was never measured and does not count a measurement made before the rework", async () => {
+  open(acceptedCard(true, []));
+  const tile = await waitFor(() => { const found = document.querySelector(".qci-strip .qci-tile"); if (!found) throw new Error("нет плитки"); return found; });
+  expect(within(tile as HTMLElement).getByText("—")).toBeInTheDocument();
+  cleanup();
+  const old = acceptedCard(true);
+  open({ ...old, item: { ...old.item, vswr_witness: { position: 3, number: "FRX.831К.КБ1.3", own: true, outcome: null, incomplete: false, other_attempt: true, passes: false } } });
+  expect(await screen.findByText(/замер до доработки — не в счёт/)).toBeInTheDocument();
+  expect(screen.getByText("1,20", { selector: ".qci-value" })).not.toHaveClass("tone-ok");
+});
+
+it("says «принято партией, не измерялось» for a row nobody checked by the item, and «не требуется» only for a row the ETK does not require", async () => {
+  open(acceptedCard(true));
+  const table = await screen.findByRole("table", { name: "Чек-лист ОТК изделия" });
+  const row = within(table).getByRole("row", { name: /Размеры/ });
+  expect(row).toHaveTextContent("принято партией, не измерялось");
+  expect(row).not.toHaveTextContent("не требуется");
+  expect(within(table).getByRole("row", { name: /Внешний осмотр/ })).toHaveTextContent("принято партией, отдельно не проверялось");
+  cleanup();
+  open(card({ checks: [check(1, "dimensions", "Размеры", { required: false })] }));
+  expect(await screen.findByRole("row", { name: /Размеры/ })).toHaveTextContent("не требуется");
+});
+
+const failedVswr = { ...vswr, verdict: "fail" as const, verdict_name: "Не годно", max_vswr: 2.31, max_vswr_mhz: 9400 };
+const failedSize = (rows = card().checks) => rows.map((row) => row.kind === "dimensions" ? { ...row, criterion: "длина 500 мм, допуск по КД", result: "fail" as const, value: "510" } : row);
+
+it("offers a failed «Размеры» as the defect with the measured value, and next to it a failed VSWR", async () => {
+  const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "rejected", state_name: "Брак", defect_number: "Б-1", attempt: 1 });
+  vi.spyOn(qualityApi, "defectCatalogue").mockRejectedValue(new Error("offline"));
+  open(card({ checks: failedSize(), vswr: failedVswr }, { version: 2, state: "open" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Брак…" }));
+  const reject = await screen.findByRole("dialog", { name: "Брак · FRX.831К.КБ1.3" });
+  expect(within(reject).getByLabelText("Где дефект 2: FRX.831К.КБ1.3")).toHaveValue("510 мм; требование: длина 500 мм, допуск по КД");
+  fireEvent.click(within(reject).getByRole("button", { name: "Записать брак" }));
+  await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 2, decision: "reject", defects: [
+    { code: "5.8.1", location: expect.stringMatching(/^КСВН 2,31 при .* > 1,99$/) },
+    { code: null, name: "Размеры — не годно", location: "510 мм; требование: длина 500 мм, допуск по КД" }] }));
+});
+
+it("takes an STO code for a size only when the kind of size is named and the plan has the code", () => {
+  const plan = ["4.1.1", "4.3.14"].map((code) => ({ code, section: "4", defect: code, criterion: "", class: "Критический" }));
+  const size = (title: string, criterion: string) => ({ title, criterion, value: "510" });
+  expect(dimensionDefect(size("Размеры", "длина 500 мм"), plan).code).toBe("4.1.1");
+  expect(dimensionDefect(size("Размеры", "длина 500 мм"), []).code).toBeNull();
+  expect(dimensionDefect(size("Размер: высота обжима", "1,14 - 1,24 мм"), plan).code).toBe("4.3.14");
+  expect(dimensionDefect(size("Размеры", "длина 500 мм; высота обжима 1,2 мм"), plan).code).toBeNull();
+  expect(dimensionDefect(size("Размеры", "длина зачистки 6 мм"), plan).code).toBeNull();
+  // Значение не набрано — выдумывать его нечем: остаётся требование.
+  expect(dimensionDefect({ title: "Размеры", criterion: "длина 500 мм", value: "" }, plan).description).toBe("требование: длина 500 мм");
+});
+
+const rejected = (extra: Partial<QcItemCard["item"]> = {}) => card({}, { state: "rejected", state_name: "Брак — решение", can_check: false, review_version: 5, defect_number: "Б-000009-1",
+  defect_character: "5.8.1 КСВН вне нормы", defect_description: "разъём А, непропай", defects: [{ code: "5.8.1", name: "КСВН вне нормы", class: "Критический", location: "разъём А, непропай" }], ...extra });
+
+it("shows the number, the defect and «Решение…» of a rejected item and records the decision", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(rejected());
+  const dispose = vi.spyOn(qualityApi, "dispose").mockResolvedValue({ disposition: "Списание", box_id: null });
+  const onDecided = vi.fn();
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} onDecided={onDecided} />);
+  expect(await screen.findByLabelText("Брак изделия")).toHaveTextContent("Б-000009-1 5.8.1 КСВН вне нормы — разъём А, непропай");
+  const button = screen.getByRole("button", { name: "Решение…" });
+  expect(button.closest(".qci-pane-foot")).not.toBeNull();
+  fireEvent.click(button);
+  const window = await screen.findByRole("dialog", { name: "Решение по браку Б-000009-1" });
+  fireEvent.click(within(window).getByRole("radio", { name: /Списание/ }));
+  fireEvent.change(within(window).getByLabelText("Акт для Б-000009-1"), { target: { value: "акт 7" } });
+  fireEvent.click(within(window).getByRole("button", { name: "Принять решение" }));
+  await waitFor(() => expect(dispose).toHaveBeenCalledWith("s3", 5, "Списание", "акт 7"));
+  await waitFor(() => expect(onDecided).toHaveBeenCalledWith("КБ1.3 — решение по Б-000009-1 записано: Списание"));
+  expect(screen.queryByRole("dialog", { name: /Решение по браку/ })).not.toBeInTheDocument();
+});
+
+it("keeps the decision window with the refusal when the server refuses", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(rejected());
+  vi.spyOn(qualityApi, "dispose").mockRejectedValue(new Error("Решение уже принято"));
+  const onDecided = vi.fn();
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} onDecided={onDecided} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Решение…" }));
+  const window = await screen.findByRole("dialog", { name: "Решение по браку Б-000009-1" });
+  fireEvent.click(within(window).getByRole("radio", { name: /Списание/ }));
+  fireEvent.change(within(window).getByLabelText("Акт для Б-000009-1"), { target: { value: "акт 7" } });
+  fireEvent.click(within(window).getByRole("button", { name: "Принять решение" }));
+  expect(await within(window).findByRole("alert")).toHaveTextContent("Решение уже принято");
+  expect(onDecided).not.toHaveBeenCalled();
+});
+
+it("shows an old reject by its character and description, and only names the pending decision without the right", async () => {
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: [], access_level: "user", permissions: { quality: "edit" } });
+  try {
+    open(rejected({ defects: undefined, defect_character: "4.8.16 КСВН вне нормы", defect_description: "КСВН 2,31" }));
+    expect(await screen.findByLabelText("Брак изделия")).toHaveTextContent("Б-000009-1 4.8.16 КСВН вне нормы — КСВН 2,31");
+    expect(screen.queryByRole("button", { name: "Решение…" })).not.toBeInTheDocument();
+    expect(screen.getByText("Ждёт решения по браку")).toBeInTheDocument();
+  } finally { setRightsPrincipal(null); }
+});
+
+it("sends a label scanned in the Russian layout as the scanner printed it, and leaves a label without a factory number as typed", async () => {
+  const posted = vi.spyOn(qualityApi, "check").mockResolvedValue({ version: 2, attempt: 1 });
+  open(card());
+  const scan = await screen.findByLabelText("Скан этикетки FRX.831К.КБ1.3");
+  fireEvent.change(scan, { target: { value: "АКЧю831ЛюЛИ1ю3" } });
+  fireEvent.keyDown(scan, { key: "Enter" });
+  await waitFor(() => expect(posted).toHaveBeenCalledWith("s3", 3, { version: 0, result: null, value: "FRX.831K.KB1.3", instrument_id: null }));
+  cleanup();
+  open(card({}, { factory_number: null }));
+  const old = await screen.findByLabelText("Скан этикетки № 3");
+  fireEvent.change(old, { target: { value: "ПЗ-0412-0003" } });
+  fireEvent.keyDown(old, { key: "Enter" });
+  await waitFor(() => expect(posted).toHaveBeenLastCalledWith("s3", 3, { version: 0, result: null, value: "ПЗ-0412-0003", instrument_id: null }));
 });

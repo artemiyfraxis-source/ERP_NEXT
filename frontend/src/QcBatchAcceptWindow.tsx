@@ -3,6 +3,7 @@ import { ApiError, failureText } from "./api";
 import { formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { scanKey } from "./VswrSection";
+import { scanText } from "./vnaScan";
 import { clsTone, defectLabel, QcDefectPicker, type DefectDecision as Decision, type DefectRow } from "./QcDefectPicker";
 import { qualityApi, type QcBatchAcceptCard, type QcBatchAcceptResult } from "./qualityApi";
 import "./qcBatchAccept.css";
@@ -101,7 +102,8 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   function submitScan() {
     const text = scan.trim();
     if (!text) return;
-    const item = byNumber.get(numberKey(text));
+    // Сканер при русской раскладке набирает «АКЧю591Лю3…» — исправленный текст; набранное руками ищется как есть.
+    const item = byNumber.get(numberKey(text)) ?? byNumber.get(numberKey(scanText(text)));
     if (!item) { setScanError(`Нет среди сданных в ОТК: ${text}`); }
     else { setScanError(""); sift(item.serial_id); }
     setScan("");
@@ -172,7 +174,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
           <div className="qca-sum">
             <div className="qca-tile"><span className="l">Сдано в ОТК</span><b className="tabular">{items.length}</b></div>
             <div className={`qca-tile${acceptable > 0 ? " ok" : ""}`}><span className="l">Принять</span>
-              <b className="tabular">{vswrRefused.length ? `${acceptable} из ${accept}` : accept}</b></div>
+              <b className="tabular">{vswrRefused.length ? `${acceptable} из ${items.length}` : accept}</b></div>
             <div className={`qca-tile${rework ? " rw" : ""}`}><span className="l">На доработку</span><b className="tabular">{rework}</b></div>
             <div className={`qca-tile${reject ? " bad" : ""}`}><span className="l">Брак</span><b className="tabular">{reject}</b></div>
             <div className="qca-tile wide"><span className="l">Контроль ОТК по ЭТК</span><span className="t">{card.control_text || "—"}</span></div>
@@ -252,7 +254,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
         {/* Одна строка действий, как во всех окнах ОТК (обход 09.12.2026): причина слева, «Отмена» и главная «Принять N шт» справа. */}
         <footer className="qca-foot">
           <span className={hint ? "tone-danger qca-note" : "muted qca-note"}>{hint || (siftedItems.length
-            ? "доработка — монтажнику в «Мои задания», после неё изделие снова в ОТК · брак — номер Б-N, решение по нему в «Ресурсном планировании»" : "")}</span>
+            ? "доработка — монтажнику в «Мои задания», после неё изделие снова в ОТК · брак — номер Б-N, решение по нему на доске ОТК, вкладка «Брак — решение»" : "")}</span>
           <span className="sp" />
           <button type="button" className="secondary" onClick={close}>Отмена</button>
           <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>

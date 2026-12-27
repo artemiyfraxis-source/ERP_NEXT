@@ -18,12 +18,15 @@
 .qcwp-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .qcwp-main .qcwp-bar .nm { min-width: 0; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
 .qcwp-main .qcwp-bar .link-button { white-space: nowrap; }
-.qcwp-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 336px minmax(0, 1fr); }
+.qcwp-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 364px minmax(0, 1fr); }
 .qcwp-split.qcwp-boxes { grid-template-columns: 440px minmax(0, 1fr); }
-/* «Проверил» и «Когда» в списке — только там, где есть место (1920+) и если у КБ уже есть решения. */
+/* «Проверил» и «Когда» в списке — только там, где есть место (1920+) и если у КБ уже есть решения. Ширина — по содержимому:
+   фамилия и состояние не режутся, пока рядом свободно (обход 26.12.2026). */
 .qcwp-list .c-wide { display: none; }
 @media (min-width: 1920px) {
-  .qcwp-split:not(.qcwp-boxes) { grid-template-columns: 540px minmax(0, 1fr); }
+  .qcwp-split:not(.qcwp-boxes) { grid-template-columns: fit-content(760px) minmax(0, 1fr); }
+  .qcwp-split:not(.qcwp-boxes) > .qcwp-list { min-width: 540px; }
+  .page-window .qcwp .qcwp-table > .qcp-serials { table-layout: auto; }
   .qcwp-list th.c-wide, .qcwp-list td.c-wide { display: table-cell; }
   .qcwp-list col.c-wide { display: table-column; }
   .page-window .qcwp .qcp-table.qcwp-table col.c-who { width: 110px; }
@@ -31,12 +34,17 @@
 }
 .qcwp-split > .qcwp-list { border-right: 1px solid var(--border); }
 .qcwp-split > .qcwp-pane { border-left: 0; }
-.page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 148px; }
-.page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 124px; }
-.page-window .qcwp .qcp-table.qcwp-table col.c-vswr { width: 56px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 136px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 164px; }
+.page-window .qcwp .qcp-table.qcwp-table col.c-vswr { width: 64px; }
+/* Длинное состояние («брак — приёмка коробкой») переносится внутри плашки, а не обрывается. */
+.qcwp .qcp-serials td .qcb-tag { max-width: 100%; box-sizing: border-box; border-radius: 10px; white-space: normal; }
 .page-window .qcwp .qcp-table.qcwp-table col.c-box { width: 172px; }
 .page-window .qcwp .qcp-table.qcwp-table col.c-qty { width: 44px; }
 .page-window .qcwp .qcp-table.qcwp-table col.c-time { width: 100px; }
+/* Забракованное изделие: номер брака, дефект и место — строкой под шапкой карточки. */
+.qci .qci-defect { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; font-size: 14px; }
+.qci .qci-defect > b, .qci .qci-defect > span:not(.muted) { color: var(--tone-danger); font-weight: 600; }
 /* Решение по выбранному изделию (кто, когда, замечание) — над его карточкой: в списке этих колонок больше нет. */
 .qcwp-decision { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--panel-soft); font-size: 13px; }
 .qcwp-decision .tone-danger, .qcwp-decision .tone-warn { font-weight: 600; }
@@ -61,14 +69,14 @@
 .qcwp-pane .qci-pane .qci-checks, .qcwp-pane .qci-pane .qci-checks tbody { display: block; width: 100%; }
 .qcwp-pane .qci-pane .qci-checks thead { display: block; position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 .qcwp-pane .qci-pane .qci-checks tr { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(190px, 260px) minmax(228px, auto);
-  grid-template-areas: "num title tools result" "num points points result"; column-gap: 12px; row-gap: 4px; align-items: start;
+  grid-template-areas: "num title tools result" "num points tools result"; grid-template-rows: auto 1fr; column-gap: 12px; row-gap: 2px; align-items: start;
   margin: 0; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--sheet-line); border-radius: 0; }
 .qcwp-pane .qci-pane .qci-checks tr:nth-child(even) { background: var(--table-zebra); }
 .qcwp-pane .qci-pane .qci-checks tr.qci-row-ok { box-shadow: inset 3px 0 var(--tone-ok); }
 .qcwp-pane .qci-pane .qci-checks tr.qci-row-fail { box-shadow: inset 3px 0 var(--tone-danger); }
 .qcwp-pane .qci-pane .qci-checks tr > * { width: auto; min-width: 0; height: auto; padding: 0; border: 0; background: none !important; white-space: normal; }
-.qcwp-pane .qci-pane .qci-checks td.num { display: block; grid-area: num; text-align: left; color: var(--muted-foreground); font-variant-numeric: tabular-nums; padding-top: 2px; }
-.qcwp-pane .qci-pane .qci-checks th[scope="row"] { grid-area: title; font-size: 14px; align-self: center; }
+.qcwp-pane .qci-pane .qci-checks td.num { display: block; grid-area: num; text-align: left; color: var(--muted-foreground); font-variant-numeric: tabular-nums; padding-top: 7px; }
+.qcwp-pane .qci-pane .qci-checks th[scope="row"] { grid-area: title; font-size: 14px; padding-top: 6px; align-self: start; }
 .qcwp-pane .qci-pane .qci-checks tr:not(.qci-done) > td:nth-child(3) { grid-area: points; }
 .qcwp-pane .qci-pane .qci-checks tr:not(.qci-done) > td:nth-child(4) { grid-area: tools; }
 .qcwp-pane .qci-pane .qci-checks tr:not(.qci-done) > td.qc-result { grid-area: result; }
@@ -77,7 +85,8 @@
 .qcwp-pane .qci-pane .qci-points.qci-clamp li { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .qcwp-pane .qci-pane .qci-more { padding: 2px 0; font-size: 13px; }
 .qcwp-pane .qci-pane .qci-gaps { margin-top: 4px; font-size: 12px; color: var(--muted-foreground); }
-.qcwp-pane .qci-pane .qci-checks tr.qci-done { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-areas: "num title result"; align-items: center; padding: 6px 12px; }
+.qcwp-pane .qci-pane .qci-checks tr.qci-done { grid-template-columns: 28px minmax(0, 1fr) auto; grid-template-areas: "num title result"; grid-template-rows: auto; align-items: center; padding: 6px 12px; }
+.qcwp-pane .qci-pane .qci-checks tr.qci-done > :is(td.num, th[scope="row"]) { padding-top: 0; align-self: center; }
 .qcwp-pane .qci-pane .qci-checks tr.qci-done > td.qc-result { grid-area: result; display: flex; align-items: baseline; gap: 12px; }
 .qcwp-pane .qci-pane .qci-checks tr.qci-done .qci-result { flex-direction: row; align-items: baseline; gap: 10px; }
 .qcwp-pane .qci-pane .qci-checks tr.qci-done th[scope="row"] { font-weight: 600; }
@@ -93,14 +102,15 @@
   .qcwp-pane .qci-pane .qci-vna-actions .small { min-height: 40px; }
 }
 @media (max-width: 1500px) {
-  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: 24px minmax(0, 1fr) minmax(170px, 220px) minmax(212px, auto); column-gap: 10px; }
+  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: 24px minmax(0, 1fr) minmax(150px, 190px) minmax(212px, auto); column-gap: 10px; }
 }
 @media (max-width: 1180px) {
   .page-window .qcwp .qcwp-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .qcwp-split { grid-template-columns: 280px minmax(0, 1fr); }
-  .page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 124px; }
-  .page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 100px; }
-  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "points" "tools" "result"; }
+  .qcwp-split { grid-template-columns: 316px minmax(0, 1fr); }
+  .page-window .qcwp .qcp-table.qcwp-table col.c-serial { width: 112px; }
+  .page-window .qcwp .qcp-table.qcwp-table col.c-state { width: 140px; }
+  .qcwp-pane .qci-pane .qci-checks tr { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "points" "tools" "result"; grid-template-rows: none; }
+  .qcwp-pane .qci-pane .qci-checks th[scope="row"] { padding-top: 0; }
   .qcwp-pane .qci-pane .qci-checks td.num { display: none; }
 }
 /* «вне допуска» — спокойное предупреждение рядом со значением: предупреждает, не блокирует. */

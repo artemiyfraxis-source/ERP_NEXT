@@ -10,6 +10,7 @@ import { formatDay } from "./format";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { LEGACY_BORDER, capitalized } from "./vswrLegacyBorder";
+import "./productionPassports.css";
 
 /* Старый «на границе» (до 04.12.2026): статус сервера `border` — серия не закрыта; одна фраза на строку — слова
    `vswrLegacyBorder` по состоянию серии с сервера (`border_state`: новый замер или решение контролёра), причина рядом
@@ -130,7 +131,7 @@ function ReissueWindow({ target, close, done }: { target: { pdf_url: string; nam
 
 /** Паспорт на партию: одна строка на задание — номер «ПС.….П1», сколько изделий принято, диапазон заводских номеров. */
 function PassportBatchTable({ batches, print, reissue }: { batches: PassportBatch[]; print: (item: { pdf_url: string; status: string }) => void; reissue: Reissue }) {
-  return <table className="passport-items passport-batches" aria-label="Паспорта на партию">
+  return <div className="passport-scroll"><table className="passport-items passport-batches" aria-label="Паспорта на партию">
     <thead><tr><th scope="col">Паспорт на партию</th><th scope="col">Принято</th><th scope="col">Заводские №</th><th scope="col">Статус</th><th scope="col">Дата</th><th scope="col" aria-label="Действия" /></tr></thead>
     <tbody>{batches.map((batch) => <tr key={batch.task_id}>
       <td className="fn">{batch.number}</td>
@@ -146,8 +147,12 @@ function PassportBatchTable({ batches, print, reissue }: { batches: PassportBatc
         {batch.reissuable && <button type="button" className="link-button" aria-label={`Перевыпустить ${batch.number}`} onClick={() => void reissue(batch, batch.number)}>Перевыпустить</button>}
       </span> : <span className="muted">{batch.reason}</span>}</td>
     </tr>)}</tbody>
-  </table>;
+  </table></div>;
 }
+
+/** Изделий под заголовком КБ: свои строки и принятые в паспортах на партию (паспорт на партию — один на много изделий). */
+const kbItems = (kb: PassportProjectCard["kbs"][number]) =>
+  kb.items.length + (kb.batches ?? []).reduce((sum, batch) => sum + (batch.quantity || 0), 0);
 
 function PassportProjectBody({ card, print, reissue }: { card: PassportProjectCard; print: (item: { pdf_url: string; status: string }) => void; reissue: Reissue }) {
   return <>
@@ -157,9 +162,9 @@ function PassportProjectBody({ card, print, reissue }: { card: PassportProjectCa
       <div><dt>Паспортов</dt><dd className="num">{card.passports} из {card.items}</dd></div>
     </dl>
     {card.kbs.map((kb) => <section key={kb.item} className="passport-kb" aria-label={kb.item}>
-      <h3>{kb.item}{kb.name && <span className="muted"> · {kb.name}</span>}<span className="page-count">{kb.items.length + (kb.batches?.length ?? 0)}</span></h3>
+      <h3>{kb.item}{kb.name && <span className="muted"> · {kb.name}</span>}<span className="page-count" title="Изделий в строках ниже">{kbItems(kb)} шт</span></h3>
       {kb.batches && kb.batches.length > 0 && <PassportBatchTable batches={kb.batches} print={print} reissue={reissue} />}
-      {(kb.items.length > 0 || !kb.batches?.length) && <table className="passport-items">
+      {(kb.items.length > 0 || !kb.batches?.length) && <div className="passport-scroll"><table className="passport-items">
         <thead><tr><th scope="col">Заводской №</th><th scope="col">Паспорт</th><th scope="col">Дата</th><th scope="col" aria-label="Действия" /></tr></thead>
         <tbody>{kb.items.map((item, index) => <tr key={item.factory_number ?? `none-${index}`}>
           <td className="fn">{item.factory_number ?? "—"}</td>
@@ -174,7 +179,7 @@ function PassportProjectBody({ card, print, reissue }: { card: PassportProjectCa
             {item.reissuable && <button type="button" className="link-button" aria-label={`Перевыпустить ${item.factory_number ?? ""}`} onClick={() => void reissue(item, item.factory_number ?? "")}>Перевыпустить</button>}
           </span> : <span className="muted">{item.status === "border" || sameText(item.reason, STATUS_TEXT[item.status]) ? "" : item.reason}</span>}</td>
         </tr>)}</tbody>
-      </table>}
+      </table></div>}
     </section>)}
   </>;
 }

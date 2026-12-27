@@ -8,7 +8,8 @@ import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
 import { QcBatchFilesWindow, etkHref, vswrFilesRefusal } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
 import { fullControlText } from "./QcRework";
-import { qualityApi, type QcBatchAcceptCard, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
+import { qualityApi, type QcBatchAcceptCard, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcRejectionRow, type QcTaskCard } from "./qualityApi";
+import { scanText } from "./vnaScan";
 
 type SerialRow = QcTaskCard["items"][number];
 
@@ -76,6 +77,32 @@ const historyKey = (entry: QcBatchInspection) => `${entry.box}:${entry.inspected
 /** Ждут решения ОТК: с них открывается КБ. */
 const WAITING = new Set(["waiting", "open"]);
 
+/** «Принять партию · N из M»: N — изделия, которые сервер примет сейчас (не отсеяны заранее, замер КСВН, которого требует ЭТК,
+ *  годен); почему не все — словами рядом. `closed` — в окне и отсеять нечего: каждое изделие уже отсеяно заранее. */
+export function batchOffer(card: QcBatchAcceptCard): { n: number; m: number; why: string; closed: boolean } {
+  const m = card.items.length;
+  const blocked = card.items.filter((item) => item.blocked);
+  const gaps = card.items.filter((item) => !item.blocked && item.vswr_gap).length;
+  const closed = blocked.length === m;
+  if (card.etk_unread) return { n: 0, m, closed, why: m ? "принять нельзя: ЭТК не прочитана" : "" };
+  const reasons = new Map<string, number>();
+  for (const item of blocked) reasons.set(item.blocked!, (reasons.get(item.blocked!) ?? 0) + 1);
+  const why = [gaps ? `${gaps} шт без годного замера КСВН — измерьте или отсейте` : "",
+    ...[...reasons].map(([reason, count]) => `${count} шт принять нельзя: ${reason}`)].filter(Boolean).join("; ");
+  const n = m - blocked.length - gaps;
+  return { n, m, closed, why: why && n === 0 ? `принимать нечего: ${why}` : why };
+}
+
+/** Дефекты проверенной коробки: ждущий решения — с доски, решённый — из списка браков коробок; пусто — ещё не известны. */
+export function boxRejects(entry: QcBatchInspection, groups: QcBoardGroup[], rows: QcRejectionRow[]): string[] {
+  const line = (number: string | null, character: string, description: string) =>
+    [number, [character, description].filter(Boolean).join(" — ")].filter(Boolean).join(" · ");
+  const waiting = groups.filter((group) => group.rejection && group.task?.id === entry.task_id && group.rejection.box === entry.box && group.handed_at === entry.inspected_at)
+    .map((group) => line(group.rejection!.defect_number, group.rejection!.character, group.rejection!.description));
+  return (waiting.length ? waiting : rows.filter((row) => (row.box_code || row.box_number) === entry.box && row.inspected_at === entry.inspected_at
+    && (!row.task_id || row.task_id === entry.task_id)).map((row) => line(row.defect_number, row.defect_character, row.defect_description))).filter(Boolean);
+}
+
 export function controlText(kb: QcProjectKb): string {
   const norm = kb.vswr_mode === "unread" ? "КСВН: ЭТК не прочитана"
     : kb.vswr_mode !== "none" && kb.vswr_norm != null ? `норма КСВН ≤ ${num(kb.vswr_norm)}` : "";
@@ -99,7 +126,8 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
       {(counts.without_qc ?? 0) > 0 && <> · без&nbsp;ОТК&nbsp;<b className="muted">{counts.without_qc}</b></>}
       {counts.rework > 0 && <> · дораб. <b className="tone-warn">{counts.rework}</b></>}
       {counts.rejected > 0 && <> · брак <b className="tone-danger">{counts.rejected}</b></>}
-      {counts.scrapped > 0 && <> · списано <b>{counts.scrapped}</b></>}</span>
+      {counts.scrapped > 0 && <> · списано <b>{counts.scrapped}</b></>}
+      {(kb.shop ?? 0) > 0 && <> · брак&nbsp;цеха&nbsp;<b className="tone-danger">{kb.shop}</b></>}</span>
   </button>;
 }
 
@@ -221,8 +249,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const [acceptTask, setAcceptTask] = useState("");
   const [filesTask, setFilesTask] = useState("");
   const [bump, setBump] = useState(0);
-  // «Принять партию · N из M»: N — изделия, которые сервер уже не отсеял (`blocked`); ответ не пришёл — только число ждущих.
-  const [acceptCard, setAcceptCard] = useState<{ taskId: string; card: QcBatchAcceptCard } | null>(null);
+  // «Принять партию · N из M» (`batchOffer`); ответ не пришёл — только число ждущих, без обещания принять их.
+  //  `state` — данные КБ, по которым получен ответ: изменились — прежнее N уже ничего не обещает.
+  const [acceptCard, setAcceptCard] = useState<{ taskId: string; state: string; card: QcBatchAcceptCard } | null>(null);
+  const [rejectRows, setRejectRows] = useState<QcRejectionRow[]>([]);
   const [scan, setScan] = useState("");
   const [scanNote, setScanNote] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -288,10 +318,11 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   // у КБ с «без ОТК» кнопки нет — решают по изделию.
   const batchBlocked = Boolean(canQuality && kb && !kb.batch && waiting > 0 && kb.counts.without_qc);
   const canBatch = Boolean(canQuality && kb && !kb.batch && waiting > 0 && !batchBlocked);
+  const acceptState = `${signature}|${refresh}`;
   useEffect(() => {
     if (!kb || !canBatch) return;
     let live = true;
-    qualityApi.getBatchAccept(kb.task_id).then((result) => { if (live && result && Array.isArray(result.items)) setAcceptCard({ taskId: kb.task_id, card: result }); }).catch(() => undefined);
+    qualityApi.getBatchAccept(kb.task_id).then((result) => { if (live && result && Array.isArray(result.items)) setAcceptCard({ taskId: kb.task_id, state: acceptState, card: result }); }).catch(() => undefined);
     return () => { live = false; };
   }, [kb?.task_id, signature, refresh, canBatch]);
   const card = kb && serialKb ? cards[kb.task_id] : undefined;
@@ -331,11 +362,15 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     const text = scan.trim();
     if (!text || scanning) return;
     setScanNote("");
-    const box = waitingBoxes.find((group) => group.box && boxMatches(group.box, text));
+    // Сканер при русской раскладке набирает «АКЧю…» — сначала исправленный текст, затем как набрано (как на доске ОТК).
+    const typed = scanText(text);
+    const box = waitingBoxes.find((group) => group.box && (boxMatches(group.box, typed) || boxMatches(group.box, text)));
     if (box) { userPick({ kind: "box", key: box.key }); setScan(""); return; }
     setScanning(true);
     try {
-      const found = (await qualityApi.scan(text)).items.filter((match) => project.kbs.some((entry) => entry.task_id === match.task_id));
+      const search = async (value: string) => (await qualityApi.scan(value)).items.filter((match) => project.kbs.some((entry) => entry.task_id === match.task_id));
+      let found = await search(typed);
+      if (!found.length && typed !== text) found = await search(text);
       if (found.length === 1) {
         enterKb(found[0].task_id); userPick({ kind: "serial", id: found[0].serial_id }); setScan("");
       } else setScanNote(found.length ? `«${text}» — несколько изделий, уточните номер` : `«${text}» — в проекте ${projectLabel(project.project)} такого изделия нет`);
@@ -351,9 +386,20 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const pickedBox = picked?.kind === "box" ? waitingBoxes.find((group) => group.key === picked.key) : undefined;
   const pickedHistory = picked?.kind === "history" ? history.find((entry) => historyKey(entry) === picked.key) : undefined;
 
+  // Дефект проверенной коробки: решённый брак с доски ушёл — читается один раз из списка браков коробок.
+  const historyRejects = pickedHistory?.rejected ? boxRejects(pickedHistory, board.groups, rejectRows) : [];
+  const readRejects = Boolean(pickedHistory?.rejected && !historyRejects.length);
+  useEffect(() => {
+    if (!readRejects) return;
+    let live = true;
+    qualityApi.rejections().then((result) => { if (live && Array.isArray(result?.rejections)) setRejectRows(result.rejections); }).catch(() => undefined);
+    return () => { live = false; };
+  }, [readRejects, picked, board]);
+
   // Кто, когда и замечание выбранного изделия: из списка эти колонки ушли (в нём только номер и состояние).
   const pickedItem = picked?.kind === "serial" ? card?.items.find((item) => item.serial_id === picked.id) : undefined;
-  const pickedNote = pickedItem ? pickedItem.reason || pickedItem.defect_description : "";
+  // Брак с номером называет сама карточка изделия («Б-… · дефект — где»): здесь его замечание было бы повтором без номера.
+  const pickedNote = pickedItem && !pickedItem.defect_number ? pickedItem.reason || pickedItem.defect_description : "";
   const pickedBlind = Boolean(kb && pickedItem && shippedWithoutQc(kb, pickedItem));
   // Только у отгруженной КБ: у остальных следующее называет сервер.
   const nextWaiting = kb?.counts.without_qc && card && pickedItem ? nextToCheck(kb, card.items, pickedItem) : undefined;
@@ -363,8 +409,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
       {pickedItem.decided_at && <span className="tabular">{formatMoment(pickedItem.decided_at)}</span>}
       {pickedNote && <span className={pickedItem.state === "rejected" ? "tone-danger" : pickedItem.state === "rework" ? "tone-warn" : undefined}>Замечание: {pickedNote}</span>}
     </div> : null;
-  let pane: ReactNode = <p className="empty qcwp-hint">{allIdle ? "В ОТК ещё не сдано"
-    : kb?.batch && kb.counts.without_qc ? `${WITHOUT_QC}: ${kb.counts.without_qc} шт`
+  // Ничего не сдано — это уже сказано слева на месте списка, второй раз не повторяем.
+  let pane: ReactNode = allIdle ? null : <p className="empty qcwp-hint">{kb?.batch && kb.counts.without_qc ? `${WITHOUT_QC}: ${kb.counts.without_qc} шт`
     : "Выберите изделие в таблице или отсканируйте его номер"}</p>;
   if (picked?.kind === "serial" && kb && !kb.batch && kb.counts.without_qc && !pickedItem) {
     // Пока карточка задания не пришла, неизвестно, «без ОТК» ли изделие, — форму проверки не показываем.
@@ -390,19 +436,22 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
       <h3>Коробка {pickedHistory.box}</h3>
       <dl className="qcwp-facts">
         <dt>Сдано</dt><dd className="tabular">{formatMoment(pickedHistory.handed_at ?? null)}</dd>
-        <dt>Принята</dt><dd className="tabular">{formatMoment(pickedHistory.inspected_at)}</dd>
+        <dt>{pickedHistory.accepted ? "Принята" : "Проверена"}</dt><dd className="tabular">{formatMoment(pickedHistory.inspected_at)}</dd>
         <dt>Проверил</dt><dd>{pickedHistory.inspector || "—"}</dd>
         <dt>Годных</dt><dd className="tabular">{pickedHistory.accepted} шт</dd>
         <dt>Брак</dt><dd className={`tabular${pickedHistory.rejected ? " tone-danger" : ""}`}>{pickedHistory.rejected} шт</dd>
-        {pickedHistory.rejected > 0 && <><dt>Замечание</dt><dd className="tone-danger">брак {pickedHistory.rejected} шт</dd></>}
+        {pickedHistory.rejected > 0 && <><dt>Замечание</dt><dd className="tone-danger">{historyRejects.length
+          ? historyRejects.map((text) => <div key={text}>{text}</div>) : `брак ${pickedHistory.rejected} шт`}</dd></>}
       </dl>
     </div>;
   }
 
-  const acceptable = acceptCard && acceptCard.taskId === kb?.task_id ? acceptCard.card : null;
-  const acceptN = acceptable ? acceptable.items.filter((item) => !item.blocked).length : null;
-  const acceptM = acceptable ? acceptable.items.length : waiting;
-  const acceptWhy = acceptN === 0 ? (acceptable?.etk_unread ? "принять нельзя: ЭТК не прочитана" : "принимать нечего: у всех ждущих изделий негодный замер") : "";
+  const offer = canBatch && acceptCard && acceptCard.taskId === kb?.task_id && acceptCard.state === acceptState && acceptCard.card.items.length > 0
+    ? batchOffer(acceptCard.card) : null;
+  const acceptWhy = offer?.why ?? "";
+  // Кнопки «Принять партию» нет, потому что ждущих не осталось: «решены» — только когда решено каждое изделие КБ.
+  const settled = kb && !kb.batch && canQuality && kb.counts.items > 0 && kb.counts.waiting === 0 && kb.counts.idle === 0 && !kb.counts.without_qc
+    ? kb.counts.rework || kb.counts.rejected ? "ждущих ОТК изделий нет" : "все изделия решены" : "";
   // «Загрузить замеры…» — только КБ, чья ЭТК велит мерить КСВН («не проверять» — кнопки нет) и чья норма судит файл: без
   // нормы или без её полосы окно было тупиком (повторный обход 10.12.2026) — кнопка неактивна, причина и ссылка на ЭТК под ней.
   const vswrFiles = Boolean(canQuality && serialKb && kb && kb.vswr_mode !== "none");
@@ -423,6 +472,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
         <span className="tone-warn">На доработке <b className="tabular">{counts.rework}</b></span>
         <span className="tone-danger">Брак <b className="tabular">{counts.rejected}</b></span>
         <span className="tone-ok">Годны <b className="tabular">{counts.accepted}</b></span>
+        {(project.shop ?? 0) > 0 && <span className="tone-danger" title="Брак цеха, ждущий решения: в штуки КБ не входит">Брак цеха <b className="tabular">{project.shop}</b></span>}
         {(counts.without_qc ?? 0) > 0 && <span className="muted" title={WITHOUT_QC}>Без ОТК <b className="tabular">{counts.without_qc}</b></span>}
       </div>
       {(localNotice || notice) && <div className="success-banner qcp-notice" role="status">{localNotice || notice}</div>}
@@ -442,9 +492,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             </form>
             {vswrFiles && <button type="button" className="secondary" disabled={!card || Boolean(filesRefusal)} aria-describedby={filesRefusal ? "qcwp-files-why" : undefined}
               onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
-            {canBatch && <button type="button" className="secondary" disabled={acceptN === 0} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
-              onClick={() => setAcceptTask(kb.task_id)}>{acceptN != null ? `Принять партию · ${acceptN} из ${acceptM}` : `Принять партию · ${waiting} шт`}</button>}
+            {canBatch && <button type="button" className="secondary" disabled={offer?.closed} aria-describedby={acceptWhy ? "qcwp-accept-why" : undefined}
+              onClick={() => setAcceptTask(kb.task_id)}>{offer ? `Принять партию · ${offer.n} из ${offer.m}` : `Принять партию · ждут ${waiting} шт`}</button>}
             {acceptWhy && <span className="qcwp-accept-why" id="qcwp-accept-why">{acceptWhy}</span>}
+            {settled && <span className="qcwp-accept-why">{settled}</span>}
             {batchBlocked && <span className="qcwp-accept-why">партией не принять: есть отгруженные без решения</span>}
             <button type="button" className="link-button qcwp-task" onClick={() => onOpenTask(kb.task_id)}>Карточка задания {kb.kb}</button>
           </div>

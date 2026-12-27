@@ -7,3 +7,26 @@
   .qca-cb { min-height: 40px; min-width: 40px; }
   .qca-table td input[type="checkbox"] { width: 20px; height: 20px; }
 }
+/* Окно не шире экрана: прокручивается вбок только список изделий, шапка и строка действий целиком на виду (обход 26.12, 390). */
+.qca { min-width: 0; }
+.qca .qca-body { grid-template-columns: minmax(0, 1fr); }
+.qca .qca-table { min-width: 0; overflow-x: auto; }
+.qca .qca-head h2 { min-width: 0; }
+@media (max-width: 1180px) { .qca .qca-table table:has(.c-dec) { min-width: 1160px; } }
+@media (max-width: 640px) {
+  .qca .qca-head { flex-wrap: wrap; gap: 2px 8px; padding: 10px 14px; }
+  .qca .qca-head h2 { flex: 1; font-size: 17px; white-space: normal; }
+  .qca .qca-head .sp { display: none; }
+  .qca .qca-name { order: 1; flex: 1 1 100%; }
+  .qca .qca-body { padding: 10px 14px; }
+  .qca .qca-sum { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .qca .qca-bar { flex-wrap: wrap; }
+  .qca .qca-scan { flex: 1 1 100%; }
+  .qca .qca-scan input { width: 100%; min-height: 44px; }
+  .qca .qca-table table { min-width: 520px; }
+  .qca .qca-foot { flex-wrap: wrap; padding: 10px 14px; }
+  .qca .qca-foot .qca-note:not(:empty) { flex: 1 1 100%; }
+  .qca .qca-foot .qca-note:empty, .qca .qca-foot .sp { display: none; }
+  .qca .qca-foot button { min-height: 44px; }
+  .qca .qca-foot .primary { flex: 1; }
+}
