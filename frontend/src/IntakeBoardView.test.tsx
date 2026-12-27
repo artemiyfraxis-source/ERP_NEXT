@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
+import { PageWindow } from "./PageWindow";
 import { buildBoard, nameParts, type BoardRights } from "./intakeBoard";
 import { IntakeBoard } from "./IntakeBoardView";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
@@ -217,6 +219,74 @@ describe("доска целиком (обход 26.12: INT-21, INT-25)", () => {
     expect(inColumn("Отгружено")).toEqual([]);
     act(() => { scan("ГП.26.0000011"); });
     expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+  });
+
+  describe("тот же код ещё раз при открытом «⋯» — второй скан, а не то же значение поля", () => {
+    const run = vi.fn();
+    const show = (over: ReactNode = null) => render(<><IntakeBoard cards={cards()} busy={false} rights={{ canManage: true, canWarehouse: true, canPrint: false }} initial={{}} picked={null} onOpen={() => undefined}
+      onAction={() => undefined} onPrint={() => undefined} menuOf={() => [{ label: "Отгрузить без УПД…", run }]} columnTools={() => null} onJournal={() => undefined} />{over}</>);
+    const search = () => screen.getByLabelText("Поиск по доске");
+    const openMenu = () => { fireEvent.click(screen.getAllByRole("button", { name: /^Ещё действия/ })[0]); expect(screen.getByRole("menu")).toBeInTheDocument(); };
+    const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 5)); });
+    beforeEach(() => run.mockClear());
+
+    it("отбор, поставленный между сканами, снимается; меню закрыто, пункт не нажат", async () => {
+      show();
+      openMenu();
+      act(() => { scan("ГП.26.0000011"); });
+      await settle();
+      expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+      fireEvent.click(screen.getByRole("button", { name: "Мои действия" }));
+      openMenu();
+      let last: boolean | undefined;
+      act(() => { last = scan("ГП.26.0000011"); });
+      await settle();
+      expect(last).toBe(false);
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(run).not.toHaveBeenCalled();
+      expect(search()).toHaveValue("ГП.26.0000011");
+      expect(screen.getByRole("button", { name: "Мои действия" })).toHaveAttribute("aria-pressed", "false");
+      expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+    });
+
+    it("фокус ушёл с пункта (щёлкнули по полю меню) — скан всё равно доходит до доски", async () => {
+      show();
+      openMenu();
+      act(() => { screen.getByRole("menu").focus(); });
+      expect(screen.getByRole("menu")).toHaveFocus();
+      act(() => { scan("ГП.26.0000011"); });
+      await settle();
+      expect(screen.queryByRole("menu")).toBeNull();
+      expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+    });
+
+    it("пункт под фокусом пропал после перечитывания — меню держит фокус и скан", async () => {
+      const board = (labels: string[]) => <IntakeBoard cards={cards()} busy={false} rights={{ canManage: true, canWarehouse: true, canPrint: false }} initial={{}} picked={null} onOpen={() => undefined}
+        onAction={() => undefined} onPrint={() => undefined} menuOf={() => labels.map((label) => ({ label, run }))} columnTools={() => null} onJournal={() => undefined} />;
+      const view = render(board(["Отгрузить без УПД…", "Изменить упаковку…"]));
+      openMenu();
+      view.rerender(board(["Изменить упаковку…"]));
+      expect(screen.getByRole("menuitem", { name: "Изменить упаковку…" })).toHaveFocus();
+      act(() => { scan("ГП.26.0000011"); });
+      await settle();
+      expect(inColumn("Отгружено")).toEqual(["s:g11"]);
+      expect(run).not.toHaveBeenCalled();
+    });
+
+    it("над доской открыто окно: скан — его полю, доска и меню под ним не меняются", async () => {
+      const typed = vi.fn();
+      const view = show();
+      openMenu();
+      view.rerender(<><IntakeBoard cards={cards()} busy={false} rights={{ canManage: true, canWarehouse: true, canPrint: false }} initial={{}} picked={null} onOpen={() => undefined}
+        onAction={() => undefined} onPrint={() => undefined} menuOf={() => [{ label: "Отгрузить без УПД…", run }]} columnTools={() => null} onJournal={() => undefined} />
+        <PageWindow label="Упаковка" close={() => undefined}><input data-kit-scan="" aria-label="Скан" onKeyDown={(event) => typed(event.key)} /></PageWindow></>);
+      act(() => screen.getByLabelText("Скан").focus());
+      for (let time = 0; time < 2; time += 1) act(() => { scan("ГП.26.0000011"); });
+      await settle();
+      expect(typed.mock.calls.map(([key]) => key).join("")).toBe("ГП.26.0000011Enter".repeat(2));
+      expect(search()).toHaveValue("");
+      expect(run).not.toHaveBeenCalled();
+    });
   });
 
   it("телефон: последняя карточка стадии ушла — экран остаётся на стадии, вкладку не нажимали; скан ведёт к карточке", () => {

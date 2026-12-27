@@ -65,6 +65,9 @@ export function CardMenu({ items, label }: { items: MenuItem[]; label: string })
     document.addEventListener("keydown", escape, true);
     return () => { document.removeEventListener("mousedown", away); document.removeEventListener("keydown", escape, true); };
   }, [open]);
+  // Клавиши меню видит, только пока фокус в нём: пункт под фокусом пропал после перечитывания — фокус на первый из оставшихся,
+  // иначе скан ушёл бы в никуда (открытое меню страничную ловушку скана выключает).
+  useEffect(() => { if (open && document.activeElement === document.body) (entries()[0] ?? trigger.current)?.focus(); });
   const guard = useMenuScanGuard(() => setOpen(false), trigger);
   if (!items.length) return null;
   const move = (event: ReactKeyboardEvent) => {
@@ -77,7 +80,7 @@ export function CardMenu({ items, label }: { items: MenuItem[]; label: string })
   return <span className="board-menu" ref={box} onClick={(event) => event.stopPropagation()} {...guard}>
     <button type="button" ref={trigger} className="secondary small board-menu-btn" aria-haspopup="menu" aria-expanded={open} aria-label={`Ещё действия: ${label}`}
       onClick={() => setOpen(!open)} onKeyDown={(event) => { if (event.key === "ArrowDown" && !open) { event.preventDefault(); setOpen(true); } }}>⋯</button>
-    {open && <span className="board-menu-list" role="menu" onKeyDown={move}>{items.map((item) => <button key={item.label} type="button" role="menuitem" disabled={item.disabled}
+    {open && <span className="board-menu-list" role="menu" tabIndex={-1} onKeyDown={move}>{items.map((item) => <button key={item.label} type="button" role="menuitem" disabled={item.disabled}
       onClick={() => { close(true); item.run(); }}>{item.label}</button>)}</span>}
   </span>;
 }
@@ -216,8 +219,9 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
     setStage((chosen) => chosen && { ...chosen, of: "" });
   };
   useScanAnywhere(scanned, onScreen);
-  /** Скан при открытом «⋯» приходит в поле целиком (`passScan`): событие послала программа, а не клавиша или вставка человека. */
-  const passed = (event: Event) => event.type === "input" && !event.isTrusted;
+  /** Скан при открытом «⋯» приходит в поле целиком (`passScan`): событие послала программа, а не клавиша или вставка человека.
+   *  Скан — событие, а не значение: тот же код ещё раз значения поля не меняет, `onChange` молчит — такой скан берёт `onInput`. */
+  const passed = (event: Event, value: string) => Boolean(value) && event.type === "input" && !event.isTrusted;
 
   const show = (list: BoardCard[], none = "") => <Cards cards={list} busy={busy} rights={rights} onOpen={onOpen} onAction={onAction} onPrint={onPrint} menuOf={menuOf} empty={none} />;
   const group = (key: string, byDefault: boolean, head: ReactNode, list: BoardCard[], hint?: string) => {
@@ -250,7 +254,8 @@ export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAc
     <div className="board-tools">
       <form className="fb-scan is-compact is-shared" onSubmit={(event) => { event.preventDefault(); if (filter.query.trim()) set({ query: readable(filter.query) }); }}>
         <input type="search" data-scan-field="" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, ГРН, PL, УПД, получатель…"
-          value={filter.query} onChange={(event) => { if (event.target.value && passed(event.nativeEvent)) scanned(event.target.value); else set({ query: event.target.value }); }} /></form>
+          value={filter.query} onInput={(event) => { if (passed(event.nativeEvent, event.currentTarget.value)) scanned(event.currentTarget.value); }}
+          onChange={(event) => { if (!passed(event.nativeEvent, event.target.value)) set({ query: event.target.value }); }} /></form>
       {phone && <button type="button" className="secondary fb-filters-key" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>Отбор{filter.mine || filter.gaps || filter.customer
         ? <> · <b>{[filter.mine, filter.gaps, filter.customer].filter(Boolean).length}</b></> : null}</button>}
       {(!phone || filtersOpen) && <>
