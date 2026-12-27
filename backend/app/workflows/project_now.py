@@ -148,6 +148,11 @@ class KbPieces:
     in_work: Decimal = ZERO
 
 
+def waits_for_qc(facts: ProjectFacts, stage: ProjectStage) -> bool:
+    """Этап говорит «дело за ОТК или приёмкой», а тираж не добран: только таким проектам нужны штуки цеха (`rest_of_run`)."""
+    return stage.status in ("Готово", "ОТК", "ОТК пройден") and any(kb.accepted < kb.run for kb in facts.kbs)
+
+
 def rest_of_run(facts: ProjectFacts, stage: ProjectStage, read: Callable[[], Mapping[str, KbPieces]]) -> dict[str, bool]:
     """Чем закончить тираж, когда этап («Готово», «ОТК», «ОТК пройден») говорит «дело за ОТК», а сдавать, проверять и принимать уже
     нечего, — доводы `next_actions`:
@@ -158,10 +163,10 @@ def rest_of_run(facts: ProjectFacts, stage: ProjectStage, read: Callable[[], Map
       пуст, КБ ещё не отгружали) или этап — не «Готово».
 
     Списанному от ОТК ничего не нужно. Ждущая решения, на доработке, проверенная и не принятая на склад штука — шаг ОТК или
-    приёмки: он и остаётся. ``read`` (`shop_pieces`) читается, только когда этап и отставание сошлись."""
-    behind = [kb for kb in facts.kbs if kb.accepted < kb.run]
-    if stage.status not in ("Готово", "ОТК", "ОТК пройден") or not behind:
+    приёмки: он и остаётся. ``read`` (`shop_pieces`) читается, только когда проект ждёт ОТК (`waits_for_qc`)."""
+    if not waits_for_qc(facts, stage):
         return {}
+    behind = [kb for kb in facts.kbs if kb.accepted < kb.run]
     pieces = read()
     status = {_kb_key(kit.item_index): kit.status for kit in stage.kits}
     written_off = False
@@ -183,6 +188,29 @@ def rest_of_run(facts: ProjectFacts, stage: ProjectStage, read: Callable[[], Map
 def read_rejects(uow, tasks: Iterable) -> dict[Any, BoxRejectCounts]:
     """Брак коробок ОТК по заданиям — тот же читатель, что у доски ОТК и у колонки «Брак» (`read_defects`)."""
     return box_reject_counts(uow, [task.id for task in tasks])
+
+
+def shop_by_project(tasks: Iterable, delivered: Mapping[str, Any], rejects: Mapping[Any, BoxRejectCounts], *, boxes: Iterable,
+                    inspected: Iterable, journal: BoxJournal) -> Callable[[str, ProjectStage], dict[str, KbPieces]]:
+    """`shop_pieces` любого проекта из одного чтения на всех: задания, сданное и коробки раскладываются по проектам один раз."""
+    tasks_of: dict[str, list] = {}
+    boxes_of: dict[str, list] = {}
+    delivered_of: dict[str, dict[str, Any]] = {}
+    project_of_task = {}
+    for task in tasks:
+        canon = project_of_task[task.id] = normalize_project_number(task.project)
+        tasks_of.setdefault(canon, []).append(task)
+    for box in boxes:
+        if box.task_id in project_of_task:
+            boxes_of.setdefault(project_of_task[box.task_id], []).append(box)
+    for key, item in delivered.items():
+        delivered_of.setdefault(item.project, {})[key] = item
+
+    def pieces(project: str, stage: ProjectStage) -> dict[str, KbPieces]:
+        canon = normalize_project_number(project)
+        return shop_pieces(stage, tasks=tasks_of.get(canon, ()), delivered=delivered_of.get(canon, {}), rejects=rejects,
+                           boxes=boxes_of.get(canon, ()), inspected=inspected, journal=journal)
+    return pieces
 
 
 def shop_pieces(

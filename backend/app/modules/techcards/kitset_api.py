@@ -205,19 +205,21 @@ def _kit_requests(request: Request, facts: flow.KitsetFacts) -> dict[str, list] 
     return None if fulfillment_factory(request) is None else now_flow.requests_by_project(facts.fulfillment)
 
 
-def _rest(request: Request, facts: flow.KitsetFacts, header: now_flow.ProjectFacts, stage, project: str) -> dict[str, bool]:
-    """Остаток тиража, когда ОТК ждать нечего (`rest_of_run`): штуки цеха и брак читаются одним проектом и только когда этап и
-    отставание сошлись."""
-    def read():
-        canon = normalize_project_number(project)
-        tasks = [task for task in facts.tasks if normalize_project_number(task.project) == canon]
-        delivered, rejects = {}, {}
-        if tasks:
-            with production_factory(request)() as uow:
-                delivered, rejects = read_delivered(uow, tasks), now_flow.read_rejects(uow, tasks)
-        return now_flow.shop_pieces(stage, tasks=tasks, delivered=delivered, rejects=rejects, boxes=facts.boxes,
-                                    inspected=facts.inspected, journal=facts.box_journal)
-    return now_flow.rest_of_run(header, stage, read)
+def _rests(request: Request, facts: flow.KitsetFacts, headers, stages) -> dict[str, dict[str, bool]]:
+    """{проект: чем закончить тираж, когда ОТК ждать нечего (`rest_of_run`)} — только у проектов, которые ждут ОТК или приёмки.
+    Сданное и брак читаются один раз на все их задания: число запросов списка с проектами не растёт (ревью #1330)."""
+    waiting = {project: header for project, header in headers.items() if now_flow.waits_for_qc(header, stages[project][0])}
+    if not waiting:
+        return {}
+    canons = {normalize_project_number(project) for project in waiting}
+    tasks = [task for task in facts.tasks if normalize_project_number(task.project) in canons]
+    delivered, rejects = {}, {}
+    if tasks:
+        with production_factory(request)() as uow:
+            delivered, rejects = read_delivered(uow, tasks), now_flow.read_rejects(uow, tasks)
+    shop = now_flow.shop_by_project(tasks, delivered, rejects, boxes=facts.boxes, inspected=facts.inspected, journal=facts.box_journal)
+    return {project: now_flow.rest_of_run(header, stages[project][0], lambda project=project: shop(project, stages[project][0]))
+            for project, header in waiting.items()}
 
 
 @router.get("")
@@ -242,6 +244,7 @@ def kitsets(
         holidays=holidays, weekdays=weekdays,
     )
     requests = _kit_requests(request, facts)
+    rests = _rests(request, facts, extra, stages)
     rows = []
     for kitset in items:
         stage, blocker = stages[kitset.project]
@@ -259,7 +262,7 @@ def kitsets(
             **_next(extra[kitset.project].next_actions(
                 stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
                 to_send=bool(now_flow.unsent_kbs(kitset, stage, requests)),
-                **_rest(request, facts, extra[kitset.project], stage, kitset.project),
+                **rests.get(kitset.project, {}),
             )),
         })
     rows = sort_kitsets(rows, sort, statuses)
@@ -863,7 +866,7 @@ def project_now(
         **_next(header.next_actions(
             stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
             to_send=bool(now_flow.unsent_kbs(kitset, stage, _kit_requests(request, facts))),
-            **_rest(request, facts, header, stage, kitset.project),
+            **_rests(request, facts, {kitset.project: header}, {kitset.project: (stage, _blocker)}).get(kitset.project, {}),
             ships=section_allowed(principal, ("shipping", "shipping_goods"), "edit"),
         )),
         "rights": {"work": rights.work, "quality": rights.quality, "shipping": rights.shipping, "kitting": rights.kitting},

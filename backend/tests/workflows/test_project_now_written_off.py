@@ -14,8 +14,8 @@ from app.modules.shipping.domain import FinishedGood, MoveContext
 from app.modules.techcards.kitsets import KitAssembly, Kitset
 from tests.production.test_api import production_api  # noqa: F401  (fixture)
 from tests.production.test_qc_board_projects import _board, _decide, _decide_box, _hand, _reject_box, _task
-from tests.production.test_qc_items import QUALITY
-from tests.workflows.test_coax_vswr_api import NOW, _as, _launch
+from tests.production.test_qc_items import QUALITY, _caliper, _pass_manual_checks
+from tests.workflows.test_coax_vswr_api import GOOD, NOW, _as, _body, _instrument, _launch
 
 PROJECT = "801К.1"
 EVERYTHING = {name: "edit" for name in ("projects", "production", "quality", "shipping", "techcards")}
@@ -95,7 +95,9 @@ def test_a_replacement_in_work_is_to_be_made_then_checked_then_accepted(producti
     _stock(4, 4)
     _done_by_hand(client)
     assert _next(client) == CHOICE
-    # Место под замену: задание закрыто с недостачей 1 — на списанную штуку тираж снова можно запустить.
+    # Экраном сегодня сюда не прийти: запуск считает списанную штуку запущенной («запускать больше нечего»), а закрыть задание с
+    # недостачей нельзя — недостача считается по сданному цехом, списание ОТК её не меняет (`application._shortfall`). Пока правило
+    # запуска не исправлено (полоса launch-replacement-written-off-1227), место под замену ставим прямо в базе.
     with app.state.production_uow_factory() as uow:
         uow.production.add(uow.production.get(UUID(task["id"])).complete(
             Decimal(4), Decimal(RUN), basis=FinishBasis.STAGES, at=NOW, by="Мастер", short=1))
@@ -114,6 +116,37 @@ def test_a_replacement_in_work_is_to_be_made_then_checked_then_accepted(producti
     assert checked.status_code == 200, checked.text
     _as(EVERYTHING)
     assert _next(client) == "Сдать в ОТК"  # ОТК принял, склад ГП ещё нет: списанным это не считается
+
+
+def test_four_items_accepted_and_one_written_off_by_items(production_api):  # noqa: F811
+    """Коробка из пяти, ОТК решает по изделиям: четыре «Годно», одно «Брак» → «Списание». Пока коробка не решена целиком — дело ОТК."""
+    client, _ = production_api
+    _card()
+    task = _task(client, PROJECT, "КБ1", quantity=RUN)
+    _hand(task, RUN)
+    caliper, analyser = _caliper(client), _instrument(client)
+    items = {item["position"]: item["serial_id"] for group in _board(client)["groups"] for item in group["items"]}
+    rejected = _decide(client, items[5], 0, "reject", defect_character="4.1 Обжим", defect_description="надрыв")
+    assert rejected.status_code == 200, rejected.text
+    _as({"production": "edit"}, name="Мастер")
+    version = next(item for group in _board(client)["groups"] for item in group["items"] if item["serial_id"] == items[5])["review_version"]
+    disposed = client.post(f"/api/production/qc/items/{items[5]}/disposition", json={
+        "version": version, "disposition": "Списание", "act_reference": "Акт 1"})
+    assert disposed.status_code == 200, disposed.text
+    _as(EVERYTHING)
+    assert _next(client) == "Проверить в ОТК"
+    for position in range(1, 5):
+        _as(QUALITY)
+        assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=position, name=f"sn{position}.csv")).status_code == 200
+        version = _pass_manual_checks(client, items[position], caliper)
+        accepted = _decide(client, items[position], version, "accept")
+        assert accepted.status_code == 200, accepted.text
+    _as(EVERYTHING)
+    assert _next(client) == "Принять на склад ГП"  # четыре годных ещё не на складе
+    _stock(4, 4)
+    assert _next(client) == "Изготовить 1 шт"
+    _done_by_hand(client)
+    assert _next(client) == CHOICE
 
 
 def test_an_item_written_off_by_its_own_check_is_the_same(production_api):  # noqa: F811

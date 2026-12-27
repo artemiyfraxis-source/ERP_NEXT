@@ -326,9 +326,7 @@ def deadlines(
     cards_of: dict[str, list] = {}
     for card in facts.cards:
         cards_of.setdefault(normalize_project_number(card.project), []).append(card)
-    tasks_of: dict[str, list] = {}
-    for task in tasks:
-        tasks_of.setdefault(normalize_project_number(task.project), []).append(task)
+    shop = project_now.shop_by_project(tasks, delivered, rejects, boxes=facts.boxes, inspected=facts.inspected, journal=facts.box_journal)
     unassigned = unassigned_pf(tasks, done_by_operation, grouped)
     plan_end = planned_finish(tasks, done_by_operation)
     # Нормы без времени — только у проектов без строки «Загрузки» (там их считает сама «Загрузка»).
@@ -349,15 +347,12 @@ def deadlines(
             continue
         made = extra.get(kitset.project) if kitset else None
         markers = project_markers(stage, plan_marks.get(project)) if stage is not None else None
-        own_tasks = tasks_of.get(project, [])
         words = [text for text, _place in project_now.next_actions(
             stage_name, terminal=False, tc_ready=bool(markers and markers.tc_ready),
             kit_picked=bool(markers and markers.kit_picked), ordered=made.ordered if made else ZERO,
             made=made.made if made else ZERO, shipped=made.shipped if made else ZERO, no_run=made.no_run if made else (),
             to_send=bool(kitset and project_now.unsent_kbs(kitset, stage, requests)),
-            **(project_now.rest_of_run(made, stage, lambda: project_now.shop_pieces(
-                stage, tasks=own_tasks, rejects=rejects, boxes=facts.boxes, inspected=facts.inspected, journal=facts.box_journal,
-                delivered={key: item for key, item in delivered.items() if item.project == project})) if made is not None else {}),
+            **(project_now.rest_of_run(made, stage, lambda: shop(project, stage)) if made is not None else {}),
         )] if stage is not None else []
         state, ready, why = forecast_of(work, no_etk=project in no_etk, stage=stage_name, zero=zero.get(project, 0))
         due = project_deadline(entry, snapshot, cards_of.get(project, []))
