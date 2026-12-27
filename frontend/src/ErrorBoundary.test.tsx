@@ -11,6 +11,9 @@ import { lazySection } from "./lazySection";
 vi.mock("./OperationsPage", () => ({
   get OperationsPage(): never { throw new TypeError("Failed to fetch dynamically imported module: /assets/OperationsPage-old.js"); },
 }));
+vi.mock("./HarnessPage", () => ({
+  get HarnessPage(): never { throw new TypeError("Failed to fetch dynamically imported module: /assets/HarnessPage-old.js"); },
+}));
 // A section that crashes while rendering (SHELL-01): the frame and its menu must survive.
 vi.mock("./NotificationsPage", () => ({
   NotificationsPage: () => { throw new Error("сломанный раздел"); },
@@ -30,6 +33,7 @@ function serveVersion(version: string | null) {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(window.navigator, "onLine");
   window.sessionStorage.clear();
   window.history.replaceState({}, "", "/");
 });
@@ -138,7 +142,81 @@ describe("SectionErrorBoundary", () => {
     const store = new DraftStore();
     store.set("u1", "requests:form-v2", { creationKey: "k", header: {}, lines: [{ name: "Несохранённая позиция" }] });
     render(<DraftProvider store={store} userId="u1"><SectionErrorBoundary><Boom message={STALE} /></SectionErrorBoundary></DraftProvider>);
-    expect(await screen.findByRole("alert")).toHaveTextContent("Вышла новая версия");
+    expect(await screen.findByText("Вышла новая версия — обновите страницу")).toBeInTheDocument();
+    expect(screen.getByText(/Есть неотправленный ввод: при обновлении страницы он может пропасть/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Обновить страницу" })).toHaveClass("secondary");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("the warning about unsent input stands next to the button before the server has answered", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const store = new DraftStore();
+    store.set("u1", "spec-unsaved:614К.1", [{ name: "строка" }]);
+    // The shell is up before a section is opened.
+    const shell = (node: React.ReactNode) => <DraftProvider store={store} userId="u1"><SectionErrorBoundary>{node}</SectionErrorBoundary></DraftProvider>;
+    const view = render(shell(<p>Главная</p>));
+    view.rerender(shell(<Boom message={STALE} />));
+    expect(screen.getByRole("alert")).toHaveTextContent("Есть неотправленный ввод");
+    expect(screen.getByRole("button", { name: "Обновить страницу" })).toBeInTheDocument();
+  });
+
+  const frame = (key: string, node: React.ReactNode) =>
+    <SectionErrorBoundary resetKey={key}><Suspense fallback={<p className="empty">Загрузка…</p>}>{node}</Suspense></SectionErrorBoundary>;
+  const Page = () => <h1>Склад открылся</h1>;
+
+  it("a failed section asks again the next time it is opened, once — no reload and no loop", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    serveVersion("v1");
+    rememberBuild("v1");
+    window.sessionStorage.setItem(KEY, String(Date.now()));
+    const load = vi.fn<() => Promise<{ Page: typeof Page }>>().mockRejectedValueOnce(new TypeError(STALE)).mockResolvedValue({ Page });
+    const Section = lazySection(load, (module) => module.Page);
+    const view = render(frame("a", <Section />));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Раздел не загрузился. Обновите страницу.");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(load).toHaveBeenCalledTimes(1);
+    view.rerender(frame("b", <Section />));
+    expect(await screen.findByRole("heading")).toHaveTextContent("Склад открылся");
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("without a connection the chunk is not asked for at all (the browser would remember the failure)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    serveVersion(null);
+    const reload = stubReload();
+    Object.defineProperty(window.navigator, "onLine", { configurable: true, get: () => false });
+    const load = vi.fn(async () => ({ Page }));
+    const Section = lazySection(load, (module) => module.Page);
+    const view = render(frame("a", <Section />));
+    expect(await screen.findByRole("alert")).toHaveTextContent("ERP не отвечает");
+    expect(load).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    Object.defineProperty(window.navigator, "onLine", { configurable: true, get: () => true });
+    view.rerender(frame("b", <Section />));
+    expect(await screen.findByRole("heading")).toHaveTextContent("Склад открылся");
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it("the harness screen sees the shell's unsent form: a missing chunk does not reload it away", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const principal: Principal = {
+      user: { id: "10000000-0000-0000-0000-000000000001", email: "staff@example.test", name: "Сотрудник", department: "КБ" },
+      roles: ["operator"], access_level: "operator", permissions: { projects: "edit" },
+    };
+    window.sessionStorage.setItem(`erp.drafts:${principal.user.id}`, JSON.stringify({ build: "x", entries: {
+      "requests:form-v2": { schema: "1", value: { creationKey: "k", header: {}, lines: [{ name: "Несохранённая позиция" }] } },
+    } }));
+    window.history.replaceState({}, "", "/?section=projects&project=614&harness=1");
+    const reload = stubReload();  // a snapshot of the address: after the move to the harness
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      return new Response(JSON.stringify(path === "/api/auth/me" ? principal : path === "/version.json" ? { version: "v2" } : {}),
+        { status: path.startsWith("/api/auth/ui") ? 404 : 200, headers: { "Content-Type": "application/json" } });
+    });
+    render(<App />);
+    expect(await screen.findByText("Вышла новая версия — обновите страницу")).toBeInTheDocument();
+    expect(screen.getByText(/Есть неотправленный ввод/)).toBeInTheDocument();
     expect(reload).not.toHaveBeenCalled();
   });
 

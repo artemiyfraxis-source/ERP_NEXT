@@ -123,7 +123,19 @@ describe("UpdateBanner", () => {
     expect(reload).toHaveBeenCalled();
   });
 
-  it("a failed chunk of the old build (erp:stale-build) makes the reload pending without a version change", async () => {
+  it("a failed chunk of the old build (erp:stale-build) makes the reload pending before the next version poll", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serve([{ version: "v1", news: [] }, { version: "v2", news: [] }]);
+    render(<UpdateBanner pollMs={60_000} idleMs={3000} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    act(() => { window.dispatchEvent(new Event("erp:stale-build")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("a chunk that failed while the server still serves this build: no «new version», no reload", async () => {
     vi.useFakeTimers();
     const reload = vi.fn();
     vi.stubGlobal("location", { ...window.location, reload });
@@ -132,7 +144,8 @@ describe("UpdateBanner", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     act(() => { window.dispatchEvent(new Event("erp:stale-build")); });
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
-    expect(reload).toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("a chunk that failed for want of a connection does not reload into the browser's error page", async () => {

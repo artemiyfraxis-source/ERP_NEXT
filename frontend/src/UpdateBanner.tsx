@@ -82,9 +82,9 @@ export function UpdateBanner({ pollMs = POLL_MS, idleMs = IDLE_MS }: { pollMs?: 
     const stopCounting = countWrites();
     let pending = false;
     let cancelled = false;
-    // A chunk failed (ErrorBoundary.watchStaleBuild): a newer build is on the server. Only while the server answers —
-    // offline the reload would put the browser's error page over the ERP.
-    const stale = () => { void askServerBuild().then((build) => { if (!cancelled && build !== "down") pending = true; }); };
+    // A chunk failed (ErrorBoundary.watchStaleBuild): reload only for another build on the server. The same build would
+    // fail the same way after every reload; offline the reload would put the browser's error page over the ERP.
+    const stale = () => { void askServerBuild().then((build) => { if (!cancelled && build === "new") pending = true; }); };
     window.addEventListener(STALE_BUILD_EVENT, stale);
 
     void fetchVersion().then((current) => {

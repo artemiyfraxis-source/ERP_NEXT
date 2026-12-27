@@ -3,7 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Principal } from "./api";
 
-// Разделы качаются по одному; те, где ждут скан, — заранее тому, чья это работа (27.12.2026).
+// Разделы качаются по одному; те, где ждут скан, — заранее всем, у кого они в меню (27.12.2026). Модули в файле
+// качаются один раз: сначала случаи, где качать нечего.
 const fetched = vi.hoisted(() => new Set<string>());
 vi.mock("./FulfillmentPage", () => { fetched.add("kitting"); return { FulfillmentPage: () => <h1>Экран комплектации</h1> }; });
 vi.mock("./ProductionIntakePage", () => { fetched.add("intake"); return { ProductionIntakePage: () => <h1>Экран приёмки</h1> }; });
@@ -24,25 +25,39 @@ const menu = async () => within(await screen.findByRole("navigation", { name: "�
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState({}, "", "/"); });
 
-it("«Сегодня» of a person without scanning work fetches no section", async () => {
+/** Longer than the idle fallback: a preload that was going to start has started. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 500));
+
+it("a person without the scanning sections in the menu fetches neither", async () => {
   serve(person("КБ", { requests: "view", procurement: "view" }));
   render(<App />);
   await menu();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle();
   expect([...fetched]).toEqual([]);
 });
 
-it("a storekeeper gets the scanning sections ahead: opened, they are on screen with the click", async () => {
-  serve(person("Склад", { receiving: "edit", warehouse: "edit", fulfillment: "edit", shipping_goods: "edit" }));
+it("the ТСД has its own screen and fetches neither, whatever the rights", async () => {
+  window.history.replaceState({}, "", "/?section=tsd");
+  serve(person("Склад", { warehouse: "edit", fulfillment: "edit", shipping_goods: "edit" }));
+  render(<App />);
+  await waitFor(() => expect(document.title).toBe("ТСД склада — Fraxis ERP"));
+  await settle();
+  expect([...fetched]).toEqual([]);
+});
+
+it("whoever has them in the menu gets them ahead, own work or not: opened, they are on screen with the click", async () => {
+  // Not this person's «Моя работа»: the rights only let them look.
+  serve(person("КБ", { requests: "edit", projects: "edit", techcards: "edit", warehouse: "view", fulfillment: "view", shipping: "view" }));
   render(<App />);
   const nav = await menu();
   await waitFor(() => expect([...fetched].sort()).toEqual(["intake", "kitting"]));
+  for (const toggle of nav.queryAllByRole("button", { expanded: false })) fireEvent.click(toggle);
   fireEvent.click(nav.getByRole("button", { name: /Комплектация и выдача/ }));
   // getBy, not findBy: no «Загрузка…» in between, so the scanner's next keys meet the section's own listener.
   expect(screen.getByRole("heading", { name: "Экран комплектации" })).toBeInTheDocument();
   fireEvent.click(nav.getByRole("button", { name: /Приёмка с производства/ }));
   expect(screen.getByRole("heading", { name: "Экран приёмки" })).toBeInTheDocument();
   // Any other section comes when it is opened.
-  fireEvent.click(nav.getByRole("button", { name: "Склад" }));
+  fireEvent.click(nav.getAllByRole("button", { name: "Склад" }).find((button) => button.classList.contains("nav-item"))!);
   expect(await screen.findByRole("heading", { name: "Экран склада" })).toBeInTheDocument();
 });

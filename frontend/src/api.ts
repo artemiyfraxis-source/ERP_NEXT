@@ -3579,6 +3579,8 @@ const SESSION_CHANNEL = "erp-session";
 
 let sessionUser: string | null = null;
 let connectionLost = false;
+/** The last request got no answer at all, and nothing has answered since. */
+export const isConnectionLost = () => connectionLost;
 type Parked = { resume: () => void; fail: (reason: unknown) => void };
 const parked = new Set<Parked>();
 

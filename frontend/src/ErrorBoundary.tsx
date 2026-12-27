@@ -39,7 +39,16 @@ const CHUNK_TEXT: Record<ServerBuild, string> = {
   down: "Раздел не загрузился: ERP не отвечает. Когда связь вернётся, обновите страницу.",
 };
 
+/** A chunk that was not asked for: there is no connection (lazySection). */
+export class ChunkNotRequested extends Error {
+  constructor() { super("Кусок сборки не запрошен: нет связи с ERP"); }
+}
+
+/** Sections whose load failed: they ask again the next time they are opened (lazySection fills it). */
+export const renewOnNextOpen = new Set<() => void>();
+
 export function isChunkLoadError(error: unknown): boolean {
+  if (error instanceof ChunkNotRequested) return true;
   const message = error instanceof Error ? error.message : String(error ?? "");
   return CHUNK_ERROR.test(message);
 }
@@ -70,7 +79,9 @@ export function watchStaleBuild(target: Window = window): () => void {
 }
 
 type Props = { children: ReactNode; resetKey?: string };
-type State = { error: unknown; at: Date | null; build: ServerBuild | null };
+type State = { error: unknown; at: Date | null; build: ServerBuild | null; unsent: boolean };
+const NO_ERROR: State = { error: null, at: null, build: null, unsent: false };
+const UNSENT_TEXT = "Есть неотправленный ввод: при обновлении страницы он может пропасть. Сначала вернитесь в тот раздел и сохраните его.";
 
 const pad = (value: number) => String(value).padStart(2, "0");
 /** «22.12 15:05:30» по часам цеха — так же, как время в журналах сервера. */
@@ -82,11 +93,11 @@ const stamp = (at: Date) => {
 // Wraps the routed content inside the frame: the menu stays, the section shows why it is empty. Inner boundaries
 // (the harness editor's) catch their own errors first; this one only gets what would otherwise blank the app.
 export class SectionErrorBoundary extends Component<Props, State> {
-  state: State = { error: null, at: null, build: null };
+  state: State = NO_ERROR;
   private alive = false;
 
   static getDerivedStateFromError(error: unknown): State {
-    return { error, at: new Date(), build: null };
+    return { error, at: new Date(), build: null, unsent: false };
   }
 
   componentDidMount() { this.alive = true; }
@@ -96,27 +107,35 @@ export class SectionErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: unknown, info: ErrorInfo) {
     console.error("ERP: раздел не открылся", error, info.componentStack);
     if (!isChunkLoadError(error)) return;
+    // Only now, with the error on screen: renewed on the rejection itself, React's retry of the suspended tree would
+    // ask for the chunk again and again.
+    renewOnNextOpen.forEach((renew) => renew());
+    renewOnNextOpen.clear();
+    // The warning stands next to the button from the start, before the server has answered.
+    this.setState({ unsent: hasUnsentDrafts() });
     void askServerBuild().then((build) => {
       // Another section was opened meanwhile: the late answer neither writes there nor reloads.
       if (!this.alive || this.state.error !== error) return;
-      this.setState({ build });
-      if (build !== "down" && !hasUnsentDrafts()) reloadOnceForStaleBuild();
+      const unsent = hasUnsentDrafts();
+      this.setState({ build, unsent });
+      if (build !== "down" && !unsent) reloadOnceForStaleBuild();
     });
   }
 
   componentDidUpdate(previous: Props) {
-    if (this.state.error && previous.resetKey !== this.props.resetKey) this.setState({ error: null, at: null, build: null });
+    if (this.state.error && previous.resetKey !== this.props.resetKey) this.setState(NO_ERROR);
   }
 
   render() {
-    const { error, at, build } = this.state;
+    const { error, at, build, unsent } = this.state;
     if (!error) return this.props.children;
     if (isChunkLoadError(error)) {
       return (
         <section className="page section-error">
           {/* Until the server answers: the reason is not yet known. */}
           {build ? <p className="error-banner" role="alert">{CHUNK_TEXT[build]}</p> : <p className="empty">Загрузка…</p>}
-          <button type="button" className="primary" onClick={() => window.location.reload()}>Обновить страницу</button>
+          {unsent && <p className="warning-inline" role="alert">{UNSENT_TEXT}</p>}
+          <button type="button" className={unsent ? "secondary" : "primary"} onClick={() => window.location.reload()}>Обновить страницу</button>
         </section>
       );
     }
