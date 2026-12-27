@@ -13,6 +13,7 @@ import pytest
 
 from app.modules.fulfillment.domain import item_index_key
 from app.modules.production.plan import KitStage, ProjectStage
+from app.modules.production.qc_pieces import BoxRejectCounts
 from app.modules.techcards.kitsets import KitAssembly, KitComponent
 from app.workflows import project_now
 from app.workflows.project_deadlines_api import blocking_step, blocking_steps
@@ -60,7 +61,8 @@ def test_the_next_step_names_what_holds_the_project(case):
     facts = {name: Decimal(case[name]) for name in ("ordered", "made", "shipped")}
     steps = project_now.next_actions(
         case["stage"], terminal=False, tc_ready=case["tc_ready"], kit_picked=case["kit_picked"], **facts,
-        no_run=case["no_run"], remainder=case["remainder"], to_send=case["to_send"], to_ship=case["shelf"] > 0,
+        no_run=case["no_run"], remainder=case["remainder"], make_rest=case.get("make_rest", False), to_send=case["to_send"],
+        to_ship=case["shelf"] > 0,
     )
     assert [list(step) for step in steps] == case["steps"]
     assert {place for _text, place in steps} <= set(project_now.STEP_PLACES)
@@ -71,7 +73,8 @@ def test_the_list_says_how_many_to_ship_instead_of_the_button_words(case):
     """Список проектов кнопки не знает: там «Отгрузить N шт» ссылкой, как и было."""
     facts = {name: Decimal(case[name]) for name in ("ordered", "made", "shipped")}
     text, _place = project_now.next_action(case["stage"], terminal=False, tc_ready=case["tc_ready"], kit_picked=case["kit_picked"],
-                                           to_send=case["to_send"], no_run=case["no_run"], **facts)
+                                           to_send=case["to_send"], no_run=case["no_run"], remainder=case["remainder"],
+                                           make_rest=case.get("make_rest", False), **facts)
     words = [step[0] for step in case["steps"]]
     assert text == (f"Отгрузить {facts['made'] - facts['shipped']} шт" if words == ["Заявка на отгрузку"] else " · ".join(words))
 
@@ -87,6 +90,18 @@ def test_the_run_of_the_project_is_whole_only_when_every_kb_has_one(case):
     assert list(facts.no_run) == case["no_run"]
     closes = ["Закрыть проект", "close"] in case["steps"]
     assert (facts.all_shipped, facts.work_over("Готово"), facts.work_days_left is None) == (closes, closes, closes)
+
+
+@pytest.mark.parametrize("case", [case for case in NEXT if any("pieces" in kb for kb in case.get("kbs", ()))], ids=lambda case: case["name"])
+def test_the_rest_of_the_run_follows_the_pieces_of_each_kb(case):
+    """Списанному от ОТК ничего не нужно; ждущее решения, на доработке и проверенное, но не принятое, — нужно."""
+    live = [SimpleNamespace(index=kb["index"], run=Decimal(kb["run"])) for kb in case["kbs"]]
+    goods = [SimpleNamespace(project="801К.1", item_index=kb["index"], accepted=Decimal(kb["accepted"]), shipped=Decimal(kb["sent"]),
+                             sent=Decimal(kb["sent"])) for kb in case["kbs"]]
+    stage = ProjectStage(case["stage"], tuple(KitStage(kb["index"], case["stage"]) for kb in case["kbs"]))
+    pieces = {item_index_key(kb["index"]): project_now.KbPieces(**{name: Decimal(value) for name, value in kb["pieces"].items()}) for kb in case["kbs"]}
+    rest = project_now.rest_of_run(_facts(SimpleNamespace(project="801К.1", live_assemblies=live), goods), stage, lambda: pieces)
+    assert (rest.get("remainder", False), rest.get("make_rest", False)) == (case["remainder"], case["make_rest"])
 
 
 def test_many_kbs_without_a_run_do_not_stretch_the_line():
@@ -124,8 +139,8 @@ def test_the_remainder_is_a_choice_only_when_nothing_more_was_handed_in(stage, k
         SimpleNamespace(project="801К.1", item_index=name, accepted=Decimal(accepted), shipped=Decimal(sent), sent=Decimal(sent))
         for name, (_run, accepted, sent, _stage) in zip(names, kbs)])
     ladder = ProjectStage(stage, tuple(KitStage(name, kb[3], manual=True) for name, kb in zip(names, kbs)))
-    pieces = {item_index_key(name): Decimal(value) for name, value in handed.items()}
-    assert project_now.remainder_open(facts, ladder, lambda: pieces) is expected
+    pieces = {item_index_key(name): project_now.KbPieces(handed=Decimal(value)) for name, value in handed.items()}
+    assert project_now.rest_of_run(facts, ladder, lambda: pieces).get("remainder", False) is expected
 
 
 def test_pieces_given_from_stock_do_not_hide_what_the_shop_handed_in():
@@ -133,31 +148,38 @@ def test_pieces_given_from_stock_do_not_hide_what_the_shop_handed_in():
     good = SimpleNamespace(project="801К.1", item_index="КБ1", accepted=Decimal(50), shipped=Decimal(50), sent=Decimal(50), transferred=Decimal(30))
     facts = _facts(_kitset("70"), [good])
     stage = ProjectStage("Готово", (KitStage("КБ1", "Готово", manual=True),))
-    assert project_now.remainder_open(facts, stage, lambda: {item_index_key("КБ1"): Decimal(25)}) is False
-    assert project_now.remainder_open(facts, stage, lambda: {item_index_key("КБ1"): Decimal(20)}) is True
+    for handed, open_ in ((25, False), (20, True)):
+        pieces = {item_index_key("КБ1"): project_now.KbPieces(handed=Decimal(handed))}
+        assert project_now.rest_of_run(facts, stage, lambda: pieces).get("remainder", False) is open_
 
 
-def test_the_shop_is_read_only_when_the_rest_already_agrees():
+def test_the_shop_is_read_only_for_a_run_that_waits_for_quality_control():
     def read():
         raise AssertionError("читать нечего")
-    facts = _facts(_kitset("70"), [_good("30")])
-    for status in ("В работе", "ОТК"):
-        assert project_now.remainder_open(facts, ProjectStage(status, ()), read) is False
+    for status in ("Новый", "В работе", "Принято складом", "Упаковано", "Отгружено"):
+        assert project_now.rest_of_run(_facts(_kitset("70"), [_good("30")]), ProjectStage(status, ()), read) == {}
+    assert project_now.rest_of_run(_facts(_kitset("70"), [_good("70")]), ProjectStage("Готово", ()), read) == {}
 
 
 def test_handed_in_takes_the_largest_of_the_shop_the_boxes_and_the_manual_quantities():
     from app.modules.production.plan import KbProgress
     from app.modules.production.traceability import BoxStatus
     final = SimpleNamespace(id="op")
-    task = SimpleNamespace(id="t", item="КБ1", quantity=70, status=SimpleNamespace(value="Запущено"), final_operation=final)
+    task = SimpleNamespace(id="t", number="ПЗ-1", item="КБ1", quantity=70, status=SimpleNamespace(value="Запущено"), final_operation=final)
     box = SimpleNamespace(id="b", task_id="t", operation_id="op", status=BoxStatus.OPERATOR_CLOSED, quantity=20)
     kit = KitStage("КБ1", "Готово", progress=KbProgress(run=70, started=70, done=60, qc=55))
-    delivered = {"801К.1|1": SimpleNamespace(item_index="КБ1", delivered=Decimal(50))}
+    delivered = {"801К.1|1": SimpleNamespace(item_index="КБ1", delivered=Decimal(50), tasks=(SimpleNamespace(number="ПЗ-1", delivered=Decimal(50)),))}
 
     def count(**facts):
-        values = {"tasks": [task], "delivered": {}, "boxes": [box], **facts}
-        return project_now.handed_in_pieces(values.pop("stage", ProjectStage("Готово", ())), **values)[item_index_key("КБ1")]
-    assert (count(), count(delivered=delivered), count(delivered=delivered, stage=ProjectStage("Готово", (kit,)))) == (20, 50, 60)
+        values = {"tasks": [task], "delivered": {}, "boxes": [box], "rejects": {}, **facts}
+        return project_now.shop_pieces(values.pop("stage", ProjectStage("Готово", ())), **values)[item_index_key("КБ1")]
+    found = [count(), count(delivered=delivered), count(delivered=delivered, stage=ProjectStage("Готово", (kit,)))]
+    assert [(own.handed, own.in_work) for own in found] == [(20, 50), (50, 20), (60, 20)]
+    closed = SimpleNamespace(**{**vars(task), "status": SimpleNamespace(value="Выполнено")})
+    assert count(tasks=[closed]).in_work == 0  # закрытое с недостачей замену не делает: её запускают новым заданием
+    # Брак коробки: списанное (и «как есть» старых решений) — одно, ждущее решения и доработка — другое.
+    own = count(rejects={"t": BoxRejectCounts(pending=1, rework=2, rechecking=3, use_as_is=1, scrapped=4, conceded=5)})
+    assert (own.written_off, own.undecided) == (5, 6)
 
 
 def _kitset(*runs):

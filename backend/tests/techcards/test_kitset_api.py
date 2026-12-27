@@ -26,6 +26,8 @@ from app.shared.persistence import Base, create_schema
 from app.workflows import project_kitset as flow
 from app.modules.techcards import kitset_api as api
 from tests.factories import Actor
+from tests.production.test_api import launch_from_card
+from tests.production.test_qc_items import _hand as hand_box
 from tests.techcards.calc_sheets import FakeSheets, calc_sheets
 
 
@@ -1602,6 +1604,22 @@ def test_the_projects_table_reads_a_fixed_number_of_statements_and_no_purchasing
         statements.clear()
         assert len(client.get("/api/techcards/kitsets").json()["items"]) == 2
         assert len(statements) == one
+
+        # Проекты, которые ждут ОТК: сданное и брак читаются один раз на все их задания, а не на каждый проект.
+        def reads_with_boxes_at_qc(project):
+            app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit", "production": "edit"})
+            for number, (kb, run) in enumerate((("КБ1", 10), ("КБ2", 4))):
+                launched = launch_from_card(client, f"qc-{len(boxes)}-{number}", project, kb, run, [("OP-1", "Сборка", 60, 0)])
+                assert launched.status_code == 200, launched.text
+                hand_box(launched.json()["task"], run, minutes=len(boxes) * 2 + number)
+            boxes.append(project)
+            statements.clear()
+            items = {item["project"]: item for item in client.get("/api/techcards/kitsets").json()["items"]}
+            assert [items[name]["status"] for name in boxes] == ["ОТК"] * len(boxes)
+            assert [items[name]["next_step"] for name in boxes] == ["Проверить в ОТК"] * len(boxes)
+            return len(statements)
+        boxes: list[str] = []
+        assert reads_with_boxes_at_qc("708К.4") == reads_with_boxes_at_qc("709К.1"), statements
     finally:
         event.remove(Engine, "before_cursor_execute", count)
 
