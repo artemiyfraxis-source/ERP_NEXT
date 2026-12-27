@@ -5,8 +5,12 @@ name: erp
 
 services:
   db:
-    image: postgres:16
+    image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # digests: README.md «Образы и пакеты»
     restart: unless-stopped
+    # Memory and processor (README.md «Ядра и память»): the database has no limit and goes last when the host runs out;
+    # every other container has its own ceiling.
+    oom_score_adj: -500
+    cpu_shares: 2048
     environment:
       POSTGRES_DB: erp
       POSTGRES_USER: erp
@@ -67,6 +71,13 @@ services:
     build: { context: .., dockerfile: Dockerfile }
     image: erp-next:latest
     restart: unless-stopped
+    # 2 GB for each of the 8 processes, /tmp included; over the ceiling only this container loses a process.
+    mem_limit: ${ERP_API_MEMORY:-16g}
+    memswap_limit: ${ERP_API_MEMORY:-16g}
+    oom_score_adj: 300
+    # The code and the site belong to root and are read-only: the process writes only to /tmp and its mounts.
+    read_only: true
+    tmpfs: ["/tmp:size=2g,mode=1777,nosuid,nodev,noexec"]
     depends_on:
       db: { condition: service_healthy }
     env_file: ${ERP_HOME:-/opt/erp}/config/.env
@@ -78,6 +89,7 @@ services:
       ERP_AUTO_MIGRATE: ${ERP_AUTO_MIGRATE:-0}
       SUPPLYMAP_SOURCE_REPOSITORY: /opt/supplymap
       ERP_DEVICE_LOG_DIR: /app/data/import/devices
+      ERP_REPORT_DIR: /app/data/import   # where a one-off command without a path puts its report
       # uvicorn worker processes (backend/docker-entrypoint.sh); 1 = one process, as before 26.10.2026. Each process has
       # its own pool of ERP_DB_POOL_SIZE + ERP_DB_MAX_OVERFLOW connections — db max_connections must cover them all.
       ERP_API_WORKERS: ${ERP_API_WORKERS:-8}
@@ -99,6 +111,12 @@ services:
   worker:
     image: erp-next:latest
     restart: unless-stopped
+    mem_limit: ${ERP_WORKER_MEMORY:-4g}
+    memswap_limit: ${ERP_WORKER_MEMORY:-4g}
+    oom_score_adj: 300
+    cpu_shares: 512
+    read_only: true
+    tmpfs: ["/tmp:size=1g,mode=1777,nosuid,nodev,noexec"]
     depends_on:
       api: { condition: service_healthy }
     env_file: ${ERP_HOME:-/opt/erp}/config/.env
@@ -109,8 +127,10 @@ services:
     command: ["python", "-m", "app.outbox_worker"]
 
   caddy:
-    image: caddy:2
+    image: caddy:2@sha256:0c994536bddb66445885237f1a5dcc1916bccea922661c76b4e9fc24061f9b52
     restart: unless-stopped
+    mem_limit: 1g
+    memswap_limit: 1g
     depends_on: [api]
     ports: ["80:80", "${ERP_HTTPS_PUBLISH:-443}:443"]
     environment:
@@ -122,8 +142,11 @@ services:
       - caddy_config:/config
 
   backup:
-    image: postgres:16
+    image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54
     restart: unless-stopped
+    mem_limit: 2g
+    memswap_limit: 2g
+    cpu_shares: 512
     depends_on:
       db: { condition: service_healthy }
     environment:

@@ -15,7 +15,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "0280_delivery_record_marks"
-down_revision = "0278_vna_port_cables"
+down_revision = "0281_scan_job_reread"
 branch_labels = None
 depends_on = None
 DESTRUCTIVE = False

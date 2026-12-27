@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import csv
 import os
+import sys
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
@@ -111,13 +112,17 @@ def summarize(changes: list[Change], scanned: Counter) -> list[dict]:
     return rows
 
 
+def summary_of(path: Path) -> Path:
+    return path.with_suffix(".summary.csv")
+
+
 def write_reports(changes: list[Change], scanned: Counter, path: Path) -> Path:
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle, delimiter=";")
         writer.writerow(["таблица", "строка", "поле", "было", "стало", "правило", "статус"])
         for change in changes:
             writer.writerow([change.table, change.row_id, change.field, change.old, change.new, change.rule, change.status])
-    summary_path = path.with_suffix(".summary.csv")
+    summary_path = summary_of(path)
     rows = summarize(changes, scanned)
     with summary_path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle, delimiter=";")
@@ -178,21 +183,25 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true", help="отчёт, ничего не меняет")
     mode.add_argument("--apply", action="store_true", help="записать «применить» через домен")
-    parser.add_argument("--report", default="", help="путь к CSV (по умолчанию address-normalize-<время>.csv)")
+    parser.add_argument("--report", default="", help="путь к CSV (по умолчанию address-normalize-<время>.csv, на сервере — в папке отчётов import/)")
     parser.add_argument("--database-url", default=os.environ.get("ERP_DATABASE_URL", ""))
     args = parser.parse_args(argv)
     if not args.database_url:
         parser.error("нужен --database-url или ERP_DATABASE_URL")
     from app.database import build_engine
     from app.shared.clock import shop_now
+    from app.shared.report_files import default_report, why_not_writable
 
+    path = Path(args.report) if args.report else default_report(f"address-normalize-{shop_now():%Y%m%d-%H%M%S}.csv")
+    if refused := why_not_writable(path, summary_of(path)):
+        print(f"Отчёт не записать, база не тронута: {refused}", file=sys.stderr)
+        return 2
     engine = build_engine(args.database_url)
     sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     with sessions() as session:
         changes, scanned = scan(session)
     if args.apply:
         apply(sessions, changes, shop_now())
-    path = Path(args.report or f"address-normalize-{shop_now():%Y%m%d-%H%M%S}.csv")
     summary_path = write_reports(changes, scanned, path)
     print("Режим:", "применено" if args.apply else "пробный прогон, ничего не изменено")
     for row in summarize(changes, scanned):
