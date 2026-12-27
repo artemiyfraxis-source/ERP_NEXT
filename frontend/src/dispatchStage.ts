@@ -1,6 +1,9 @@
 /* Единая лестница этапов отправки (владелец 29.10.2026): одна на «Данные отправок» (менеджер) и «Приёмка с
    производства» (кладовщик). Этап проекта приходит словом сервера, этап отправки считается по её статусу и
-   проекту; чего не знаем (Новый, ТК готова, КБ набрана…) — «В ожидании». */
+   проекту; чего не знаем (Новый, ТК готова, КБ набрана…) — «В ожидании».
+   Одно состояние — одно слово: доска, «Отправки», «Журнал», карточка и итоги действий называют отправку
+   `shipmentStageLabel`, цвет слова — `statusTone.ts`. Статус записи («Упакована», «Закрыта»…) — подсказка, скрытая
+   колонка «Статус отправки» и Excel. */
 
 export type DispatchStage = "waiting" | "production" | "ready" | "accepted" | "packed" | "to_ship" | "shipped";
 
@@ -27,7 +30,19 @@ export function projectDispatchStage(projectStage: string): DispatchStage {
 export function shipmentDispatchStage(shipment: { status: string; ready_to_ship?: boolean }, projectStage: string): DispatchStage | null {
   if (shipment.status === "Отменена") return null;
   if (shipment.status === "Отгружена" || shipment.status === "Закрыта") return "shipped";
-  if (shipment.status === "Упакована") return shipment.ready_to_ship ? "to_ship" : "packed";
+  // Набранная без документов (самовывоз), которой всего хватает, уезжает так же, как упакованная: доска ставит её туда же.
+  if (shipment.ready_to_ship && ["Собрана", "Упакована"].includes(shipment.status)) return "to_ship";
+  if (shipment.status === "Упакована") return "packed";
   const own = projectDispatchStage(projectStage);
   return stageRank(own) > stageRank("accepted") ? "accepted" : own;
 }
+
+/** Слово этапа отправки — колонка доски, в которой она стоит; отменённая — «Отменена». */
+export const shipmentStageLabel = (shipment: { status: string; ready_to_ship?: boolean }) => stageLabel(shipmentDispatchStage(shipment, "Принято складом"));
+
+/** Что значит статус записи — подсказка к слову этапа: закрытая и ждущая документов обе «Отгружено». */
+const STATUS_HINT: Record<string, string> = {
+  "Новая": "ничего не набрано", "Собрана": "набрана, документы не сформированы", "Упакована": "упакована", "Отгружена": "уехала, не закрыта",
+  "Закрыта": "уехала, документы на месте", "Отменена": "набранное вернулось на склад",
+};
+export const shipmentStageHint = (shipment: { status: string }) => STATUS_HINT[shipment.status] ? `Статус «${shipment.status}»: ${STATUS_HINT[shipment.status]}` : `Статус «${shipment.status}»`;

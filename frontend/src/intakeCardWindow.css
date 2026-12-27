@@ -9,3 +9,11 @@
 .icw-qty-edit .ship-qty { width: 96px; text-align: right; }
 .icw-fold-row .intake-fold { flex: 0 1 auto; width: auto; }
 .icw-fold-row { display: flex; align-items: center; gap: 8px; }
+/* «Мои действия · Открытые · Все» над таблицей «Отправки». */
+.sd-views { display: inline-flex; flex-wrap: wrap; gap: 8px; }
+/* Итог «Заявка создана…» на странице: сразу под ним — ссылка на карточку новой отправки. */
+.icw-made { margin: -8px 0 16px; }
+/* Уехала, но ждёт документов: одна строка над шагами. */
+.board-window .icw-not-closed { margin: 0 0 12px; }
+/* «Исправить историю» — в самой карточке: рамка окна одна. */
+.icw-history > .ship-data { padding: 0; border: 0; background: none; box-shadow: none; }

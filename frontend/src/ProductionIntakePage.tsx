@@ -1,6 +1,6 @@
 import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { failureText, shippingApi, type ItemAddressee, type Principal, type ProjectAddressee, type ProjectForecast } from "./api";
+import { ApiError, failureText, shippingApi, type ItemAddressee, type Principal, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
 import { DispatchCard } from "./DispatchCard";
 import type { DispatchStage } from "./dispatchStage";
 import { IntakePositions } from "./IntakePositionsWindow";
@@ -23,7 +23,7 @@ import { FinishedStockIntakeWindow } from "./FinishedStockIntakeWindow";
 import { JournalView, useDocLink } from "./ShipmentJournal";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
-import { ShipmentDataWindow } from "./ShipmentData";
+import { offBoardCard } from "./offBoardCard";
 import { ShipmentDataTable } from "./ShipmentDataTable";
 import { shipmentTitle } from "./shipmentTitle";
 import "./productionIntake.css";
@@ -35,6 +35,8 @@ import { parseServerTime } from "./serverTime";
    проверками, что раньше, строка «⚠» говорит, чего не хватает и кто вносит. Клик по карточке — окно со строками по КБ
    и правкой данных на месте. Принимает, упаковывает и отгружает кладовщик («Отгрузка — склад»); менеджер («Отгрузка») —
    данные отправки, заявки, разрешение упаковки. Отгрузка уезжает целиком, по одной тем же `/ship` со своей версией. */
+
+const LOST_LINK = "Отправка из ссылки не найдена — возможно, ссылка неполная. Найдите её в «Журнале».";
 
 /** Старые ссылки `?tab=…` и вкладки бывшей «Отгрузки» подсвечивают свою колонку. */
 const TAB_COLUMN: Record<string, ColumnId> = { waiting: "production", production: "production", ready: "production", accepted: "accepted", stock: "accepted", pack: "accepted",
@@ -119,7 +121,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [deliveryEdit, setDeliveryEdit] = useState<{ project: string; items: ItemAddressee[] } | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
-  const [result, setResult] = useState<Result>(NOTHING);
+  /** Отправки из ссылки нет: говорим об этом, а доска работает. */
+  const [lostLink, setLostLink] = useState("");
+  /** Итог действия; `open` — отправка, которую оно завело: её открывают прямо отсюда. */
+  const [result, setResult] = useState<Result & { open?: string }>(NOTHING);
   const setNotice = (done: string, said: string[] = []) => setResult({ done, said });
   const [busy, setBusy] = useState("");
   // «Больше заказа» при пакетной упаковке: окно ERP, ответ — «Отгрузить больше заказа» (true) или «Вернуться» (false).
@@ -128,7 +133,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [accepting, setAccepting] = useState<ReturnType<typeof acceptPlan> | null>(null);
   const [rollingBack, setRollingBack] = useState<RollingBack | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
-  // `?tab=journal` открывает только «Журнал»; `?shipment=` — окно отправки, а если её нет на доске (старше 30 дней, отменена) — «Журнал».
+  // `?shipment=` — карточка отправки, какой бы старой она ни была; `?tab=journal&shipment=` — «Журнал» с ней одной.
   const linkedShipment = useRef(linked.current.get("tab") === "journal" ? null : linked.current.get("shipment"));
   // `&focus=` — поле окна отправки, к которому ведёт действие менеджера из карточки проекта («Вписать № УПД…»).
   const [card, setCard] = useState<{ id: string; focus: FocusField | null } | null>(linkedShipment.current ? { id: `s:${linkedShipment.current}`, focus: linked.current.get("focus") } : null);
@@ -137,7 +142,6 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
   const [permissionProject, setPermissionProject] = useState<{ project: string; items?: string[] } | null>(null);
-  const [shipmentData, setShipmentData] = useState<string | null>(null);
   const pageRef = useRef<HTMLElement>(null);
   const userId = principal.user.id;
   const [view, setView] = useState<IntakeView>(() => linkedView(linked.current) ?? savedView(userId).view);
@@ -151,18 +155,21 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   /** Сотрудник выбрал вид: он — в адресе и в памяти, а отправка, вкладка и поле из ссылки, по которой пришли, — нет. */
   function choose(next: IntakeView) {
     const journal = next === "journal" || next === "positions" ? next : journalMode;
-    setView(next); setJournalMode(journal); setLinkedOnly("");
+    setView(next); setJournalMode(journal); setLinkedOnly(""); setLostLink("");
     for (const name of ["tab", "shipment", "focus"]) setUrlParam(name, null);
     setUrlParam("view", next, "board");
     try { window.localStorage.setItem(viewKey(userId), JSON.stringify({ view: next, journal })); } catch { /* память браузера недоступна */ }
   }
   useEffect(() => { if (!linkedView(linked.current)) setUrlParam("view", view, "board"); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [shipProgress, setShipProgress] = useState<{ done: number; total: number } | null>(null);
-  const { error: docError, link: docLink } = useDocLink();
+  const { error: docError, link: docLink, clear: clearDocError } = useDocLink();
   /** Правка на месте вернула отправку: она заменяет прежнюю без перезагрузки всего списка. */
   const replaceShipment = (next: DispatchShipment) => setShipments((current) => current.map((item) => item.id === next.id ? { ...item, ...next } : item));
 
+  // Два перечитывания подряд: ответ первого, пришедший позже, не возвращает на экран прежние данные.
+  const reloads = useRef(0);
   async function reload() {
+    const turn = ++reloads.current;
     try {
       const [intakeResult, shipmentResult, addresseeResult] = await Promise.all([intakeApi.rows(), intakeApi.shipments(), shippingApi.addressees()]);
       const loadedRows = intakeResult.rows ?? [];
@@ -175,13 +182,28 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       }));
       const loadedShipments = shipmentResult.shipments ?? [];
       const wanted = urlParam("shipment");
-      if (wanted && !loadedShipments.some((shipment) => shipment.id === wanted)) loadedShipments.push(...(await intakeApi.shipments(wanted)).shipments);
+      if (wanted && !loadedShipments.some((shipment) => shipment.id === wanted)) {
+        // Отказ об одной отправке из ссылки не отнимает доску: остальное загружено.
+        try {
+          const found = (await intakeApi.shipments(wanted)).shipments ?? [];
+          loadedShipments.push(...found);
+          if (!found.length) forgetLink(LOST_LINK);
+        } catch (reason) {
+          if (reason instanceof ApiError && [400, 404, 422].includes(reason.status)) forgetLink(LOST_LINK);
+          else setLostLink(failureText(reason, "Отправка из ссылки не загружена"));
+        }
+      }
+      if (turn !== reloads.current) return;
       setRows(loadedRows); setShipments(loadedShipments); setError("");
       setAddressees(addresseeResult.addressees ?? []);
       setItemAddressees(deliveries);
     } catch (reason) {
-      setError(failureText(reason, "Не удалось загрузить список КБ в работе"));
-    } finally { setLoaded(true); }
+      if (turn === reloads.current) setError(failureText(reason, "Не удалось загрузить список КБ в работе"));
+    } finally { if (turn === reloads.current) setLoaded(true); }
+  }
+  function forgetLink(words: string) {
+    setLostLink(words);
+    for (const name of ["shipment", "focus"]) setUrlParam(name, null);
   }
   useEffect(() => { void reload(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   // Прогноз цеха нужен только виду «По позициям»; на доске прогнозов нет.
@@ -193,12 +215,17 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const head = useMemo(() => Object.fromEntries(board.rows.map((row) => [row.project, row] as const).reverse()), [board]);
   // Открытая карточка проекта живёт под id «p:<проект>:<этап>»: КБ сменила этап после перезагрузки — ищем ту же карточку заново.
   const lastOpen = useRef<BoardCard | null>(null);
-  const open = card ? cards.find((item) => item.id === card.id) ?? (lastOpen.current ? refindCard(cards, lastOpen.current) : null) : null;
+  // Отправки нет на доске (отгружена больше месяца назад, отменена) — карточка та же, собрана для неё одной.
+  const beyond = useMemo(() => {
+    const found = card?.id.startsWith("s:") ? shipments.find((shipment) => `s:${shipment.id}` === card.id) : undefined;
+    return found && !cards.some((item) => item.id === card!.id) ? offBoardCard(found, addressees, { canManage, canWarehouse, canDispatch }) : null;
+  }, [card?.id, cards, shipments, addressees, canManage, canWarehouse, canDispatch]);
+  const open = card ? cards.find((item) => item.id === card.id) ?? beyond ?? (lastOpen.current ? refindCard(cards, lastOpen.current) : null) : null;
   useEffect(() => { lastOpen.current = open; if (open && card && open.id !== card.id) setCard({ id: open.id, focus: card.focus }); }, [open, card]);
   useEffect(() => {
     if (!loaded || !linkedShipment.current) return;
     linkedShipment.current = null;
-    if (!open) { setCard(null); setView("journal"); setJournalMode("journal"); }
+    if (!open) setCard(null);
   }, [loaded]); // eslint-disable-line react-hooks/exhaustive-deps
   const projectRows = (project: string) => rows.filter((row) => row.project === project);
   const projectShips = (project: string) => shipments.filter((shipment) => shipment.lines.some((line) => line.project.trim().toUpperCase() === project.trim().toUpperCase()));
@@ -222,7 +249,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     printChain.current = next;
     return next;
   }
-  const mutate: Mutate = async (key, operation, message) => {
+  const mutate: Mutate = (key, operation, message) => mutateFor("", key, operation, message);
+  /** `about` — чья это отправка: отказ называет её сам, даже если карточку успели сменить. */
+  async function mutateFor(about: string, ...[key, operation, message]: Parameters<Mutate>): Promise<boolean> {
     if (busy) return false;
     setBusy(key); setError(""); setNotice("");
     try {
@@ -231,9 +260,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       if (typeof outcome === "string") setNotice(outcome, serverWords(answer)); else if ("partial" in outcome) setNotice(outcome.partial); else setResult(outcome);
       await reload(); return true;
     }
-    catch (reason) { setError(failureText(reason, "Операция не выполнена")); return false; }
+    catch (reason) { setError((about ? `${about}: ` : "") + failureText(reason, "Операция не выполнена")); return false; }
     finally { setBusy(""); }
-  };
+  }
   async function rolledBack(message: string) { setRollingBack(null); setError(""); setNotice(message); await reload(); }
   async function accepted(pieceCount: number) { setAccepting(null); setError(""); setNotice(`Принято на склад: ${pieceCount} шт`); await reload(); }
 
@@ -311,7 +340,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       catch (reason) { failed.push(`${shipmentTitle(shipment)}: ${failureText(reason, "не отгружена")}`); }
     }
     setShipProgress(null);
-    if (shippedCount) setNotice(shippedText(shippedCount), said);
+    if (shippedCount) setNotice(shippedText(shippedCount) + (ready.length === 1 ? `: ${shipmentTitle(ready[0])}` : ""), said);
     await reload();
     if (failed.length) setError(`Не отгружено ${failed.length} — ${failed.join("; ")}`);
     setBusy("");
@@ -323,7 +352,15 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     const plan = acceptPlan(kbs, piecesReady);
     if (plan.rows.length) setAccepting(plan as typeof plan & { rows: IntakeRow[] });
   }
-  const openCard = (target: BoardCard, focus: FocusField | null = null) => setCard({ id: target.id, focus });
+  /** Итог прошлого действия в чужую карточку не переходит: он был о другом. */
+  const clearSaid = () => { setError(""); setResult(NOTHING); setLostLink(""); clearDocError(); };
+  const openCardOf = (id: string, focus: FocusField | null = null) => { clearSaid(); setCard({ id, focus }); };
+  const openCard = (target: BoardCard, focus: FocusField | null = null) => openCardOf(target.id, focus);
+  function closeCard() {
+    setCard(null); clearSaid();
+    // Закрытая карточка не открывается снова по F5; журнал по старой ссылке остаётся при своей отправке.
+    if (view !== "journal") for (const name of ["shipment", "focus"]) setUrlParam(name, null);
+  }
   /** Главная кнопка карточки: те же запросы и проверки, что у прежних кнопок строк и отправок. */
   function act(target: BoardCard, action: CardAction) {
     const shipment = target.shipment;
@@ -335,8 +372,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       }
       case "pack": setOpened({ kind: "pack", project: target.project }); return;
       case "permit": setPermissionProject({ project: target.project, items: action.items }); return;
-      case "make-pl": if (shipment) void mutate(`pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
-      case "make-dn": if (shipment) void mutate(`dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
+      case "make-pl": if (shipment) void mutateFor(title, `pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
+      case "make-dn": if (shipment) void mutateFor(title, `dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
       case "ship": if (shipment) void shipShipments([shipment]); return;
       default: openCard(target, focusOf(action, shipment));
     }
@@ -376,19 +413,16 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     const items = (itemAddressees[project] ?? []).filter((item) => wanted.has(item.item_index));
     if (items.length) setDeliveryEdit({ project, items });
   };
-  /** Строка «Всех позиций»: отправка открывается карточкой доски (старше 30 дней — окном данных), проект — данными доставки. */
+  /** Строка «По позициям»: отправка открывается своей карточкой, проект — данными доставки. */
   const openPosition = (row: DataRow) => {
     if (row.shipment) openShipment(row.shipment);
     else setProjectData({ project: row.project, stage: row.stage ?? "production" });
   };
-  const shipmentOpen = shipmentData ? shipments.find((shipment) => shipment.id === shipmentData) : undefined;
-  const shipmentCard = shipmentOpen ? cards.find((item) => item.id === `s:${shipmentOpen.id}`) : undefined;
-  const shipmentStage = shipmentCard && shipmentCard.column !== "production" ? shipmentCard.column : undefined;
   const initialFilter = { query: linked.current.get("q") ?? "", gaps: linked.current.get("filter") === "gaps" };
 
-  const openShipment = (shipment: DispatchShipment) => {
-    if (cards.some((item) => item.id === `s:${shipment.id}`)) setCard({ id: `s:${shipment.id}`, focus: null }); else setShipmentData(shipment.id);
-  };
+  const openShipment = (shipment: Shipment) => openCardOf(`s:${shipment.id}`);
+  const made = result.open ? shipments.find((shipment) => shipment.id === result.open) : undefined;
+  const pageError = error || docError;
   const selectedShipment = linkedOnly ? shipments.find((shipment) => shipment.id === linkedOnly) : undefined;
   const journalTools = <div className="seg-tabs sub" role="tablist" aria-label="Вид журнала">
     {JOURNAL_MODES.map(([mode, title]) => <button key={mode} type="button" role="tab" aria-selected={view === mode} className={view === mode ? "on" : undefined} onClick={() => choose(mode)}>{title}</button>)}
@@ -411,12 +445,15 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         {/* Принтер и шаблон этикеток — складские настройки: видит тот, кому открыт склад, правит — кто его правит. */}
         {canSee(principal, "warehouse") && <button type="button" className="secondary small intake-gear" aria-label="Настройка печати" title="Настройка печати" onClick={() => setHeader("printer")}>⚙</button>}
       </div></header>
-    {(error || docError) && <div className="error-banner" role="alert">{error || docError}</div>}
-    <ServerSaid {...result} />
+    {/* Пока открыта карточка, итог действия говорит она: под окном его не видно. */}
+    {!open && pageError && <div className="error-banner" role="alert">{pageError}</div>}
+    {lostLink && <div className="error-banner" role="alert">{lostLink}</div>}
+    {!open && <ServerSaid done={result.done} said={result.said} />}
+    {!open && made && <p className="icw-made"><button type="button" className="link-button" onClick={() => openShipment(made)}>Открыть {shipmentTitle(made)}</button></p>}
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
       {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}
-      {view === "journal" && <JournalView key={selectedShipment?.id ?? "all"} shipments={shipments} selectedShipment={selectedShipment} initialQuery={urlParam("q")} tools={journalTools}
+      {view === "journal" && <JournalView key={selectedShipment?.id ?? "all"} shipments={shipments} selectedShipment={selectedShipment} initialQuery={urlParam("q")} tools={journalTools} onOpen={openShipment}
         onShowAll={() => { setUrlParam("q", null); choose("journal"); }} />}
       {view === "positions" && <IntakePositions shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts} tools={journalTools}
         room={pageRef.current?.clientWidth || undefined} canEdit={canDispatch} onOpen={openPosition} onEditDelivery={(project, items) => setDeliveryEdit({ project, items })} />}
@@ -426,10 +463,10 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     </>}
     {open && <IntakeCardWindow key={open.id} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
       rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback, canManage, viewing: Boolean(principal.viewing) }} freeOf={freeOf}
-      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onHistory={(shipment) => setShipmentData(shipment.id)} onConflict={reload}
+      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onConflict={reload} page={{ error: pageError, result }} onOwnAction={clearSaid}
       onDelivery={deliveryFor} deliveryItems={open.shipment ? undefined : itemAddressees[open.project]} onReload={reload}
       groups={open.shipment ? undefined : deliveryGroups((itemAddressees[open.project] ?? []).filter((item) => open.kbs.some((kb) => kb.item_index === item.item_index)))}
-      projectCard={addressees.find((item) => item.project === open.project)} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={() => setCard(null)} />}
+      projectCard={addressees.find((item) => item.project === open.project)} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={closeCard} />}
     {accepting && <IntakeWindow rows={accepting.rows} quantities={accepting.quantities} blank={accepting.blank} close={() => setAccepting(null)} onDone={accepted} />}
     {rollingBack && <RollbackActWindow row={rollingBack.row} act={rollingBack.act} onStock={rollingBack.onStock} close={() => setRollingBack(null)} onDone={rolledBack} />}
     {beyondAsk && <BeyondOrderWindow info={beyondAsk.info} back={() => { beyondAsk.answer(false); setBeyondAsk(null); }}
@@ -439,9 +476,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={opened.shipment} gaps={opened.shipment.missing_ship} mutate={mutate} close={() => setOpened(null)} />}
     {header === "printer" && <PrintSetupWindow kind="intake" readOnly={!canAct(principal, "warehouse")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
-    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
+    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment) => { setError(""); setResult({ ...done, open: shipment?.id }); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject.project} items={permissionProject.items} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
-    {shipmentOpen && <ShipmentDataWindow key={shipmentOpen.id} shipment={shipmentOpen} stage={shipmentStage} canEdit={canDispatch} canCorrectHistory={rights.canUnship} close={() => setShipmentData(null)} onSaved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}
   </section>;

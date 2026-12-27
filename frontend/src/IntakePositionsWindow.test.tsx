@@ -28,6 +28,9 @@ const props = (over: Record<string, unknown> = {}) => ({
   canEdit: true, onOpen: vi.fn(), onEditDelivery: vi.fn(), ...over,
 });
 
+/** Строка КБ проекта: открывается щелчком вся, своей кнопки у неё нет. */
+const rowOf = (project: string, kb: string) => (screen.getAllByRole("row") as HTMLElement[]).find((row) => [project, kb].every((text) => [...row.querySelectorAll("td")].some((cell) => cell.textContent === text))) ?? null;
+
 beforeEach(() => { window.localStorage.clear(); forgetPersonalViews(); setRightsPrincipal(null); });
 afterEach(() => { cleanup(); setRightsPrincipal(null); vi.restoreAllMocks(); });
 
@@ -36,10 +39,10 @@ describe("«Все позиции»", () => {
     render(<IntakePositions {...props()} />);
     const dialog = within(screen.getByRole("region", { name: "Все позиции" }));
     expect(dialog.getAllByRole("table")).toHaveLength(1);
-    expect(dialog.getByRole("button", { name: "Открыть 600К.1 КБ1" })).toBeInTheDocument();
-    expect(dialog.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
-    expect(dialog.getByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeInTheDocument();
-    expect(dialog.queryByRole("button", { name: "Открыть 999К. КБ9" })).toBeNull();
+    expect(rowOf("600К.1", "КБ1")).not.toBeNull();
+    expect(rowOf("828К.", "КБ3")).not.toBeNull();
+    expect(rowOf("711К.3", "КБ1")).not.toBeNull();
+    expect(rowOf("999К.", "КБ9")).toBeNull();
     expect(dialog.getByText("PL711К.3-1")).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/ОТГ-\d/);
     // Колонки бывших двух экранов: этап, срок, прогноз, доставка, УПД, документы; «Excel» есть.
@@ -57,22 +60,37 @@ describe("«Все позиции»", () => {
   it("«Только с пробелами» оставляет строки, которым чего-то не хватает", () => {
     render(<IntakePositions {...props()} />);
     fireEvent.click(screen.getByRole("button", { name: "Только с пробелами" }));
-    expect(screen.getByRole("button", { name: "Открыть 600К.1 КБ1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
+    expect(rowOf("600К.1", "КБ1")).not.toBeNull();
+    expect(rowOf("828К.", "КБ3")).not.toBeNull();
+    expect(rowOf("711К.3", "КБ1")).toBeNull();
   });
 
-  it("«Изменить»: у отправки открывает её, у КБ проекта с доставкой — правку доставки; без права — «Открыть»", () => {
+  it("щелчок по строке: отправку открывает её карточкой, КБ без отправки — доставкой этой КБ; кнопки «Изменить» в каждой строке нет", () => {
     const onOpen = vi.fn(), onEditDelivery = vi.fn();
     const item = { item_index: "КБ1", effective: {} };
     render(<IntakePositions {...props({ onOpen, onEditDelivery, itemAddressees: { "600К.1": [item] } })} />);
-    fireEvent.click(screen.getByRole("button", { name: "Открыть 828К. КБ3" }));
+    expect(screen.queryByRole("button", { name: /^(Изменить|Открыть)/ })).toBeNull();
+    expect(screen.queryByRole("columnheader", { name: "Действие" })).toBeNull();
+    fireEvent.click(rowOf("828К.", "КБ3")!);
     expect(onOpen.mock.calls[0][0].shipment.id).toBe("s1");
-    fireEvent.click(screen.getByRole("button", { name: "Открыть 600К.1 КБ1" }));
+    fireEvent.click(rowOf("600К.1", "КБ1")!);
     expect(onEditDelivery).toHaveBeenCalledWith("600К.1", [item]);
+    expect(onOpen).toHaveBeenCalledTimes(1);
     cleanup();
-    render(<IntakePositions {...props({ canEdit: false })} />);
-    expect(screen.getAllByRole("button", { name: /^Открыть / })[0]).toHaveTextContent("Открыть");
+    // Без права правки та же строка показывает данные проекта — только для чтения.
+    render(<IntakePositions {...props({ canEdit: false, onOpen, onEditDelivery, itemAddressees: { "600К.1": [item] } })} />);
+    fireEvent.click(rowOf("600К.1", "КБ1")!);
+    expect(onOpen.mock.calls[1][0]).toMatchObject({ project: "600К.1", shipment: null });
+    expect(onEditDelivery).toHaveBeenCalledTimes(1);
+  });
+
+  it("этап отправки — слово и цвет доски, статус записи — в подсказке", () => {
+    const ready = shipment({ id: "s8", status: "Собрана", ready_to_ship: true, lines: [{ ...shipment().lines[0], id: "l8", project: "777К.1" }] });
+    render(<IntakePositions {...props({ shipments: [shipment(), ready] })} />);
+    const chip = (project: string) => rowOf(project, "КБ3")!.querySelector(".status-chip")!;
+    expect([chip("828К.").textContent, chip("828К.").getAttribute("data-tone")]).toEqual(["Упаковано", "info"]);
+    expect(chip("828К.").getAttribute("title")).toContain("«Упакована»");
+    expect(chip("777К.1").textContent).toBe("На отгрузку");
   });
 });
 
@@ -101,8 +119,8 @@ describe("«По позициям» на узком экране", () => {
     render(<IntakePositions {...props({ room: 1058, shipments: [sent, complete] })} />);
     expect(["ТК", "Трек"].some(shown)).toBe(false);
     fireEvent.change(screen.getByRole("searchbox"), { target: { value: "10480000031" } });
-    expect(screen.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
+    expect(rowOf("828К.", "КБ3")).not.toBeNull();
+    expect(rowOf("711К.3", "КБ1")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Excel" }));
     const [header, record] = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer()).trim().split("\r\n").map((line) => line.split("\t"));
     expect(header).toEqual(expect.arrayContaining(["ТК", "Трек"]));
@@ -120,7 +138,7 @@ describe("«По позициям» на узком экране", () => {
     resize(2252);
     expect(["Срок", "ТК", "Трек"].every(shown)).toBe(true);
     expect(screen.getByRole("searchbox")).toHaveValue("828К.");
-    expect(screen.queryByRole("button", { name: "Открыть 711К.3 КБ1" })).toBeNull();
+    expect(rowOf("711К.3", "КБ1")).toBeNull();
     resize(1058);
     expect(["Срок", "ТК", "Трек"].some(shown)).toBe(false);
   });
@@ -176,7 +194,7 @@ describe("показ в «Все позиции»", () => {
     const packed = shipment({ id: "s9", status: "Упакована", terms: "САМОВЫВОЗ", carrier: "", pl_number: "PL600К.1-1", lines: [{ id: "l9", good_id: "g9", project: "600К.1", item_index: "КБ2", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
     render(<IntakePositions {...props({ shipments: [packed], intake: [] })} />);
     expect(screen.queryByText("30.12.2026")).toBeNull();
-    const row = screen.getByRole("button", { name: "Открыть 600К.1 КБ2" }).closest("tr")!;
+    const row = rowOf("600К.1", "КБ2")!;
     expect(within(row).getByText("Самовывоз")).toBeInTheDocument();
     expect(row.textContent).not.toMatch(/СДЭК/);
   });
@@ -211,11 +229,11 @@ describe("«Все позиции»: Excel и трек", () => {
   it("трек 0000 помечен «проверьте трек»", () => {
     const short = shipment({ id: "s7", terms: "ДОСТАВКА ТК", carrier: "СДЭК", track_number: "0000", pl_number: "PL3-1", lines: [{ id: "l7", good_id: "g7", project: "603К.1", item_index: "КБ1", article: "", name: "Жгут", requested: "5", picked: "5", shortage: "0", unit: "шт", grn: "" }] });
     render(<IntakePositions {...props({ shipments: [short], intake: [] })} />);
-    expect(screen.getByRole("button", { name: "Открыть 603К.1 КБ1" }).closest("tr")).toHaveTextContent("проверьте трек");
+    expect(rowOf("603К.1", "КБ1")!).toHaveTextContent("проверьте трек");
   });
-  it("кнопка «Изменить» — первая колонка и при сохранённом порядке колонок без неё", () => {
-    window.localStorage.setItem("intake-positions:v1", JSON.stringify({ order: ["project", "kb", "name", "action"] }));
+  it("сохранённый порядок колонок с прежней «Действие» таблицу не ломает: первая — «Проект»", () => {
+    window.localStorage.setItem("erp-table:intake-positions:v1", JSON.stringify({ order: ["open", "project", "kb", "name"], known: ["open", "project"] }));
     render(<IntakePositions {...props()} />);
-    expect(screen.getAllByRole("columnheader")[0]).toHaveTextContent("Действие");
+    expect(screen.getAllByRole("columnheader")[0]).toHaveTextContent("Проект");
   });
 });

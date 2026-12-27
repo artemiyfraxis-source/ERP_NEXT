@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditSection } from "./EditSection";
-import { InlineField } from "./InlineField";
+import { EditSection, hasUnsaved } from "./EditSection";
+import { FieldScope, InlineField } from "./InlineField";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -88,5 +88,58 @@ describe("EditSection", () => {
     const event = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
+  });
+});
+
+describe("отказ под полем (INT-09)", () => {
+  const field = (save: (value: string) => Promise<void>, over: Partial<Parameters<typeof InlineField>[0]> = {}) => <FieldScope.Provider value="s1">
+    <InlineField name="phone" label="Телефон" value="+7 900" editable onSave={save} {...over} /></FieldScope.Provider>;
+  const open = (value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "Изменить: Телефон" }));
+    const input = screen.getByRole("textbox", { name: "Телефон" });
+    fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    return input;
+  };
+
+  it("курсор остаётся в поле, окно считает его несохранённым; Esc отменяет только поле, второй Esc — уже дело окна", async () => {
+    const seen = vi.fn(), outside = (event: KeyboardEvent) => { if (event.key === "Escape") seen(); };
+    document.addEventListener("keydown", outside);
+    render(field(vi.fn().mockRejectedValue(new Error("Телефон не похож на номер"))));
+    const input = open("123");
+    expect(await screen.findByRole("alert")).toHaveTextContent("не похож");
+    expect(input).toHaveFocus();
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect([hasUnsaved("s1"), hasUnsaved("s2")]).toEqual([true, false]);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(seen).not.toHaveBeenCalled();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(hasUnsaved()).toBe(false);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(seen).toHaveBeenCalledTimes(1);
+    document.removeEventListener("keydown", outside);
+  });
+
+  it("пока запрос идёт, поле не выключено и не отменяется; второй Enter не шлёт второй запрос", async () => {
+    let answer = () => undefined as void;
+    const save = vi.fn(() => new Promise<void>((resolve) => { answer = resolve; }));
+    render(field(save));
+    const input = open("+7 111");
+    await waitFor(() => expect(input).toHaveAttribute("readonly"));
+    expect(input).toBeEnabled();
+    fireEvent.keyDown(input, { key: "Escape" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input).toBeInTheDocument();
+    expect(save).toHaveBeenCalledTimes(1);
+    answer();
+    await waitFor(() => expect(screen.queryByRole("textbox")).toBeNull());
+  });
+
+  it("отказ в выпадашке возвращает курсор на неё", async () => {
+    render(field(vi.fn().mockRejectedValue(new Error("Отказ")), { kind: "select", value: "a", options: [["a", "А"], ["b", "Б"]] }));
+    fireEvent.click(screen.getByRole("button", { name: "Изменить: Телефон" }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "b" } });
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("combobox")).toHaveFocus();
   });
 });
