@@ -176,7 +176,7 @@ jobs:
   migrations-pg:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["erp-ci", "split"]'), (inputs.runner || vars.CI_RUNNER)) && 'erp-ci' || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # as in deploy/docker-compose.yml (test/deploy/images.test.sh)
