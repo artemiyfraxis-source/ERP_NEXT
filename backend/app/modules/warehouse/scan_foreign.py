@@ -8,35 +8,36 @@ takes the file without № and date (`shipping_upd_scan_api`).
 A page is a stranger when the model called it OTHER («не документ поставки») and read something on it. A blank page (the back a
 flatbed scans as a sheet of its own) and a page nobody read are none.
 
-A question once asked of a file stays: another reading of it that calls the sheet УПД, or reads the whole text in one piece,
-does not take it back — it costs one press."""
+The question is sticky for the document: a page any reading once called a stranger stays one in every later reading of a file it
+is in, and in every file glued with it — nobody's second reading takes it back, it costs one press. A page is known by the file
+it came in and its number there; the stored answer keeps, beside what the screen gets, what the file was glued of and which
+pages are strangers with the names of their rows (`KEPT`, taken off by `job_view`). Such answers are not purged."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from uuid import UUID
 
 from sqlalchemy import select
 
 from app.shared.doc_reader import closing
 
+from .infrastructure import WarehouseReceiptFileRow
 from .item_types import ITEM_TYPES_CANON
 from .scan_jobs import ScanJobRow
 from .scan_reading import ScanReading, model_view, reading_from_json
 
 _SAID = (*closing.HEADER_KEYS, *closing.TOTAL_KEYS, "crossCheckTotal")
-Sheets = Sequence[tuple[str, int]]  # the file name and the page count of each sheet of a glued document
+Page = tuple[str, int]  # the id of a stored file, the number of its page
+Glued = Sequence[tuple[UUID, int]]  # the files a document was glued of just now, with their page counts
 BEFORE = " (так при прошлом чтении)"
+KEPT = "document"  # {glued: [[file, pages], …], strange: [[[[file, page], …], [row name, …]], …]} of a stored answer
 
 
 def _strange(page: dict | None) -> bool:
     return (isinstance(page, dict) and str(page.get("docKind") or "").strip().upper() == "OTHER"
             and (any(str(page.get(key) or "").strip() for key in _SAID) or bool(page.get("lines"))))
-
-
-def has_stranger(reading: ScanReading) -> bool:
-    return any(map(_strange, reading.pages))
 
 
 def _name(line: dict) -> str:
@@ -45,16 +46,6 @@ def _name(line: dict) -> str:
 
 def _sheet(number: int, name: str) -> str:
     return f"лист {number}" + (f" «{name}»" if name else "")
-
-
-def _place(number: int, sheets: Sheets) -> str:
-    """The page of a file by the sheets it was glued of; «стр. 2» when they are not known."""
-    first = 1
-    for sheet, (name, count) in enumerate(sheets, start=1):
-        if number < first + count:
-            return _sheet(sheet, name) + (f", стр. {number - first + 1}" if count > 1 else "")
-        first += count
-    return f"стр. {number}"
 
 
 def _words(places: Sequence[str], everything: bool) -> str:
@@ -81,59 +72,95 @@ def _marks(lines: Sequence[dict], expected: Sequence[tuple[str, str]]) -> list[l
     return [[index, place] for index, place in sorted(marks.items())]
 
 
-Part = tuple[bool, str, list[str]]  # a page: is it a stranger, what to call it, the names of its rows
+def _rows(page: dict | None) -> list[str]:
+    return [_name({"name": line.name}) for line in model_view([page], ITEM_TYPES_CANON).lines] if page is not None else []
 
 
-def _part(page: dict | None, place: str) -> Part:
-    strange = _strange(page)
-    lines = model_view([page], ITEM_TYPES_CANON).lines if page is not None else ()
-    return strange, place if strange else "", [_name({"name": line.name}) for line in lines]
+def _glued(session, file_id: UUID) -> list[tuple[UUID, int]]:
+    """What a stored file was glued of; [] — of nothing, or it is not known any more."""
+    results = session.scalars(select(ScanJobRow.result).where(ScanJobRow.file_id == file_id, ScanJobRow.result.contains('"glued"')))
+    kept = next((answer[KEPT] for answer in map(json.loads, results) if (answer.get(KEPT) or {}).get("glued")), None)
+    return [(UUID(sheet), int(count)) for sheet, count in kept["glued"]] if kept else []
 
 
-def _question(parts: Sequence[Part], answer: dict, sheets: Sheets) -> dict | None:
-    places = list(dict.fromkeys(place for strange, place, _names in parts if strange))
-    if not places:
-        return None
-    return {"words": _words(places, all(strange for strange, _place_, _names in parts)), "sheets": [list(sheet) for sheet in sheets],
-            "marks": _marks(answer["lines"], [(name, place) for _strange_, place, names in parts for name in names])}
+def _layout(session, file_id: UUID, count: int, glued: Glued) -> list[list[Page]]:
+    """Every name of each page: in this file, in the sheet it came from, in what that sheet was glued of."""
+    inner = [pages for sheet, own in glued for pages in _layout(session, sheet, own, _glued(session, sheet))]
+    return [[(str(file_id), at + 1), *(inner[at] if at < len(inner) else ())] for at in range(count)]
 
 
-def merged_question(readings: Sequence[ScanReading], sheets: Sheets, answer: dict) -> dict | None:
-    """The question about a document glued of these sheets."""
-    parts: list[Part] = []
-    for number, (reading, (name, _count)) in enumerate(zip(readings, sheets), start=1):
-        parts += [_part(page, _sheet(number, name) + (f", стр. {at}" if len(reading.pages) > 1 else "")) for at, page in enumerate(reading.pages, start=1)]
-        if not reading.pages:  # no model read it: its rows are the rules' and tesseract's
-            parts.append((False, "", [_name({"name": line.name}) for line in reading.lines]))
-    return _question(parts, answer, sheets)
+def _known(session) -> dict[Page, set[str]]:
+    """Every page a reading called a stranger → the names of its rows."""
+    known: dict[Page, set[str]] = {}
+    for answer in map(json.loads, session.scalars(select(ScanJobRow.result).where(ScanJobRow.result.contains('"strange"')))):
+        for pages, names in (answer.get(KEPT) or {}).get("strange") or ():
+            for file, number in pages:
+                known.setdefault((file, number), set()).update(names)
+    return known
 
 
-def file_question(session, file_id: UUID, reading: ScanReading | None, answer: dict) -> dict | None:
-    """The question about a file read whole: of this reading, else the one asked of the file before."""
-    before = _asked(session, file_id)
-    sheets = [(str(name), int(count)) for name, count in before["foreign"]["sheets"]] if before else []
-    parts = [_part(page, _place(number, sheets)) for number, page in enumerate(reading.pages if reading else (), start=1)]
-    if question := _question(parts, answer, sheets):
-        return question
-    if before is None:
-        return None
-    named = {_name(before["lines"][index]): place for index, place in before["foreign"]["marks"]}
-    words = str(before["foreign"]["words"])
-    return {**before["foreign"], "words": words if words.endswith(BEFORE) else words + BEFORE,
-            "marks": [[index, named[_name(line)]] for index, line in enumerate(answer["lines"]) if _name(line) in named]}
+def _firsts(counts: Sequence[int]) -> list[int]:
+    return [1 + sum(counts[:at]) for at in range(len(counts))]
+
+
+def _numbers(first: int, count: int, read: int, at: int) -> list[int]:
+    """The pages of the document one page of a sheet's reading stands for; the only one of a longer sheet — for all of them."""
+    return list(range(first, first + count)) if read == 1 else [first + min(at, count - 1)]
+
+
+def _titles(session, glued: Glued, strange: Collection[int], total: int) -> dict[int, str]:
+    """A stranger's page → «лист 2 «счёт.pdf»», «лист 2, стр. 3» when the rest of that sheet is none, «стр. 3» of a file."""
+    if not glued:
+        return {number: f"стр. {number}" for number in range(1, total + 1) if number in strange}
+    names = dict(session.execute(select(WarehouseReceiptFileRow.id, WarehouseReceiptFileRow.file_name)
+                                 .where(WarehouseReceiptFileRow.id.in_([sheet for sheet, _count in glued]))).tuples().all())
+    titles = {}
+    for at, (first, (sheet, count)) in enumerate(zip(_firsts([count for _sheet_, count in glued]), glued), start=1):
+        own = [number for number in range(first, first + count) if number in strange]
+        titles |= {number: _sheet(at, names.get(sheet, "")) + ("" if len(own) == count else f", стр. {number - first + 1}") for number in own}
+    return titles
+
+
+def question(session, file_id: UUID, answer: dict, readings: Sequence[ScanReading], sheets: Glued = (),
+             passed: ScanReading | None = None) -> tuple[dict | None, dict]:
+    """(what to ask about the document, what to keep of it with the answer). `readings` — of the whole file, or of each of the
+    `sheets` it is being glued of; `passed` — a new reading of the file the old one was kept over: what it saw counts too."""
+    glued = list(sheets) or _glued(session, file_id)
+    known = _known(session)
+    asked = [number for file, number in known if file == str(file_id)]
+    counts = [count for _file, count in sheets] or [sum(count for _file, count in glued) or max([1, *asked, *(len(reading.pages) for reading in readings)])]
+    total = sum(counts)
+    now: dict[int, set[str]] = {}  # the page of the document this reading calls a stranger → the names of its rows
+    for first, count, reading in zip(_firsts(counts), counts, readings):
+        for one in filter(None, (reading, passed)):
+            for at, page in enumerate(one.pages):
+                for number in _numbers(first, count, len(one.pages), at) if _strange(page) else ():
+                    now.setdefault(number, set()).update(_rows(page))
+    strange: dict[int, tuple[list[Page], set[str]]] = {}
+    for number, pages in enumerate(_layout(session, file_id, total, glued), start=1):
+        if number in now or any(page in known for page in pages):
+            strange[number] = pages, now.get(number, set()).union(*(known.get(page, ()) for page in pages))
+    titles = _titles(session, glued, strange.keys(), total)
+    expected: list[tuple[str, str]] = []
+    for first, count, reading in zip(_firsts(counts), counts, readings):
+        own = [number for number in range(first, first + count) if number in strange]
+        if len(reading.pages) > 1 or len(reading.pages) == count:
+            expected += [(name, titles.get(_numbers(first, count, len(reading.pages), at)[0], "")) for at, page in enumerate(reading.pages) for name in _rows(page)]
+            continue
+        # one text of several pages, or no model read it: the page a row stands on is known by its name only
+        for name in _rows(reading.pages[0]) if reading.pages else [_name({"name": line.name}) for line in reading.lines]:
+            at = own[0] if len(own) == count else next((number for number in own if name in strange[number][1]), 0)
+            expected.append((name, titles.get(at, "")))
+    kept = {**({"glued": [[str(sheet), count] for sheet, count in sheets]} if sheets else {}),
+            **({"strange": [[pages, sorted(rows)] for pages, rows in strange.values()]} if strange else {})}
+    if not strange:
+        return None, kept
+    words = _words(list(dict.fromkeys(titles.values())), len(strange) == total)
+    return {"words": words + (BEFORE if strange.keys() - now.keys() else ""), "marks": _marks(answer["lines"], expected)}, kept
 
 
 def file_words(session, file_id: UUID, recognition: str) -> str:
-    """What was said of a stored file: «Лист 2 «счёт.pdf» — не УПД»; «» — nothing."""
-    if before := _asked(session, file_id):
-        return str(before["foreign"]["words"])
+    """What is said of a stored file: «Лист 2 «счёт.pdf» — не УПД»; «» — nothing."""
     reading = reading_from_json(recognition)
-    question = _question([_part(page, _place(number, ())) for number, page in enumerate(reading.pages, start=1)], {"lines": []}, ()) if reading else None
-    return question["words"] if question else ""
-
-
-def _asked(session, file_id: UUID) -> dict | None:
-    """The last answer about the file that carried a question."""
-    results = session.scalars(select(ScanJobRow.result).where(ScanJobRow.file_id == file_id, ScanJobRow.result.contains('"foreign"'))
-                              .order_by(ScanJobRow.created_at.desc(), ScanJobRow.id.desc()))
-    return next((answer for answer in map(json.loads, results) if answer.get("foreign")), None)
+    asked, _kept = question(session, file_id, {"lines": []}, [reading] if reading else [])
+    return asked["words"] if asked else ""

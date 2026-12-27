@@ -3,18 +3,20 @@ right, scoped to a shipment, and the answer landing in the shipment (УПД file
 
 from __future__ import annotations
 
+import io
 import itertools
 from datetime import date, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
+from pypdf import PdfWriter
 from sqlalchemy import select, update
 
 from app.main import app
 from app.modules.shipping.domain import ShipmentStatus, UpdType
 from app.modules.shipping.infrastructure import ShipmentRow, SqlAlchemyShippingUnitOfWork
-from app.modules.warehouse import scan_agents
+from app.modules.warehouse import scan_agents, scan_recognition
 from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
 from app.modules.warehouse.scan_jobs import ScanJobRow
 from app.modules.warehouse.scan_reading import model_view, reading_json
@@ -350,6 +352,47 @@ def test_a_document_with_a_sheet_that_is_no_upd_gives_the_shipment_its_file_only
         assert (shipment["upd_number"], shipment["upd_date"]) == (typed, None) and shipment["upd_url"]
         assert "не УПД" in answer["remark"] or "не похож на УПД" in answer["remark"]
         assert "№ и дата из него не внесены" in answer["remark"] and "900" not in answer["remark"]
+
+
+@pytest.mark.parametrize("steps", [steps for count in (0, 1, 2, 3) for steps in itertools.product(("reread", "page"), repeat=count)], ids=lambda steps: "-".join(steps) or "none")
+def test_a_bill_later_read_as_upd_never_gives_the_shipment_its_number(desk, monkeypatch, steps):
+    """The bill scanned; «Прочитать заново» calls it УПД; «+ Страница» glues the next sheet to it, in any order: the file only."""
+    client, sessions = desk
+    shipment = _new_shipment(client)
+    _as(shipping="edit", scan="edit", warehouse="edit", receiving="edit")
+    said, more = [BILL], [0]  # the bill and the pages glued after it
+    monkeypatch.setattr(scan_recognition, "_read_file", lambda *_args: model_view([*said, *[PAGE_1] * more[0]]))
+
+    def upload() -> dict:
+        content = io.BytesIO()
+        writer = PdfWriter()
+        writer.add_blank_page(595, 842)
+        writer.write(content)
+        job = client.post(_url(shipment, "file"), files={"file": ("лист.pdf", content.getvalue(), "application/pdf")}).json()
+        return client.get(_url(shipment, f"jobs/{job['id']}")).json()["result"]
+
+    answer = upload()
+    sheets = [answer["scan_file"]]
+    said[:] = [{**BILL, "docKind": "UPD"}]  # from now on every reading of the bill calls it УПД
+    for step in steps:
+        if step == "reread":
+            more[0] = len(sheets) - 1
+            job = client.post("/api/stock/receipts/scan-reread", json={"file": answer["scan_file"]}).json()
+            assert "id" in job, job
+            answer = client.get(f"/api/stock/receipts/scan-jobs/{job['id']}").json()["result"]
+        else:
+            with monkeypatch.context() as next_page:
+                next_page.setattr(scan_recognition, "_read_file", lambda *_args: model_view([PAGE_1]))
+                sheets.append(upload()["scan_file"])
+            merged = client.post(_url(shipment, "merge"), json={"files": sheets}).json()
+            answer = merged["result"] or client.get(_url(shipment, f"jobs/{merged['id']}")).json()["result"]
+        assert answer["foreign"], step
+    assert answer["recognised"]["upd_number"], "the reading has a number to write"
+    laid = client.post(_url(shipment, "apply"), json={
+        "version": shipment["version"], "scan_file": answer["scan_file"], "upd_number": answer["recognised"]["upd_number"],
+        "upd_date": answer["recognised"]["upd_date"], "invoice_number": answer["recognised"]["invoice_number"], "number": "replace"}).json()
+    assert laid["status"] == "applied" and "№ и дата из него не внесены" in laid["remark"] and laid["invoice"] == ""
+    assert (laid["shipment"]["upd_number"], laid["shipment"]["upd_date"]) == ("", None) and laid["shipment"]["upd_url"]
 
 
 def test_a_kept_number_asks_about_the_file_only_and_a_removed_file_is_a_change_too(desk):

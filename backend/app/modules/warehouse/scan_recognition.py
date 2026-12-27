@@ -49,7 +49,7 @@ from app.workflows.edo_receipt import EdoDelivery
 from app.workflows.seller_inn import seller_inn
 from app.workflows.stock_receipt import known_articles, upd_document
 
-from . import receipt_learning, receipt_llm
+from . import receipt_learning, receipt_llm, scan_foreign
 from .application import UnitOfWork
 from .domain import RECEIPT_SCAN_PATH, ReceiptConflict, WarehouseValidationError
 from .infrastructure import StockLotRow, WarehouseReceiptFileRow, WarehouseReceiptRow
@@ -59,11 +59,9 @@ from .receipts_application import (
     EDO_KINDS,
     moment,
     scan_file,
-    scan_labels,
     scan_recognition,
     upd_llm_settings,
 )
-from .scan_foreign import file_question, has_stranger, merged_question
 from .scan_jobs import (
     DONE, ScanJob, ScanJobRow, add_done_job, being_read, get_job, pickup_try_lock, pickups_since, recognition_lock,
     recognition_try_lock, save_result, start_attempt, stored_result,
@@ -270,6 +268,7 @@ class Kept:
     shown: str = "new"
     rows: int = 0
     rows_before: int = 0
+    passed: ScanReading | None = None  # a new reading the old one was kept over
 
 
 def _settled(session, file_id: UUID) -> bool:
@@ -295,7 +294,7 @@ def keep_reading(uow: UnitOfWork, file_id: UUID, new: ScanReading, in_time: bool
         shown, remark = (new, "") if old is None else better_reading(old, new)
         rows = {"rows": len(new.lines), "rows_before": len(old.lines) if old else 0}
         if shown is old:
-            return Kept(shown, remark, shown="old", **rows)
+            return Kept(shown, remark, shown="old", passed=new, **rows)
         if not in_time and _settled(uow.session, file_id):
             return Kept(shown, ". ".join(filter(None, (SETTLED, remark))), settled=True, **rows)
         uow.receipts.keep_recognition(file_id, reading_json(shown))
@@ -418,18 +417,6 @@ def pick_up_lost(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, no
     return None
 
 
-def _question(uow_factory: Callable[[], UnitOfWork], file_id: UUID, sheets: Sequence[UUID], readings: Sequence[ScanReading],
-              reading: ScanReading | None, answer: dict) -> dict | None:
-    """What to ask about a document with a sheet that is no УПД (`scan_foreign`); None — nothing."""
-    if any(map(has_stranger, readings)):  # glued just now: the sheets are known by name
-        names = scan_labels(uow_factory(), sheets)
-        return merged_question(readings, [(names.get(sheet, ("", ""))[0], _page_count(uow_factory, sheet)) for sheet in sheets], answer)
-    if readings:
-        return None
-    with uow_factory() as uow:
-        return file_question(uow.session, file_id, reading, answer)
-
-
 def _page_count(uow_factory: Callable[[], UnitOfWork], file_id: UUID) -> int:
     from pypdf import PdfReader
 
@@ -467,6 +454,7 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
             return settings[0]
 
         readings: list[ScanReading] = []
+        sheets = [(page, _page_count(uow_factory, page)) for page in pages or ()]
         try:
             if job.reread:
                 kept = _read_again(uow_factory, job.file_id, config, started)
@@ -481,21 +469,26 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
             answer = {**answer, "note": ". ".join(filter(None, (kept.remark, answer["note"]))),
                       **({"settled": True} if kept.settled else {}),
                       **({"reread": {"shown": kept.shown, "rows": kept.rows, "rows_before": kept.rows_before}} if job.reread else {})}
-            if question := _question(uow_factory, job.file_id, pages or [], readings, kept.reading, answer):
-                answer["foreign"] = question
+            with uow_factory() as uow:  # a sheet that is no УПД (`scan_foreign`)
+                asked, document = scan_foreign.question(uow.session, job.file_id, answer, readings or list(filter(None, [kept.reading])), sheets, kept.passed)
+            answer = {**answer, **({"foreign": asked} if asked else {}), **({scan_foreign.KEPT: document} if document else {})}
         except Exception:  # noqa: BLE001 — the storekeeper fills the delivery by hand rather than waits forever
             log.exception("Распознавание скана УПД по заданию %s не удалось", job.id)
             answer = {"scan_file": link, "recognised": recognised_dict(RecognisedUpd()), "lines": [], "note": FAILED,
-                      "failure": failure(ScanReading(RecognisedUpd(), causes=(Cause("crashed", SERVER),)))}
+                      "failure": failure(ScanReading(RecognisedUpd(), causes=(Cause("crashed", SERVER),))),
+                      **({scan_foreign.KEPT: {"glued": [[str(sheet), count] for sheet, count in sheets]}} if sheets else {})}
         save_result(uow_factory(), job.id, json.dumps(answer, ensure_ascii=False))
         return True
 
 
 def job_view(job: ScanJob) -> dict:
     """The job as the screen polls it: `result` once stored; `recognising` — done, the answer is being made."""
+    result = json.loads(job.result) if job.result else None
+    if result:
+        result.pop(scan_foreign.KEPT, None)  # the server's own notes of the file
     return {
         "id": str(job.id), "status": job.status, "error": job.error,
-        "result": json.loads(job.result) if job.result else None,
+        "result": result,
         "recognising": job.status == DONE and not job.result,
         "scan_file": f"{RECEIPT_SCAN_PATH}{job.file_id}" if job.file_id else "",
     }
