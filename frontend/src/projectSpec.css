@@ -46,8 +46,8 @@
 .ps-stale b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* Таблица: на 1366 рядом со списком входит без прокрутки вбок; наименование переносится, а не обрезается. */
-.ps .data-table table.grid.wide { width: 100%; min-width: 0; table-layout: fixed; }
-.ps .data-table table.grid.wide .dt-fill { display: none; }
+.kit-pane.ps .data-table table.grid.wide { width: 100%; min-width: 0; table-layout: fixed; }
+.kit-pane.ps .data-table table.grid.wide .dt-fill { display: none; }
 .ps td input, .ps td textarea.auto-textarea { width: 100%; min-width: 0; min-height: var(--control-h-cell); padding: 3px 8px; border-radius: 6px; font-size: 13px; line-height: 20px; }
 .ps td.num, .ps td.num input { text-align: right; font-variant-numeric: tabular-nums; }
 .ps .data-table .cell-wrap { max-width: none; }
@@ -77,19 +77,27 @@
 @media (max-width: 720px) {
   .ps-strip > .secondary, .ps-stale > .secondary { flex: 1 1 100%; margin-left: 0; }
   .ps-status { flex-basis: 100%; margin-left: 0; }
-  .ps .data-table table.grid.wide { table-layout: auto; }
+  .kit-pane.ps .data-table table.grid.wide { table-layout: auto; }
   .ps .data-table.dt-cards td input, .ps .data-table.dt-cards td textarea.auto-textarea { min-height: 44px; padding: 10px 8px; }
   .ps .data-table.dt-cards td.num input { max-width: 160px; }
   .ps-pick select, .ps-pick button { min-height: 44px; }
   .ps-recount thead { display: none; }
-  .ps-recount tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 8px 0; border-bottom: 1px solid var(--border); }
-  .ps-recount td { padding: 0; border: 0; }
+  .ps-recount, .ps-recount tbody { display: block; }
+  .ps-recount tr { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .ps-recount td { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .ps-recount td:empty { display: none; }
+  .ps-recount td.num { flex: 0 0 auto; }
   .ps-recount .ps-first td { border-top: 0; }
+  /* Окно отправки: название и состояние КБ — друг под другом, а не друг на друге. */
+  .issue-kbs li:not(.ps-all) { grid-template-columns: 24px 48px minmax(0, 1fr); gap: 2px 8px; }
+  .issue-kbs li > span { overflow-wrap: anywhere; }
+  .issue-kbs .issue-kb-state { grid-column: 3; white-space: normal; }
   .ps-recount td[data-label]::before { content: attr(data-label) " "; color: var(--muted-foreground); font-weight: 400; }
 }
 @media (pointer: coarse) {
   .ps-kb { min-height: 44px; }
-  .ps td input, .ps td textarea.auto-textarea, .ps-lot { min-height: 40px; }
+  .ps td input, .ps td textarea.auto-textarea, .ps .ps-lot { min-height: 40px; }
+  .issue-kbs input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; }
   .ps td textarea.auto-textarea { padding-top: 9px; padding-bottom: 9px; }
   .ps-jumps .link-button { min-height: 32px; }
 }

@@ -65,7 +65,7 @@ const kbNumber = (index: string) => /КБ[\s-]*(\d+)/i.exec(index)?.[1] ?? index
 
 /** Ступени ширины: на ноутбуке рядом со списком КБ «Тип» уходит в «Колонки», на 27" ссылка и ГРН — одной строкой. */
 function useSpecWidth(): "narrow" | "wide" | "huge" {
-  const read = (): "narrow" | "wide" | "huge" => { const width = typeof window === "undefined" ? 1366 : window.innerWidth; return width < 1500 ? "narrow" : width < 1900 ? "wide" : "huge"; };
+  const read = (): "narrow" | "wide" | "huge" => { const width = typeof window === "undefined" ? 1366 : window.innerWidth; return width < 1500 ? "narrow" : width < 2200 ? "wide" : "huge"; };
   const [width, setWidth] = useState(read);
   useEffect(() => {
     const onResize = () => setWidth(read());
@@ -533,7 +533,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     : lotLabel(draftOf(assembly, component).lot, component.reserve, needOf(assembly, component), component.unit);
 
   const specColumns: DataColumn<SpecRow>[] = [
-    { key: "art", title: "Артикул КД", width: width === "huge" ? 200 : 140, wrap: true, value: ({ component }) => component.art },
+    { key: "art", title: "Артикул КД", width: width === "huge" ? 200 : width === "wide" ? 160 : 136, wrap: true, value: ({ component }) => component.art },
     { key: "type", title: "Тип", width: 104, filter: true, hidden: width === "narrow", export: true, value: ({ component }) => component.type },
     { key: "name", title: "Наименование", value: ({ assembly, component }) => draftOf(assembly, component).name,
       render: ({ assembly, component }) => {
@@ -546,7 +546,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
             && <div className="cell-wrap muted">расходник маркиратора — в набор не идёт</div>}
         </div>;
       } },
-    { key: "link", title: "Ссылка", width: width === "huge" ? 300 : 120, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
+    { key: "link", title: "Ссылка", width: width === "huge" ? 300 : width === "wide" ? 160 : 112, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
       const link = draftOf(assembly, component).link;
       return <div className="kit-link">
         <input aria-label={`Ссылка ${rowTitle(assembly, component)}`} value={link} title={link || undefined} placeholder="—" disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { link: event.target.value })} onBlur={() => void save(assembly, component)} />
@@ -561,7 +561,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     { key: "batch", title: "На партию", width: 92, numeric: true, value: ({ assembly, component }) => batchOf(assembly, component),
       render: ({ assembly, component }) => formatQty(batchOf(assembly, component), component.unit) },
     { key: "unit", title: "Ед.", width: 48, hidden: true, export: true, value: ({ component }) => component.unit },
-    { key: "lot", title: "ГРН склада", width: width === "huge" ? 320 : 184, value: ({ assembly, component }) => lotText(assembly, component),
+    { key: "lot", title: "ГРН склада", width: width === "huge" ? 320 : width === "wide" ? 276 : 184, value: ({ assembly, component }) => lotText(assembly, component),
       render: ({ assembly, component }: { assembly: KitsetAssembly; component: SpecComponent }) => {
         const text = lotText(assembly, component);
         const twins = twinsOf(assembly, component.art);
