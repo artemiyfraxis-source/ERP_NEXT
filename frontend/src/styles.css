@@ -1967,6 +1967,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 /* Long text wraps only past ~40 characters, so short values keep their column narrow. */
 .data-table .cell-wrap { min-width: var(--cell-min, 0); max-width: var(--cell-max, var(--dt-wrap-max)); white-space: normal; overflow-wrap: break-word; }
 .data-table table.sized td.text:not(.grow) > .cell-wrap { width: max-content; }
+/* Phone cards: the value wraps inside the card instead of widening the page. The class is on the table at every width. */
+@media (max-width: 720px) { .data-table.dt-cards table.sized td.text:not(.grow) > .cell-wrap { width: auto; } }
 .data-table table.grid.wide .grow > .cell-wrap { min-width: var(--cell-min, 240px); max-width: none; }
 /* Места больше, чем текста: `grow` стоит на своём самом длинном тексте с запасом (ширину ставит DataTable), остаток — в
    `dt-fill`. `dt-measure` — на время замера: каждая колонка в одну строку по своему содержимому, без растяжки. */
@@ -3194,7 +3196,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .conn-variant h3 { margin: 4px 0 8px; font-size: 14px; }
 .conn-variant h3 .muted { font-weight: 400; }
 .conn-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
-.conn-grid-wide { grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); margin-top: 8px; }
+.conn-grid-wide { grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); margin-top: 8px; }
 .conn-grid-wide .conn-face svg { max-height: 150px; }
 .conn-housing { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "views" "boards"; gap: 4px 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); }
 .conn-housing.conn-hit { border-color: var(--primary); box-shadow: 0 0 0 2px var(--accent); }

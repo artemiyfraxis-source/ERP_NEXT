@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { failureText } from "./api";
+import { useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import type { EquipmentLinksReport, EquipmentModelInfo, TechOperationRecord } from "./api";
 import { ROLE_LABELS, inventoryOrder, invOf, nameOf, servedUnits } from "./equipmentModel";
 import type { EquipmentModel } from "./equipmentModel";
@@ -14,19 +16,29 @@ const unitLabel = (unit: TechOperationRecord) => [invOf(unit), nameOf(unit)].fil
 /** «Обслуживает» of every unit of a supporting model: the served machines, a picker to change the list. */
 export function ServesEditor({ model, records, canEdit, busy, save }: {
   model: EquipmentModel; records: TechOperationRecord[]; canEdit: boolean; busy: boolean;
+  /** Refused — throws: the list stays with its ticks and says why. */
   save: (unit: TechOperationRecord, unitIds: string[]) => Promise<void>;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
+  const [refused, setRefused] = useState("");
+  const [leave, askLeave] = useLeaveAsk();
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [query, setQuery] = useState("");
   const machines = records.filter((record) => (record.equipment_role ?? "operational") === "operational")
     .sort((a, b) => inventoryOrder(invOf(a), invOf(b)));
   const needle = query.trim().toLocaleLowerCase("ru-RU");
   const found = machines.filter((record) => unitLabel(record).toLocaleLowerCase("ru-RU").includes(needle));
-  const start = (unit: TechOperationRecord) => { setEditing(unit.id); setPicked(new Set(unit.serves_unit_ids ?? [])); setQuery(""); };
+  const saved = model.items.find((unit) => unit.id === editing)?.serves_unit_ids ?? [];
+  useUnsavedGuard(editing !== null && (picked.size !== saved.length || saved.some((id) => !picked.has(id))), "Обслуживаемые машины", "equipment-card");
+  const open = (unit: TechOperationRecord) => { setEditing(unit.id); setPicked(new Set(unit.serves_unit_ids ?? [])); setQuery(""); setRefused(""); };
+  const start = (unit: TechOperationRecord) => leave(() => open(unit), "equipment-card"); // another unit's unsaved ticks are asked about first
+  const store = (unit: TechOperationRecord) => {
+    setRefused("");
+    void save(unit, [...picked]).then(() => setEditing(null), (reason) => setRefused(failureText(reason, "Не записано")));
+  };
   const toggle = (id: string) => setPicked((current) => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
   return <div className="tr-block"><h4>Обслуживает</h4>
-    <table className="eq-table"><thead><tr><th>Экземпляр</th><th>Обслуживаемые машины</th>{canEdit && <th />}</tr></thead>
+    <table className="eq-table eq-serves"><thead><tr><th>Экземпляр</th><th>Обслуживаемые машины</th>{canEdit && <th />}</tr></thead>
       <tbody>{model.items.map((unit) => {
         const served = servedUnits(unit, records);
         return <tr key={unit.id}>
@@ -41,10 +53,12 @@ export function ServesEditor({ model, records, canEdit, busy, save }: {
               : <span className="muted">Не задано</span>}</td>
           {canEdit && <td className="eq-act">{editing === unit.id
             ? <><button type="button" className="primary small" disabled={busy}
-              onClick={() => void save(unit, [...picked]).then(() => setEditing(null))}>Сохранить</button> <button type="button" className="secondary small" onClick={() => setEditing(null)}>Отмена</button></>
+              onClick={() => store(unit)}>Сохранить</button> <button type="button" className="secondary small" onClick={() => { setEditing(null); setRefused(""); }}>Отмена</button></>
             : <button type="button" className="secondary small" disabled={busy} onClick={() => start(unit)}>Выбрать машины</button>}</td>}
         </tr>;
       })}</tbody></table>
+    {refused && <div className="error-banner" role="alert">Не сохранено: {refused}</div>}
+    {askLeave}
   </div>;
 }
 
