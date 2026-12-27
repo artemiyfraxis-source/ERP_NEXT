@@ -679,12 +679,6 @@ def scan_recognition(uow: UnitOfWork, file_id: UUID) -> str:
         return uow.receipts.recognition(file_id)
 
 
-def keep_scan_recognition(uow: UnitOfWork, file_id: UUID, recognition: str) -> None:
-    with uow:
-        uow.receipts.keep_recognition(file_id, recognition)
-        uow.commit()
-
-
 UPD_LLM_EDITABLE = ("base_url", "model", "fallback_model", "effort")
 
 

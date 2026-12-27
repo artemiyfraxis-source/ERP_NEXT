@@ -179,7 +179,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # as in deploy/docker-compose.yml (test/deploy/images.test.sh)
         env:
           POSTGRES_USER: erp
           POSTGRES_PASSWORD: erp
@@ -246,6 +246,7 @@ jobs:
             tests/workflows/test_techcards_rebuild_postgres.py tests/workflows/test_machine_rebind_postgres.py \
             tests/warehouse/test_scan_agent_install_postgres.py tests/workflows/test_goods_qc_postgres.py \
             tests/shipping/test_customers_postgres.py \
+            tests/warehouse/test_scan_reread.py tests/migrations/test_0281_scan_job_reread.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |
@@ -299,7 +300,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54   # as in deploy/docker-compose.yml (test/deploy/images.test.sh)
         env:
           POSTGRES_USER: erp
           POSTGRES_PASSWORD: erp

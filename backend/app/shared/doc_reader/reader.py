@@ -78,7 +78,7 @@ class PageAnswer:
     data: dict | None  # the model's JSON; None — no model read the page
     model: str = ""
     error: str = ""
-    causes: tuple[Cause, ...] = ()  # why no model read it, with the page's number
+    causes: tuple[Cause, ...] = ()  # why no model read it — or why the main one did not —, with the page's number
 
 
 def _row_numbers(data: Mapping) -> list[int]:
@@ -111,8 +111,9 @@ def read_page(config: LlmConfig, jpeg: bytes, page: int, deadline: float, clock:
     ]}]
     answer = ask(config, messages, json_options(config), deadline=deadline, label=f"стр. {page}", clock=clock,
                  call_timeout=call_timeout, plan=plan, calls=calls)
+    causes = tuple(replace(cause, page=page) for cause in answer.causes)
     if answer.data is None:
-        return PageAnswer(page, None, error=answer.error, causes=tuple(replace(cause, page=page) for cause in answer.causes))
+        return PageAnswer(page, None, error=answer.error, causes=causes)
     if gap_retry and numbering_gap(answer.data):
         log.info("Документ: модель %s, стр. %d — пропуск в номерах строк %s, читаю ещё раз", answer.model, page,
                  _row_numbers(answer.data))
@@ -120,7 +121,7 @@ def read_page(config: LlmConfig, jpeg: bytes, page: int, deadline: float, clock:
                           plan=plan, calls=calls)
         if again.data is not None and len(_row_numbers(again.data)) > len(_row_numbers(answer.data)):
             return again
-    return PageAnswer(page, answer.data, model=answer.model)
+    return PageAnswer(page, answer.data, model=answer.model, causes=causes)
 
 
 def read_pages(config: LlmConfig, jpegs: Sequence[bytes], *, prompt: str, clock: Callable[[], float] = time.monotonic,
