@@ -1,5 +1,5 @@
 import { ActState, OtkFactsText } from "./IntakeOtk";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText } from "./api";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type IntakeAct, type IntakeRow } from "./productionIntakeApi";
@@ -7,12 +7,17 @@ import { formatDay, formatNumber } from "./format";
 import { handedOf, kbKey, leftOf } from "./intakeStages";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { parseDecimal } from "./decimalInput";
+import { leaveButton } from "./scanHandoff";
 import { shopToday } from "./serverTime";
+import "./deliveryFields.css";
+import "./packWindow.css";
 
 /* Окно приёмки на склад (владелец 22.10): число в колонке «Можно принять» открывает его; та же форма — для
    «Принять всё» проекта. Количество по умолчанию — всё, что можно принять; место — своё у каждой КБ (пусто — прежнее).
    Сверх сданного цехом по заданиям — только через окно подтверждения (20.11: 708К. КБ20 приняли 14 «вне заданий»
-   при одной сданной); «Принять досрочно» количество не подставляет — его вписывают. */
+   при одной сданной); «Принять досрочно» количество не подставляет — его вписывают.
+   Шапка с ×, прокручиваемое тело, закреплённая строка действий, карточки на телефоне — как у окон упаковки (packWindow.css);
+   Esc и × спрашивают, если что-то введено, а пока идёт запись — не закрывают: ответ пришёл бы в чужое окно. */
 
 const num = (value: string | number | null | undefined) => {
   const parsed = Number(String(value ?? "").replace(",", "."));
@@ -33,10 +38,12 @@ type ServerBeyond = { code?: string; rows?: Array<{ project: string; item_index:
 export function IntakeWindow({ rows, quantities, blank = false, close, onDone }: {
   rows: IntakeRow[]; quantities?: Record<string, number | null>; blank?: boolean; close: () => void; onDone: (pieces: number) => Promise<void> | void;
 }) {
-  const [qty, setQty] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((row) => [keyOf(row),
+  const [offered] = useState<Record<string, string>>(() => Object.fromEntries(rows.map((row) => [keyOf(row),
     blank || quantities?.[keyOf(row)] === null ? "" : quantities?.[keyOf(row)] !== undefined ? String(quantities[keyOf(row)]) : row.remaining])));
+  const [qty, setQty] = useState(offered);
   const [places, setPlaces] = useState<Record<string, string>>({});
-  const [day, setDay] = useState(() => shopToday());
+  const [today] = useState(() => shopToday());
+  const [day, setDay] = useState(today);
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -50,6 +57,9 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
   const confirmedKeys = useRef<Set<string>>(new Set());
   const total = round2(rows.reduce((sum, row) => sum + (parseDecimal(qty[keyOf(row)]) ?? 0), 0));
   const single = rows.length === 1;
+  const dirty = day !== today || rows.some((row) => (qty[keyOf(row)] ?? "") !== offered[keyOf(row)] || (places[keyOf(row)] ?? "").trim() !== "");
+  const leave = () => { if (!busy) close(); };
+  const title = `Принять на склад · ${rows[0].project} ${single ? rows[0].item_index : `· ${rows.length} КБ`}`;
   // Число на кнопке — только когда все строки верны: «1.5 шт» / «-3 шт» на кнопке не показываем.
   const allValid = rows.every((row) => !isQuantityError(checkQuantity(qty[keyOf(row)], { unit: row.unit, max: num(row.remaining) })));
   const units = [...new Set(rows.map((row) => row.unit).filter(Boolean))];
@@ -57,6 +67,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
 
   function submit() {
     if (busy) return;
+    leaveButton();  // после отказа Enter сканера не примет второй раз
     const bad: Record<string, string> = {};
     for (const row of rows) {
       const checked = checkQuantity(qty[keyOf(row)], { unit: row.unit, max: num(row.remaining) });
@@ -106,38 +117,43 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
     } finally { setBusy(false); }
   }
 
-  return <PageWindow label={single ? `Приёмка ${rows[0].project} ${rows[0].item_index}` : `Принять всё ${rows[0].project}`} close={close} size="l">
-    <section className="panel intake-window">
-      <header className="page-head"><h2>{single ? `Принять на склад · ${rows[0].project} ${rows[0].item_index}` : `Принять всё · ${rows[0].project}`}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+  return <PageWindow label={title} close={leave} size="l" dirty={dirty && !busy}>
+    <section className="panel intake-window pack-window">
+      <WindowHead title={title} close={leave} />
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <table className="grid compact intake-window-table intake-accept-table">
-        <thead><tr><th>КБ</th><th className="grow">Наименование</th><th className="num">Заказано</th><th className="num">Принято</th><th className="num">Сдано, не принято</th><th className="num">Остаток</th><th className="num">Принять, шт</th><th>Место хранения</th><th>ОТК</th></tr></thead>
+      <div className="pack-body"><div className="table-scroll pack-scroll"><table className="pack-table intake-accept-table">
+        <thead><tr><th>КБ</th><th>Наименование</th><th className="num">Заказано</th><th className="num">Принято</th><th className="num" title="Сдано цехом по заданиям и ещё не принято">Сдано, не принято</th><th className="num">Остаток</th><th className="num">{units.length === 1 ? `Принять, ${units[0]}` : "Принять"}</th><th>Место хранения</th><th>ОТК</th></tr></thead>
         <tbody>{rows.map((row) => {
           const key = keyOf(row);
           return <tr key={key}>
-            <td><strong>{row.item_index}</strong></td>
-            <td className="grow"><span className="intake-clip intake-name" title={row.name}>{row.name}</span></td>
-            <td className="num">{row.needed}</td><td className="num">{row.accepted}</td>
-            <td className="num" title="Сдано цехом по заданиям и ещё не принято">{handedOf(row)}</td><td className="num">{leftOf(row)}</td>
-            <td className="num"><input className={problems[key] ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" autoComplete="off"
+            <td className="pack-kb"><strong>{row.item_index}</strong></td>
+            <td className="pack-name">{row.name}</td>
+            <td className="num" data-label="Заказано">{row.needed}</td><td className="num" data-label="Принято">{row.accepted}</td>
+            <td className="num" data-label="Сдано, не принято" title="Сдано цехом по заданиям и ещё не принято">{handedOf(row)}</td><td className="num" data-label="Остаток">{leftOf(row)}</td>
+            <td className="num intake-take-cell" data-label={`Принять, ${row.unit || "шт"}`}><input className={problems[key] ? "pack-input pack-number ship-qty invalid" : "pack-input pack-number ship-qty"} type="text" inputMode="decimal" autoComplete="off"
               aria-label={`Сколько принять ${row.project} ${row.item_index}`} aria-invalid={problems[key] ? true : undefined}
               value={qty[key] ?? ""} onChange={(event) => { setQty({ ...qty, [key]: event.target.value }); if (problems[key]) setProblems((current) => Object.fromEntries(Object.entries(current).filter(([name]) => name !== key))); }} />
-              {problems[key] && <small className="tone-danger ship-row-error" role="alert">{problems[key]}</small>}</td>
-            <td><input className="intake-place" type="text" autoComplete="off" maxLength={255} aria-label={`Место хранения ${row.project} ${row.item_index}`}
+              {problems[key] && <small className="tone-danger pack-note" role="alert">{problems[key]}</small>}</td>
+            <td className="intake-place-cell" data-label="Место хранения"><input className="pack-input" type="text" autoComplete="off" maxLength={255} aria-label={`Место хранения ${row.project} ${row.item_index}`}
               placeholder={row.location || "ячейка"} value={places[key] ?? ""} onChange={(event) => setPlaces({ ...places, [key]: event.target.value })} /></td>
-            <td><OtkFactsText row={row} /></td>
+            <td className="intake-otk-cell" data-label="ОТК"><OtkFactsText row={row} /></td>
           </tr>;
         })}</tbody>
-      </table>
-      <div className="intake-window-actions">
-        <label className="ship-inline">Дата приёмки<input type="date" aria-label="Дата приёмки" value={day} max={shopToday()} onChange={(event) => setDay(event.target.value)} /></label>
+      </table></div></div>
+      <div className="pack-foot">
+        <label className="intake-foot-day">Дата приёмки<input className="pack-input" type="date" aria-label="Дата приёмки" value={day} max={shopToday()} onChange={(event) => setDay(event.target.value)} /></label>
         <button type="button" className="primary" disabled={busy} onClick={submit}>{busy ? "Принимаем…" : `Принять на склад${totalText}`}</button>
       </div>
     </section>
     {confirming && <BeyondConfirm items={confirming} total={total} cancel={() => setConfirming(null)}
       confirm={() => void send(new Set([...confirmedKeys.current, ...confirming.map((item) => keyOf(item.row))]))} />}
   </PageWindow>;
+}
+
+/** Шапка окна: название и × — одни у всех окон раздела. */
+function WindowHead({ title, close, children }: { title: string; close: () => void; children?: ReactNode }) {
+  return <header className="page-head"><h2>{title}</h2>{children}
+    <button type="button" className="win-x" data-window-close="" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>;
 }
 
 /** Подтверждение приёмки сверх сданного цехом по заданиям: по строкам — сдано N, принимаете M, сверх M−N. */
@@ -147,18 +163,18 @@ function BeyondConfirm({ items, total, cancel, confirm }: { items: Beyond[]; tot
     : items[0].hasTasks ? `Цех сдал по заданиям ${formatNumber(items[0].handed)}, принимаете ${formatNumber(items[0].quantity)}`
       : `У КБ нет заданий в ERP — принимаете ${formatNumber(items[0].quantity)}`;
   return <PageWindow label={title} close={cancel} size="m">
-    <section className="panel intake-window intake-confirm">
-      <header className="page-head"><h2>{title}</h2></header>
-      <table className="grid compact intake-window-table">
-        <thead><tr><th>КБ</th><th className="grow">Наименование</th><th className="num">Сдано по заданиям</th><th className="num">Принимаете</th><th className="num">Сверх сданного</th></tr></thead>
+    <section className="panel intake-window pack-window intake-confirm">
+      <WindowHead title={title} close={cancel} />
+      <div className="pack-body"><div className="table-scroll pack-scroll"><table className="pack-table intake-beyond-table">
+        <thead><tr><th>КБ</th><th>Наименование</th><th className="num">Сдано по заданиям</th><th className="num">Принимаете</th><th className="num">Сверх сданного</th></tr></thead>
         <tbody>{items.map(({ row, handed, quantity, hasTasks }) => <tr key={keyOf(row)}>
-          <td><strong>{row.item_index}</strong></td>
-          <td className="grow"><span className="intake-clip intake-name" title={row.name}>{row.name}</span></td>
-          <td className="num">{hasTasks ? formatNumber(handed) : <span className="muted">нет заданий</span>}</td><td className="num">{formatNumber(quantity)}</td>
-          <td className="num tone-warn">{formatNumber(round2(quantity - handed))}</td>
+          <td className="pack-kb"><strong>{row.item_index}</strong></td>
+          <td className="pack-name">{row.name}</td>
+          <td className="num" data-label="Сдано по заданиям">{hasTasks ? formatNumber(handed) : <span className="muted">нет заданий</span>}</td><td className="num" data-label="Принимаете">{formatNumber(quantity)}</td>
+          <td className="num tone-warn" data-label="Сверх сданного">{formatNumber(round2(quantity - handed))}</td>
         </tr>)}</tbody>
-      </table>
-      <div className="intake-window-actions">
+      </table></div></div>
+      <div className="pack-foot">
         <button type="button" className="secondary" onClick={cancel}>Отмена</button>
         <button type="button" className="primary" onClick={confirm}>{`Принять ${formatNumber(total)}, из них сверх сданного ${formatNumber(beyond)}`}</button>
       </div>
@@ -196,6 +212,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
 
   async function submit() {
     if (busy || blocked || !reason.trim()) return;
+    leaveButton();
     setBusy(true); setError("");
     try {
       const result = await intakeApi.rollbackAct(act.grn, reason.trim(), idempotencyKey);
@@ -204,11 +221,12 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
     finally { setBusy(false); }
   }
 
-  return <PageWindow label={`Акт приёмки ${act.grn}`} close={close} size="m">
-    <section className="panel intake-window intake-act">
-      <header className="page-head"><h2>{`Акт приёмки ${act.grn}`}</h2><ActState act={act} />
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+  const leave = () => { if (!busy) close(); };
+  return <PageWindow label={`Акт приёмки ${act.grn}`} close={leave} size="m" dirty={!busy && reason.trim() !== ""}>
+    <section className="panel intake-window pack-window intake-act">
+      <WindowHead title={`Акт приёмки ${act.grn}`} close={leave}><ActState act={act} /></WindowHead>
       {error && <div className="error-banner" role="alert">{error}</div>}
+      <div className="pack-body">
       <dl className="intake-act-facts">
         <div><dt>КБ</dt><dd>{row.project} {row.item_index}</dd></div>
         <div className="wide"><dt>Наименование</dt><dd>{row.name}</dd></div>
@@ -224,8 +242,9 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
       {blocked && <div className="warning-inline" role="status">{blocked}</div>}
       <label className="intake-act-reason">Причина<textarea aria-label={`Причина отката ${act.grn}`} required rows={2} maxLength={2000}
         placeholder="например: приняли больше, чем сдал цех" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
-      <div className="intake-window-actions">
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
+      </div>
+      <div className="pack-foot">
+        <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={leave}>Отмена</button>
         <button type="button" className="danger" disabled={busy || Boolean(blocked) || !reason.trim()} onClick={() => void submit()}>
           {busy ? "Откатываем…" : `Откатить приёмку · ${formatNumber(num(act.quantity))} ${row.unit}`}</button>
       </div>
