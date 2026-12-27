@@ -6,6 +6,20 @@
 .rf-map-refused p, .rf-map-refused ul { margin: 0; }
 .rf-map-refused ul { padding-left: 18px; }
 .rf-map-refused .form-actions { justify-content: flex-start; margin-top: 2px; }
-.rf-row-half td { background: var(--warn-soft); }
+.rf-row-half td, .data-table.dt-blocks > .table-wrap > table > tbody > tr:is(.rf-row-half, .rf-row-repeated) > td.key { background: var(--warn-soft); }
 .eq-editor > .form-actions { align-items: center; }
 .eq-editor > .error-banner { margin: 14px 0 0; }
+/* the article of a lug is put together from its two cells, but it is the row's name — not a greyed reckoning */
+.data-table.dt-blocks > .table-wrap > table > tbody > tr > td.key.dt-computed { color: var(--foreground); }
+/* a phone card: the crimp under its caption on the whole width — beside it the insulation and the pull force were cut off */
+@media (max-width: 720px) {
+  .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td:has(> .crimp) { display: grid; gap: 4px; text-align: left; }
+  .data-table.dt-cards > .table-wrap > table.grid > tbody > tr:nth-child(n) > td:has(> .crimp)::before { max-width: none; }
+  .data-table.dt-cards td > .crimp { width: 100%; }
+  .data-table.dt-cards td > .crimp > .crimp-row { grid-template-columns: 10ch 10ch minmax(0, 1fr) 9ch; gap: 0 8px; }
+}
+.references-page .rf-map-refused, .references-page p.warning-inline { margin: 0 0 10px; }
+/* the frame of the cell being filled in, on the pinned column too (its own edge line hid it): «+ Запись» shows where to type */
+.data-table.dt-blocks > .table-wrap > table.grid > tbody > tr:not(.detail) > td.key:is(.dt-active, .dt-editing) { box-shadow: inset 0 0 0 2px var(--primary); }
+/* a datasheet in the contact card: the link of the ERP, not the browser's blue */
+.eq-card .tr-block .op-fields dd > a { color: var(--primary); }

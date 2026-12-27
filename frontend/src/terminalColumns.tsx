@@ -63,13 +63,17 @@ export function terminalColumns(columns: DataColumn<TechOperationRecord>[], fiel
   const folded = new Set([...crimpFields, awgFrom, awgTo].filter(Boolean) as string[]);
   const hasArticle = columns.some((column) => isArticle(column.key));
   const rest = columns.map((column) => {
-    if (folded.has(column.key) || (hasArticle && !column.remove && IN_HEADING.has(headerKey(fieldTitle(column.key))))) return { ...column, hidden: true };
+    if (folded.has(column.key)) return { ...column, hidden: true };
+    // the sheet in Excel has no block headings: there they stay columns
+    if (hasArticle && !column.remove && IN_HEADING.has(headerKey(fieldTitle(column.key)))) return { ...column, hidden: true, export: true };
     // A contact sold by the bag only has no reel article: the pinned cell names it by the bag one, and says so.
     if (isArticle(column.key)) return { ...column, render: (record: TechOperationRecord) => {
       const reel = (record.fields[column.key] ?? "").trim();
       const bag = reel ? "" : bagOf(record);
       return reel || (bag ? <span title="Артикул катушки не указан — это артикул пакета">{bag} <small className="ter-bag">пакет</small></span> : <span className="cell-empty">—</span>);
     } };
+    // a word or two («штырь (плоский)»): a note of 77 letters in one row must not push the crimp away from the article
+    if (headerKey(fieldTitle(column.key)) === "тип контакта") return { ...column, width: 124 };
     return column;
   });
   const [first, others] = takeColumns(rest, FIRST);

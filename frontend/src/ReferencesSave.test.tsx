@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, expect, it, vi } from "vitest";
 import { hasUnsaved } from "./EditSection";
 import { ReferencesPage } from "./ReferencesPage";
-import type { Principal, ReferenceMaps, ReferencePair } from "./api";
+import type { Principal, ReferenceMaps, ReferencePair, TechOperationRecord } from "./api";
+import { fieldTitle } from "./referenceLabels";
+import { terminalColumns } from "./terminalColumns";
 import { blockLines, listHeads } from "./test/blocks";
 import { openDbTab } from "./test/dbTabs";
 
@@ -20,25 +22,29 @@ const BAG = "Артикул\n контакта (BAG)";
 const STRIP = "Длина зачистки, мм";
 const CRIMP = "Высота обжима проводника , мм";
 const COLUMNS = ["Производитель", "Product Name", "Series", "Шаг разьема", "Тип\n контакта", REEL, BAG, "Аппликатор", STRIP, CRIMP, "От AWG", "До AWG"];
+const CABLE_COLUMNS = ["Марка", "Число жил", "Производитель"];
 const row = (id: string, article: string, more: Record<string, string> = {}) => ({ id, tab: "ter", display_text: article, source_sheet: "", group: "JST EH", group_order: 0,
   fields: { Производитель: "JST", "Product Name": "EH", Series: "EHR", "Шаг разьема": "2,5", "Тип\n контакта": "Female", [REEL]: article, [BAG]: "", Аппликатор: "", [STRIP]: "2,2", [CRIMP]: "30 AWG: 0,58–0,62", "От AWG": "30", "До AWG": "22", ...more } as Record<string, string> });
 
 /** The stored base; `gate` holds the terminals' answers, each with the rows as they were when it was asked. */
 function serve(rows = [row("t1", "SEH-1"), row("t2", "SEH-2")], maps: ReferenceMaps = { suppliers: [], countries: [], gost_awg: [] }) {
-  const db = { rows: structuredClone(rows), maps: structuredClone(maps), refuse: "", asked: [] as string[], puts: [] as unknown[], hold: false, held: [] as Array<() => void>, view: {} as Record<string, unknown> };
+  const db = { rows: structuredClone(rows), maps: structuredClone(maps), refuse: "", asked: [] as string[], puts: [] as unknown[], hold: false, holdSave: false, fail: "", held: [] as Array<() => void>, view: {} as Record<string, unknown> };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(String(init.body)) : null;
     db.asked.push(`${method} ${path}`);
+    if (db.fail && method === "GET" && path.startsWith(db.fail)) return json({ detail: "База занята" }, 503);
     if (method === "PATCH") {
-      const found = db.rows.find((item) => path.endsWith(`/${item.id}`))!;
+      const found = db.rows.find((item) => path.endsWith(`/${item.id}`));
+      if (!found) return json({ detail: "запись уже поменяли" }, 409);
       for (const edit of body.edits) {
         if ((found.fields[edit.field] ?? "") !== edit.old) return json({ detail: "Не записано ничего — отклонено полей: 1; запись уже поменяли" }, 409);
         found.fields[edit.field] = edit.value;
       }
       const { group: _group, group_order: _order, ...answer } = found; // the answer names no group (api.py `_record_json`)
-      return json({ ...answer, fields: { ...answer.fields, [CRIMP]: "30 AWG: 0,58 - 0,62" } }); // …and the crimp as stored
+      const saved = json({ ...answer, fields: { ...answer.fields, [CRIMP]: "30 AWG: 0,58 - 0,62" } }); // …and the crimp as stored
+      return db.holdSave ? new Promise<Response>((resolve) => { db.held.push(() => resolve(saved)); }) : saved;
     }
     if (path === "/api/references/maps" && method === "PUT") {
       db.puts.push(body);
@@ -55,7 +61,9 @@ function serve(rows = [row("t1", "SEH-1"), row("t2", "SEH-2")], maps: ReferenceM
     if (path === "/api/references/column-views") return json({ views: db.view, can_edit: false });
     if (path === "/api/references/bases") return json({ bases: [], tabs: { ter: db.rows.length } });
     if (path.startsWith("/api/references/coverings?")) return json({ rows: [], titles: {}, kinds: {} });
-    if (path === "/api/references/cables") return json({ columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
+    if (path === "/api/references/cables") return json({ columns: CABLE_COLUMNS, counts: { coax: 0, wire: 0, multi: 1, lan: 0 }, gauges: [], rows: [
+      { id: "k1", kind: "multi", auto_kind: "multi", reason: "", manual: false, cable: "КМ 4x0,2", dia: null, dia_hint: null,
+        record: { id: "k1", tab: "cab_multi", display_text: "КМ 4x0,2", source_sheet: "", fields: { Марка: "КМ 4x0,2", "Число жил": "4", Производитель: "Завод" } } }] });
     if (path === "/api/references/instruments") return json({ instruments: [], count: 0, quantity: 0, custom_columns: [] });
     if (path === "/api/references/tech-operations?tab=ter&limit=5000") {
       const answer = json({ metadata: null, columns: COLUMNS, records: structuredClone(db.rows) });
@@ -166,6 +174,24 @@ it("REF-W11: leaving the section stops the reading of the base; a write after th
   expect(db.asked.length).toBeLessThanOrEqual(left + 1); // at most what was already on its way
 });
 
+it("a save answered after another tab was opened does not stop that tab's list and touches none of its rows", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SEH-1");
+  await loaded();
+  db.holdSave = true;
+  typeInCell(cellOf("SEH-1", STRIP), "3,1");
+  await waitFor(() => expect(db.held).toHaveLength(1));
+  openDbTab(/^Наконечники/); // its list is read anew: the write forgot the reads
+  await act(async () => { db.held.shift()!(); });
+  await waitFor(() => expect(screen.queryByText("Загрузка…")).toBeNull());
+  await pause(500);
+  expect(screen.queryByText("SEH-1")).toBeNull();
+  openDbTab(/^Терминалы/);
+  await screen.findByText("SEH-1");
+  await waitFor(() => expect(cellOf("SEH-1", STRIP)).toHaveTextContent("3,1"));
+});
+
 it("a refused cell shows the fresh value at once and keeps what was typed", async () => {
   const db = serve();
   render(<ReferencesPage principal={admin} initialTab="ter" />);
@@ -177,6 +203,45 @@ it("a refused cell shows the fresh value at once and keeps what was typed", asyn
   expect(within(cellOf("SEH-1", STRIP)).getByRole("textbox")).toHaveValue("3,1");
   fireEvent.keyDown(within(cellOf("SEH-1", STRIP)).getByRole("textbox"), { key: "Escape" });
   await waitFor(() => expect(cellOf("SEH-1", STRIP)).toHaveTextContent("9,9"));
+});
+
+it("REF-W11: a cable's cell reads the cables and the counts again, not the terminals nor the equipment", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
+  await screen.findByText("КМ 4x0,2");
+  await loaded();
+  const before = db.asked.length;
+  typeInCell(cellOf("КМ 4x0,2", "Число жил"), "57");
+  await pause(900);
+  expect(db.asked.slice(before).sort()).toEqual(["GET /api/references/bases", "GET /api/references/cables", "PATCH /api/references/tech-operations/k1"]);
+});
+
+it("a list that does not come after a refusal leaves the one on the screen with its columns, and says so", async () => {
+  const db = serve();
+  render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
+  await screen.findByText("КМ 4x0,2");
+  await loaded();
+  const before = heads();
+  expect(before.length).toBeGreaterThan(1);
+  db.fail = "/api/references/cables";
+  typeInCell(cellOf("КМ 4x0,2", "Число жил"), "57"); // refused: 409, then the list is asked for and fails
+  expect(await screen.findByText(/Кабели и провода не прочитаны: База занята/)).toBeInTheDocument();
+  expect(heads()).toEqual(before);
+  expect(screen.getByText("КМ 4x0,2")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("57")).toBeInTheDocument();
+  fireEvent.keyDown(screen.getByDisplayValue("57"), { key: "Escape" });
+
+  // the record window of the terminals: the typed value and every field stay
+  openDbTab(/^Терминалы/);
+  fireEvent.click(await screen.findByText("SEH-1"));
+  const fields = screen.getAllByRole("textbox").length;
+  db.rows[0].fields[STRIP] = "9,9";
+  db.fail = "/api/references/tech-operations?tab=ter";
+  fireEvent.change(screen.getByRole("textbox", { name: STRIP }), { target: { value: "3,1" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  expect(await screen.findByText(/Список не перечитан, на экране прежний: База занята/)).toBeInTheDocument();
+  expect(screen.getAllByRole("textbox")).toHaveLength(fields);
+  expect(screen.getByRole("textbox", { name: STRIP })).toHaveValue("3,1");
 });
 
 const pairs = (...list: Array<[string, string]>): ReferenceMaps => ({ suppliers: list.map(([key, value]) => ({ key, value })), countries: [], gost_awg: [] });
@@ -281,6 +346,14 @@ it("REF-W13: the article first, the maker, series and pitch once in the heading;
   expect(screen.getByText("пакет").closest("td")).toHaveTextContent("BEH-2 пакет");
   // an empty cell is «—» in every column (REF-W24)
   expect(within(screen.getByText("пакет").closest("tr")!).getAllByRole("cell").slice(0, 4).map((cell) => cell.textContent)).toEqual(["BEH-2 пакет", "гнездо", "—", "—"]);
+});
+
+it("the maker, name, series and pitch leave the screen, not the Excel file", () => {
+  const plain = COLUMNS.map((key) => ({ key, title: fieldTitle(key), value: (record: TechOperationRecord) => record.fields[key] }));
+  const made = terminalColumns(plain, COLUMNS);
+  expect(made.filter((column) => column.hidden && column.export).map((column) => column.key)).toEqual(["Производитель", "Product Name", "Series", "Шаг разьема"]);
+  // a list with no article column keeps them on the screen: nothing else names its rows
+  expect(terminalColumns(plain.filter((column) => column.key !== REEL), COLUMNS.filter((key) => key !== REEL)).find((column) => column.key === "Series")?.hidden).toBeUndefined();
 });
 
 const OLD_HIDDEN = [CRIMP, "От AWG", "До AWG", "__source"];

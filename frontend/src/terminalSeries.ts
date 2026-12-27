@@ -166,7 +166,7 @@ export function seriesCaption(name: string, rows: TerminalRow[]): string {
 }
 
 const NAMES_SHOWN = 3;
-const several = (values: string[]) => values.length > NAMES_SHOWN ? `${values.slice(0, NAMES_SHOWN).join(", ")} и ещё ${values.length - NAMES_SHOWN}` : values.join(", ");
+const several = (values: string[], between = ", ") => values.slice(0, NAMES_SHOWN).join(between) + (values.length > NAMES_SHOWN ? ` и ещё ${values.length - NAMES_SHOWN}` : "");
 
 /** What the contacts of a group have in common, once in its heading instead of a cell of every row (REF-W13): the series
     the group's name does not already say and the pitch — «серия CZHR · шаг 1,5 мм». */
@@ -175,5 +175,5 @@ export function seriesNote(name: string, rows: TerminalRow[]): string {
   const distinct = (values: string[]) => [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort(natural);
   const series = distinct(rows.flatMap((row) => seriesText(row).split(/[,;]/))).filter((item) => !title.includes(searchKey(item)));
   const steps = distinct(rows.map((row) => clean(row.card?.step || field(row, "terStep", (key) => key.startsWith("шаг раз")))));
-  return [series.length ? `серия ${several(series)}` : "", steps.length ? `шаг ${several(steps)} мм` : ""].filter(Boolean).join(" · ");
+  return [series.length ? `серия ${several(series)}` : "", steps.length ? `шаг ${several(steps, "; ")} мм` : ""].filter(Boolean).join(" · ");
 }

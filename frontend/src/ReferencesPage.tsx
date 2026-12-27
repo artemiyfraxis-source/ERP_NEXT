@@ -187,6 +187,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const preload = useRef<ReferencePreload | null>(null);
   const refreshTimer = useRef<number | undefined>(undefined);
   const cellRefused = useRef(false);
+  const shownTech = useRef(""); // the table whose list is on the screen
   const [obOps, setObOps] = useState<TechOperationRecord[]>([]);
   // БД.ТЕР «Аппликатор»: code → the БД.ОБ record that owns it (a link to its card); the card to open after the jump.
   const [toolOwners, setToolOwners] = useState<Record<string, string>>({});
@@ -265,6 +266,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   function showTech(next: TechOperationTab, records: TechOperationResult) {
     if (next === "ter") adoptArticleFirst("db:ter", records.columns ?? [], records.records);
     setTech(records);
+    shownTech.current = next;
   }
 
   /** The tab's lists the screen's open already read (`visitPeek`): set at once, so a switch paints rows, not «Загрузка…». */
@@ -313,6 +315,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       }
     } catch (reason) {
       if (quiet || request !== techRequest.current || activeTechTab.current !== next) return;
+      // the list of this tab is on the screen already (read again after a save or a refusal): it stays, an open window keeps its fields
+      if (shownTech.current === next) { setError(`Список не перечитан, на экране прежний: ${failureText(reason, "нет ответа")}`); return; }
       setTech({ metadata: null, records: [] });
       setTechFailed({ tab: next, reason: failureText(reason, "") });
     } finally {
@@ -323,6 +327,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   /** The saved record from the server's answer, before the list is read again (REF-W10); an answer of the list asked for
    *  before this save is older than the row on the screen — it is not taken. */
   function takeAnswer(answer: TechOperationRecord, edited: string[]) {
+    if (activeTechTab.current !== techTab) return; // the person has opened another tab: its own list is on its way
     techRequest.current += 1;
     const put = (records: TechOperationRecord[]) => records.map((record) => (record.id === answer?.id ? withAnswer(record, answer, edited) : record));
     setTech((current) => ({ ...current, records: put(current.records) }));
@@ -368,8 +373,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     try {
       setCables(await referencesApi.cables());
     } catch (reason) {
-      setCables({ columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
-      setError(failureText(reason, "Не удалось загрузить кабели и провода"));
+      // a list already on the screen stays with its columns: an open window draws its fields by them, and what is typed
+      // in a field nobody sees would still be sent
+      setCables((shown) => shown ?? { columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
+      setError(`Кабели и провода не прочитаны: ${failureText(reason, "нет ответа")}`);
     }
   }
 
