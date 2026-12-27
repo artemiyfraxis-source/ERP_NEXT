@@ -15,7 +15,7 @@ function reading(lines: Array<[string, string]>, extra: Partial<ReadScan> = {}, 
   return {
     scan_file: FILE, note: "",
     recognised: { supplier: "ООО «Ромашка»", inn: "", upd_number: "771", upd_date: "2026-12-20", invoice_number: "", invoice_date: "", ...recognised },
-    lines: lines.map(([article, quantity]) => ({ article, name: `Разъём ${article}`, quantity, unit: "шт" })),
+    lines: lines.map(([article, quantity]) => ({ article, name: `Разъём ${article}`, quantity, unit: "шт", item_type: "Разъём" })),
     ...extra,
   };
 }
@@ -129,32 +129,242 @@ it("an unread scan says why; one press — one request, the rows come into the f
   expect(screen.queryByText(/Модель распознавания не ответила/)).toBeNull();
 });
 
-it("a better reading takes the place of untouched rows only: typed values and hand rows stay, no row twice", async () => {
-  const first = reading([["XH-2P", "1"], ["PH-3", "6"]], {}, { upd_number: "77I" });
-  await openSupply({ ...uploaded(first), [`POST ${REREAD}`]: () => json(again([["XH-2P", "10"], ["PH-3", "60"], ["KK-7", "2"]], "new", 3, 2)) });
+// The rule: a reread never changes the rows on the screen by itself.
+
+const table = () => screen.getByRole("table", { name: "Позиции поставки" });
+/** Артикул · Кол-во · Место of every row that holds anything, accepted rows too. */
+const rows = () => [...table().querySelectorAll("tbody tr")].map((row) => ["article", "quantity", "place"].map((name) => {
+  const box = row.querySelector(`.wr-col-${name}`);
+  return box?.querySelector("input")?.value ?? box?.querySelector(".wr-ro, .wr-place-code")?.textContent ?? "";
+}).join("|")).filter((row) => row !== "||");
+const laidRows = (lines: Array<[string, string]>) => lines.map(([article, quantity]) => `${article}|${quantity}|`);
+const question = () => screen.queryByRole("dialog", { name: "Заменить строки?" });
+const beside = () => screen.queryByRole("region", { name: "Новое чтение" });
+const settle = () => act(() => new Promise((resolve) => { window.setTimeout(resolve, 30); }));
+
+const stock = {
+  id: "lot-1", version: 1, warehouse: "ЦАР", grn: "PPM.26.000101", package: "", article: "XH-2P", series: "", name: "Разъём XH-2P", item_type: "Разъём",
+  purpose: "Склад", unit: "шт", storage_location: "1F4", inbound: "10", written_off: "0", reserved: "0", balance: "10", available: "10", source_receiving_ids: [],
+};
+const saved = { id: "r1", version: 1, warehouse: "ЦАР", supplier: "", invoice_number: "", invoice_date: null, upd_number: "", upd_date: null,
+  purpose: "Склад", scan_file: "", created_at: "2026-12-27T10:00:00", created_by: "u", lots_count: 0 };
+const ACCEPTS: Handlers = {
+  "POST /api/stock/receipts": (call) => json({ ...saved, ...call.body }),
+  "PUT /api/stock/receipts/r1": (call) => json({ ...saved, ...call.body }),
+  "POST /api/stock/receipts/r1/accept": () => json({ lot: stock, label_job_id: "j", label_error: "" }),
+  "GET /api/stock/batches/lot-1/label": () => json({}),
+  "POST /api/receiving/upd/accept": () => json({ delivery_id: "d1", registry: { status: "created" }, lines: [{ ...line, status: "Принято", grn: "PPM.26.000102" }] }),
+};
+/** The awaited position of the banner is accepted in the nested «Приёмка» window, and the window closed. */
+async function acceptInReceiving() {
+  fireEvent.click(await screen.findByRole("button", { name: "Принять в Приёмке" }));
+  const nested = within(await screen.findByRole("dialog", { name: "Принять по УПД" }));
+  fireEvent.change(nested.getByLabelText("Категория для всех"), { target: { value: "PPM" } });
+  fireEvent.click(nested.getByRole("button", { name: "Принять 1 поз." }));
+  await nested.findByText("Проведена");
+  fireEvent.click(nested.getByRole("button", { name: "Закрыть окно" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Принять по УПД" })).toBeNull());
+}
+
+const FIRST: Array<[string, string]> = [["XH-2P", "10"], ["PH-3", "6"]];
+const MORE: Array<[string, string]> = [["XH-2P", "10"], ["PH-3", "60"], ["KK-7", "2"]];
+const RESULTS: Record<string, { lines: Array<[string, string]>; answer: (before: number) => unknown }> = {
+  "more rows": { lines: MORE, answer: (before) => again(MORE, "new", 3, before) },
+  "fewer rows": { lines: [["XH-2P", "10"]], answer: (before) => again([["XH-2P", "10"]], "new", 1, before) },
+  "same rows": { lines: FIRST, answer: (before) => again(FIRST, "new", 2, before) },
+  "old kept": { lines: FIRST, answer: (before) => again(FIRST, "old", 1, before) },
+  settled: { lines: MORE, answer: (before) => again(MORE, "new", 3, before, { settled: true }) },
+};
+/** What the person did to the table; `during` — while the answer is on its way (after an accept there is no button). */
+const TABLES: Record<string, { first?: ReadScan; during?: boolean; act?: () => void | Promise<void> }> = {
+  empty: { first: NOT_READ },
+  "all as read": {},
+  "one typed quantity": { act: () => { fireEvent.change(cell("Кол-во", 1), { target: { value: "11" } }); } },
+  "one placed": { act: () => { fireEvent.change(cell("Место", 2), { target: { value: "1F4" } }); } },
+  "one accepted": { during: true, act: async () => {
+    fireEvent.change(cell("Место", 1), { target: { value: "1F4" } });
+    fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
+    await screen.findByText("✓ принято");
+  } },
+  "one added by hand": { act: () => {
+    fireEvent.change(cell("Артикул", 3), { target: { value: "KK-7" } });
+    fireEvent.change(cell("Кол-во", 3), { target: { value: "3" } });
+  } },
+  "one removed": { act: () => { fireEvent.click(screen.getByRole("button", { name: "Убрать строку 2" })); } },
+  "something accepted in Приёмка": { act: acceptInReceiving },
+};
+
+it.each(Object.keys(TABLES).flatMap((state) => Object.keys(RESULTS).map((result) => [state, result])))(
+  "table «%s» × reading «%s»: the rows after are the rule's, nothing doubled, nothing dropped", async (state, result) => {
+    const { first = reading(FIRST), during, act: touch } = TABLES[state];
+    const { lines, answer } = RESULTS[result];
+    let release: (response: Response) => void = () => undefined;
+    const calls = await openSupply({ ...uploaded(first), ...ACCEPTS, [`POST ${REREAD}`]: () => new Promise<Response>((resolve) => { release = resolve; }) });
+    upload();
+    await waitFor(() => expect(key()).toBeEnabled());
+    if (state !== "empty") expect(rows()).toEqual(laidRows(FIRST));
+    if (!during) await touch?.();
+    const proposals = calls.filter((call) => call.path === "/api/receiving/upd/proposal").length;
+    fireEvent.click(key());
+    if (during) await touch?.();
+    await waitFor(() => expect(posted(calls)).toHaveLength(1));
+    const before = rows();
+    release(json(answer(state === "empty" ? 0 : 2)));
+    await settle();
+
+    const laid = state === "empty" && result !== "settled";
+    const asked = state === "all as read" && result !== "settled" && result !== "old kept";
+    if (asked) {
+      expect(rows()).toEqual(before); // nothing before the yes
+      const confirm = within(question()!);
+      expect(confirm.getByRole("heading")).toHaveTextContent(`Заменить 2 строки новым чтением (${lines.length} ${lines.length === 1 ? "строка" : "строки"})?`);
+      fireEvent.click(confirm.getByRole("button", { name: "Заменить 2 строки" }));
+      await settle();
+    }
+    expect(question()).toBeNull();
+    expect(rows()).toEqual(laid || asked ? laidRows(lines) : before);
+    expect(new Set(rows().map((row) => row.split("|")[0])).size).toBe(rows().length);
+    // the person compares by hand: the reading stands beside, and nobody is sent to «Приёмка» by it
+    const kept = !laid && !asked && result !== "settled" && state !== "all as read";
+    if (kept) {
+      expect(within(beside()!).getAllByRole("row")).toHaveLength(lines.length + 1);
+      expect(screen.getByText(/Строки не изменены — сверьте с новым чтением/)).toBeInTheDocument();
+    } else expect(beside()).toBeNull();
+    if (!laid && !asked) expect(calls.filter((call) => call.path === "/api/receiving/upd/proposal")).toHaveLength(proposals);
+    if (result === "settled") expect(screen.getByText("Поставка уже принимается — чтение в неё не записано")).toBeInTheDocument();
+  }, 20000);
+
+it("accepted in «Приёмка», then read again: nothing is laid again, no banner comes back, and it is remembered", async () => {
+  const only: Array<[string, string]> = [["XH-2P", "10"]];
+  const calls = await openSupply({ ...uploaded(reading(only)), ...ACCEPTS, [`POST ${REREAD}`]: () => json(again(only, "new", 1, 1)) });
   upload();
-  await waitFor(() => expect(cell("Артикул", 2)).toHaveValue("PH-3"));
-  fireEvent.change(cell("Место", 1), { target: { value: "1F4" } }); // the first row is the storekeeper's now
-  fireEvent.change(cell("Артикул", 3), { target: { value: "KK-7" } }); // typed by hand
-  fireEvent.change(cell("Кол-во", 3), { target: { value: "3" } });
-  fireEvent.click(key());
-  expect(await screen.findByText("Прочитано заново: 3 строки (было 2). Строки с вашим вводом не заменены (2) — сверьте их с документом, нет ли повторов")).toBeInTheDocument();
-  expect([cell("Артикул", 1).value, cell("Кол-во", 1).value, cell("Место", 1).value]).toEqual(["XH-2P", "1", "1F4"]);
-  expect([cell("Артикул", 2).value, cell("Кол-во", 2).value]).toEqual(["KK-7", "3"]);
-  expect([cell("Артикул", 3).value, cell("Кол-во", 3).value]).toEqual(["PH-3", "60"]);
-  expect(cell("Артикул", 4)).toHaveValue("");
-  expect(screen.getByLabelText("№ УПД *")).toHaveValue("771"); // what the old reading put there gives way
+  await waitFor(() => expect(rows()).toEqual(["XH-2P|10|"]));
+  await acceptInReceiving();
+  expect(rows()).toEqual([]);
+  expect(screen.getByText("Принято в Приёмке: 1 позиция — их строки убраны из таблицы")).toBeInTheDocument();
+  for (const count of [1, 2]) {
+    fireEvent.click(key());
+    await waitFor(() => expect(posted(calls)).toHaveLength(count));
+    expect(await screen.findByText("Прочитано заново: 1 строка (было 1). Строки не изменены — сверьте с новым чтением")).toBeInTheDocument();
+    expect(rows()).toEqual([]);
+    expect(question()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Принять в Приёмке" })).toBeNull();
+  }
 });
 
-it("a header field typed by hand is not replaced", async () => {
-  await openSupply({ ...uploaded(reading([["XH-2P", "1"]], {}, { upd_number: "77I" })), [`POST ${REREAD}`]: () => json(again([["XH-2P", "10"]], "new", 1, 1)) });
+it("«Принять» of «Приёмка» whose answer was lost may have landed: a new reading is not laid either", async () => {
+  await openSupply({ ...uploaded(reading([["XH-2P", "10"]])), ...ACCEPTS, "POST /api/receiving/upd/accept": () => Promise.reject(new TypeError("Failed to fetch")),
+    [`POST ${REREAD}`]: () => json(again([["XH-2P", "10"], ["PH-3", "6"]], "new", 2, 1)) });
+  upload();
+  fireEvent.click(await screen.findByRole("button", { name: "Принять в Приёмке" }));
+  const nested = within(await screen.findByRole("dialog", { name: "Принять по УПД" }));
+  fireEvent.change(nested.getByLabelText("Категория для всех"), { target: { value: "PPM" } });
+  fireEvent.click(nested.getByRole("button", { name: "Принять 1 поз." }));
+  await nested.findByRole("alert");
+  // the nested window itself offers nothing to fill
+  fireEvent.click(nested.getByRole("button", { name: "Прочитать заново" }));
+  expect(await nested.findByText(/Строки не изменены — сверьте с новым чтением/)).toBeInTheDocument();
+  expect(nested.queryByRole("button", { name: "Заполнить по новому чтению…" })).toBeNull();
+  fireEvent.click(nested.getByRole("button", { name: "Закрыть окно" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть без сохранения?" })).getByRole("button", { name: "Закрыть без сохранения" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Принять по УПД" })).toBeNull());
+  fireEvent.click(key());
+  await screen.findByText(/Строки не изменены — сверьте с новым чтением/);
+  expect(rows()).toEqual(["XH-2P|10|"]);
+  expect(question()).toBeNull();
+});
+
+it("a row accepted here, then «Приёмка» opened: its new reading only stands beside, «Заполнить…» is not offered", async () => {
+  await openSupply({ ...uploaded(reading(FIRST)), ...ACCEPTS, [`POST ${REREAD}`]: () => json(again(MORE, "new", 3, 2)) });
+  upload();
+  await waitFor(() => expect(rows()).toEqual(laidRows(FIRST)));
+  await TABLES["one accepted"].act!();
+  fireEvent.click(await screen.findByRole("button", { name: "Принять в Приёмке" }));
+  const nested = within(await screen.findByRole("dialog", { name: "Принять по УПД" }));
+  fireEvent.click(nested.getByRole("button", { name: "Прочитать заново" }));
+  expect(await nested.findByText("Прочитано заново: 3 строки (было 2). Строки не изменены — сверьте с новым чтением")).toBeInTheDocument();
+  expect(nested.queryByRole("button", { name: "Заполнить по новому чтению…" })).toBeNull();
+  expect(nested.getByLabelText("По УПД: XH-2P · Разъём XH")).toHaveValue(10);
+});
+
+it("read again inside the nested «Приёмка»: the accepted row leaves the table by the reading it was accepted by", async () => {
+  await openSupply({ ...uploaded(reading([["XH-2P", "1"], ["PH-3", "6"]])), ...ACCEPTS, [`POST ${REREAD}`]: () => json(again([["PH-3", "6"], ["XH-2P", "10"]], "new", 2, 2)) });
+  upload();
+  fireEvent.click(await screen.findByRole("button", { name: "Принять в Приёмке" }));
+  const nested = within(await screen.findByRole("dialog", { name: "Принять по УПД" }));
+  fireEvent.click(nested.getByRole("button", { name: "Прочитать заново" }));
+  await waitFor(() => expect(nested.getByLabelText("По УПД: XH-2P · Разъём XH")).toHaveValue(10));
+  expect(rows()).toEqual(["XH-2P|1|", "PH-3|6|"]);
+  fireEvent.change(nested.getByLabelText("Категория для всех"), { target: { value: "PPM" } });
+  fireEvent.click(nested.getByRole("button", { name: "Принять 1 поз." }));
+  await nested.findByText("Проведена");
+  expect(rows()).toEqual(["PH-3|6|"]);
+});
+
+it("typing in a cell while the answer arrives: nothing changes under the cursor", async () => {
+  let release: (response: Response) => void = () => undefined;
+  await openSupply({ ...uploaded(reading(FIRST)), [`POST ${REREAD}`]: () => new Promise<Response>((resolve) => { release = resolve; }) });
+  upload();
+  await waitFor(() => expect(rows()).toEqual(laidRows(FIRST)));
+  fireEvent.click(key());
+  const typed = cell("Кол-во", 2);
+  typed.focus();
+  fireEvent.change(typed, { target: { value: "7" } });
+  release(json(again(MORE, "new", 3, 2)));
+  expect(await screen.findByText(/Прочитано заново: 3 строки \(было 2\)\. Строки не изменены/)).toBeInTheDocument();
+  expect(document.activeElement).toBe(typed);
+  expect(rows()).toEqual(["XH-2P|10|", "PH-3|7|"]);
+  expect(question()).toBeNull();
+});
+
+it("«Оставить как есть»: the rows stay and the paid reading is still there to compare", async () => {
+  await openSupply({ ...uploaded(reading(FIRST)), [`POST ${REREAD}`]: () => json(again(MORE, "new", 3, 2)) });
+  upload();
+  await waitFor(() => expect(rows()).toEqual(laidRows(FIRST)));
+  fireEvent.click(key());
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Заменить строки?" })).getByRole("button", { name: "Оставить как есть" }));
+  expect(rows()).toEqual(laidRows(FIRST));
+  expect(within(beside()!).getByText("Разъём KK-7")).toBeInTheDocument();
+  expect(question()).toBeNull();
+});
+
+it("another question on the screen is not answered instead: the replace waits for its turn", async () => {
+  let release: (response: Response) => void = () => undefined;
+  await openSupply({ ...uploaded(reading(FIRST)), [`POST ${REREAD}`]: () => new Promise<Response>((resolve) => { release = resolve; }) });
+  upload();
+  await waitFor(() => expect(rows()).toEqual(laidRows(FIRST)));
+  fireEvent.click(key());
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  const closing = within(await screen.findByRole("dialog", { name: "Закрыть поставку?" }));
+  release(json(again(MORE, "new", 3, 2)));
+  await settle();
+  expect(question()).toBeNull();
+  fireEvent.click(closing.getByRole("button", { name: "Вернуться" }));
+  expect(question()).not.toBeNull();
+  expect(rows()).toEqual(laidRows(FIRST));
+});
+
+it("after a yes the header takes the new reading's values; a field typed by hand stays", async () => {
+  await openSupply({ ...uploaded(reading([["XH-2P", "1"]], {}, { upd_number: "77I", upd_date: "2026-12-02" })), [`POST ${REREAD}`]: () => json(again([["XH-2P", "10"]], "new", 1, 1)) });
   upload();
   await waitFor(() => expect(screen.getByLabelText("№ УПД *")).toHaveValue("77I"));
-  fireEvent.change(screen.getByLabelText("№ УПД *"), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText("Дата УПД"), { target: { value: "2026-12-05" } });
   fireEvent.click(key());
-  await screen.findByText("Прочитано заново: 1 строка (было 1)");
-  expect(screen.getByLabelText("№ УПД *")).toHaveValue("5");
-  expect(cell("Кол-во", 1)).toHaveValue("10");
+  fireEvent.click(await screen.findByRole("button", { name: "Заменить 1 строку" }));
+  await waitFor(() => expect(rows()).toEqual(["XH-2P|10|"]));
+  expect(screen.getByLabelText("№ УПД *")).toHaveValue("771");
+  expect(screen.getByLabelText("Дата УПД")).toHaveValue("2026-12-05");
+});
+
+it("an ЭДО file has no «Прочитать заново», here and in the nested «Приёмка»", async () => {
+  await openSupply({ ...uploaded(reading([["XH-2P", "10"]], { failure: { reason: "нет таблицы" } })), ...ACCEPTS });
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["<x/>"], "upd.xml", { type: "text/xml" })] } });
+  await screen.findByText(/Файл ЭДО:/);
+  expect(screen.queryByRole("button", { name: "Прочитать заново" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Принять в Приёмке" }));
+  await screen.findByRole("dialog", { name: "Принять по УПД" });
+  expect(screen.queryByRole("button", { name: "Прочитать заново" })).toBeNull();
+  expect(screen.queryByText("Повторное чтение запускает кладовщик")).toBeNull();
 });
 
 it("a reading that is not better leaves the table as it is and says so", async () => {
@@ -264,25 +474,56 @@ it("«Не ждать» and a closed window: a late answer is not applied and no
   expect(calls).toHaveLength(before);
 });
 
-it("a late answer does not land in the delivery opened meanwhile", async () => {
+const other = { ...saved, id: "r9", supplier: "Другой", upd_number: "9" };
+const OTHER: Handlers = { "GET /api/stock/receipts": () => json({ receipts: [other] }), "GET /api/stock/receipts/r9": () => json({ receipt: other, lots: [] }) };
+async function goToOther() {
+  fireEvent.click(await screen.findByRole("button", { name: "Продолжить поставку (1)" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Продолжить: Другой/ }));
+  await waitFor(() => expect(screen.getByLabelText("Поставщик")).toHaveValue("Другой"));
+}
+
+it("a late reread answer does not land in the delivery opened meanwhile, nor its words, nor its file", async () => {
   let release: (response: Response) => void = () => undefined;
-  const other = { id: "r9", version: 1, warehouse: "ЦАР", supplier: "Другой", invoice_number: "", invoice_date: null, upd_number: "9",
-    upd_date: null, purpose: "Склад", scan_file: "", created_at: "2026-12-20T10:00:00", created_by: "u", lots_count: 0 };
-  await openSupply({
-    ...uploaded(NOT_READ), [`POST ${REREAD}`]: () => new Promise<Response>((resolve) => { release = resolve; }),
-    "GET /api/stock/receipts": () => json({ receipts: [other] }),
-    "GET /api/stock/receipts/r9": () => json({ receipt: other, lots: [] }),
-  });
+  await openSupply({ ...uploaded(NOT_READ), ...OTHER, [`POST ${REREAD}`]: () => new Promise<Response>((resolve) => { release = resolve; }) });
   upload();
   await screen.findByText(/Модель распознавания не ответила/);
   fireEvent.click(key());
-  fireEvent.click(screen.getByRole("button", { name: "Продолжить поставку (1)" }));
-  fireEvent.click(screen.getByRole("button", { name: /^Продолжить: Другой/ }));
-  await waitFor(() => expect(screen.getByLabelText("Поставщик")).toHaveValue("Другой"));
-  await act(async () => { release(json(again([["LATE", "1"]], "new", 1, 0))); await Promise.resolve(); });
-  expect(cell("Артикул", 1)).toHaveValue("");
-  expect(screen.queryByText(/Прочитано заново|Читаю…/)).toBeNull();
+  await goToOther();
+  release(json(again([["LATE", "1"]], "new", 1, 0)));
+  await settle();
+  expect(rows()).toEqual([]);
+  expect(screen.queryByText(/Прочитано заново|Читаю…|LATE|Модель распознавания/)).toBeNull();
+  expect(screen.getByText("не приложен")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Прочитать заново" })).toBeNull(); // the other delivery has no scan
 });
+
+it.each([["one file", 1], ["two files", 2]])("a delivery switch during the first reading (%s): the answer applies to nothing", async (_name, count) => {
+  const waiting: Array<(response: Response) => void> = [];
+  const calls = await openSupply({ ...OTHER, "POST /api/stock/receipts/scan": () => new Promise<Response>((resolve) => { waiting.push(resolve); }) });
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: Array.from({ length: count }, (_, index) => new File(["x"], `${index}.pdf`, { type: "application/pdf" })) } });
+  await waitFor(() => expect(waiting).toHaveLength(1));
+  await goToOther();
+  waiting[0](json(job(reading([["LATE", "1"]]))));
+  await settle();
+  expect(rows()).toEqual([]);
+  expect(screen.getByLabelText("№ УПД *")).toHaveValue("9");
+  expect(screen.getByText("не приложен")).toBeInTheDocument();
+  expect(calls.filter((call) => call.path === "/api/stock/receipts/scan")).toHaveLength(1); // the second sheet is not even sent
+  expect(screen.getByRole("button", { name: "Файл…" })).toBeEnabled();
+});
+
+it("a file whose reading failed after the switch is not offered in the other delivery", async () => {
+  let release: (response: Response) => void = () => undefined;
+  await openSupply({ ...OTHER, "POST /api/stock/receipts/scan": () => json(job(null)), "GET /api/stock/receipts/scan-jobs/j1": () => new Promise<Response>((resolve) => { release = resolve; }) });
+  upload();
+  await screen.findByText(/Распознаю УПД…/);
+  await new Promise((resolve) => window.setTimeout(resolve, 1600));
+  await goToOther();
+  release(json({ detail: "Сервер перезапускается" }, 500));
+  await settle();
+  expect(screen.queryByText("Сервер перезапускается")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Прочитать заново" })).toBeNull();
+}, 10000);
 
 it("a sheet that did not arrive is read again and glued to the one before it", async () => {
   const second = "/api/stock/receipts/files/f-2";
@@ -300,14 +541,66 @@ it("a sheet that did not arrive is read again and glued to the one before it", a
   fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "1.pdf", { type: "application/pdf" }), new File(["y"], "2.pdf", { type: "application/pdf" })] } });
   await screen.findByText("Не удалось распознать УПД");
   fireEvent.click(key());
-  await screen.findByText("Прочитано заново: 1 строка (было 0)");
+  await screen.findByText("Прочитано заново: 2 строки (было 0)");
   expect(posted(calls)[0].body).toEqual({ file: second });
   expect(calls.find((call) => call.path.endsWith("/scan-merge"))?.body).toEqual({ files: [FILE, second] });
   expect([cell("Артикул", 1).value, cell("Артикул", 2).value, cell("Артикул", 3).value]).toEqual(["XH-2P", "PH-3", ""]);
   expect(screen.getByRole("link", { name: "открыть" })).toHaveAttribute("href", merged);
 });
 
-it("a second sheet that ran out of time does not take the place of the first one's file", async () => {
+it("the glueing failed: the sheet is not lost, the next press glues and pays for nothing", async () => {
+  const second = "/api/stock/receipts/files/f-2";
+  const merged = "/api/stock/receipts/files/f-12";
+  let uploads = 0;
+  let glueings = 0;
+  const calls = await openSupply({
+    "POST /api/stock/receipts/scan": () => {
+      uploads += 1;
+      return json(uploads === 1 ? job(reading([["XH-2P", "10"]])) : { id: "s2", status: "failed", error: "Не удалось распознать УПД", result: null, scan_file: second });
+    },
+    [`POST ${REREAD}`]: () => json(job(reading([["PH-3", "6"]], { scan_file: second, reread: { shown: "new", rows: 1, rows_before: 0 } }), "j2")),
+    "POST /api/stock/receipts/scan-merge": () => {
+      glueings += 1;
+      return glueings === 1 ? json({ detail: "Сервер перезапускается" }, 503) : json(job(reading([["XH-2P", "10"], ["PH-3", "6"]], { scan_file: merged }), "m1"));
+    },
+  });
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "1.pdf", { type: "application/pdf" }), new File(["y"], "2.pdf", { type: "application/pdf" })] } });
+  await screen.findByText("Не удалось распознать УПД");
+  fireEvent.click(key());
+  await screen.findByText("Сервер перезапускается");
+  expect(rows()).toEqual([]);
+  expect(screen.getByRole("link", { name: "открыть" })).toHaveAttribute("href", second);
+  fireEvent.click(key());
+  await waitFor(() => expect(rows()).toEqual(["XH-2P|10|", "PH-3|6|"]));
+  expect(posted(calls)).toHaveLength(1);
+  expect(calls.filter((call) => call.path.endsWith("/scan-merge")).map((call) => call.body)).toEqual([{ files: [FILE, second] }, { files: [FILE, second] }]);
+  expect(screen.queryByText("Сервер перезапускается")).toBeNull();
+});
+
+it("a lost next sheet over rows with a typed value: the document is attached, the rows stay", async () => {
+  const second = "/api/stock/receipts/files/f-2";
+  const merged = "/api/stock/receipts/files/f-12";
+  let uploads = 0;
+  await openSupply({
+    "POST /api/stock/receipts/scan": () => {
+      uploads += 1;
+      return json(uploads === 1 ? job(reading([["XH-2P", "10"]])) : { id: "s2", status: "failed", error: "Не удалось распознать УПД", result: null, scan_file: second });
+    },
+    [`POST ${REREAD}`]: () => json(job(reading([["PH-3", "6"]], { scan_file: second, reread: { shown: "new", rows: 1, rows_before: 0 } }), "j2")),
+    "POST /api/stock/receipts/scan-merge": () => json(job(reading([["XH-2P", "10"], ["PH-3", "6"]], { scan_file: merged }), "m1")),
+  });
+  upload();
+  await waitFor(() => expect(rows()).toEqual(["XH-2P|10|"]));
+  fireEvent.change(cell("Кол-во", 1), { target: { value: "9" } });
+  upload("2.pdf");
+  await screen.findByText("Не удалось распознать УПД");
+  fireEvent.click(key());
+  expect(await screen.findByText("Прочитано заново: 2 строки (было 1). Строки не изменены — сверьте с новым чтением")).toBeInTheDocument();
+  expect(rows()).toEqual(["XH-2P|9|"]);
+  expect(screen.getByRole("link", { name: "открыть" })).toHaveAttribute("href", merged);
+});
+
+it("two files at once, the second not read in time: its sheet stays attached, as the words say", async () => {
   const second = "/api/stock/receipts/files/f-2";
   let uploads = 0;
   await openSupply({
@@ -320,8 +613,8 @@ it("a second sheet that ran out of time does not take the place of the first one
   vi.useFakeTimers({ shouldAdvanceTime: true });
   fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "1.pdf", { type: "application/pdf" }), new File(["y"], "2.pdf", { type: "application/pdf" })] } });
   await act(() => vi.advanceTimersByTimeAsync(250_000));
-  expect(screen.getByText(/УПД не распознан за 4 мин/)).toBeInTheDocument();
-  expect(screen.getByText("не приложен")).toBeInTheDocument();
+  expect(screen.getByText("УПД не распознан за 4 мин — заполните вручную, скан прикреплён")).toBeInTheDocument();
+  expect(screen.queryByText("не приложен")).toBeNull();
   expect(screen.getByRole("link", { name: "открыть" })).toHaveAttribute("href", second);
   expect(key()).toBeEnabled();
 }, 30000);

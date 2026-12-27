@@ -1,8 +1,9 @@
 /* «Прочитать заново»: a stored УПД scan that was not read, or read badly, is read once more — nobody uploads the same
    file again. Shared by «Склад → Поставка» and «Принять по УПД». */
+import "./scanReread.css";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, failureText, type WarehouseReceiptScan, type WarehouseScanJob } from "./api";
-import { plural } from "./format";
+import { formatDate, plural } from "./format";
 
 /** A reading with what the server may add to it; an older answer has none of the three. */
 export type ReadScan = WarehouseReceiptScan & {
@@ -26,7 +27,8 @@ export function keepUnanswered(job: Pick<WarehouseScanJob, "id" | "status" | "re
 }
 export const forgetUnanswered = () => unanswered.clear();
 
-const rowsWord = (count: number) => `${count} ${plural(count, ["строка", "строки", "строк"])}`;
+/** «1 строка»; `whom` — «заменить 1 строку». */
+export const rowsWord = (count: number, whom = false) => `${count} ${plural(count, [whom ? "строку" : "строка", "строки", "строк"])}`;
 
 /** WHY a reading is not whole, for the storekeeper; "" — it is (or nothing says otherwise). */
 export function scanTrouble(answer: ReadScan): string {
@@ -40,13 +42,39 @@ export function scanTrouble(answer: ReadScan): string {
   return reason && !note.toLocaleLowerCase("ru").includes(reason.toLocaleLowerCase("ru")) ? `${note}. Причина: ${reason}` : note;
 }
 
-/** What came of «Прочитать заново»; `earlier` — the answer of the reading that was still unanswered. */
-export function rereadResult(answer: ReadScan, earlier: boolean): { text: string; tone: "ok" | "warn" } {
+/** What came of «Прочитать заново»; `earlier` — the answer of the reading that was still unanswered; `before` — how many
+ *  rows the table has, for an answer that does not say (a document glued with the sheet read again). */
+export function rereadResult(answer: ReadScan, earlier: boolean, before?: number): { text: string; tone: "ok" | "warn" } {
   if (answer.settled) return { text: "Поставка уже принимается — чтение в неё не записано", tone: "warn" };
   const read = answer.reread;
   if (read?.shown === "old") return { text: `Новое чтение не лучше прежнего — оставлено прежнее: ${rowsWord(read.rows_before)}`, tone: "warn" };
   if (read) return { text: `Прочитано заново: ${rowsWord(read.rows)} (было ${read.rows_before})`, tone: "ok" };
-  return { text: `${earlier ? "Дочитано прежнее чтение" : "Прочитано заново"}: ${rowsWord(answer.lines?.length ?? 0)}`, tone: "ok" };
+  return { text: `${earlier ? "Дочитано прежнее чтение" : "Прочитано заново"}: ${rowsWord(answer.lines?.length ?? 0)}${earlier || before === undefined ? "" : ` (было ${before})`}`, tone: "ok" };
+}
+
+/** The new reading beside a table it did not change: the person compares and types by hand. */
+export function NewReading({ answer, text }: { answer: ReadScan; text: string }) {
+  const rows = answer.lines ?? [];
+  const { supplier, upd_number, upd_date, invoice_number, invoice_date } = answer.recognised ?? {};
+  const dated = (what: string, number?: string, date?: string) => (number ? `${what} № ${number}${date ? ` от ${formatDate(date)}` : ""}` : "");
+  const head = [supplier, dated("УПД", upd_number, upd_date), dated("счёт", invoice_number, invoice_date)].filter(Boolean).join(" · ");
+  return <div className="wr-reading">
+    <p className="wr-scan-status" role="status">{text}. Строки не изменены{rows.length ? " — сверьте с новым чтением" : ""}</p>
+    {rows.length > 0 && <details open>
+      <summary>{answer.reread?.shown === "old" ? "Прежнее чтение" : "Новое чтение"} · {rowsWord(rows.length)}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
+      <div className="wr-reading-scroll" role="region" aria-label="Новое чтение" tabIndex={0}>
+        <table>
+          <thead><tr><th>Наименование</th><th>Артикул</th><th className="num">Кол-во</th><th>Ед.</th></tr></thead>
+          <tbody>{rows.map((row, index) => <tr key={index}>
+            <td title={row.upd_name && row.upd_name !== row.name ? `По УПД: ${row.upd_name}` : undefined}>{row.name || row.upd_name || "—"}</td>
+            <td className="code">{row.article || "—"}</td>
+            <td className="num">{row.quantity || "не прочитано"}{row.check && row.quantity ? <span className="wr-status-warn"> · проверьте</span> : null}</td>
+            <td>{row.unit}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>
+    </details>}
+  </div>;
 }
 
 /** Two answers with the same print fill a form the same way. */
@@ -134,12 +162,12 @@ function Elapsed({ since }: { since: number }) {
 }
 
 /** Under the scan it belongs to: why it is not whole, the wait, what came of it. `others` — this person has no button:
- *  who reads again. */
-export function ScanReadingLines({ reread, file, trouble, others }: {
-  reread: ReturnType<typeof useScanReread>; file: string; trouble: string; others: boolean;
+ *  who reads again. `said` false — what came of it stands with the new reading (`NewReading`). */
+export function ScanReadingLines({ reread, file, trouble, others, said = true }: {
+  reread: ReturnType<typeof useScanReread>; file: string; trouble: string; others: boolean; said?: boolean;
 }) {
   const { running, notice, stop } = reread;
-  const shown = notice && notice.file === file ? notice : null;
+  const shown = said && notice && notice.file === file ? notice : null;
   return <>
     {running && <p className="wr-scan-status" role="status">Читаю… до 4 минут<Elapsed since={running.since} />{" "}
       <button type="button" className="rg-link" onClick={stop}>Не ждать</button></p>}

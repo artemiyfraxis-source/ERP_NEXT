@@ -14,7 +14,7 @@ import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import { PageWindow } from "./PageWindow";
 import { ScanDeviceLine, useScanDevice } from "./ScanAgent";
 import { useCanAct, useCanScan } from "./rights";
-import { ScanReadingLines, readingPrint, rereadResult, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { NewReading, ScanReadingLines, readingPrint, rereadResult, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
 import { HandKey } from "./VnaHandKey";
 import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
@@ -249,8 +249,9 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   onWarehouse?: (warehouse: string) => void;
   /** Есть введённое и не проведённое — окно спросит перед закрытием (`PageWindow` `dirty`). */
   onDirty?: (dirty: boolean) => void;
-  /** «Принять» ушло и ждёт ответа: поставку под ним не заменяют. */
-  onSending?: (sending: boolean) => void;
+  /** «Принять» ушло и ждёт ответа: поставку под ним не заменяют. `perhaps` — ответа нет или строки уже изменил кто-то:
+   *  позиции могли быть приняты. */
+  onSending?: (sending: boolean, perhaps?: boolean) => void;
   /** «Прочитать заново» у ссылки на скан и что из этого вышло — строками под ней */
   scanAction?: ReactNode;
   scanReading?: ReactNode;
@@ -324,6 +325,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
     }
     setBusy(true);
     onSending?.(true);
+    let perhaps = false;
     setError("");
     try {
       const lines: UpdDeliveryLinePayload[] = chosen.map((row) => {
@@ -357,6 +359,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       setResults(new Map(result.lines.map((line) => [line.id, line])));
       onDone(result.lines);
     } catch (reason) {
+      perhaps = !(reason instanceof ApiError) || reason.status === 409 || reason.status >= 500;
       const text = reason instanceof ApiError && reason.status === 409
         ? "Строки изменились — обновите список"
         : failureText(reason, "Поставка не проведена");
@@ -367,7 +370,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       setBadLine(named?.line.id ?? "");
     } finally {
       setBusy(false);
-      onSending?.(false);
+      onSending?.(false, perhaps);
     }
   }
   useEffect(() => { if (badLine) form.current?.querySelector("tr.bad")?.scrollIntoView?.({ block: "center" }); }, [badLine]);
@@ -572,12 +575,16 @@ export function deliveryDoneText(lines: ReceivingLine[]) {
 
 /** «Принять по УПД»: скан (сканер ПК склада, файл, «+ Страница») → распознанный УПД поверх листа ожидания → поставка
  *  этого поставщика открывается сама, с отмеченными строками. `start` — уже распознанный УПД («Склад → Поставка»),
- *  `group` — группа «Ожидаются», с которой начали (её поставщик, если в УПД он не распознан). */
-export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
+ *  `group` — группа «Ожидаются», с которой начали (её поставщик, если в УПД он не распознан). `taken` — строки этой
+ *  поставки уже приняты: новое чтение её не заполняет; `onSent` — «Принять» ушло; `onDone` — и поставка, по которой
+ *  приняли (после повторного чтения — не `start`). */
+export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent, onDone }: {
   group?: ExpectedGroup;
   start?: UpdDelivery;
+  taken?: boolean;
   onClose: () => void;
-  onDone: (lines: ReceivingLine[]) => void;
+  onSent?: () => void;
+  onDone: (lines: ReceivingLine[], delivery?: UpdDelivery) => void;
 }) {
   const [delivery, setDelivery] = useState<UpdDelivery | null>(start ?? null);
   const [matching, setMatching] = useState(false);
@@ -590,9 +597,15 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
 
   // the latest reading of the document; a new one that did not replace typed values waits behind a button
   const [reading, setReading] = useState<ReadScan | null>(null);
-  const [offer, setOffer] = useState<ReadScan | null>(null);
+  const [fresh, setFresh] = useState<{ answer: ReadScan; text: string } | null>(null);
+  // positions of this УПД are, or may be, accepted: a new reading only stands beside, it never fills the delivery
+  const [sentOnce, setSentOnce] = useState(false);
+  const takenRef = useRef(false);
+  takenRef.current = takenRef.current || taken || sentOnce;
   const [version, setVersion] = useState(0);
   const sending = useRef(false);
+  const gone = useRef(false);
+  useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   const deliveryRef = useRef(delivery);
@@ -605,6 +618,7 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
     setEmpty("");
     try {
       const proposal = await receivingApi.updProposal(scan, { warehouse: warehouse ?? group?.warehouse, supplier: group?.supplier });
+      if (gone.current || sending.current) return;
       if (!proposal.lines.length) {
         setDelivery(null);
         setEmpty(`${scan.remark ? `${scan.remark}. ` : ""}В листе ожидания нет позиций ${scan.recognised.supplier ? `поставщика «${scan.recognised.supplier}»` : "этого УПД"}${scan.recognised.invoice_number ? ` и счёта ${scan.recognised.invoice_number}` : ""} — оформите поставку в «Склад → Поставка».`);
@@ -622,7 +636,7 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   const device = useScanDevice();
   const scan = useUpdScan(receivingApi.updScan, (answer: ReadScan, pages) => {
     setReading(answer);
-    setOffer(null);
+    setFresh(null);
     if (answer.settled) reread.say({ file: answer.scan_file, ...rereadResult(answer, false) });
     else void propose(answer, pages, false);
   });
@@ -630,20 +644,22 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   const canReread = useCanAct("warehouse") && canScan;
   const scanned = reading ?? delivery?.scan ?? null;
   const rereadable = scan.lost?.file ?? scanned?.scan_file ?? "";
+  /** An ЭДО file is read whole by the server: there is no scan to read again. */
+  const edo = !scan.lost && !scan.pages.length && Boolean(scan.edo || delivery?.edo || start?.edo);
 
-  /** The new reading takes the place of the opened delivery — never over typed values (`force`: the person agreed). A
-   *  late proposal for a delivery that is no longer on the screen, or is being accepted, is dropped. */
-  async function refill(answer: ReadScan, force = false) {
+  /** The new reading takes the place of the opened delivery — never over typed values (`force`: the person agreed), never
+   *  when its positions are or may be accepted. A late proposal for a delivery that is no longer on the screen is dropped. */
+  async function refill(answer: ReadScan, text: string, force = false) {
     const open = deliveryRef.current;
+    const waits = () => takenRef.current || sending.current || (!force && dirtyRef.current);
+    if (waits()) { setFresh({ answer, text }); return; }
     if (!open) { await propose(answer, Math.max(1, scan.pages.length), false); return; }
-    const typed = () => !force && (dirtyRef.current || sending.current);
-    if (typed()) { setOffer(answer); return; }
     setMatching(true);
     try {
       const proposal = await receivingApi.updProposal(answer, { warehouse: open.proposal.warehouse, supplier: group?.supplier });
-      if (deliveryRef.current !== open || accepted.current || sending.current) return;
-      if (typed()) { setOffer(answer); return; }
-      setOffer(null);
+      if (gone.current || deliveryRef.current !== open) return;
+      if (waits()) { setFresh({ answer, text }); return; }
+      setFresh(null);
       if (!proposal.lines.length) {
         reread.say({ file: answer.scan_file, tone: "warn", text: "По новому чтению в листе ожидания нет позиций — поставка оставлена как была" });
         return;
@@ -652,7 +668,7 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
       setVersion((current) => current + 1);
       setDirty(false);
     } catch (reason) {
-      reread.say({ file: answer.scan_file, tone: "bad", text: failureText(reason, "УПД не сопоставлен с листом ожидания") });
+      if (deliveryRef.current === open) reread.say({ file: answer.scan_file, tone: "bad", text: failureText(reason, "УПД не сопоставлен с листом ожидания") });
     } finally {
       setMatching(false);
     }
@@ -661,38 +677,44 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
   async function rereadScan() {
     const target = scan.lost;
     const open = deliveryRef.current;
-    const done = await reread.read(rereadable);
-    if (!done || accepted.current || deliveryRef.current !== open) return;
-    const { answer, earlier } = done;
+    let answer: ReadScan | undefined = target?.read;
+    let earlier = false;
+    if (!answer) {
+      const done = await reread.read(rereadable);
+      if (!done || deliveryRef.current !== open) return;
+      ({ answer, earlier } = done);
+    }
     const said = { file: rereadable, ...rereadResult(answer, earlier) };
     if (answer.settled) { reread.say(said); return; }
     if (target && !target.pages) {
       const joined = await scan.resume([...target.before, answer]);
-      if (joined) { scan.found(); reread.say({ ...said, file: joined.scan_file }); }
+      if (joined) reread.say({ ...said, file: joined.scan_file });
       return;
     }
     scan.found();
+    setFresh(null);
     reread.say(said);
     setReading(answer);
     if (open && readingPrint(answer) === readingPrint(open.scan)) return;
-    await refill(answer);
+    await refill(answer, said.text);
   }
 
-  async function applyOffer(answer: ReadScan) {
-    if (await confirm({ title: "Заполнить по новому чтению?", text: "Введённое в этой поставке не проведено — оно пропадёт.", action: "Заполнить заново", danger: true })) {
-      await refill(answer, true);
-    }
+  async function applyOffer(answer: ReadScan, text: string) {
+    const open = deliveryRef.current;
+    if (await confirm({ title: "Заполнить по новому чтению?", text: "Введённое в этой поставке не проведено — оно пропадёт.", action: "Заполнить заново", danger: true })
+      && deliveryRef.current === open) await refill(answer, text, true);
   }
 
   const phone = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
   const busy = scan.scanning || matching;
-  const rereadKey = canReread && rereadable && !scan.edo ? <>{" · "}<HandKey className="link-button" disabled={busy || Boolean(reread.running)}
+  const rereadKey = canReread && rereadable && !edo ? <>{" · "}<HandKey className="link-button" disabled={busy || Boolean(reread.running)}
     onPress={() => void rereadScan()}>Прочитать заново</HandKey></> : null;
   const trouble = scanned ? scanTrouble(scanned) : "";
   const readingLines = <>
-    <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && Boolean(scan.lost || trouble)} />
-    {offer && !reread.running && <p className="upd-match-note">Введённое вами не заменено.{" "}
-      <button type="button" className="secondary small" disabled={matching} onClick={() => void applyOffer(offer)}>Заполнить по новому чтению…</button></p>}
+    <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && !edo && Boolean(scan.lost || trouble)} said={!(fresh && takenRef.current)} />
+    {fresh && !reread.running && (takenRef.current ? <NewReading answer={fresh.answer} text={fresh.text} />
+      : <p className="upd-match-note">Введённое вами не заменено.{" "}
+        <button type="button" className="secondary small" disabled={matching} onClick={() => void applyOffer(fresh.answer, fresh.text)}>Заполнить по новому чтению…</button></p>)}
   </>;
   // На связи ровно один сканер — «Сканировать» возьмёт его без лишнего шага. Их несколько и ни один не выбран, или нет ни
   // одного — отключена и говорит почему, а главная кнопка ведёт к тому, что можно сделать сейчас.
@@ -713,12 +735,12 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
       {scan.agentDialogs()}
       {delivery ? (
         <DeliveryPanel key={`${delivery.scan.scan_file}:${delivery.proposal.warehouse}:${version}`} group={proposalGroup(delivery.proposal)} upd={delivery}
-          onClose={onClose} onDone={(lines) => { accepted.current = true; reread.stop(); onDone(lines); }}
-          onDirty={setDirty} onSending={(value) => { sending.current = value; }} scanAction={rereadKey} scanReading={readingLines}
+          onClose={onClose} onDone={(lines) => { accepted.current = true; setSentOnce(true); setFresh(null); reread.stop(); onDone(lines, delivery); }}
+          onDirty={setDirty} onSending={(value, perhaps) => { sending.current = value; if (value) onSent?.(); if (perhaps) setSentOnce(true); }} scanAction={rereadKey} scanReading={readingLines}
           onWarehouse={(warehouse) => void (async () => {
             if (dirty && !await confirm({ title: `Открыть поставку на ${warehouse}?`, text: `Введённое по складу ${delivery.proposal.warehouse} не проведено — оно пропадёт.`, action: `Открыть ${warehouse}`, danger: true })) return;
             reread.stop();
-            setOffer(null);
+            setFresh(null);
             void propose(delivery.scan, delivery.pages, delivery.edo, warehouse);
           })()} />
       ) : (
@@ -739,7 +761,7 @@ export function UpdDeliveryWindow({ group, start, onClose, onDone }: {
               {matching ? "Ищу позиции в листе ожидания…" : scan.statusText}
               {scan.status ? <> <a href="#" onClick={(event) => { event.preventDefault(); scan.cancel(); }}>Отменить</a></> : null}
             </p>}
-            {rereadable && !scan.edo && <p className="upd-match-note">Скан УПД: <a href={rereadable} target="_blank" rel="noreferrer">открыть</a>{rereadKey}</p>}
+            {rereadable && !edo && <p className="upd-match-note">Скан УПД: <a href={rereadable} target="_blank" rel="noreferrer">открыть</a>{rereadKey}</p>}
             {!scan.scanning && readingLines}
             {empty && <div className="warning-inline" role="status">{empty}</div>}
           </ReceivingFrame>

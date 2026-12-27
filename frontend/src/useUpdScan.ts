@@ -22,9 +22,16 @@ export const isEdoFile = (file: File) => /\.(xml|zip)$/i.test(file.name) || /^(a
 
 class ScanStopped extends Error {}
 
-/** A stored scan whose reading did not arrive. `before` — the sheets of the same choice read ahead of it; `pages` — it
- *  is the whole document glued from them. */
-export interface LostScan { file: string; before: WarehouseReceiptScan[]; pages?: string[] }
+/** A stored scan whose reading did not reach the document. `before` — the sheets of the same choice read ahead of it;
+ *  `pages` — it is the whole document glued from them; `read` — it is read, only the glueing failed: the next press glues
+ *  and pays for nothing. */
+export interface LostScan { file: string; before: WarehouseReceiptScan[]; pages?: string[]; read?: WarehouseReceiptScan }
+
+/** The sheet the glueing stopped at, with its reading. */
+export const unglued = (results: WarehouseReceiptScan[]): LostScan => {
+  const last = results[results.length - 1];
+  return { file: last.scan_file, before: results.slice(0, -1), read: last };
+};
 
 /** «Сканировать» / «Файл…» / «+ Страница» of a УПД: the job is polled until its answer, the sheets after the first are
  *  glued into one PDF by the server and the merged answer is what comes back. `onAnswer` gets the whole document's
@@ -38,7 +45,12 @@ export function useUpdScan(api: UpdScanApi, onAnswer: (answer: WarehouseReceiptS
   const [lost, setLost] = useState<LostScan | null>(null);
   const pagesRef = useRef<string[]>([]);
   const jobId = useRef<string | null>(null);
-  const aborted = useRef(false);
+  /** One run at a time: a new one makes the answers of the earlier one nobody's; «Отменить» stops the run but its file
+   *  stays known. */
+  const run = useRef(0);
+  const stopped = useRef(0);
+  const alive = (mine: number) => run.current === mine && stopped.current !== mine;
+  const begin = () => { run.current += 1; return run.current; };
   const agent = useScanAgent(api.startScanJob);
 
   function setPages(next: string[]) {
@@ -46,29 +58,30 @@ export function useUpdScan(api: UpdScanApi, onAnswer: (answer: WarehouseReceiptS
     setPagesState(next);
   }
 
-  async function answerOf(first: WarehouseScanJob, ahead: Omit<LostScan, "file"> = { before: [] }): Promise<WarehouseReceiptScan> {
+  /** `ahead` null — an ЭДО file: there is no scan to read again. */
+  async function answerOf(first: WarehouseScanJob, mine: number, ahead: Omit<LostScan, "file"> | null = { before: [] }): Promise<WarehouseReceiptScan> {
     let current = first;
     const deadline = Date.now() + RECOGNISE_WAIT_MS;
     try {
       for (;;) {
-        if (aborted.current) throw new ScanStopped("");
+        if (!alive(mine)) throw new ScanStopped("");
         if (current.result) return current.result;
         if (current.status === "failed") throw new Error(current.error || "Не удалось распознать УПД");
         setStatus("recognising");
         if (Date.now() >= deadline) throw new ScanStopped("УПД не распознан за 4 мин — проведите поставку вручную");
         await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
-        if (aborted.current) throw new ScanStopped("");
+        if (!alive(mine)) throw new ScanStopped("");
         current = await api.scanJob(current.id);
       }
     } catch (reason) {
       // the file is stored: «Прочитать заново» reads it, the job is asked first
-      keepUnanswered(current);
-      if (current.scan_file) setLost({ file: current.scan_file, ...ahead });
+      if (ahead) keepUnanswered(current);
+      if (ahead && current.scan_file && run.current === mine) setLost({ file: current.scan_file, ...ahead });
       throw reason;
     }
   }
 
-  async function takePages(results: WarehouseReceiptScan[]): Promise<WarehouseReceiptScan> {
+  async function takePages(results: WarehouseReceiptScan[], mine: number): Promise<WarehouseReceiptScan> {
     setEdo(false);
     const next = [...pagesRef.current, ...results.map((result) => result.scan_file)];
     if (next.length < 2) {
@@ -76,61 +89,72 @@ export function useUpdScan(api: UpdScanApi, onAnswer: (answer: WarehouseReceiptS
       onAnswer(results[0], next.length);
       return results[0];
     }
-    const merged = await answerOf(await api.mergeScans(next), { before: [], pages: next });
+    let merged: WarehouseReceiptScan;
+    try {
+      merged = await answerOf(await api.mergeScans(next), mine, { before: [], pages: next });
+    } catch (reason) {
+      if (run.current === mine) setLost((known) => (known?.pages ? known : unglued(results)));
+      throw reason;
+    }
     setPages(next);
     onAnswer(merged, next.length);
     return merged;
   }
 
-  function failed(reason: unknown, fallback: string) {
-    if (aborted.current) return;
-    setError(reason instanceof Error && reason.message ? reason.message : fallback);
+  function failed(reason: unknown, fallback: string, mine: number) {
+    if (alive(mine)) setError(reason instanceof Error && reason.message ? reason.message : fallback);
+  }
+
+  function ended(mine: number) {
+    if (run.current !== mine) return;
+    setStatus("");
+    setScanning(false);
   }
 
   async function fromFiles(files: File[]) {
     if (!files.length) return;
+    const mine = begin();
     setScanning(true);
     setError("");
     setLost(null);
-    aborted.current = false;
     try {
       if (files.some(isEdoFile)) {
         if (files.length > 1) throw new Error("Файл ЭДО — целый документ: выберите один файл");
-        const result = await answerOf(await api.scanFile(files[0]));
+        const result = await answerOf(await api.scanFile(files[0]), mine, null);
         setPages([]);
         setEdo(true);
         onAnswer(result, 1);
         return;
       }
       const results: WarehouseReceiptScan[] = [];
-      for (const file of files) results.push(await answerOf(await api.scanFile(file), { before: [...results] }));
-      await takePages(results);
+      for (const file of files) results.push(await answerOf(await api.scanFile(file), mine, { before: [...results] }));
+      await takePages(results, mine);
     } catch (reason) {
-      failed(reason, "Не удалось разобрать УПД");
+      failed(reason, "Не удалось разобрать УПД", mine);
     } finally {
-      setStatus("");
-      setScanning(false);
+      ended(mine);
     }
   }
 
   /** «Сканировать»: the job goes to the warehouse PC, polled every 1,5 s for up to 130 s. `fresh` — a new document. */
   async function fromScanner(fresh = false) {
+    const mine = begin();
     if (fresh) { setPages([]); setEdo(false); }
     setScanning(true);
     setError("");
     setLost(null);
     setStatus("pending");
-    aborted.current = false;
     jobId.current = null;
     try {
       const job = await agent.begin();
       if (!job) return; // нет агента / нужно выбрать ПК: открыто окно
+      if (!alive(mine)) { void api.cancelScanJob(job.id).catch(() => undefined); return; }
       jobId.current = job.id;
       const deadline = Date.now() + SCANNER_WAIT_MS;
       let current = job;
       for (;;) {
-        if (aborted.current) return;
-        if (current.status === "done") { await takePages([await answerOf(current)]); return; }
+        if (!alive(mine)) return;
+        if (current.status === "done") { await takePages([await answerOf(current, mine)], mine); return; }
         if (current.status === "failed") { setError(current.error || "Сканер не ответил"); return; }
         setStatus(current.status === "claimed" ? "claimed" : "pending");
         if (Date.now() >= deadline) {
@@ -139,15 +163,14 @@ export function useUpdScan(api: UpdScanApi, onAnswer: (answer: WarehouseReceiptS
           return;
         }
         await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
-        if (aborted.current) return;
+        if (!alive(mine)) return;
         current = await api.scanJob(job.id);
       }
     } catch (reason) {
-      failed(reason, "Не удалось отсканировать УПД");
+      failed(reason, "Не удалось отсканировать УПД", mine);
     } finally {
-      jobId.current = null;
-      setStatus("");
-      setScanning(false);
+      if (run.current === mine) jobId.current = null;
+      ended(mine);
     }
   }
 
@@ -158,23 +181,26 @@ export function useUpdScan(api: UpdScanApi, onAnswer: (answer: WarehouseReceiptS
     setError("");
   }
 
-  /** The lost sheet joins the document, as it would have at the upload. null — the glueing failed (said by `error`). */
+  /** The lost sheet joins the document, as it would have at the upload. null — the glueing failed (said by `error`), and
+   *  the sheet stays known with its reading. */
   async function resume(results: WarehouseReceiptScan[]) {
+    const mine = begin();
     setScanning(true);
-    aborted.current = false;
+    setError("");
     try {
-      return await takePages(results);
+      const whole = await takePages(results, mine);
+      setLost(null);
+      return whole;
     } catch (reason) {
-      failed(reason, "Не удалось разобрать УПД");
+      failed(reason, "Не удалось разобрать УПД", mine);
       return null;
     } finally {
-      setStatus("");
-      setScanning(false);
+      ended(mine);
     }
   }
 
   function cancel() {
-    aborted.current = true;
+    stopped.current = run.current;
     const id = jobId.current;
     if (id) void api.cancelScanJob(id).catch(() => undefined);
     setStatus("");
