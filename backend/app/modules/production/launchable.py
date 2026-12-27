@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 import re
 import time
-from dataclasses import dataclass, replace
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from dataclasses import dataclass, field, replace
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 from datetime import date
 from collections.abc import Callable
 from typing import Any, Collection, Iterable, Mapping, Sequence
@@ -19,7 +19,7 @@ from .domain import (
     EtkOperation, ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, link_inputs,
     operation_code_key,
 )
-from .plan import kit_stage_key
+from .plan import kit_stage_key, normalize_project_number
 
 
 @dataclass(frozen=True)
@@ -411,19 +411,87 @@ def route_from_document(document: Mapping[str, Any] | None) -> tuple[RouteStep, 
     return launch_route(document).steps
 
 
-def launched_quantity(tasks: Iterable[ProductionTask]) -> dict[str, int]:
-    """«Уже запущено N шт»: quantities of non-cancelled tasks per kit position (kit_stage_key). A task closed «Выполнено»
-    with a confirmed shortfall (`finished_short`, 0263) counts as launched without it: the missing pieces return to the
-    КБ's «остаток к запуску» and the master may launch them by a normal «Запустить» (review #1344) — launched + remainder
-    never exceeds the КБ run."""
-    result: dict[str, int] = {}
+@dataclass(frozen=True)
+class LaunchFacts:
+    """What takes pieces out of «запущено» besides the tasks themselves (`launch_facts`): `lost` — task → pieces ОТК wrote
+    off, `stocked` — kit_stage_key → pieces of the КБ accepted by the finished-goods stock."""
+
+    lost: Mapping[UUID, int] = field(default_factory=dict)
+    stocked: Mapping[str, int] = field(default_factory=dict)
+
+
+NOTHING_LOST = LaunchFacts()
+
+
+def launch_facts(uow, tasks: Iterable[ProductionTask]) -> LaunchFacts:
+    """Reads `LaunchFacts` of the tasks (a unit of work or the same three repositories: `qc`, `qc_reviews`, `goods`).
+
+    Written off (27.12.2026): a piece of a box reject closed `scrapped` (`qc_pieces`), or an item whose last ОТК attempt is
+    «Брак» with «Списание» and which no box journal holds yet — each piece once. «Доработка» and an undecided reject still
+    owe the КБ a piece, «как есть» is an accepted one: they free nothing. A shop shortfall is not a write-off and stays with
+    the task (`finished_short`); the two together never exceed the task without the pieces ОТК accepted."""
+    from .qc_pieces import count_pieces  # it imports `application`, which imports this module
+
+    live = {task.id: task for task in tasks if task.status is not ProductionStatus.CANCELLED}
+    if not live or getattr(uow, "qc", None) is None:
+        return NOTHING_LOST
+    lost = {task_id: counts.scrapped for task_id, counts in count_pieces(uow.qc.rejected_pieces(list(live))).items()
+            if counts.scrapped}
+    for task_id, scrapped in uow.qc_reviews.written_off_by_task(list(live)).items():
+        lost[task_id] = lost.get(task_id, 0) + scrapped
+    if not lost:
+        return NOTHING_LOST
+    accepted: dict[UUID, int] = {}
+    for inspection in uow.qc.box_inspections(task_ids=list(lost)):
+        accepted[inspection.task_id] = accepted.get(inspection.task_id, 0) + inspection.accepted
+    lost = {task_id: min(count, max(_own_launched(live[task_id]) - accepted.get(task_id, 0), 0)) for task_id, count in lost.items()}
+    projects = {normalize_project_number(live[task_id].project) for task_id in lost}
+    # One statement however many projects: the board counts all of them at once.
+    goods = uow.goods.for_project(next(iter(projects))) if len(projects) == 1 else uow.goods.list(limit=1_000_000)
+    return LaunchFacts(lost, {
+        kit_stage_key(good.project, good.item_index): int(good.accepted.to_integral_value(rounding=ROUND_CEILING))
+        for good in goods if normalize_project_number(good.project) in projects
+    })
+
+
+def tasks_of_cards(ready: Iterable[ReadyCard], tasks: Iterable[ProductionTask]) -> tuple[ProductionTask, ...]:
+    """The tasks of the КБ in `ready` only: a board that counts them never reads ОТК facts of the whole history."""
+    keys = {card.key for card in ready}
+    return tuple(task for task in tasks if kit_stage_key(task.project, task.item) in keys)
+
+
+def _own_launched(task: ProductionTask) -> int:
+    return task.quantity - (getattr(task, "finished_short", 0) if task.status is ProductionStatus.DONE else 0)
+
+
+def net_launched(tasks: Iterable[ProductionTask], lost: Mapping[UUID, int], stocked: int) -> int:
+    """«Уже запущено» of the tasks of one КБ. Write-offs never bring it below what the stock accepted: a remainder to launch
+    never exceeds the run less the accepted pieces — unless the tasks alone already say less, which stays as it was."""
+    live = [task for task in tasks if task.status is not ProductionStatus.CANCELLED]
+    whole = sum(_own_launched(task) for task in live)
+    return min(whole, max(whole - sum(lost.get(task.id, 0) for task in live), stocked)) if lost else whole
+
+
+def launched_quantity(tasks: Iterable[ProductionTask], facts: LaunchFacts = NOTHING_LOST) -> dict[str, int]:
+    """«Уже запущено N шт» per kit position (kit_stage_key) — the ONE number of the board, of the launch limit
+    (`application.check_kb_run`) and of the arbiter's «осталось запустить»: quantities of non-cancelled tasks, a task closed
+    «Выполнено» with a confirmed shortfall (`finished_short`, 0263) without it, all of them without the pieces ОТК wrote off
+    (`launch_facts`). Those pieces return to the КБ's «остаток к запуску» and the master launches them by a normal
+    «Запустить» (review #1344) — launched + remainder never exceeds the КБ run."""
+    groups: dict[str, list[ProductionTask]] = {}
     for task in tasks:
-        if task.status is ProductionStatus.CANCELLED:
-            continue
-        key = kit_stage_key(task.project, task.item)
-        short = getattr(task, "finished_short", 0) if task.status is ProductionStatus.DONE else 0
-        result[key] = result.get(key, 0) + task.quantity - short
-    return result
+        if task.status is not ProductionStatus.CANCELLED:
+            groups.setdefault(kit_stage_key(task.project, task.item), []).append(task)
+    return {key: net_launched(group, facts.lost, facts.stocked.get(key, 0)) for key, group in groups.items()}
+
+
+def written_off_quantity(tasks: Iterable[ProductionTask], facts: LaunchFacts) -> dict[str, int]:
+    """Pieces of the КБ the write-offs returned to its remainder (0 — not listed)."""
+    if not facts.lost:
+        return {}
+    tasks = tuple(tasks)
+    net = launched_quantity(tasks, facts)
+    return {key: whole - net[key] for key, whole in launched_quantity(tasks).items() if whole > net[key]}
 
 
 def general_operation_name(code: str) -> str:
@@ -613,8 +681,10 @@ class ReadyCard:
     deadline: date | None
     route: LaunchRoute
     document: Mapping[str, Any] | None
-    # Сколько штук КБ уже запущено: сумма тиражей её не отменённых заданий (launch_remainders).
+    # Сколько штук КБ уже запущено (`launched_quantity`: без недостач и без списанного ОТК) и сколько списанных вернулось
+    # в остаток (launch_remainders).
     launched: int = 0
+    written_off: int = 0
 
     @property
     def key(self) -> str:
@@ -631,19 +701,23 @@ class ReadyCard:
         return None if self.quantity is None else max(self.quantity - self.launched, 0)
 
 
-def launch_remainders(ready: Iterable[ReadyCard], tasks: Iterable[ProductionTask]) -> list[ReadyCard]:
+def counted_cards(ready: Iterable[ReadyCard], tasks: Iterable[ProductionTask], facts: LaunchFacts) -> list[ReadyCard]:
+    """Every card with its `launched` and `written_off` — `remainder` then says what the launch limit lets through."""
+    tasks = tuple(tasks)
+    launched, written_off = launched_quantity(tasks, facts), written_off_quantity(tasks, facts)
+    return [replace(card, launched=launched.get(card.key, 0), written_off=written_off.get(card.key, 0)) for card in ready]
+
+
+def launch_remainders(
+    ready: Iterable[ReadyCard], tasks: Iterable[ProductionTask], facts: LaunchFacts = NOTHING_LOST,
+) -> list[ReadyCard]:
     """КБ «к запуску» — единое правило доски («новое задание»), «Записать готовыми» по КБ без задания, автоплана
     проекта и всего цеха (владелец 22.10: «запущенное — когда его поставили на кого-то; если поставили и убрали, то оно
-    уже не запущено»). tasks — задания (отменённые не считаются). Каждая КБ — с `launched` (сумма тиражей её
-    не отменённых заданий); в ответе те, у кого остаток тиража больше нуля, даже если задания по ней уже есть
+    уже не запущено»). tasks — задания (отменённые не считаются), facts — списанное ОТК (`launch_facts`). Каждая КБ —
+    с `launched` (`launched_quantity`); в ответе те, у кого остаток тиража больше нуля, даже если задания по ней уже есть
     (запущено 200 из 500 — к запуску 300), и КБ без тиража, пока по ней нет ни одного задания (её покажут с причиной)."""
-    launched = launched_quantity(tasks)
-    result: list[ReadyCard] = []
-    for card in ready:
-        card = replace(card, launched=launched.get(card.key, 0))
-        if (card.remainder or 0) > 0 or (card.quantity is None and not card.launched):
-            result.append(card)
-    return result
+    return [card for card in counted_cards(ready, tasks, facts)
+            if (card.remainder or 0) > 0 or (card.quantity is None and not card.launched)]
 
 
 def run_quantity(run: Any) -> int | None:

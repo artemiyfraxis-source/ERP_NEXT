@@ -1,9 +1,13 @@
 import { onVisitCleared, referencesApi, techcardsApi, visitRead, type CoveringTab, type TechOperationTab } from "./api";
-import { EQUIPMENT_TABS } from "./referenceTabs";
+import { isMaterialTab } from "./materialSections";
+import { EQUIPMENT_TABS, isEquipmentTab, type DbTab } from "./referenceTabs";
 
 /* «База данных» opens with the whole base loaded (owner 08.12.2026: «когда я открыл окно, вся база прогрузилась, чтобы
    не ловить подгрузки по ходу»). Every request goes through the same `referencesApi` / `techcardsApi` calls the tabs use
    (they are visit reads, api.ts `visitRead`), so a tab's own request is the same promise, not a second download.
+
+   The lists of the open tab are read first and alone: beside the rest of the base they made the tab wait (18 requests
+   before the first row of «Монтажные провода», 22 — of the equipment).
 
    A write makes api.ts forget every read of the visit. The lists it did not touch are put back as they were (REF-W11: one
    edited cell read 32 lists, 7 MB, again); the written table and the tab counts are read again, the lists only derived from
@@ -97,29 +101,43 @@ function idsOf(value: unknown): string[] {
 }
 export const isEditedTable = (tab: string | null | undefined): tab is EditedTable => Boolean(tab && tab in TOUCHED);
 
+/** The lists a tab draws its rows from: read first when the section opens on it. */
+export function listsOfTab(tab: DbTab): string[] {
+  if (tab === "coax") return [techPath("coax"), techPath("kab_coax"), CABLES];
+  if (tab === "cov" || tab === "heat_shrink") return [coveringPath(tab), techPath(tab)];
+  if (tab === "ob_measuring") return ["/api/references/instruments"];
+  if (isEquipmentTab(tab)) return [techPath(tab), techPath("ob", true)];
+  if (tab === "templates") return ["/api/techcards/templates", techPath("op")];
+  if (tab === "connectors") return [CONNECTOR_SERIES];
+  if (tab === "suppliers" || tab === "countries") return [MAPS];
+  if (tab === "gauges" || tab.startsWith("cab_")) return [CABLES];
+  if (isMaterialTab(tab)) return [techPath("mat")];
+  return [techPath(tab as TechOperationTab)];
+}
+
 // At most this many reads at a time: ~35 lists at once made the open tab's own list wait ~10 s on prod (08.12.2026).
 const PRELOAD_PARALLEL = 3;
 /** A burst of writes reads the written table again once. */
 const REREAD_MS = 400;
 
 export interface ReferencePreload {
+  /** The lists of the tab the section opened on have settled, or another tab was opened: the rest may be asked for. */
+  opened: Promise<void>;
   /** The first reading of the whole base has settled (a failed list is asked again by its tab). */
   ready: Promise<void>;
   /** A new row goes into `table` (its request does not name the table; null — finished). */
   creating: (table: EditedTable | null) => void;
-  /** Another tab was opened: the lists a write left for later are read now. */
-  warm: () => void;
+  /** A tab was opened: the lists a write left for later are read now; a tab other than the first one lets the rest go. */
+  warm: (tab: DbTab) => void;
   /** The section was left: nothing more is asked for. */
   stop: () => void;
 }
 
-/** Reads the base a few lists at a time, so the open tab's own list is not stuck behind the rest, and keeps it read
- *  after every write (see above). `open` — the open tab's table, read first. */
-export function startReferencePreload(access: ReferenceAccess, open?: string | null): ReferencePreload {
+/** Reads the lists of `tab`, then the base a few lists at a time, and keeps it read after every write (see above). */
+export function startReferencePreload(access: ReferenceAccess, tab: DbTab): ReferencePreload {
   const lists = new Map(referenceBaseReads(access).map((list) => [list.path, list]));
-  const queue = [...lists.keys()];
-  const first = [...TABLE_OF_LIST].find(([, table]) => table === open)?.[0];
-  if (first && queue.includes(first)) queue.unshift(...queue.splice(queue.indexOf(first), 1));
+  const first = new Set(listsOfTab(tab).filter((path) => lists.has(path))); // the ones not settled yet
+  const queue = [...first, ...[...lists.keys()].filter((path) => !first.has(path))];
   const kept = new Map<string, Promise<unknown>>();
   // the row's id → its table, as the lists said; null — two lists have it, so a write to it touches nobody knows which
   const tableOf = new Map<string, EditedTable | null>();
@@ -131,9 +149,11 @@ export function startReferencePreload(access: ReferenceAccess, open?: string | n
   let timer: ReturnType<typeof setTimeout> | undefined;
   let settle: () => void = () => undefined;
   const ready = new Promise<void>((resolve) => { settle = resolve; });
+  let letGo: () => void = () => undefined;
+  const opened = new Promise<void>((resolve) => { letGo = resolve; });
 
   function pump() {
-    while (!stopped && running < PRELOAD_PARALLEL && queue.length) {
+    while (!stopped && running < PRELOAD_PARALLEL && queue.length && (!first.size || first.has(queue[0]))) {
       const path = queue.shift()!;
       const promise = lists.get(path)!.read();
       running += 1;
@@ -142,7 +162,11 @@ export function startReferencePreload(access: ReferenceAccess, open?: string | n
       promise.then((value) => {
         const table = TABLE_OF_LIST.get(path);
         if (table) for (const id of idsOf(value)) tableOf.set(id, (tableOf.get(id) ?? table) === table && tableOf.get(id) !== null ? table : null);
-      }, () => { if (kept.get(path) === promise) kept.delete(path); }).finally(() => { running -= 1; pump(); });
+      }, () => { if (kept.get(path) === promise) kept.delete(path); }).finally(() => {
+        running -= 1;
+        if (first.delete(path) && !first.size) letGo();
+        pump();
+      });
     }
     if (!queue.length && !running) settle();
   }
@@ -178,10 +202,15 @@ export function startReferencePreload(access: ReferenceAccess, open?: string | n
   });
 
   pump();
+  if (!first.size) letGo();
   return {
+    opened,
     ready,
     creating: (table) => { creatingIn = table; },
-    warm: () => ask([...later]),
-    stop: () => { stopped = true; queue.length = 0; clearTimeout(timer); stopWatching(); settle(); },
+    warm: (next) => {
+      if (next !== tab) { first.clear(); letGo(); } // the person did not wait for the first tab: nothing else does
+      ask([...later]);
+    },
+    stop: () => { stopped = true; queue.length = 0; clearTimeout(timer); stopWatching(); settle(); letGo(); },
   };
 }

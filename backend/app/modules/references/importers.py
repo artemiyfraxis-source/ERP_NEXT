@@ -64,7 +64,7 @@ from app.shared.identity import Actor
 
 from .application import (
     UnitOfWork, _audit, _archived_follow_load, _check_wire_row, _join_group, _kind_rule, _same_wire_mark, _search_text, _sync_gost_awg,
-    _twin_identities, _wire_fields,
+    _twin_identities, _wire_fields, wires_by_identity,
     archived_detail, archived_message, archived_record_reasons, existing_record, hold_load, hold_records, lock_new_identities, row_name, row_savepoint,
     cable_custom_columns, cable_overrides, custom_columns, material_columns, removed_columns,
 )
@@ -87,7 +87,7 @@ from .domain import (
     WIRE_ROW_OWN, ExistingRecord, ExistingRecordError,
     cable_key, cable_twin_key, checked_values, color_key, family_root, tab_family,
     normalized_manufacturer_key, normalized_section_key, normalized_supplier_key, split_colors, validate_entries,
-    wire_color_rows,
+    wire_color_rows, wire_twin_key,
 )
 from .technology import (
     AWG, NUMBER_EXPECTED, PullForceUnread, _TECH_SCHEMA, _article_key, _range_indexes, _resolve_schema, awg_text, checked_numbers,
@@ -1122,6 +1122,8 @@ class _TechTarget(_Target):
         self.shelved_rows: dict[str, TechOperationRecord] = {}  # such a key → that record, named by its refusal
         # duplicate key → (the words of the refusal, the record): the base of the added rows, read once (`_refuse_twin`)
         self.twins: dict[str, tuple[str, TechOperationRecord]] | None = None
+        # mark × colour → the монтажный row that has it, with the rows this load adds (`_check_wire_row`)
+        self.wires: dict[tuple[str, str], TechOperationRecord] | None = None
         self.ambiguous: set[str] = set()
         self.duplicates: set[str] = set()
         self.created: set[tuple[str, object]] = set()
@@ -1352,7 +1354,7 @@ class _TechTarget(_Target):
                 raise RowRefused(problem)
             if kind == CableKind.WIRE:  # one colour; no other row of this mark and colour (`_prov_forms` found none)
                 try:
-                    _check_wire_row(stored, self.uow)
+                    _check_wire_row(stored, self.uow, known=self._known_wires)
                 except ReferenceValidationError as error:
                     raise self._refused(key, error) from error
         else:
@@ -1404,6 +1406,15 @@ class _TechTarget(_Target):
         self.new_ids.add(record.id)
         if self.twins is not None:
             self._remember(record)
+        if self.wires is not None and record.cable_kind == CableKind.WIRE.value:
+            self.wires.setdefault(wire_twin_key(record.fields, cable_mark(record)), record)
+
+    def _known_wires(self) -> Mapping[tuple[str, str], TechOperationRecord]:
+        """The монтажные rows of the base and of this load, read at the first row added: after `begin`, which holds the
+        marks of every row the load adds, so with the rows committed while the load waited."""
+        if self.wires is None:
+            self.wires = wires_by_identity(self.uow)
+        return self.wires
 
     def _refuse_twin(self, tab: TechOperationTab, fields: Mapping[str, str]) -> None:
         """`application._check_unique` for a row the load adds — the same keys, lock and words — over an index of the base
@@ -1481,6 +1492,8 @@ class _TechTarget(_Target):
         updated = replace(record, fields=fields, display_text=display, edited_in_erp=True)
         if self.twins is not None and _twin_identities(record.tab, record.fields) != _twin_identities(updated.tab, updated.fields):
             self.twins = None  # a row of the load was renamed: the base is read again for the next new row
+        if record.cable_kind == CableKind.WIRE.value and wire_twin_key(record.fields, cable_mark(record)) != wire_twin_key(updated.fields, cable_mark(updated)):
+            self.wires = None
         updated = replace(updated, normalized_search=_search_text(updated))
         wire = None
         mark_key = cable_key(cable_mark(record))

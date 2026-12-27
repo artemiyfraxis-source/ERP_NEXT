@@ -3,11 +3,9 @@
 .intake-group .small { font-weight: 400; }
 /* Кладовщик (владелец 29.10, Алексей): проект и заказчик крупно, КБ — обычным, всё крупнее — путался. */
 .intake-group-title { font-size: 16px; font-weight: 700; }
-.intake-kb { font-weight: 400; }
 .intake-page .data-table .grid td { font-size: 13px; vertical-align: top; }
 .intake-page .data-table .grid th { font-size: 12px; }
 .intake-page .seg-tabs { margin-bottom: 10px; }
-.ship-inline .intake-location { width: 170px; flex: none; padding: 4px 8px; }
 .intake-page .data-table .grid th, .intake-page .data-table .grid td { padding-left: 6px; padding-right: 6px; }
 .intake-page .ship-take .ship-qty { width: 68px; }
 .intake-page .ship-inline { flex: none; }
@@ -15,38 +13,13 @@
   .intake-page .ship-take .ship-qty, .intake-page .ship-accept-bar .primary, .intake-page .ship-accept-bar input { min-height: 40px; }
   .intake-page .ship-take input[type="checkbox"], .intake-page .ship-accept-bar input[type="checkbox"] { width: 22px; height: 22px; }
 }
-/* Строка — одна линия (владелец 15.10): длинное обрезается «…», целиком — в подсказке; ширина имени — от экрана. */
-.intake-clip { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.intake-name { max-width: clamp(200px, 16vw, 640px); }
 /* Плотные строки ≈ 32 px: поля количества и места — 26 px (на планшете min-height 40 из блока pointer: coarse). */
 .intake-page .data-table .grid td { padding-top: 5px; padding-bottom: 5px; }
-.intake-page .ship-take .ship-qty, .intake-page .intake-place { height: 26px; padding-top: 2px; padding-bottom: 2px; }
-.intake-stage { max-width: 120px; }
-.intake-place { width: 116px; padding: 3px 8px; }
-.intake-all { font-weight: 400; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.intake-all { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
-@media (pointer: coarse) {
-  .intake-page .intake-place { min-height: 40px; }
-  .intake-page .intake-all input[type="checkbox"] { width: 22px; height: 22px; }
-}
-.intake-take { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 150px; }
-.intake-take .ship-row-error { flex-basis: auto; max-width: 150px; white-space: normal; }
-/* Принятое (владелец 19.10): акт приёмки — своя зелёная строка с ГРН, без ввода; остаток — обычная строка ниже. */
-.intake-page .data-table .grid tbody tr.intake-act-row:not(.detail):not(.group-row) > td { background: color-mix(in srgb, var(--tone-ok) 12%, var(--card)); }
+.intake-page .ship-take .ship-qty { height: 26px; padding-top: 2px; padding-bottom: 2px; }
 /* Окно приёмки и кнопка «Можно принять» (владелец 22.10): число — подсвеченная кнопка, клик открывает окно. */
 .intake-take-btn { min-width: 44px; padding: 2px 10px; border: 1px solid var(--tone-ok); border-radius: 6px; background: color-mix(in srgb, var(--tone-ok) 16%, var(--card));
   color: var(--tone-ok); font-weight: 700; font-variant-numeric: tabular-nums; cursor: pointer; }
 .intake-take-btn:hover { background: var(--tone-ok); color: var(--card); }
-.intake-grn { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 4px; white-space: nowrap; }
-.intake-grn .goods-grn { max-width: none; overflow: visible; text-overflow: clip; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.intake-grn-link { font: inherit; padding: 0; }
-.intake-grn-link:focus-visible, .intake-doc-action:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.intake-print { padding: 1px 8px; line-height: 1.4; }
-/* «Принять досрочно» — штуки ещё в производстве: предупреждение, а не запрет (владелец 29.10). */
-.intake-early { padding: 1px 8px; line-height: 1.4; border-color: var(--tone-warn); color: var(--tone-warn); white-space: nowrap; }
-.intake-early:focus-visible, .intake-grn-print:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.intake-grn-line { display: inline-flex; align-items: center; gap: 8px; line-height: 1.4; }
-.intake-grn-print { font: inherit; font-size: 12px; line-height: 1.4; padding: 0; min-height: 0; }
 .intake-window .ship-row-error { display: block; white-space: normal; }
 /* Окна приёмки и отката — тело и закреплённая строка действий окна упаковки (packWindow.css). */
 .intake-foot-day { display: inline-flex; align-items: center; gap: 8px; margin-right: auto; white-space: nowrap; color: var(--muted-foreground); font-size: 13px; }
@@ -72,10 +45,9 @@
 }
 .intake-window-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 12px; }
 @media (pointer: coarse) {
-  .intake-take-btn, .intake-print, .intake-early, .intake-grn-print { min-height: 40px; }
+  .intake-take-btn { min-height: 40px; }
   .intake-window input { min-height: 40px; }
 }
-.intake-window .intake-name { max-width: 240px; }
 /* Решения ОТК по КБ: переносятся между счётчиками, чтобы таблица окна помещалась на 1366. */
 .intake-otk { white-space: normal; font-variant-numeric: tabular-nums; }
 /* Ноутбук и планшет: ячейки плотнее, чтобы колонке «ОТК» хватало места, а кнопка строки и место хранения оставались в окне. */
@@ -94,52 +66,21 @@
 .intake-confirm .num { font-variant-numeric: tabular-nums; }
 @media (max-width: 720px) { .intake-act-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .intake-window .ship-inline input[type="date"] { min-width: 150px; }
-/* Упаковка и отгрузка на этом же экране (владелец 29.10): «Упаковано» и «Отгружено» — числа-кнопки, как «Можно принять».
-   Подсвечена — есть что делать; спокойная — окно отправок проекта; выключена — ждёт решения менеджера. */
-.intake-num-btn { min-width: 44px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card);
-  color: var(--foreground); font-weight: 600; font-variant-numeric: tabular-nums; cursor: pointer; }
-.intake-num-btn:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
-.intake-num-btn:disabled { color: var(--muted-foreground); border-style: dashed; cursor: not-allowed; }
-.intake-take-btn:focus-visible, .intake-num-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.intake-tracks { font-variant-numeric: tabular-nums; }
-.intake-delivery-list { display: flex; flex-direction: column; gap: 8px; white-space: normal; }
-.intake-delivery-line { display: flex; align-items: baseline; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
-.intake-delivery-line > span { white-space: pre-line; }
-.intake-shipment-index { flex: none; font-variant-numeric: tabular-nums; }
-.intake-contact, .intake-note-line { display: block; }
-.intake-contact { margin-top: 4px; font-size: 12px; }
+.intake-take-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .intake-page td[data-label="Телефон"], .intake-page td[data-label="Дата приёмки"], .intake-page td[data-label="Дата отгрузки"] { font-variant-numeric: tabular-nums; }
-.intake-ships { display: grid; gap: 10px; margin-top: 14px; }
-.intake-ships h3, .intake-window h3:where(:not(.pw-step)) { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
-.intake-ship { display: grid; gap: 10px; }
-.ship-card-ready { margin-top: -4px; }
+.intake-window h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
 .intake-pin-grid { padding: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .intake-pin p { margin: 0 0 10px; }
 @media (pointer: coarse) {
-  .intake-num-btn { min-height: 40px; }
   .intake-pin input, .intake-pin select { min-height: 40px; }
 }
-/* Each shipment keeps its document actions together; layout and reissue stay in the existing window. */
-.intake-docs { display: inline-flex; flex-direction: column; gap: 2px; }
-.intake-pack-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
-.intake-docs-line { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; white-space: normal; }
-.intake-doc-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; max-width: 180px; }
-.intake-doc-action { font: inherit; text-align: left; padding: 0; }
-.intake-doc-action:disabled { color: var(--muted-foreground); cursor: not-allowed; text-decoration: none; }
-@media (pointer: coarse) {
-  .intake-grn-link, .intake-doc-action { min-height: 40px; }
-}
-.intake-docs-line .intake-ship-no { font-variant-numeric: tabular-nums; }
 .docs-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .docs-list li { display: grid; grid-template-columns: 80px 1fr auto auto; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--border); }
 .docs-list li > span:nth-child(2) { font-variant-numeric: tabular-nums; }
 .docs-link { display: inline-block; text-decoration: none; padding: 2px 10px; border-radius: 7px; font-size: 12px; line-height: 1.5; }
-.intake-permission-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; white-space: normal; font-variant-numeric: tabular-nums; }
-.intake-permission-cell small { font-size: 12px; }
 .intake-fold { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; width: 100%; padding: 8px 16px; min-height: 36px; border: 0;
   border-top: 1px solid var(--border); background: transparent; color: var(--foreground); font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
 .intake-fold:hover { background: color-mix(in srgb, var(--primary) 5%, var(--card)); }
-.intake-fold-summary { display: inline-flex; flex-wrap: wrap; gap: 4px 12px; font-weight: 400; font-size: 13px; }
 .intake-fold:focus-visible, .intake-copy:focus-visible, .inline-field-pencil:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .intake-info { padding: 0 12px 12px; }
 .intake-panels { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 4px 0 0; }
@@ -232,7 +173,7 @@
 .board-card-closed { flex: none; font-weight: 600; }
 .board-group-head b { font-weight: 700; }
 .board-card-kb { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--foreground); font-variant-numeric: tabular-nums; }
-.board-card-pl, .board-card-seq { padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap;
+.board-card-pl { padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 18px; white-space: nowrap;
   font-variant-numeric: tabular-nums slashed-zero; }
 .board-card-head .board-card-pl { flex: none; }
 .board-card-act { min-height: 30px; padding: 4px 12px; font-size: 13px; white-space: nowrap; }
@@ -261,7 +202,6 @@
 .board-table th { padding: 6px 12px; border-bottom: 1px solid var(--border); font-size: 12px; font-weight: 400; color: var(--muted-foreground); text-align: left; }
 .board-table td { padding: 6px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .board-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.board-window-links { margin: 12px 0 0; }
 @media (max-width: 899px) { .board-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (pointer: coarse) {
   .board-chip, .board-search, .board-customer, .board-more, .board-group-head, .board-menu-btn, .board-menu-list button, .board-card-act, .grn-link { min-height: 40px; }
@@ -309,6 +249,12 @@
 .board.ib.fb[data-mode="all"] .board-card-title { flex: 1 1 auto; min-width: min-content; }
 .board.ib.fb[data-mode="all"] .board-card.is-closed .board-card-title { flex: 1 1 9em; min-width: 0; overflow-wrap: break-word; }
 .board.ib .board-column-head { flex-wrap: wrap; gap: 0 8px; }
+/* Пункты «⋯» переносятся в ширину своей колонки: длинный выходил за её край, и начало срезалось (`cqw` — ширина тела колонки).
+   На телефоне колонка во весь экран — пункты помещаются, а тело не прокручивается само: меню нижней карточки листает страница. */
+@media (min-width: 641px) {
+  .board.ib .board-column-body { container-type: inline-size; }
+  .board.ib .board-menu-list { max-width: calc(100cqw - 16px); }
+}
 /* Цех: «принято 80 из 90 · осталось 10» — рядом с номером КБ, а не отдельной строкой. */
 .board.ib .kb-list tr:not(:has(> .grn)) > td.n { flex: 1 1 0; min-width: 8em; }
 /* Ноутбук и планшет, пять колонок с работой: номер, количество и ГРН — одной строкой. */

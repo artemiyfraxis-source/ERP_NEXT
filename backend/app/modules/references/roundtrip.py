@@ -34,12 +34,12 @@ from .application import (
     lock_new_identities, row_savepoint,
 )
 from .cable_structure import decimal_or_none, parse_hookup, shown
-from .cables import DIAMETERS, cable_mark, cable_rows, diameter_index
+from .cables import DIAMETERS, MARK_FIELD, cable_mark, cable_rows, diameter_index
 from .domain import (
     BASE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_TAB_BY_KIND, CABLE_TABS, COAX_DROPPED_COLUMNS,
     TER_TAB_BY_KIND, family_root, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, ReferenceKind, ReferenceValidationError,
     StaleRecordError, TechOperationRecord, TechOperationTab, merge_country_pairs, normalized_cable_key,
-    normalized_manufacturer_key, normalized_supplier_key,
+    normalized_manufacturer_key, normalized_supplier_key, WIRE_COLOR_FIELD,
 )
 from .equipment import EXTRA_KEYS, NAME_KEYS, TARGETS_KEY, name_of
 from .importers import _MapTarget, cable_list_columns
@@ -182,7 +182,10 @@ class _TechTable:
                   articles=named("coaxArticle") if self.tab == TechOperationTab.COAX else ())
         if not getattr(uow.tech_operations, "locks", False):
             return
-        renamed = [row for item, row in after.items() if load_keys(self.tab, row) != load_keys(self.tab, fields[item])]
+        # any edit of a монтажный wire's mark (a respelling «0,5» → «0.5» among them) or colour takes the lock of the mark
+        # (`_edit_in`): here, with the others, in one order
+        renamed = [row for item, row in after.items() if load_keys(self.tab, row) != load_keys(self.tab, fields[item])
+                   or self.tab == TechOperationTab.WIRE and {MARK_FIELD, WIRE_COLOR_FIELD} & changed[item].keys()]
         if new or renamed:
             uow.tech_operations.wait_briefly()
             lock_new_identities(uow, self.tab, [*new, *renamed])

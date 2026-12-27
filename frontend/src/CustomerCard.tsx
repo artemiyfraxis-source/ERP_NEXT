@@ -3,9 +3,10 @@ import { ApiError, failureText } from "./api";
 import { auditActorName, auditDetails, auditEventName } from "./auditLabels";
 import { termsText } from "./carriers";
 import { AddressForm, ContactForm, nullable, RequisitesForm, SameWindow } from "./CustomerForms";
+import { MergeWindow } from "./CustomerMerge";
 import {
   contactText, customersApi, recordText, valueText,
-  type Customer, type CustomerAddress, type CustomerAnswer, type CustomerContact, type CustomerEvent, type CustomerHistory, type CustomerValue, type Fields, type RecordKind,
+  type Customer, type CustomerAddress, type CustomerAnswer, type CustomerContact, type CustomerEvent, type CustomerHistory, type CustomerValue, type Fields, type MergeQuestion, type RecordKind,
   type UnsortedQueue, type ValueDecision,
 } from "./customersApi";
 import {
@@ -27,6 +28,7 @@ import "./customers.css";
 type Kind = RecordKind;
 type OpenForm =
   | { kind: "requisites" }
+  | { kind: "merge" }
   | { kind: Kind; record?: CustomerAddress | CustomerContact }
   | { kind: "same"; value: CustomerValue }
   | { kind: "fix"; value: CustomerValue };
@@ -286,6 +288,13 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
     await act(() => customersApi.archive(owner, true), () => "Заказчик в архиве");
   }
 
+  /** Вторая карточка — в реестр сразу, даже когда эту уже закрыли. */
+  const merge = (owner: Customer, asked: MergeQuestion) => submit(async () => {
+    const answer = await customersApi.merge(owner.id, asked);
+    onChanged(answer.merged);
+    return answer;
+  }, () => `Объединено: ${asked.source.name} — в архиве, всё из неё здесь`);
+
   const sorting = mayEdit && tab === "card" && rows.length > 0;
   // Итог сохранения сам говорит, сколько осталось без решения: второй раз рядом это число не нужно.
   const left = [sorting && say?.tone !== "ok" && rows.length > decisions.length && `без решения: ${rows.length - decisions.length}`, others.length > 0 && `ещё заказчиков с неразобранным: ${others.length} из ${queue!.total}`].filter(Boolean).join(" · ");
@@ -301,7 +310,9 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
       <div className="cust-body" ref={body} onClickCapture={(event) => { if (event.detail > 1 && (event.target as Element).closest(".cust-acts, .cust-dec")) { event.preventDefault(); event.stopPropagation(); } }}>
         {loadError ? <div className="error-banner" role="alert">{loadError} <button type="button" className="link-button cust-inline" onClick={() => setAttempt((count) => count + 1)}>Повторить</button></div>
           : !customer ? <div className="empty">Загрузка…</div> : <>
-            {customer.archived_at && <div className="warning-inline cust-banner"><span>В архиве с {dayOf(customer.archived_at)}: в списке не показывается, правка закрыта</span>
+            {customer.merged_into && <div className="warning-inline cust-banner"><span>Объединена с {customer.merged_into.name}, {dayOf(customer.archived_at)}. Всё перешло туда; адреса и накопленное здесь — как были в тот день</span>
+              <button type="button" className="primary small" onClick={() => onNext(customer.merged_into!, "")}>Открыть карточку</button></div>}
+            {customer.archived_at && !customer.merged_into && <div className="warning-inline cust-banner"><span>В архиве с {dayOf(customer.archived_at)}: в списке не показывается, правка закрыта</span>
               {canEdit && <button type="button" className="primary small" disabled={busy} onClick={() => void act(() => customersApi.archive(customer, false), () => "Заказчик возвращён из архива")}>Вернуть из архива</button>}</div>}
             {notice && <div className="warning-inline cust-banner" role="status"><span>{notice}</span><button type="button" className="secondary small" onClick={() => setNotice(null)}>Понятно</button></div>}
             <Strip customer={customer} mayEdit={mayEdit} busy={busy} onInn={() => setForm({ kind: "requisites" })} onVerify={(verified) => void verify(customer, verified)} />
@@ -330,9 +341,11 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
       </div>
       {customer && <footer className="cust-foot">
         {mayEdit && <button type="button" className="link-button cust-inline tone-danger" disabled={busy} onClick={() => void archiveCustomer(customer)}>В архив…</button>}
+        {mayEdit && customer.merged_into !== undefined && <button type="button" className="link-button cust-inline" disabled={busy} onClick={() => setForm({ kind: "merge" })}>Объединить с…</button>}
         <span className="cust-say" role={say?.tone === "danger" ? "alert" : "status"}>
           {say ? <span className={`tone-${say.tone}`}>{say.text}</span>
             : !canEdit ? <span className="muted">Только просмотр: правит тот, у кого есть правка «Отгрузки»</span>
+              : customer.merged_into ? <span className="muted">Правка закрыта: карточка объединена с другой</span>
               : customer.archived_at ? <span className="muted">Правка закрыта: сначала верните заказчика из архива</span> : null}
         </span>
         {mayEdit && tab === "card" && <>
@@ -343,7 +356,8 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
           {sorting && <button type="button" className="primary" disabled={busy || !decisions.length} aria-busy={busy || undefined} onClick={() => void saveSorting(customer, false)}>Сохранить разбор · {decisions.length}</button>}
         </>}
       </footer>}
-      {customer && form && <Forms customer={customer} form={form} rows={rows} close={() => setForm(null)} submit={submit} choose={(value, choice) => { choose(customer, value, choice); setForm(null); }} />}
+      {customer && form?.kind === "merge" && <MergeWindow customer={customer} close={() => setForm(null)} save={(asked) => merge(customer, asked)} />}
+      {customer && form && form.kind !== "merge" && <Forms customer={customer} form={form} rows={rows} close={() => setForm(null)} submit={submit} choose={(value, choice) => { choose(customer, value, choice); setForm(null); }} />}
     </section>
   </PageWindow>{confirmWindow}</>;
 }
@@ -537,7 +551,7 @@ function History({ customer }: { customer: Customer }) {
 }
 
 function Forms({ customer, form, rows, close, submit, choose }: {
-  customer: Customer; form: OpenForm; rows: Row[]; close: () => void; submit: (operation: () => Promise<CustomerAnswer>, done: (now: Customer) => string) => Promise<void>;
+  customer: Customer; form: Exclude<OpenForm, { kind: "merge" }>; rows: Row[]; close: () => void; submit: (operation: () => Promise<CustomerAnswer>, done: (now: Customer) => string) => Promise<void>;
   choose: (value: CustomerValue, choice: Choice) => void;
 }) {
   if (form.kind === "requisites") return <RequisitesForm customer={customer} title="Реквизиты заказчика" action="Сохранить" close={close} replace

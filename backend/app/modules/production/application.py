@@ -43,7 +43,7 @@ from .dispatch import (
     shop_time,
     split_shares,
 )
-from .launchable import launched_quantity, stage_name
+from .launchable import launch_facts, launched_quantity, stage_name, written_off_quantity
 from .domain import (
     BusyInterval,
     DEFAULT_SHIFT,
@@ -479,20 +479,27 @@ def launch_task(command: LaunchProductionCommand, uow: UnitOfWork) -> tuple[Prod
 
 def check_kb_run(project: str, item: str, quantity: int, run: int | None, uow: UnitOfWork) -> None:
     """Тираж КБ — жёсткий предел запуска (владелец 29.10): запущенное по КБ (не отменённые задания; «Выполнено» с
-    недостачей — без неё, `launched_quantity`) + новое ≤ тиража, иначе 409. Один путь для «Создать задание», доски,
+    недостачей — без неё, списанное ОТК — тоже без него, `launched_quantity`) + новое ≤ тиража, иначе 409. Один путь для «Создать задание», доски,
     «Записать готовыми», «Запустить готовые» и автоплана — под замком проекта (`launch_task`), поэтому два запуска
     подряд не проскочат оба. run None — тираж не известен: не проверяется."""
     if run is None:
         return
     key = kit_stage_key(project, item)
-    launched = launched_quantity(uow.production.for_project(project)).get(key, 0)
+    tasks = _tasks_of_kb(project, key, uow)
+    facts = launch_facts(uow, tasks)
+    launched, written_off = launched_quantity(tasks, facts).get(key, 0), written_off_quantity(tasks, facts).get(key, 0)
     if launched + quantity <= run:
         return
     left = max(run - launched, 0)
     raise KbRunExceeded(
-        f"По КБ {project} {item} уже запущено {launched} из {run} шт — "
+        f"По КБ {project} {item} уже запущено {launched + written_off} из {run} шт"
+        + (f", списано ОТК {written_off}" if written_off else "") + " — "
         + (f"можно запустить не больше {left} шт" if left else "запускать больше нечего")
     )
+
+
+def _tasks_of_kb(project: str, key: str, uow: UnitOfWork) -> list[ProductionTask]:
+    return [task for task in uow.production.for_project(project) if kit_stage_key(task.project, task.item) == key]
 
 
 def _task(command_task_id: UUID, expected_version: int, uow: UnitOfWork) -> ProductionTask:
@@ -1572,9 +1579,11 @@ def _check_run_on_restore(task: ProductionTask, kb_runs: Mapping[str, int], uow:
     run = kb_runs.get(key)
     if run is None:
         return
-    live = (*uow.production.with_status(ProductionStatus.RUNNING), *uow.production.with_status(ProductionStatus.DONE))
-    launched = launched_quantity(live).get(key, 0)
-    if launched + task.quantity > run:
+    tasks = _tasks_of_kb(task.project, key, uow)
+    launched = launched_quantity(tasks, launch_facts(uow, tasks)).get(key, 0)
+    # Со своим списанным: вернувшееся задание занимает тираж без него.
+    back = [replace(item, status=ProductionStatus.RUNNING) if item.id == task.id else item for item in tasks]
+    if launched_quantity(back, launch_facts(uow, back)).get(key, 0) > run:
         raise ProductionValidationError(
             f"Задание {task.number} не вернуть в работу: по {task.project} {task.item} уже запущено {launched} "
             f"из тиража {run} шт, а в задании {task.quantity} шт"
@@ -2292,13 +2301,15 @@ def _check_run_on_reopen(task: ProductionTask, kb_runs: Mapping[str, int] | None
     if task.status is not ProductionStatus.DONE or short <= 0:
         return
     key = kit_stage_key(task.project, task.item)
-    live = (*uow.production.with_status(ProductionStatus.RUNNING), *uow.production.with_status(ProductionStatus.DONE))
+    tasks = _tasks_of_kb(task.project, key, uow)
     run = (kb_runs or {}).get(key)
     if run is not None:
-        launched = launched_quantity(live).get(key, 0)
+        launched = launched_quantity(tasks, launch_facts(uow, tasks)).get(key, 0)
+        back = [replace(item, status=ProductionStatus.RUNNING, finished_short=0) if item.id == task.id else item for item in tasks]
+        reopened = launched_quantity(back, launch_facts(uow, back)).get(key, 0)
         # Задание, само запущенное сверх тиража (до проверки тиража при запуске), без других заданий КБ вернуть можно:
         # возврат не добавляет запущенного сверх того, что было до закрытия.
-        if launched + short > max(run, task.quantity):
+        if reopened > max(run, task.quantity):
             raise ProductionValidationError(
                 f"Задание {task.number} не вернуть в работу: его недостачу {short} шт уже запустили — по {task.project} "
                 f"{task.item} запущено {launched} из тиража {run} шт. Сначала отмените задание-добор"
@@ -2308,7 +2319,7 @@ def _check_run_on_reopen(task: ProductionTask, kb_runs: Mapping[str, int] | None
         return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
 
     closed = naive(task.finished_at) if task.finished_at is not None else None
-    later = sorted(item.number for item in live if item.id != task.id and kit_stage_key(item.project, item.item) == key
+    later = sorted(item.number for item in tasks if item.id != task.id and item.status is not ProductionStatus.CANCELLED
                    and closed is not None and naive(item.created_at) >= closed)
     if later:
         raise ProductionValidationError(

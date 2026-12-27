@@ -45,8 +45,6 @@
 .fb-kb-tabs { margin: 0 0 10px; }
 .fb-portion-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-portion-facts b { color: var(--foreground); }
-.fb-portion-left { margin-left: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-.fb-portion-left b { color: var(--foreground); }
 .fb-over-table { width: 100%; margin-bottom: 8px; }
 .fb-over-table th { text-align: left; font-weight: 400; }
 .fb-over-table .fb-over-sum th, .fb-over-table .fb-over-sum td { border-top: 1px solid var(--border); font-weight: 600; }
@@ -67,7 +65,6 @@
 /* Набор по найденному: «цех с», «найдено на складе», «Скан ГРН» и разделы окна проекта (владелец 08.12.2026). */
 .fb-start, .fb-found { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-start b, .fb-found b { color: var(--foreground); font-weight: 600; }
-.fb-scan-bar { display: flex; align-items: flex-start; gap: 8px; margin-left: auto; }
 .fb-scan { display: grid; gap: 4px; margin: 8px 0; }
 .fb-scan.is-compact { margin: 0; }
 .fb-scan-form label { display: flex; align-items: center; gap: 8px; }
@@ -75,24 +72,12 @@
 .fb-scan input { min-height: 32px; font-size: 13px; width: 260px; font-variant-numeric: tabular-nums; }
 .fb-scan-res { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .fb-scan-err { font-size: 13px; color: #c0392b; }
-.fb-sections { display: grid; gap: 12px; margin: 8px 0 16px; }
-.fb-sec { border: 1px solid var(--border); border-left-width: 3px; border-radius: 8px; padding: 8px 12px; background: var(--card); }
-.fb-sec.s-ok { border-left-color: var(--primary); }
-.fb-sec.s-warn { border-left-color: #c28a00; }
-.fb-sec.s-danger { border-left-color: #c0392b; }
-.fb-sec.s-done { border-left-color: var(--border); }
-.fb-sec-head { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; min-height: 32px; }
-.fb-sec-head h3 { margin: 0; font-size: 14px; font-weight: 500; }
-.fb-sec-cnt { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-.fb-sp { flex: 1; }
-.fb-sec-empty { font-size: 13px; padding: 4px 0; }
 .fb-grid { width: 100%; font-size: 13px; }
 .fb-grid th { font-size: 12px; font-weight: 400; color: var(--muted-foreground); text-align: left; }
 .fb-grid th.num, .fb-grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .fb-grid .chk { width: 28px; }
 .fb-grid .loc { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fb-grid small { display: block; color: var(--muted-foreground); font-size: 12px; }
-.fb-grid .kbq { display: inline-block; margin-right: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (pointer: coarse) { .fb-scan input { min-height: 40px; } }
 
 /* «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08): пять колонок в 1536 без прокрутки вбок. */
@@ -151,7 +136,6 @@
 .unit-fix p { margin: 8px 0; }
 .lot-other-unit td { color: var(--muted-foreground); }
 .lot-other-unit small { color: var(--tone-warn); }
-.unit-fix-link { margin-top: 4px; }
 /* Строка заявки, чья партия лежит на складе (обход 09.12): место и ГРН вместо «Ждём поставки», рядом «Взять». */
 .stock-here { color: var(--tone-ok); }
 .stock-here b { font-variant-numeric: tabular-nums; }
@@ -201,7 +185,6 @@
 .board-card-num { flex: none; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums slashed-zero; }
 .board.fb .fb-scan.is-shared { flex: 1 1 360px; max-width: 640px; display: grid; gap: 4px; }
 .board.fb .fb-scan.is-shared .board-search { width: 100%; max-width: none; }
-.fb-actions-right { justify-content: flex-end; }
 .board.fb .board-card.is-closed .board-card-tail { display: block; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .board.fb .fb-scan.is-shared { flex: 1 1 360px; max-width: 520px; }
 /* Окно выдачи: «×» у правого края шапки. Карточка доски: номер заявки уходит во вторую строку к сроку — «проект · КБ» не режется. */

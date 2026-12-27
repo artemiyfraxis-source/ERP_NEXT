@@ -33,7 +33,7 @@ from .domain import (
     SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, cable_fields, cable_list_own, cable_tab, custom_column_prefix, family_root, tab_family,
     ter_tab,
 )
-from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color_rows, wire_identity
+from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, split_colors, wire_color_rows, wire_identity
 from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, SnapshotSkips, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .domain import checked_values, shown_title
@@ -868,6 +868,9 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
             != (_identities(record.tab, updated.fields), _part_locks(record.tab, updated.fields)):  # a terminal — its BAG article too
         _check_unique(record.tab, updated.fields, uow, record.id, record.fields)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
+        # the rows are held already; then the mark, as a new wire and a load take it: of two writers of one mark × colour
+        # the second waits, reads the row of the first and is refused (no index in the database says it)
+        _lock_identity(uow, record.tab, cable_twin_key(updated.fields.get(MARK_FIELD)))
         _check_wire_row(updated.fields, uow, record.id, record.fields)
     if record.tab in CABLE_TABS and MARK_FIELD in edited:
         _check_mark_kept(record, updated, uow)
@@ -977,26 +980,68 @@ def _check_mark_kept(before: TechOperationRecord, updated: TechOperationRecord, 
         ops.save(replace(moved, normalized_search=_search_text(moved)))
 
 
-def _check_wire_row(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | None = None,
-                    before: Mapping[str, str] | None = None) -> None:
-    """A монтажный wire row holds one colour, and no other монтажный row has its mark (the size folded, `wire_twin_key`)
-    and colour. `before` — what the row said: a respelling of its own size is refused by an equal spelling alone
-    (`_check_unique`). Read under the transaction of the write."""
-    check_wire_color(fields.get(WIRE_COLOR_FIELD))
+MOVED_COLORS_REASON = "В «Цвет» несколько цветов — оставьте один и перенесите снова"
+
+
+def wires_by_identity(uow: UnitOfWork) -> dict[tuple[str, str], TechOperationRecord]:
+    """The монтажный rows by mark × colour (`wire_twin_key`), the first of a key: the base of the wires a load adds, read
+    ONCE per load — `_check_wire_row` reads it for every row, a load of N wires read it N times."""
+    found: dict[tuple[str, str], TechOperationRecord] = {}
+    for record in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000):
+        if record.cable_kind == CableKind.WIRE.value:
+            found.setdefault(wire_twin_key(record.fields, cable_mark(record)), record)
+    return found
+
+
+def _wire_twin(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | None = None, before: Mapping[str, str] | None = None,
+               known: Callable[[], Mapping[tuple[str, str], TechOperationRecord]] | None = None) -> TechOperationRecord | None:
+    """The other монтажный row with this mark and colour, the archived ones among them (`_check_wire_row`)."""
     key_of = wire_identity if before is not None and wire_twin_key(before) == wire_twin_key(fields) else wire_twin_key
     identity = key_of(fields)
     if not identity[0]:
+        return None
+    if known is not None:
+        return known().get(identity)
+    return next((row for row in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000)
+                 if row.id != self_id and row.cable_kind == CableKind.WIRE.value and key_of(row.fields, cable_mark(row)) == identity), None)
+
+
+def _wire_color_words(fields: Mapping[str, str]) -> str:
+    color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
+    return f"цвета «{color}»" if color else "без цвета"
+
+
+def _check_moved_wire(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID) -> None:
+    """A cable moved into «Монтажные»: the rule of `_check_wire_row` in the words of a move — the cable stays where it is,
+    nothing is being made anew, and an archived wire brought back would refuse it just the same."""
+    if len(split_colors(fields.get(WIRE_COLOR_FIELD))) > 1:
+        raise ReferenceValidationError(MOVED_COLORS_REASON)
+    if (other := _wire_twin(fields, uow, self_id)) is None:
         return
-    for other in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000):
-        if other.id != self_id and other.cable_kind == CableKind.WIRE.value and key_of(other.fields, cable_mark(other)) == identity:
-            color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
-            which = f"цвета «{color}»" if color else "без цвета"
-            archived = archived_record_reasons(uow)
-            if other.id in archived:
-                raise ExistingRecordError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}",
-                                          existing_record(other, uow))
-            raise ExistingRecordError(
-                f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка", existing_record(other, uow))
+    reason = archived_record_reasons(uow).get(other.id)
+    shelved = "" if reason is None else ", запись в архиве" + (f" (причина: {reason})" if reason else "")
+    raise ExistingRecordError(
+        f"В «Монтажных проводах» уже есть «{cable_mark(other)}» {_wire_color_words(fields)}{shelved} — перенести нельзя: "
+        "у каждого цвета марки одна строка", existing_record(other, uow))
+
+
+def _check_wire_row(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | None = None,
+                    before: Mapping[str, str] | None = None,
+                    known: Callable[[], Mapping[tuple[str, str], TechOperationRecord]] | None = None) -> None:
+    """A монтажный wire row holds one colour, and no other монтажный row has its mark (the size folded, `wire_twin_key`)
+    and colour. `before` — what the row said: a respelling of its own size is refused by an equal spelling alone
+    (`_check_unique`). Read under the transaction of the write. `known` — a new row of a load: the rows already there
+    (`wires_by_identity`), kept by the load."""
+    check_wire_color(fields.get(WIRE_COLOR_FIELD))
+    if (other := _wire_twin(fields, uow, self_id, before, known)) is None:
+        return
+    which = _wire_color_words(fields)
+    archived = archived_record_reasons(uow)
+    if other.id in archived:
+        raise ExistingRecordError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}",
+                                  existing_record(other, uow))
+    raise ExistingRecordError(
+        f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка", existing_record(other, uow))
 
 
 def wire_siblings(record: TechOperationRecord, uow: UnitOfWork) -> list[TechOperationRecord]:
@@ -2087,6 +2132,9 @@ def _move_in(command: MoveRecordCommand, uow: UnitOfWork) -> tuple[TechOperation
 def _move_cable(record: TechOperationRecord, kind: CableKind, uow: UnitOfWork) -> dict[str, object]:
     mark = cable_mark(record)
     key = normalized_cable_key(mark)
+    if kind == CableKind.WIRE:  # it becomes a монтажный wire: one row per mark × colour, as for a new one
+        _lock_identity(uow, TechOperationTab.WIRE, cable_twin_key(mark))
+        _check_moved_wire(_wire_fields(kind, {**record.fields, MARK_FIELD: mark}, uow), uow, record.id)
     diameters = uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10_000)
     auto, _reason = auto_kind(record.fields, mark, frozenset(diameter_index(diameters)))
     entries = [entry for entry in uow.references.list()

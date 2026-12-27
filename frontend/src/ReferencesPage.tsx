@@ -391,7 +391,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   useEffect(() => {
     let live = true;
     // What a write leaves out of date is read again in the background, so the other tabs stay instant (referencePreload.ts).
-    const base = startReferencePreload({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }, cableKind ? "cables" : techTab);
+    const base = startReferencePreload({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }, tab);
     preload.current = base;
     void base.ready.then(async () => {
       if (!live) return;
@@ -414,9 +414,17 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   }, [canRefs, canTemplates, canMeasuring]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    let live = true;
+    if (canRefs) loadBases();
+    // the lists of the other tabs' numbers wait for the rows of the open one
+    void preload.current?.opened.then(() => { if (live) loadChips(); });
+    return () => { live = false; };
+  }, [canRefs, canTemplates]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** What the tab row counts besides «bases», and the maps. */
+  function loadChips() {
     if (canRefs) {
       referencesApi.maps().then(applyMaps).catch((reason) => { setMapsFailed(true); setError(reason instanceof Error ? reason.message : "Не удалось загрузить справочники"); });
-      loadBases();
       if (!isMaterialTab(tab)) void loadMaterialIndex();
     }
     if (canTemplates) {
@@ -427,7 +435,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
       ]).then(([library, ops]) => setOpCount(operationCardCount(library.items, ops.records))).catch(() => setOpCount(null));
       techcardsApi.connectorFamilies().then((result) => setConnectorCount(result.series_count ?? result.items.length)).catch(() => setConnectorCount(null));
     }
-  }, [canRefs, canTemplates]); // eslint-disable-line react-hooks/exhaustive-deps
+  }
 
   useEffect(() => {
     try { window.localStorage.setItem(TAB_STORAGE, tab); } catch { /* per-viewer convenience only */ }
@@ -442,7 +450,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     closeForm();
     setNotice("");
     setShowArchive(false);
-    preload.current?.warm();
+    preload.current?.warm(tab);
     if (techTab) void loadTech(techTab);
     if ((cableKind || tab === "gauges" || tab === "coax") && cables === null) {
       const peeked = referencesApi.peekCables();

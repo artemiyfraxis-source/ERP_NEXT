@@ -35,7 +35,7 @@ from .normalize_rules import normalize_address
 USE_KINDS = ("address", "contact", "carrier")
 
 
-# Литералы — те же, что в миграциях 0279 и 0282. Выражения NULL-безопасны: CHECK с неизвестным результатом база пропускает.
+# Литералы — те же, что в миграциях 0279, 0282 и 0283. Выражения NULL-безопасны: CHECK с неизвестным результатом база пропускает.
 CUSTOMER_CHECKS = {
     "ck_shipping_customers_inn": "inn IS NULL OR length(inn) IN (10, 12)",
     "ck_shipping_customers_name": "name_key <> '' AND name <> ''",
@@ -49,6 +49,8 @@ CUSTOMER_CHECKS = {
     "ck_shipping_customers_verified": (
         "(verified_at IS NULL AND verified_by = '') OR (verified_at IS NOT NULL AND verified_by <> '')"),
     "ck_shipping_customers_version": "version >= 1",
+    "ck_shipping_customers_merged_archived": "merged_into_id IS NULL OR archived_at IS NOT NULL",
+    "ck_shipping_customers_merged_other": "merged_into_id IS NULL OR merged_into_id <> id",
 }
 NAME_CHECKS = {"ck_shipping_customer_names_name": "name_key <> '' AND name <> ''"}
 LINK_CHECKS = {
@@ -100,7 +102,8 @@ def _partial(name: str, *columns: str, where: str) -> Index:
 
 
 class CustomerRow(Base):
-    """`version` растёт от правки записи; накопление (`remember`) её не двигает, кроме узнанного из текста ИНН."""
+    """`version` растёт от правки записи; накопление (`remember`) её не двигает, кроме узнанного из текста ИНН. `merged_into_id` —
+    карточку объединили с другой (0283): она в архиве, и CHECK её оттуда не выпустит."""
 
     __tablename__ = "shipping_customers"
     __table_args__ = (
@@ -124,6 +127,8 @@ class CustomerRow(Base):
     verified_by: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    merged_into_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customers_merged_into", ondelete="RESTRICT"), nullable=True, index=True)
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
@@ -300,12 +305,19 @@ class SqlAlchemyCustomerDirectory:
         return row
 
     def by_inn(self, inn: str) -> list[CustomerRow]:
-        rows = self.session.scalars(select(CustomerRow).where(CustomerRow.inn == inn).order_by(CustomerRow.updated_at.desc()))
+        rows = self.session.scalars(select(CustomerRow).where(
+            CustomerRow.inn == inn, CustomerRow.merged_into_id.is_(None)).order_by(CustomerRow.updated_at.desc()))
         return sorted(rows, key=lambda row: row.archived_at is not None)
 
+    def successor(self, customer: CustomerRow) -> CustomerRow:
+        """Карточка, в которой теперь всё, что было в этой: сама она или та, с которой её объединили, — и дальше по цепочке."""
+        while customer.merged_into_id is not None:
+            customer = self.customer(customer.merged_into_id)
+        return customer
+
     def claimants(self, key: str) -> list[CustomerRow]:
-        """Все, кого так называют или называли, архивные тоже."""
-        return list(self.session.scalars(select(CustomerRow).where(or_(
+        """Все, кого так называют или называли, архивные тоже. Объединённую — нет: её названия у остающейся."""
+        return list(self.session.scalars(select(CustomerRow).where(CustomerRow.merged_into_id.is_(None), or_(
             CustomerRow.name_key == key, CustomerRow.id.in_(select(CustomerNameRow.customer_id).where(CustomerNameRow.name_key == key)),
         )).order_by(CustomerRow.updated_at.desc())))
 
@@ -335,8 +347,9 @@ class SqlAlchemyCustomerDirectory:
             row.archived_at is not None and row.inn is None for row in known) and not any(row.archived_at is None for row in known))
 
     def for_project(self, project: str) -> CustomerRow | None:
+        """К кому проект привязан. К объединённой карточке его могли привязать, пока её объединяли, — тогда он у остающейся."""
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
-        return self.session.get(CustomerRow, link.customer_id) if link is not None else None
+        return self.successor(self.session.get(CustomerRow, link.customer_id)) if link is not None else None
 
     def linked_by_name(self, project: str, name: object) -> CustomerRow | None:
         """К кому проект привязан, если так зовут или звали его самого (или названия нет), — архивный тоже. Такую связь ничто
@@ -449,7 +462,7 @@ class SqlAlchemyCustomerDirectory:
 
     def moved_from(self, project: str) -> CustomerRow | None:
         link = self.session.get(CustomerProjectRow, normalize_project_number(project))
-        return self.session.get(CustomerRow, link.moved_from_id) if link is not None and link.moved_from_id is not None else None
+        return self.successor(self.session.get(CustomerRow, link.moved_from_id)) if link is not None and link.moved_from_id is not None else None
 
     def drop_name(self, customer: CustomerRow, key: str) -> bool:
         """Снять написание с заказчика; False — оно и так не за ним."""
@@ -528,7 +541,7 @@ class SqlAlchemyCustomerDirectory:
         Выбрали или сняли запись в самой отправке — она уже выбрана человеком. Журнал молчит — и ответ пустой."""
         found: dict[str, str] = {}
         rows = self.session.scalars(select(AuditEventRow).where(AuditEventRow.aggregate_id == shipment_id, AuditEventRow.event_type.in_(
-            ("shipping.created", "shipping.pieces_added", "shipping.head_edited"))).order_by(AuditEventRow.occurred_at))
+            ("shipping.created", "shipping.pieces_added", "shipping.head_edited", "shipping.head_customer_merged"))).order_by(AuditEventRow.occurred_at))
         for row in sorted(rows, key=lambda item: item.event_type != "shipping.created"):  # заведение — раньше всего, что с отправкой делали
             if row.event_type == "shipping.head_edited":
                 for column in list(found) if row.details.get("refresh_delivery") else row.details.get("fields") or ():
@@ -566,7 +579,10 @@ class SqlAlchemyCustomerDirectory:
 
     def own_name(self, customer: CustomerRow, name: str) -> bool:
         """Так этого заказчика зовут или звали — и ИНН другой организации в названии не вписан: ни не тот, что у него, ни — пока
-        у него ИНН не записан — уже записанный у другого действующего."""
+        у него ИНН не записан — уже записанный у другого действующего. Объединённую карточку никак не зовут: её названия у той,
+        с которой её объединили."""
+        if customer.merged_into_id is not None:
+            return False
         number = matching_inn(name)
         if number and customer.inn:
             return number == customer.inn
@@ -693,9 +709,10 @@ class SqlAlchemyCustomerDirectory:
             .where(CustomerRow.archived_at.is_(None)).group_by(CustomerRow.id, CustomerRow.name).order_by(CustomerRow.name, CustomerRow.id)))
         return len(rows), [(found, name, count) for found, name, count in rows if count]
 
-    def lock_values(self, customer_id: UUID) -> None:
-        """Всё накопленное заказчика под замком — раньше самого заказчика, как у накопления: команда будет писать счётчики."""
-        self.session.execute(select(CustomerUseRow.id).where(CustomerUseRow.customer_id == customer_id).order_by(CustomerUseRow.id)
+    def lock_values(self, *customer_ids: UUID) -> None:
+        """Всё накопленное заказчика (или нескольких) под замком — раньше самого заказчика, как у накопления: команда будет писать
+        счётчики."""
+        self.session.execute(select(CustomerUseRow.id).where(CustomerUseRow.customer_id.in_(customer_ids)).order_by(CustomerUseRow.id)
                              .with_for_update(key_share=True))
 
     def gather(self, customer: CustomerRow, now: datetime) -> None:
@@ -749,6 +766,60 @@ class SqlAlchemyCustomerDirectory:
 
     def flush(self) -> None:
         self.session.flush()
+
+    # ----- объединение двух карточек (`customers_merge`)
+    def read_again(self) -> None:
+        """Всё прочитанное до замков — забыть: дальше решают по тому, что стоит под ними."""
+        self.session.flush()
+        self.session.expire_all()
+
+    def record_ids(self, customer_id: UUID) -> set[UUID]:
+        """Номера всех адресов и получателей заказчика — без замка и мимо прочитанных строк."""
+        return {found for row_class in RECORDS.values() for found in self.session.scalars(select(row_class.id).where(row_class.customer_id == customer_id))}
+
+    def linked(self, customer_id: UUID) -> list[str]:
+        """Все проекты, которые за ним записаны, — и те, на которых пишут уже другого."""
+        return list(self.session.scalars(select(CustomerProjectRow.project).where(CustomerProjectRow.customer_id == customer_id)
+                                         .order_by(CustomerProjectRow.project_key)))
+
+    def all_values(self, customer_id: UUID) -> list[CustomerUseRow]:
+        return list(self.session.scalars(select(CustomerUseRow).where(CustomerUseRow.customer_id == customer_id).order_by(CustomerUseRow.id)))
+
+    def copy_to(self, row, customer: CustomerRow, **changed):
+        """Такая же строка у другого заказчика, под новым номером: на прежнюю ссылается бумага — она остаётся, где была."""
+        table = type(row)
+        same = {column.key: getattr(row, column.key) for column in table.__table__.columns if column.key not in ("id", "customer_id")}
+        copied = table(id=uuid4(), customer_id=customer.id, **{**same, **changed})
+        self.session.add(copied)
+        self.session.flush()
+        return copied
+
+    def give_names(self, source: CustomerRow, target: CustomerRow) -> tuple[list[str], list[str]]:
+        """Все написания — другому заказчику; ответ — чего у него ещё не было и что было у обоих."""
+        given, shared = [], []
+        rows = {row.name_key: row for row in self.session.scalars(
+            select(CustomerNameRow).where(CustomerNameRow.customer_id == source.id).order_by(CustomerNameRow.name_key))}
+        for key, name, at in [(source.name_key, source.name, source.created_at)] * (source.name_key not in rows) + [
+                (row.name_key, row.name, row.created_at) for row in rows.values()]:
+            if self.session.get(CustomerNameRow, (target.id, key)) is None:
+                self.session.add(CustomerNameRow(customer_id=target.id, name_key=key, name=name, created_at=at))
+                given.append(name)
+            else:
+                shared.append(name)
+        for row in rows.values():
+            self.session.delete(row)
+        self.session.flush()
+        return given, shared
+
+    def value_of_kept(self, value_id: UUID | None, customer_id: UUID, record_id: UUID) -> UUID | None:
+        """То же накопленное значение у остающейся карточки, если там оно отнесено к этой же записи; иначе — прежний номер."""
+        value = self.session.get(CustomerUseRow, value_id) if value_id is not None else None
+        if value is None:
+            return None
+        found = self.session.scalar(select(CustomerUseRow.id).where(
+            CustomerUseRow.customer_id == customer_id, CustomerUseRow.kind == value.kind, CustomerUseRow.key == value.key,
+            or_(CustomerUseRow.address_id == record_id, CustomerUseRow.contact_id == record_id)))
+        return found or value_id
 
     def values_of(self, record_id: UUID) -> list[CustomerUseRow]:
         """Накопленные значения, отнесённые к записи справочника."""
@@ -827,6 +898,7 @@ class SqlAlchemyCustomerDirectory:
                     decided_at=use.decided_at, decided_by=use.decided_by, version=use.version) for use in mine),
                 shipments_count=len(sent), last_shipped_at=max((item.shipped_at for item in sent if item.shipped_at), default=None),
                 lent=directory.lent(row.id),
+                merged_into=None if (now := directory.successor(row)) is row else (str(now.id), now.name),
                 shipments=None if customer_id is None else tuple(
                     CustomerShipment(str(item.id), item.number, item.status, item.shipped_at, item.created_at) for item in reversed(sent)),
             ))
@@ -844,12 +916,14 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
         self._by_inn: dict[str, list[CustomerRow]] = {}
         called: dict[str, dict[UUID, CustomerRow]] = {}
         for row in rows.values():
+            if row.merged_into_id is not None:
+                continue
             called.setdefault(row.name_key, {})[row.id] = row
             if row.inn:
                 self._by_inn.setdefault(row.inn, []).append(row)
         self._spelled = {row.id: [row.name] for row in rows.values()}
         for claim in session.scalars(select(CustomerNameRow).order_by(CustomerNameRow.name_key)):
-            if claim.customer_id in rows:
+            if claim.customer_id in rows and rows[claim.customer_id].merged_into_id is None:
                 called.setdefault(claim.name_key, {})[claim.customer_id] = rows[claim.customer_id]
                 self._spelled[claim.customer_id].append(claim.name)
         self._claimants = {key: list(holders.values()) for key, holders in called.items()}
@@ -865,7 +939,7 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
 
     def for_project(self, project: str) -> CustomerRow | None:
         link = self._links.get(normalize_project_number(project))
-        return self._rows.get(link.customer_id) if link is not None else None
+        return self.successor(self._rows[link.customer_id]) if link is not None and link.customer_id in self._rows else None
 
     @cached_property
     def likeness(self) -> Likeness:
@@ -923,8 +997,9 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
         return found
 
     def shipment_holder(self, item: ShipmentRead) -> CustomerRow | None:
-        """Чья отправка: записанный действующий заказчик; иначе — чьё на ней название, тем же правилом (`holder`) по её проектам."""
-        recorded = self._rows.get(item.customer_id)
+        """Чья отправка: записанный действующий заказчик (карточку объединили — та, с которой); иначе — чьё на ней название, тем же
+        правилом (`holder`) по её проектам."""
+        recorded = self._recorded(item)
         if recorded is not None and recorded.archived_at is None:
             return recorded
         if not item.customer:
@@ -932,6 +1007,10 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
         held = (self.for_project(key) for key in item.projects)
         return next((row for row in held if row is not None and row.archived_at is None and self.own_name(row, item.customer)), None) \
             or self.find(item.customer)
+
+    def _recorded(self, item: ShipmentRead) -> CustomerRow | None:
+        recorded = self._rows.get(item.customer_id)
+        return self.successor(recorded) if recorded is not None else None
 
     def shipment_places(self, item: ShipmentRead) -> set[UUID]:
         """У кого отправка видна: у своего заказчика (`shipment_holder`), у записанного архивного, а заказчик не записан — и у
@@ -941,5 +1020,6 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
         holder = self.shipment_holder(item)
         places = {holder.id} if holder is not None else set()
         if item.customer_id is not None:
-            return places | {item.customer_id}
+            recorded = self._recorded(item)
+            return places | {item.customer_id} | ({recorded.id} if recorded is not None else set())
         return places.union(*(self._at.get(key, set()) for key in item.projects))
