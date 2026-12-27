@@ -175,7 +175,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   // Два перечитывания подряд: ответ первого, пришедший позже, не возвращает на экран прежние данные.
   const reloads = useRef(0);
   async function reload() {
-    const turn = ++reloads.current;
+    const turn = ++reloads.current, press = nextPress();
     try {
       const [intakeResult, shipmentResult, addresseeResult] = await Promise.all([intakeApi.rows(), intakeApi.shipments(), shippingApi.addressees()]);
       const loadedRows = intakeResult.rows ?? [];
@@ -200,7 +200,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         }
       }
       if (turn !== reloads.current) return;
-      setRows(loadedRows); setShipments(loadedShipments); setLoadError("");
+      setRows(loadedRows); setShipments(loadedShipments); setLoadError(""); outcomes.board(press, loadedShipments);
       setAddressees(addresseeResult.addressees ?? []);
       setItemAddressees(deliveries);
     } catch (reason) {

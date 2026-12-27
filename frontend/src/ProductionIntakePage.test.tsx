@@ -695,7 +695,11 @@ describe("карточка отправки с любого вида и итог
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const own = reply(String(input), init);
       if (own && init?.method && init.method !== "GET") calls.push({ url: String(input), method: init.method, body: init.body ? JSON.parse(String(init.body)) : undefined });
-      return own ?? plain(input, init);
+      const response = await (own ?? plain(input, init));
+      // Как на сервере: отпустил — следующая доска показывает отправку уехавшей.
+      const id = init?.method === "POST" && response.ok ? String(input).match(/\/shipments\/([^/]+)\/ship$/)?.[1] : undefined;
+      if (id) shipments = (shipments as Array<{ id: string }>).map((item) => item.id === id ? { ...item, status: "Отгружена", shipped_at: "2026-11-09" } : item);
+      return response;
     });
   };
   const at = (query: string) => window.history.replaceState({}, "", `/?section=intake${query}`);
@@ -781,6 +785,35 @@ describe("карточка отправки с любого вида и итог
     const dialog = within(await cardDialog());
     expect(dialog.getByText("Отменена", { selector: ".status-chip" })).toBeInTheDocument();
     expect(dialog.queryByRole("button", { name: /^(Редактировать|внести|Внести|Отгрузить|Сформировать)/ })).toBeNull();
+  });
+
+  it("отгрузку откатили на другом ПК: доска перечитала — «Отгружено» к новому отказу не возвращается", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const ready = { missing_data: [], missing_ship: [], ready_to_ship: true };
+    const mine = (over = {}) => shipment({ ...ready, ...over });
+    const other = (over = {}) => shipment({ id: "s7", pl_number: "PL591К.3-2", lines: [line({ id: "l7", project: "591К.3", item_index: "КБ1" })], ...ready, ...over });
+    shipments = [mine(), other()];
+    let refused = false;
+    answer((url, init) => {
+      if (init?.method !== "POST" || !url.endsWith("/ship")) return undefined;
+      const first = url.endsWith("/s1/ship");
+      if (first && refused) return json({ detail: "Отгрузка изменилась после загрузки формы" }, 409);
+      // Пока отгружали вторую, первую откатили на другом ПК.
+      shipments = first ? [mine({ status: "Отгружена", version: 4, shipped_at: "2026-11-09" }), other()] : [mine({ version: 5 }), other({ status: "Отгружена", version: 4, shipped_at: "2026-11-09" })];
+      return json({ shipment: shipments[first ? 0 : 1], closed: false });
+    });
+    await load(both);
+    const cardOf = (pl: string) => cardsIn("На отгрузку").find((card) => card.textContent!.includes(pl));
+    const ship = async (pl: string) => { await waitFor(() => expect(cardOf(pl)).toBeDefined()); fireEvent.click(within(cardOf(pl)!).getByRole("button", { name: "Отгрузить" })); };
+    const shipped = (project: RegExp) => screen.queryAllByText((text, node) => node!.classList.contains("success-banner") && project.test(text));
+    await ship("PL828К.-1");
+    await waitFor(() => expect(shipped(/828К\./)).toHaveLength(1));
+    await ship("PL591К.3-2");
+    await waitFor(() => expect(shipped(/591К\.3/)).toHaveLength(1));
+    refused = true;
+    await ship("PL828К.-1");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Отгрузка изменилась после загрузки формы");
+    expect(shipped(/828К\./)).toHaveLength(0);
   });
 
   it("INT-06: 409 на «Отгрузить» — отказ в окне, где нажали; на странице под ним его нет", async () => {

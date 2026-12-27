@@ -26,8 +26,10 @@ type Told = Partial<Result> & { error?: string; open?: string; docs?: About };
 /** Делается один раз: «Отгружено» верно и прочитанным, поэтому любой новый отказ встаёт рядом с ним. Остальное повторяют (короба,
  *  набор, упаковка): прочитанная удача прошлого раза о новом отказе ничего не говорит. */
 const ONCE = ["ship", "bare", "cancel", "merge"];
+/** Эти удачи верны, только пока отправка уехала: данные доски важнее памяти хранилища (откатить могли на другом ПК). */
+const LEFT = ["ship", "bare"], SHIPPED = ["Отгружена", "Закрыта"];
 /** Удача действия отменяет удачу других той же отправки: откатили — «Отгружено» больше не так. */
-const UNDOES: Record<string, string[]> = { unship: ["ship", "bare"] };
+const UNDOES: Record<string, string[]> = { unship: LEFT };
 
 let presses = 0;
 /** Номер нажатия: берут, когда запрос уходит, и отдают вместе с его ответом. Счёт один на все окна: одно действие жмут из разных. */
@@ -59,6 +61,9 @@ export interface Outcomes {
   hush: (key: string) => void;
   /** Печать документов отправки началась; вызвать ответ — напечатаны, просьба перепечатать, стоявшая до печати, снята. */
   printing: Printing;
+  /** Доску перечитали: у отправок, которые по её данным не уехали, «Отгружено», сказанное до начала чтения, больше не так.
+   *  `press` — номер, взятый до запроса доски. */
+  board: (press: number, shipments: Array<{ id: string; status: string }>) => void;
   /** Человек начал новое: прочитанные удачи уходят, отказы и просьбы перепечатать стоят. */
   begin: () => void;
   /** Эти строки человек увидел. */
@@ -81,9 +86,17 @@ export function useOutcomes(): Outcomes {
       for (const other of UNDOES[action] ?? []) {
         const gone = [other, ...id].join(":"), was = bookOf(gone);
         undone.set(gone, Math.max(undone.get(gone) ?? 0, press));
-        if (was.ok > press) continue;
-        book.set(gone, { ...was, done: "" });
-        change(gone, (line) => line.error ? [{ ...line, done: "", open: undefined }] : asks({ ...line, done: "" }));
+        if (was.ok <= press) forget(gone);
+      }
+    };
+    /** Удачи больше нет — ни в строке, ни в памяти; отказ рядом остаётся. */
+    const forget = (key: string) => {
+      book.set(key, { ...bookOf(key), done: "" });
+      change(key, (line) => line.error ? [{ ...line, done: "", open: undefined }] : asks(line));
+    };
+    const board: Outcomes["board"] = (press, shipments) => {
+      for (const shipment of shipments) if (!SHIPPED.includes(shipment.status)) {
+        for (const action of LEFT) { const key = `${action}:${shipment.id}`, was = book.get(key); if (was?.done && was.at < press) forget(key); }
       }
     };
     /** Что от строки остаётся, когда её итог прочитан: просьба перепечатать; нет её — и строки нет. */
@@ -148,7 +161,7 @@ export function useOutcomes(): Outcomes {
       await reload();
       return !partial;
     };
-    return { tell, drop, close, hush, printing, begin, read, run };
+    return { tell, drop, close, hush, printing, board, begin, read, run };
   }, []);
   return { lines, ...acts };
 }
