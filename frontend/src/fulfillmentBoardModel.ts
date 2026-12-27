@@ -1,9 +1,9 @@
 import type { FulfillmentArrival, FulfillmentLine, FulfillmentRequest } from "./api";
-import { formatDayMonth } from "./format";
+import { countLabel, formatDayMonth } from "./format";
 import { serverDay, shopNow } from "./serverTime";
 import { matchesWords } from "./DataTable";
 import { absentMark, isOffBook } from "./FulfillmentBulkLots";
-import { positionStats } from "./fulfillmentShared";
+import { positionKey, positionStats } from "./fulfillmentShared";
 import { openLines, PICKED_STAGES, projectOf, stageLabel, TO_PICK_STAGES } from "./FulfillmentPage";
 
 /* Доски «Запросы на комплектацию» и «Выдача со списанием»: чистая логика. Заявка создаётся на КБ; карточка доски — проект
@@ -15,9 +15,9 @@ export interface ColumnInfo { id: ColumnId; title: string; hint: string; empty: 
 
 /** Колонки одной доски «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08). */
 export const COLUMNS: ColumnInfo[] = [
-  { id: "notStarted", title: "Не начата", hint: "сначала — кому раньше в цех", empty: "Новых заявок, где ничего не набрано, нет." },
+  { id: "notStarted", title: "Не начата", hint: "сначала — просроченные и срочные", empty: "Новых заявок, где ничего не набрано, нет." },
   { id: "picking", title: "Набирается", hint: "что-то набрано, что-то ещё нет", empty: "Заявок в наборе нет." },
-  { id: "waiting", title: "Ждёт поставки", hint: "набрано всё, что есть", empty: "Здесь будут заявки, где всё оставшееся отмечено «нет на складе»." },
+  { id: "waiting", title: "Ждёт поставки", hint: "всё оставшееся отмечено «нет на складе»", empty: "Здесь будут заявки, где всё оставшееся отмечено «нет на складе»." },
   { id: "toIssue", title: "К выдаче", hint: "собрано или выдано частично", empty: "Здесь будут укомплектованные комплекты, готовые к выдаче." },
   { id: "closed", title: "Закрыто", hint: "за 30 дней", empty: "За 30 дней закрытых заявок нет.", context: true },
 ];
@@ -212,6 +212,32 @@ export function progressOf(requests: FulfillmentRequest[]) {
 /** КБ с полностью закрытыми строками (то, что можно отметить «Укомплектован»). */
 export const completeRows = (rows: KbRow[]) => rows.filter((row) => row.waiting + row.absent === 0);
 
+/** «2 позиции, 3 партии» (обход 26.12, KIT-16): позиция — одна, сколько бы партий её ни закрывало; партии — только когда их
+ *  другое число. */
+export function positionsText(lines: FulfillmentLine[]) {
+  const positions = positionStats(lines).total;
+  const lots = new Set(lines.flatMap((line) => (line.lot ? [line.lot.id] : []))).size;
+  return countLabel(positions, ["позиция", "позиции", "позиций"]) + (lots > 0 && lots !== positions ? `, ${countLabel(lots, ["партия", "партии", "партий"])}` : "");
+}
+
+/** Найденное на складе — позициями КБ, а не строками: `full` — нашлись все её открытые строки, `partial` — только часть. */
+export function foundPositions(requests: FulfillmentRequest[], lineIds: Iterable<string>) {
+  const ids = new Set(lineIds);
+  const out = { full: 0, partial: 0 };
+  for (const request of requests) {
+    const groups = new Map<string, FulfillmentLine[]>();
+    for (const line of openLines(request)) groups.set(positionKey(line), [...(groups.get(positionKey(line)) ?? []), line]);
+    for (const lines of groups.values()) {
+      const hit = lines.filter((line) => ids.has(line.id)).length;
+      if (hit) out[hit === lines.length ? "full" : "partial"] += 1;
+    }
+  }
+  return out;
+}
+
+/** «Проект отменён», а заявка на доске осталась (обход 26.12, PRJ-07); прежний сервер поля не присылал — не отменён. */
+export const projectCancelled = (request: FulfillmentRequest) => (request as FulfillmentRequest & { project_cancelled?: boolean | null }).project_cancelled === true;
+
 // ---- «Выдать на N шт» ---------------------------------------------------------------------------------------------------
 
 /** Штук, которые можно выдать сейчас: «набрано на» минус уже выданное; 0 — нечего или КБ без количества. */
@@ -376,15 +402,19 @@ export function chipTest(id: ChipId, now: Date): (request: FulfillmentRequest) =
   }
 }
 
-export type StartGroup = "overdue" | "wait" | "near" | "later";
+export type StartGroup = "overdue" | "wait" | "due" | "near" | "later" | "undated";
 export const START_GROUPS: Array<{ id: StartGroup; title: string }> = [
-  { id: "overdue", title: "Просрочено" }, { id: "wait", title: "Цех ждёт" }, { id: "near", title: "Цех начинает в ближайшие 3 дня" }, { id: "later", title: "Позже" },
+  { id: "overdue", title: "Просрочено" }, { id: "wait", title: "Цех ждёт" }, { id: "due", title: "Срок в ближайшие 2 дня" },
+  { id: "near", title: "Цех начинает в ближайшие 3 дня" }, { id: "later", title: "Позже" }, { id: "undated", title: "Дата цеха не задана" },
 ];
-/** Группа колонок «Не начата» и «К выдаче»: срок прошёл; цех уже должен начинать; цех начнёт в ближайшие 3 дня; позже или даты нет. */
+/** Группа колонок «Не начата» и «К выдаче»: срок прошёл; цех уже должен начинать; срок заявки — сегодня или через 1–2 дня
+ *  (обход 26.12, KIT-20: стояла под «Позже», когда цех даты не назначил); цех начнёт в ближайшие 3 дня; позже; даты цеха нет. */
 export function startGroup(card: BoardCard, now: Date): StartGroup {
-  if (dueTone(card.deadline, now) === "late") return "overdue";
+  const tone = dueTone(card.deadline, now);
+  if (tone === "late") return "overdue";
   const start = dayOf(workshopStartOf(card.requests));
-  if (!start) return "later";
-  const diff = daysBetween(todayOf(now), start);
-  return diff <= 0 ? "wait" : diff <= 3 ? "near" : "later";
+  const diff = start ? daysBetween(todayOf(now), start) : null;
+  if (diff !== null && diff <= 0) return "wait";
+  if (tone === "soon") return "due";
+  return diff === null ? "undated" : diff <= 3 ? "near" : "later";
 }
