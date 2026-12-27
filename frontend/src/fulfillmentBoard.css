@@ -1,6 +1,6 @@
 /* Доска «Запросы на комплектацию» / «Выдача со списанием»: основа — классы «Приёмки с производства» (productionIntake.css),
    здесь только то, чего там нет. Цвета — токены ERP. */
-.board-columns.fb-columns { grid-template-columns: repeat(var(--fb-cols, 5), minmax(196px, 1fr)); }
+.board-columns.fb-columns { grid-template-columns: repeat(5, minmax(196px, 1fr)); }
 .board-column.is-context { background: color-mix(in srgb, var(--accent) 45%, var(--card)); }
 .board-column.is-context .board-column-head { background: transparent; }
 .fb-hint { padding: 0 12px 6px; font-size: 12px; }
@@ -45,19 +45,12 @@
 .fb-kb-tabs { margin: 0 0 10px; }
 .fb-portion-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-portion-facts b { color: var(--foreground); }
-.fb-portion-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); }
-.fb-portion-pick label { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.fb-portion-pick input { width: 92px; min-height: 36px; font-size: 18px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
-.fb-presets { display: flex; gap: 6px; }
-.fb-preset { min-height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); color: var(--foreground); cursor: pointer; font-variant-numeric: tabular-nums; }
-.fb-preset.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
 .fb-portion-left { margin-left: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-portion-left b { color: var(--foreground); }
 .fb-over-table { width: 100%; margin-bottom: 8px; }
 .fb-over-table th { text-align: left; font-weight: 400; }
 .fb-over-table .fb-over-sum th, .fb-over-table .fb-over-sum td { border-top: 1px solid var(--border); font-weight: 600; }
 @media (pointer: coarse) {
-  .fb-preset, .fb-portion-pick input { min-height: 40px; }
   .fb-over .small { min-height: 40px; }
 }
 
@@ -388,7 +381,6 @@
 .kit-kb-mark[data-kb="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-bg); }
 .kit-kb-mark[data-kb="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-bg); }
 /* Критика 22.12.2026 (docs/screens/critique-l5-1222). Доска: четыре рабочие колонки на ноутбуке, строки отборов — в одну. */
-.board.fb[data-mode="all"] .board-columns.is-open-only { grid-template-columns: repeat(4, minmax(150px, 1fr)); }
 .board.fb[data-mode="all"] .board-card-head { gap: 2px 8px; }
 .board.fb .board-tools .link-button { align-self: center; }
 .fb-closed-link { padding: 4px 2px; font-size: 13px; white-space: nowrap; }
@@ -409,7 +401,6 @@
 .fulfillment-lines .stock-lookalike { color: var(--chip-warning-fg); }
 .fulfillment-lines .stock-lookalike b { font-weight: 600; }
 .page-window .project-kb-bar { margin-top: 0; margin-bottom: 10px; }
-.page-window .issue-chooser { margin: 0 0 10px; padding: 0; border: 0; }
 /* «Новая заявка» и «Заявка по расчёту»: поля строкой, склад и состав — рядом на широком экране. */
 .fb-create-head { display: grid; grid-template-columns: minmax(180px, 1.2fr) minmax(150px, .7fr) minmax(110px, .5fr) minmax(240px, 2fr); align-items: start; gap: 10px 12px; margin-bottom: 12px; }
 .fb-create-head.is-calc { grid-template-columns: minmax(300px, 3fr) minmax(110px, .6fr) auto; }
@@ -427,8 +418,7 @@
 .fb-lack-note { display: block; white-space: normal; color: var(--chip-warning-fg); font-size: 12px; }
 /* Ошибка — красным под своим полем (K10), итог — у кнопки. */
 .fb-field-error { display: block; color: var(--tone-danger); font-size: 13px; font-weight: 600; }
-.fb-portion-pick .fb-field-error { flex-basis: 100%; }
-.fb-portion-pick input[aria-invalid="true"], .fb-create-head input[aria-invalid="true"] { border-color: var(--tone-danger); }
+.fb-create-head input[aria-invalid="true"] { border-color: var(--tone-danger); }
 .fb-not-saved { align-self: center; margin-right: auto; color: var(--tone-danger); font-size: 13px; }
 @media (max-width: 720px) {
   .fb-create-head, .fb-create-head.is-calc { grid-template-columns: 1fr; }
