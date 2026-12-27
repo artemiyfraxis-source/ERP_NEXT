@@ -313,7 +313,7 @@ it("keeps the window with the warning when the correction puts the КБ over its
   const text = "По КБ4 теперь запущено 51 из 50 шт — на 1 больше тиража: замена уже запущена (ПЗ-0902)";
   const calls = serve([pieces([])], {
     "/api/production/qc/rejections/r47/replace-decision": () => json({ decision: { ...row().decision, disposition: "Доработка" }, pieces: 2, box: null, version: "v2",
-      overrun: { launched: 51, run: 50, over: 1, replacements: ["ПЗ-0902"], text } }),
+      overrun: { launched: 51, written_off: 0, run: 50, over: 1, replacements: ["ПЗ-0902"], text } }),
   });
   const { onChanged } = tab([row({ pieces: { ...ZERO, scrapped: 2 }, rework_boxes: [], decision: { ...row().decision!, disposition: "Списание" } })], { filter: "closed" });
   press(line("Б-0047", "Списано"), "Исправить…");

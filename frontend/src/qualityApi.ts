@@ -362,7 +362,7 @@ export const qualityApi = {
   replaceRejectionDecision: (inspectionId: string, disposition: QcDisposition, actReference: string, version: string) =>
     api<{ decision: QcRejectionDecision; pieces: number; box: ProductionBox | null; version: string;
       /** Списанное сняли, а замену уже запустили: по КБ больше тиража. Решение записано; старый ответ — без поля. */
-      overrun?: { launched: number; run: number; over: number; replacements: string[]; text: string } | null }>(
+      overrun?: { launched: number; written_off: number; run: number; over: number; replacements: string[]; text: string } | null }>(
       `/api/production/qc/rejections/${inspectionId}/replace-decision`, json({ disposition, act_reference: actReference, version })),
   /** «Списать остаток доработки»: `pieces` — сколько штук на доработке видел человек (изменилось — 409). */
   scrapReworkRest: (inspectionId: string, pieces: number, reason: string) =>

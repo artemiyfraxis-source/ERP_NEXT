@@ -1326,7 +1326,7 @@ def qc_replace_box_decision(inspection_id: UUID, payload: ReplaceBoxDecisionInpu
     """«Исправить решение» по браку коробки (`qc_pieces.replace_box_decision`): право — как у решения (правка
     производства); «Использовать как есть» — через проверку класса дефекта и годного замера КСВН (409 с причиной).
     → {decision, pieces, box (коробка C допуска или null), version, overrun (null; иначе «Списание» сняли, когда замену уже
-    запустили: launched, run, over, replacements, text — предупреждение, решение записано)}."""
+    запустили: launched — всего, written_off — из него списано, run, over, replacements, text — предупреждение, решение записано)}."""
 
     result = _execution(lambda: replace_box_decision(ReplaceBoxDecisionCommand(
         inspection_id=inspection_id, disposition=payload.disposition, act_reference=payload.act_reference,
@@ -1337,7 +1337,8 @@ def qc_replace_box_decision(inspection_id: UUID, payload: ReplaceBoxDecisionInpu
     return {"decision": _decision_result(result.decision), "pieces": result.pieces,
             "box": _box_result(result.box) if result.box is not None else None, "version": result.version,
             "overrun": None if overrun is None else {
-                "launched": overrun.launched, "run": overrun.run, "over": overrun.over,
+                "launched": overrun.launched + overrun.written_off, "written_off": overrun.written_off, "run": overrun.run,
+                "over": overrun.over,
                 "replacements": list(overrun.replacements), "text": overrun.text}}
 
 

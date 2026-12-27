@@ -47,6 +47,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 import hashlib
+import logging
 from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
@@ -54,9 +55,8 @@ from app.shared.clock import shop_day
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
-from .application import ConcurrentProductionUpdate, _tasks_of_kb
+from .application import ConcurrentProductionUpdate, kb_launched, launched_text
 from .domain import ProductionStatus, ProductionTask, ProductionValidationError
-from .launchable import launch_facts, launched_quantity
 from .plan import kit_stage_key
 from .traceability import (
     BoxStatus,
@@ -758,7 +758,8 @@ class ReplaceBoxDecisionCommand:
 class RunOverrun:
     """Списанное сняли, а вместо него уже запустили: по КБ запущено больше тиража. Исправлению не мешает."""
     kb: str
-    launched: int
+    launched: int      # занимает тираж — без списанного ОТК
+    written_off: int   # ещё списано по КБ другими решениями
     run: int
     replacements: tuple[str, ...]  # не отменённые задания КБ, запущенные после списания
 
@@ -768,7 +769,7 @@ class RunOverrun:
 
     @property
     def text(self) -> str:
-        return (f"По {self.kb} теперь запущено {self.launched} из {self.run} шт — на {self.over} больше тиража"
+        return (f"По {self.kb} теперь {launched_text(self.launched, self.written_off, self.run)} — на {self.over} больше тиража"
                 + (f": замена уже запущена ({', '.join(self.replacements)})" if self.replacements else ""))
 
 
@@ -781,11 +782,20 @@ class ReplaceResult:
     overrun: RunOverrun | None = None
 
 
-def _kb_tasks(uow, task: ProductionTask) -> tuple[list[ProductionTask], int]:
-    """Задания КБ и сколько по ней запущено — тем же счётом, что предел запуска и доска (`launch_facts`)."""
-    key = kit_stage_key(task.project, task.item)
-    tasks = _tasks_of_kb(task.project, key, uow)
-    return tasks, launched_quantity(tasks, launch_facts(uow, tasks)).get(key, 0)
+def _kb_launched(uow, task: ProductionTask) -> tuple[list[ProductionTask], int, int]:
+    return kb_launched(task.project, kit_stage_key(task.project, task.item), uow)
+
+
+def _run_to_warn(command: ReplaceBoxDecisionCommand, task: ProductionTask) -> int | None:
+    """Тираж КБ для предупреждения. Его читают из техкарт и карточек проектов — чужая сломанная карта исправлению решения не
+    мешает: не прочиталось — в журнал ошибок, решение записывается без предупреждения."""
+    if command.kb_run is None:
+        return None
+    try:
+        return command.kb_run(task)
+    except Exception:  # noqa: BLE001 — предупреждение не важнее самого решения
+        logging.exception("Тираж %s %s не прочитан: решение по браку исправляется без сверки с тиражом", task.project, task.item)
+        return None
 
 
 def _concession_box(uow, reject: BoxReject) -> str:
@@ -855,9 +865,8 @@ def replace_box_decision(command: ReplaceBoxDecisionCommand, uow) -> ReplaceResu
         pieces = _affected(uow, reject, command.disposition)
         # Снятое «Списание» снова занимает тираж. Замок задания держит и замок проекта (`production.lock`): запуск замены
         # либо уже виден здесь, либо дождётся исправления и получит отказ по тиражу.
-        frees = decision.disposition is DefectDisposition.SCRAP and command.kb_run is not None
-        run = command.kb_run(reject.task) if frees else None
-        before = _kb_tasks(uow, reject.task)[1] if run is not None else 0
+        run = _run_to_warn(command, reject.task) if decision.disposition is DefectDisposition.SCRAP else None
+        before = _kb_launched(uow, reject.task)[1] if run is not None else 0
         concession = None
         if command.disposition is DefectDisposition.USE_AS_IS:
             if command.use_as_is_refusal is not None and (refusal := command.use_as_is_refusal(reject.inspection)):
@@ -880,9 +889,9 @@ def replace_box_decision(command: ReplaceBoxDecisionCommand, uow) -> ReplaceResu
                 uow.boxes.save(replace(waiting, version=waiting.version + 1))
         overrun = None
         if run is not None:
-            tasks, launched = _kb_tasks(uow, reject.task)
+            tasks, launched, written_off = _kb_launched(uow, reject.task)
             if launched > max(run, before):
-                overrun = RunOverrun(str(reject.task.item).rsplit(".", 1)[-1], launched, run, tuple(
+                overrun = RunOverrun(str(reject.task.item).rsplit(".", 1)[-1], launched, written_off, run, tuple(
                     task.number for task in sorted(tasks, key=lambda item: item.number)
                     if task.status is not ProductionStatus.CANCELLED and task.id != reject.task.id
                     and task.created_at >= decision.decided_at))
@@ -896,7 +905,9 @@ def replace_box_decision(command: ReplaceBoxDecisionCommand, uow) -> ReplaceResu
                 "disposition": command.disposition.value, "act_reference": act, "pieces": len(pieces),
                 "concession_box": (concession.code or concession.number) if concession is not None else None,
                 "serial_ids": [str(piece.serial_id) for piece in pieces],
-                **({"launched": overrun.launched, "run": overrun.run, "over_run": overrun.over,
+                # Числа — как в словах предупреждения и отказа запуска: запущено всего, из него списано.
+                **({"launched": overrun.launched + overrun.written_off, "run": overrun.run,
+                    **({"scrapped": overrun.written_off} if overrun.written_off else {}), "over_run": overrun.over,
                     "replacements": ", ".join(overrun.replacements)} if overrun is not None else {}),
             }))
         version = pieces_version(after, uow.qc.rejected_pieces_of(reject.inspection.id))

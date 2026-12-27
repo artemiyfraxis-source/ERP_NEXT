@@ -485,17 +485,27 @@ def check_kb_run(project: str, item: str, quantity: int, run: int | None, uow: U
     if run is None:
         return
     key = kit_stage_key(project, item)
-    tasks = _tasks_of_kb(project, key, uow)
-    facts = launch_facts(uow, tasks)
-    launched, written_off = launched_quantity(tasks, facts).get(key, 0), written_off_quantity(tasks, facts).get(key, 0)
+    _tasks, launched, written_off = kb_launched(project, key, uow)
     if launched + quantity <= run:
         return
     left = max(run - launched, 0)
     raise KbRunExceeded(
-        f"По КБ {project} {item} уже запущено {launched + written_off} из {run} шт"
-        + (f", списано ОТК {written_off}" if written_off else "") + " — "
+        f"По КБ {project} {item} уже {launched_text(launched, written_off, run)} — "
         + (f"можно запустить не больше {left} шт" if left else "запускать больше нечего")
     )
+
+
+def kb_launched(project: str, key: str, uow: UnitOfWork) -> tuple[list[ProductionTask], int, int]:
+    """(задания КБ, сколько по ней занимает тираж, сколько списано ОТК и тираж не занимает) — счёт предела запуска; им же
+    говорит «Исправить решение» (`qc_pieces.RunOverrun`)."""
+    tasks = _tasks_of_kb(project, key, uow)
+    facts = launch_facts(uow, tasks)
+    return tasks, launched_quantity(tasks, facts).get(key, 0), written_off_quantity(tasks, facts).get(key, 0)
+
+
+def launched_text(launched: int, written_off: int, run: int) -> str:
+    """«запущено 7 из 5 шт, списано ОТК 1» — одни слова у отказа запуска и у предупреждения об исправленном решении."""
+    return f"запущено {launched + written_off} из {run} шт" + (f", списано ОТК {written_off}" if written_off else "")
 
 
 def _tasks_of_kb(project: str, key: str, uow: UnitOfWork) -> list[ProductionTask]:
