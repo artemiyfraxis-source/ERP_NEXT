@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type ReactNode } from "react";
 import { cellFailure, fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { DataTable, type DataCellEdit, type DataColumn } from "./DataTable";
 import {
+  api,
   referencesApi,
   type CableKind,
   type CableRow,
@@ -395,6 +396,15 @@ const markKey = (mark: string) => mark.toLowerCase().replace(/[\s-]/g, "");
 const wireLabel = (name: string): string => name === STRANDS ? "Структура жилы: проволок × Ø, мм" : formLabel(name);
 const STRUCTURE = ["series", "gauge_id", "outer_d_mm", "voltage_v", "temp_min_c", "temp_max_c"] as const;
 const NEW_WIRE_TYPE = "монтажный";
+const UNREAD_GAUGE = "сечение не прочитано";
+
+/** A structure is on the server for the mark and no active row shows it: every wire of the mark is in the archive. An
+    unread list proves nothing — false. */
+async function onlyArchived(mark: string): Promise<boolean> {
+  const list = await api<CablesResult>("/api/references/cables?include_archived=true").catch(() => null);
+  const rows: Array<CableRow & { archived?: boolean }> = (list?.rows ?? []).filter((item) => item.kind === "wire" && markKey(item.cable) === markKey(mark));
+  return rows.some((item) => item.hookup) && rows.every((item) => item.archived);
+}
 
 /** The record of a монтажный wire in the window of the terminals (REF-W14): its cells, its structure (series, size, Ø, voltage,
     temperature) and the move go in one request; a refusal stays in the window with the input (REF-W01). */
@@ -423,11 +433,16 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
   const unparsed = Boolean(row?.record && !row.hookup);
   const shown = hookupPayload(row?.hookup ?? row?.hookup_suggestion);
   // The window shows and compares «Сечение» by its words (a colleague's change reads «20 AWG…» → «22 AWG…», not two ids);
-  // the id goes to the server. Every label seen is kept: a size edited meanwhile still leads to its row.
+  // the id goes to the server. Every label seen is kept: a size edited meanwhile still leads to its row, and a size the
+  // list no longer brings keeps the words it had — never the id on the screen.
   const gaugeIds = useRef(new Map<string, string>());
-  gauges.forEach((gauge) => gaugeIds.current.set(gaugeOption(gauge), gauge.id));
+  const gaugeLabels = useRef(new Map<string, string>());
+  const unread = useRef(0);
+  const keepGauge = (id: string, label: string) => { gaugeIds.current.set(label, id); gaugeLabels.current.set(id, label); return label; };
+  gauges.forEach((gauge) => keepGauge(gauge.id, gaugeOption(gauge)));
   const gaugeId = (text: string) => gaugeIds.current.get(text) ?? text;
-  const gaugeName = (id: string) => { const found = gauges.find((gauge) => gauge.id === id); return found ? gaugeOption(found) : id; };
+  const gaugeName = (id: string) => !id ? "" : gaugeLabels.current.get(id)
+    ?? keepGauge(id, unread.current++ ? `${UNREAD_GAUGE} (${unread.current})` : UNREAD_GAUGE);
   // `insulation` is no field of the form (owner 15.10.2026), but the structure is saved whole: it follows the row.
   const values: Record<string, string> = { ...Object.fromEntries(names.map((name) => [name, cells[name] ?? ""])), ...shown, gauge_id: gaugeName(shown.gauge_id) };
   const [structure, setStructure] = useState(false);
@@ -439,6 +454,13 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
     const empty = [["series", "заполните"], ["gauge_id", "выберите сечение из списка"]].filter(([name]) => !all[name as "series" | "gauge_id"].trim());
     refuseIn([...empty.map(([name, words]) => `${name}: ${words}`), ...numberProblems(edits)]);
     return all;
+  }
+
+  /** «Провод уже поменяли» about a mark the window could not see: say what is there. */
+  async function markRefusal(mark: string): Promise<Error> {
+    if (await onlyArchived(mark)) return new Error(`${MARK}: строение этой марки уже записано, все её провода в архиве — верните один из архива`);
+    await reread(); // the list was behind: the new mark, or this wire, got another structure meanwhile
+    return new Error(`${MARK}: строение «${mark}»${row ? " или этого провода" : ""} поменял коллега — список перечитан, проверьте и сохраните ещё раз`);
   }
 
   async function save(entered: RecordEdit[], asTyped: Record<string, string>) {
@@ -454,7 +476,11 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
       const hookup: HookupPart | undefined = shared && STRUCTURE.every((name) => wire[name] === shared[name]) ? undefined : { ...wire, old: shared };
       const fields = Object.fromEntries([...names, ...extras].map((name) =>
         [name, (extras.includes(name) ? form.valueOf(name) : typed[name] ?? "").trim() || (name === TYPE ? NEW_WIRE_TYPE : "")]));
-      await form.send(() => cableRecordsApi.create("wire", fields, { hookup }), true);
+      try {
+        await form.send(() => cableRecordsApi.create("wire", fields, { hookup }), true);
+      } catch (reason) {
+        throw /^Провод уже поменяли/.test((reason as Error).message) ? await markRefusal(mark) : reason;
+      }
       return onDone(`«${mark}» добавлен`);
     }
     if (!row.record) return onDone("");
@@ -479,8 +505,7 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
       const collided = renamed && /изменён конкурентно/i.test((reason as Error).message);
       if (collided && known) throw taken();
       if (!collided && !(renamed && hookup && /^Провод уже поменяли/.test((reason as Error).message))) throw reason;
-      await reread(); // the list was behind: the new mark, or this wire, got another structure meanwhile
-      throw new Error(`${MARK}: строение «${mark}» или этого провода поменял коллега — список перечитан, проверьте и сохраните ещё раз`);
+      throw await markRefusal(mark);
     }
     return onDone(form.moves ? `«${mark}» перенесён во вкладку «${CABLE_KIND_LABELS[form.moveTo]}», заполненные значения сохранены` : `«${mark}» сохранён`);
   }
@@ -499,8 +524,10 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
       pending={form.pending + (structure ? 1 : 0)} pendingLabel={structure && !form.pending ? "Записать строение" : form.pendingLabel} disabled={form.blocked}
       danger={onRemove ? { label: "В архив…", run: onRemove } : undefined}
       onSave={save} onStale={reread} close={close}
+      // «Цвет» is the first thing a person sets — the base keeps one row per colour.
+      inGroup={{ "Основное": form.pair }}
       extra={form.extra(unparsed && <label className="cr-toggle"><input type="checkbox" checked={structure} onChange={(event) => setStructure(event.target.checked)} />
-        Серия, сечение, Ø, напряжение и температура взяты из строки базы — проверено, записать как строение провода</label>)}
+        Серия, сечение, Ø, напряжение и температура взяты из строки базы — проверено, записать как строение провода</label>, false)}
     />
     {form.confirmWindow}
   </>;

@@ -131,18 +131,24 @@ them by absolute path.
    `gh run rerun <id> --failed`, never a merge around it.
    Several READY PRs of one area may go as ONE unit through the top PR — one CI run, the lower PRs close as merged —
    when every one of them has base `main` and its own review, the top branch has merged the lower heads, and the
-   worker has checked them together live. Never in a unit: a PR with a migration (it merges and releases alone) or a
+   worker has checked them together live. PRs of different workers: you build the top yourself — a scratch worktree
+   from `origin/main`, a real `git merge --no-ff` of each reviewed head, every head an ancestor of the result, a
+   new PR; your look at the unit on a production copy replaces the worker's joint check, and a conflict resolved
+   by hand is your own fix → `erp-reviewer`. Never in a unit: a PR with a migration (it merges and releases alone) or a
    `vitya/*` PR. Before merging the top: `git merge-tree --write-tree origin/main <head>` equals
    `git rev-parse <head>^{tree}`. A stack is only as green as its lowest PR: keep unrelated PRs out of it.
    The workers' «decided» lines stay in each PR body «Решено агентом — проверить»; read them there.
 3. Release = one batch, within the user's task scope: release each ready batch, do not wait for unfinished lanes;
-   releasing during the shift is fine (owner 23.12.2026). A migration preferably alone; no `erp-reh*` container AND no
+   releasing during the shift is fine (owner 23.12.2026). A migration PR alone; no `erp-reh*` container AND no
    rehearsal script process on the server (a two-image script has a gap with no container) and no active
    `update-server.yml` run → `gh workflow run
    update-server.yml`, wait in the background, then open every tab of the changed section on prod read-only (memory
    `prod-screen-check`). Broken → tell the owner at once. Prod-copy rehearsals run in parallel with each other (each
    its own `erp-reh<PR>` compose project); never start one while `update.sh` runs; only a release and a prod data
-   write are exclusive. A rehearsal script takes no
+   write are exclusive. A live `watch-release.sh` (without `--no-release`) IS a release in progress: it merges on
+   green and presses the update as soon as its quiet check passes, and that check does not see every script
+   (27.12.2026 a count run overlapped an update for four minutes). One such watcher at a time, and no stand,
+   rehearsal or count on the server from its start to its last line. A rehearsal script takes no
    stdin (one that reads credentials hangs silently) and gets branch and SHAs as arguments; start it DETACHED on the
    server (`nohup … &`, then poll with short ssh calls) — the laptop's link drops, and a killed run leaves a
    half-restored copy that fails the next one. A look counts only when its log shows the target state was reached;
