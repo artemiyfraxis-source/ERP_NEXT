@@ -151,8 +151,8 @@ describe.each(NAMES)("%s", (name) => {
     expect(screen.queryByRole("combobox", { name: /Адрес|Получатель/ })).toBeNull();
     expect(screen.queryByText(/Заказчик в справочнике/)).toBeNull();
     expect(screen.getByLabelText("Получатель")).toHaveValue(IVANOV.person);
-    form.save();
-    await waitFor(() => expect(form.sent()).toBeDefined());
+    // Карточка проекта сначала узнаёт, есть ли у КБ свой адрес: до ответа «Сохранить» не нажимается.
+    await waitFor(() => { if (!form.sent()) form.save(); expect(form.sent()).toBeDefined(); });
     expect(form.sent()).toMatchObject({ terms: "САМОВЫВОЗ", contact: IVANOV.person });
     expect(Object.keys(form.sent()!).filter((key) => key.endsWith("_id"))).toEqual([]);
   });

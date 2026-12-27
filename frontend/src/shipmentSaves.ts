@@ -104,21 +104,25 @@ export class PartialSaveError extends Error {
   }
 }
 
-/** `records` — записи справочника заказчика, выбранные или снятые в форме; `onSaid` — слова сервера («перепечатайте PL…»), показать их обязан вызывающий (`ServerSaid`).
+/** `records` — записи справочника заказчика, выбранные или снятые в форме; `onSaid` — все слова сервера этого сохранения («перепечатайте PL…», «не закрыта: …»), показать их обязан вызывающий (`ServerSaid`).
  *  Сохраняет черновик отправки; возвращает отправку из последнего ответа (или исходную, если менять нечего). */
 export async function saveShipment(shipment: DispatchShipment, draft: ShipmentDraft, records: RecordIds, onSaid: (said: string[]) => void): Promise<DispatchShipment> {
   let current = shipment;
   let saved = false;
+  const words: string[] = [];
+  const tell = (answer: unknown) => {
+    const more = serverWords(answer).filter((text) => !words.includes(text));
+    if (more.length) { words.push(...more); onSaid([...words]); }
+  };
   try {
     const head = { ...headPatch(current, withRecords(draft, records)), ...records };
     if (Object.keys(head).length) {
       const answer = await shippingApi.head(current.id, { version: current.version, ...head });
       current = answer.shipment as DispatchShipment; saved = true;
-      const said = serverWords(answer);
-      if (said.length) onSaid(said);
+      tell(answer);
     }
     const documents = documentsBody(current, draft);
-    if (documents) { current = (await shippingApi.documents(current.id, { ...documents, version: current.version })).shipment as DispatchShipment; saved = true; }
+    if (documents) { const answer = await shippingApi.documents(current.id, { ...documents, version: current.version }); current = answer.shipment as DispatchShipment; saved = true; tell(answer); }
     if (changed(current, draft, "tk_note")) { current = (await tkNoteApi(current, draft.tk_note!.trim())).shipment; saved = true; }
     return current;
   } catch (reason) {

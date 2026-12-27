@@ -98,3 +98,12 @@ describe("shipmentSaves: ТК null", () => {
     expect(() => documentsBody(nulls, { upd_number: "5" })).not.toThrow();
   });
 });
+
+it("слова обоих запросов — вместе: шапка просит перепечатать, документы говорят, почему не закрылась", async () => {
+  const why = "Нельзя закрыть: приложенный файл — не УПД";
+  stub((url, body) => json(url.endsWith("/head") ? { shipment: shipment({ ...body, version: 4 } as never), warnings: ["Перепечатайте PL1"] }
+    : { shipment: { ...shipment({ status: "Отгружена", version: 5 }), not_closed_why: why } }));
+  const said = vi.fn();
+  await saveShipment(shipment(), { contact: "Петров", upd_number: "78" }, {}, said);
+  expect(said).toHaveBeenLastCalledWith(["Перепечатайте PL1", why]);
+});

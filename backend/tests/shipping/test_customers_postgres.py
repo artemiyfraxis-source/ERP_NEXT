@@ -25,8 +25,9 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
 from app.modules.shipping.application import (
-    EditHeadCommand, QueueProjectCommand, SetProjectAddresseeCommand, SetTkNoteCommand, ShipmentCommand, UpdateDocumentsCommand,
-    edit_shipment_head, pack_shipment, queue_project, set_project_addressee, set_tk_note, update_documents,
+    EditHeadCommand, ItemAddresseeChange, QueueProjectCommand, SetProjectAddresseeCommand, SetTkNoteCommand, ShipmentCommand,
+    UpdateDocumentsCommand, edit_shipment_head, pack_shipment, queue_project, set_item_addressees, set_project_addressee, set_tk_note,
+    update_documents,
 )
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
@@ -334,6 +335,25 @@ def race(sessions, first, second):
     two.join(30)
     assert not one.is_alive() and not two.is_alive()
     return results["first"], results["second"]
+
+
+@pytest.mark.parametrize("project_first", [True, False])
+def test_a_pickup_and_an_address_of_the_kb_at_once_leave_no_hidden_address(sessions, project_first):
+    """Проект переводят на самовывоз, а КБ в это же время вписывают адрес: кто бы ни был первым, спрятанного адреса не остаётся."""
+    with sessions() as session:
+        session.execute(insert(ProjectAddresseeRow), [{**CARD, "terms": "ДОСТАВКА ТК"}])
+        session.execute(insert(ItemAddresseeRow), [{**ITEM, "contact": "Петров Пётр", "override_fields": "contact"}])
+        session.commit()
+    to_pickup = lambda uow: set_project_addressee(SetProjectAddresseeCommand(  # noqa: E731
+        project="901К.1", fields={"terms": "САМОВЫВОЗ"}, expected_version=1, actor=BY.actor, now=NOW, track_directory=False), uow)
+    address = lambda uow: set_item_addressees("901К.1", [ItemAddresseeChange("КБ1", 1, {"shipping_point": "г. Тула"})], BY.actor, NOW, uow,  # noqa: E731
+                                              lambda _uow, _project: {"КБ1"})
+    results = race(sessions, *((to_pickup, address) if project_first else (address, to_pickup)))
+    assert not [result for result in results if isinstance(result, HTTPException)], results
+    with sessions() as session:
+        row = session.scalar(select(ItemAddresseeRow))
+        assert session.scalar(select(ProjectAddresseeRow.terms)) == "САМОВЫВОЗ"
+        assert (row.shipping_point, row.override_fields, row.contact) == ("", "contact", "Петров Пётр")
 
 
 def test_two_writers_of_one_name_leave_one_customer(sessions):

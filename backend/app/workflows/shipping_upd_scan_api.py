@@ -30,6 +30,7 @@ from app.modules.shipping.application import (
     SetProjectAddresseeCommand,
     UpdateDocumentsCommand,
     attach_upd_file,
+    check_upd_file,
     set_project_addressee,
     update_documents,
 )
@@ -130,6 +131,7 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
     actor = principal.actor
 
     def attach():
+        check_upd_file(content, file_name)  # до первой записи: отказ файлу не должен оставить в отправке его № и дату
         documented = update_documents(UpdateDocumentsCommand(
             shipment_id=shipment_id, expected_version=payload.version, actor=actor, now=now, upd_type=kind,
             upd_number=number, upd_date=day, upd_url=shipment.upd_url, track_number=shipment.track_number,
@@ -153,7 +155,7 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
             invoice = typed
     with uow_factory() as uow:
         fresh = uow.shipments.get(shipment_id) or attached
-    return {"status": "applied", "shipment": shipping._shipment_result(fresh), "invoice": invoice}
+    return {"status": "applied", "shipment": shipping.shipment_answer(fresh, uow_factory), "invoice": invoice}
 
 
 @router.post("/apply")
