@@ -30,6 +30,10 @@
 /* Отказ действия стоит, пока это действие не удастся или его не закроют: × справа. */
 .act-refusal { position: relative; margin-bottom: 12px; }
 .act-refusal > .error-banner { margin: 0; padding-right: 48px; overflow-wrap: anywhere; }
+.act-ask > .server-said { margin: 0; }
+.server-said:has(+ .act-ask) { margin-bottom: 0; }
+.server-said + .act-refusal.act-ask { margin-top: 6px; }
+.act-ask > .server-said > .warning-inline { padding-right: 48px; overflow-wrap: anywhere; }
 .act-refusal-close { position: absolute; top: 3px; right: 6px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--foreground); font-size: 18px; line-height: 1; cursor: pointer; }
 .act-refusal-close:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); }
 .act-refusal-close:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }

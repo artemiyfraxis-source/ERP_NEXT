@@ -1,4 +1,4 @@
-import { covered, OutcomeLines, useOutcomes, type About } from "./actionOutcomes";
+import { covered, nextPress, OutcomeLines, useOutcomes, type About } from "./actionOutcomes";
 import { serverWords } from "./ServerSaid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText, shippingApi, type ItemAddressee, type Principal, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
@@ -168,7 +168,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   }
   useEffect(() => { if (!linkedView(linked.current)) setUrlParam("view", view, "board"); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [shipProgress, setShipProgress] = useState<{ done: number; total: number } | null>(null);
-  const { error: docError, link: docLink, clear: clearDocError } = useDocLink();
+  const { error: docError, link: docLink, clear: clearDocError } = useDocLink(outcomes.printing);
   /** Правка на месте вернула отправку: она заменяет прежнюю без перезагрузки всего списка. */
   const replaceShipment = (next: DispatchShipment) => setShipments((current) => current.map((item) => item.id === next.id ? { ...item, ...next } : item));
 
@@ -262,7 +262,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     try { await outcomes.run(key, aboutOf(shipment), operation, message, reload); } finally { setBusy(""); }
   }
   /** Итог маленького окна доски, которое уже закрылось. */
-  const reportOf = (key: string, shipment: Shipment): Report => async (told) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told); await reload(); };
+  const reportOf = (key: string, shipment: Shipment): Report => async (told, press) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told, press); await reload(); };
   async function rolledBack(message: string) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }); await reload(); }
   async function accepted(pieceCount: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }); await reload(); }
 
@@ -331,18 +331,19 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (others.length ? ` Отправка уезжает целиком: ${others.join("; ")}.` : "");
     if (!window.confirm(question)) return false;
     setBusy("bulk-ship"); outcomes.begin();
-    const gone: DispatchShipment[] = []; const said: string[] = [];
+    const gone: DispatchShipment[] = []; const said: string[] = []; let press = 0;
     for (const [index, shipment] of ready.entries()) {
       setShipProgress({ done: index, total: ready.length });
+      press = nextPress();
       try {
         const answer = await shippingApi.action(shipment.id, "ship", shipment.version);
-        gone.push(shipment); outcomes.drop(`ship:${shipment.id}`);  // уехала — её прежний отказ снят
+        gone.push(shipment); outcomes.drop(`ship:${shipment.id}`, press);  // уехала — её прежний отказ снят
         said.push(...serverWords(answer).map((text) => `${shipmentTitle(shipment)}: ${text}`));  // уехала, но не закрылась — почему
       }
-      catch (reason) { outcomes.tell(`ship:${shipment.id}`, aboutOf(shipment), { error: failureText(reason, "не отгружена") }); }
+      catch (reason) { outcomes.tell(`ship:${shipment.id}`, aboutOf(shipment), { error: failureText(reason, "не отгружена") }, press); }
     }
     setShipProgress(null);
-    if (gone.length === 1) outcomes.tell(`ship:${gone[0].id}`, aboutOf(gone[0]), { done: `${shippedText(1)}: ${shipmentTitle(gone[0])}`, said });
+    if (gone.length === 1) outcomes.tell(`ship:${gone[0].id}`, aboutOf(gone[0]), { done: `${shippedText(1)}: ${shipmentTitle(gone[0])}`, said }, ready.length === 1 ? press : undefined);
     else if (gone.length) outcomes.tell("ship", undefined, { done: shippedText(gone.length), said });
     await reload();
     setBusy("");
@@ -462,9 +463,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
       {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}
-      {view === "journal" && <JournalView key={selectedShipment?.id ?? "all"} shipments={shipments} selectedShipment={selectedShipment} initialQuery={urlParam("q")} tools={journalTools} onOpen={openShipment}
+      {view === "journal" && <JournalView key={selectedShipment?.id ?? "all"} shipments={shipments} selectedShipment={selectedShipment} initialQuery={urlParam("q")} tools={journalTools} onOpen={openShipment} printing={outcomes.printing}
         onShowAll={() => { setUrlParam("q", null); choose("journal"); }} />}
-      {view === "positions" && <IntakePositions shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts} tools={journalTools}
+      {view === "positions" && <IntakePositions shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts} tools={journalTools} printing={outcomes.printing}
         room={pageRef.current?.clientWidth || undefined} canEdit={canDispatch} onOpen={openPosition} onEditDelivery={(project, items) => setDeliveryEdit({ project, items })} />}
       {boardSeen.current && <div hidden={view !== "board"}><IntakeBoard cards={cards} busy={Boolean(busy)} rights={{ canManage, canWarehouse, canPrint: canWarehouse }} onPrint={(grn) => void printLabel(grn)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
         onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => choose("journal")} /></div>}

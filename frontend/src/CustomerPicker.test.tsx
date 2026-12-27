@@ -268,7 +268,7 @@ describe("упаковка: «Повторить» шлёт то, что соб�
     await start(left as IntakeRow[]);
     press("Не повторять");
     expect(screen.queryByRole("button", { name: /^Повторить/ })).toBeNull();
-    expect(screen.getByText("Прежняя доставка осталась в упакованных отправках: PL901К.2-1")).toBeInTheDocument();
+    expect(screen.getByText(/^Упаковать · .*: Прежняя доставка осталась в упакованных отправках: PL901К\.2-1$/)).toBeInTheDocument();
   });
 
   it("поправленное после сбоя уходит поправленным", async () => {

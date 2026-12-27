@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { actionName, OutcomeLines, useOutcomes, type Outcomes } from "./actionOutcomes";
+import { actionName, nextPress, OutcomeLines, useOutcomes, type Outcomes } from "./actionOutcomes";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { NoUpdWindow, ShipWithoutDataWindow } from "./ShipmentCard";
 
@@ -122,4 +122,31 @@ it("одно действие двух отправок — две строки;
   expect(alerts()).toEqual(["Отгрузить: изменилась", "Отгрузить · 901К.1: нет трека", "Упаковать: Не упаковано 1 КБ"]);
   expect(screen.getByText("Упаковано 1 КБ")).toHaveClass("success-banner");
   expect(within(screen.getByText("перепечатайте PL").closest(".warning-inline") as HTMLElement).getByText("перепечатайте PL")).toBeInTheDocument();
+});
+
+it("печать журнала, таблицы и карточки снимает просьбу перепечатать; своё новое слово прежнюю просьбу не стирает", () => {
+  render(<Board steps={({ tell, begin, printing, drop }) => ({
+    "просьба": () => tell("pack:s1:КБ1", about, { done: "Добавлено", said: ["перепечатайте PL", "проверьте УПД"] }), "нажатие": begin,
+    "то же без просьбы": () => tell("pack:s1:КБ1", about, { done: "Добавлено ещё", said: ["проверьте вес"] }), "тихая удача": () => drop("pack:s1:КБ1", nextPress()),
+    "печать другой": () => printing("s2")(), "печать": () => printing("s1")(),
+  })} />);
+  const words = () => [...document.querySelectorAll(".warning-inline > div")].map((item) => item.textContent);
+  press("просьба");
+  expect(words()).toEqual(["перепечатайте PL", "проверьте УПД"]);
+  press("нажатие");
+  expect(words()).toEqual(["Упаковать: перепечатайте PL"]);
+  press("то же без просьбы");
+  expect(words()).toEqual(["перепечатайте PL", "проверьте вес"]);
+  press("тихая удача"); press("печать другой");
+  expect(words()).toEqual(["Упаковать: перепечатайте PL"]);
+  press("печать");
+  expect(words()).toEqual([]);
+});
+
+it("«подождите» — не попытка: удача той, что шла, его убирает", () => {
+  render(<Board steps={({ tell }) => { const first = 1e9; return { "подождите": () => tell("cancel:s1", about, { error: "подождите" }, null), "удача": () => tell("cancel:s1", about, { done: "отменена" }, first) }; }} />);
+  press("подождите");
+  expect(alerts()).toEqual(["Отменить заявку: подождите"]);
+  press("удача");
+  expect(alerts()).toEqual([]);
 });

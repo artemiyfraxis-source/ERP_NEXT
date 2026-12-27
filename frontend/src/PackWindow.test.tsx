@@ -15,16 +15,16 @@ let calls: Call[] = [];
 function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boolean; shipResult?: unknown } = {}) {
   calls = [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
+    const url = String(input), id = url.match(/shipments\/([^/]+)/)?.[1] ?? made.id;
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     calls.push({ url, method: init?.method ?? "GET", body });
     if (options.failAt && url.includes(options.failAt)) return json({ detail: "сервер отказал" }, 422);
     if (url.includes("item-addressees")) return json({ items: options.items ?? [] });
     if (url.includes("project-ship")) return json(options.shipResult ?? { shipment: made, shipped: false, closed: false, why: "", replayed: false });
     if (url.endsWith("/merge")) return json({ shipment: { ...made, id: body.into_id, version: body.into_version + 1 } });
-    if (url.endsWith("/boxes")) return json({ shipment: { ...made, version: 2, status: options.packedBoxes === false ? "Собрана" : "Упакована", pl_number: options.packedBoxes === false ? "" : "PLП-1", dn_number: options.packedBoxes === false ? "" : "DNП-1" } });
-    if (url.endsWith("/head") || url.endsWith("/documents")) return json({ shipment: { ...made, version: 3, ...body, status: "Упакована", pl_number: "PLП-1", dn_number: "DNП-1" } });
-    if (url.endsWith("/issue-document")) return json({ shipment: { ...made, version: 4, status: "Упакована", pl_number: "PLП-1", dn_number: "DNП-1" } });
+    if (url.endsWith("/boxes")) return json({ shipment: { ...made, id, version: 2, status: options.packedBoxes === false ? "Собрана" : "Упакована", pl_number: options.packedBoxes === false ? "" : "PLП-1", dn_number: options.packedBoxes === false ? "" : "DNП-1" } });
+    if (url.endsWith("/head") || url.endsWith("/documents")) return json({ shipment: { ...made, id, version: 3, ...body, status: "Упакована", pl_number: "PLП-1", dn_number: "DNП-1" } });
+    if (url.endsWith("/issue-document")) return json({ shipment: { ...made, id, version: 4, status: "Упакована", pl_number: "PLП-1", dn_number: "DNП-1" } });
     return json({ addressee: { version: 2 } });
   });
   vi.stubGlobal("fetch", fetcher);
@@ -198,7 +198,7 @@ it("offers the latest open shipment with the same delivery as «Куда упа�
   const success = await screen.findByText("Добавлено в PLП-2: КБ1 · 5 шт");
   expect(success).toHaveClass("success-banner");
   expect(warnings()).toEqual(["Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов", "Проверьте УПД № 599 — в нём должны быть и новые КБ (КБ1)"]);
-  expect(success.nextElementSibling).toHaveClass("warning-inline");
+  expect(success.closest(".server-said")!.nextElementSibling).toHaveClass("act-ask");
   const writes = calls.filter((call) => call.method !== "GET");
   // Раскладку не трогали — места уже поставил сервер; PL и DN у отправки есть.
   expect(writes.map((call) => call.url.replace("/api/shipping", ""))).toEqual(["/project-ship"]);
@@ -217,7 +217,8 @@ it("упаковка в существующую: «перепечатайте P
   fireEvent.click(add);
   const words = ["Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов", "Проверьте УПД № 599"];
   const retry = await screen.findByRole("button", { name: "Повторить: Короба" });
-  expect(warnings()).toEqual(words);
+  // Зелёной строки ещё нет: чьи слова — сказано в них самих.
+  expect(warnings()).toEqual(words.map((text) => `Упаковать · П · КБ2 · PLП-1: ${text}`));
   const first = calls.find((call) => call.url.endsWith("/boxes"))!.body;
   options.failAt = undefined;
   fireEvent.click(retry);
@@ -276,7 +277,8 @@ it("step 4 merges a shipment into another open one of the project with the same 
   fireEvent.click(within(question).getByRole("button", { name: "Объединить" }));
   expect(native).not.toHaveBeenCalled();
   // Чью упаковку объединили, сказано впереди: сама она из списка ушла.
-  await screen.findByText("П · КБ2 · PLП-2: Объединено в PLП-1. Перепечатайте PL, DN и этикетки коробов.");
+  await screen.findByText("П · КБ2 · PLП-2: Объединено в PLП-1.");
+  expect(warnings()).toEqual(["Перепечатайте PL, DN и этикетки коробов"]);
   const merge = calls.find((call) => call.url.endsWith("/merge"))!;
   expect(merge.url).toContain("/shipments/p2/merge");
   expect(merge.body).toEqual({ version: 3, into_id: "p1", into_version: 5 });

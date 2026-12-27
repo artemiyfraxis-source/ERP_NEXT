@@ -1,3 +1,4 @@
+import { nextPress, type About, type Printing } from "./actionOutcomes";
 import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { shipmentTitle } from "./shipmentTitle";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -18,7 +19,7 @@ import "./shipping.css";
    карточки доски (`IntakeCardWindow`, INT-12, 21.12.2026); прежние «Действия…» с формой документов убраны. */
 
 /** Сообщение после действия: строка — успех (слова сервера из ответа окно добавит само), `Result` — успех и слова сервера, `{ partial }` — сделано не всё (как ошибка). */
-export type Outcome = string | Result | { partial: string };
+export type Outcome = string | (Result & { docs?: About }) | { partial: string };
 export type Mutate = (key: string, operation: () => Promise<unknown>, message: string | ((result: unknown) => Outcome)) => Promise<boolean>;
 
 export const ACTIVE = ["Новая", "Собрана", "Упакована"];
@@ -31,7 +32,7 @@ const today = () => shopToday();
 export const withoutUpd = (shipment: Shipment) => shipment.upd_type === "БЕЗ УПД";
 
 /** Чем кончилось действие маленького окна, когда самого окна уже нет, — в хранилище итогов экрана (`actionOutcomes.tsx`). */
-export type Report = (outcome: Result | { error: string }) => Promise<void> | void;
+export type Report = (outcome: Result | { error: string }, press?: number) => Promise<void> | void;
 
 /** Ошибки, сообщение и «занято» одного окна: окно поверх страницы, её баннеров не видно. */
 export function useMutate(reload: () => Promise<void> | void) {
@@ -103,13 +104,14 @@ export async function printShipment(id: string, document: "pl" | "dn" | "labels"
 
 /** Печать PL, DN и этикеток коробов отправки: общая у карточки и окна «Документы». DN печатается, когда внесены данные
  *  (слова сервера `missing_data`). */
-export function useShipmentPrint(shipment: Shipment) {
+export function useShipmentPrint(shipment: Shipment, printing?: Printing) {
   const [printError, setPrintError] = useState("");
   const canPrintDocs = useCanPrint();
   const dnGaps = ACTIVE.includes(shipment.status) ? shipment.missing_data ?? [] : [];
   const print = async (document: "pl" | "dn" | "labels") => {
     setPrintError("");
-    try { await printShipment(shipment.id, document); } catch (reason) { setPrintError((reason as Error).message); }
+    const printed = printing?.(shipment.id);
+    try { await printShipment(shipment.id, document); printed?.(); } catch (reason) { setPrintError((reason as Error).message); }
   };
   const printLabels = () => print("labels");
   return { print, printLabels, printError, canPrintDocs, dnGaps };
@@ -140,11 +142,12 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, report, onStale }
     if (!ready) return;
     setBusy(true); setError("");
     // Отказ — здесь, где нажали: под этим окном сообщений не видно. Успех — у того, кто открыл: окно закрывается.
+    const press = nextPress();
     let answer: { closed?: boolean };
     try { answer = await shippingApi.shipWithoutData(shipment.id, shipment.version, reason.trim(), day) as { closed?: boolean }; }
     catch (failure) {
       // Окно закрыли, пока ждали ответ: отказ показывает тот, кто открыл.
-      if (!live.current) { await report({ error: failureText(failure, "отправка не отмечена") }); return; }
+      if (!live.current) { await report({ error: failureText(failure, "отправка не отмечена") }, press); return; }
       setError(await refusalOf(failure, "Отправка не отмечена", onStale)); setBusy(false); return;
     }
     if (live.current) close();  // закрыли раньше — на его месте уже может стоять другое окно
@@ -194,15 +197,16 @@ export function NoUpdWindow({ shipment, close, report, onStale }: { shipment: Di
     if (busy || !approver || !pin.trim()) return;
     setBusy(true); setError("");
     // Неверный ПИН и блокировку показывает само окно словами сервера; успех — сообщение окна отправок и перезагрузка.
+    const press = nextPress();
     let result: unknown;
     try { result = await intakeApi.approveNoUpd(shipment.id, { version: shipment.version, approver_id: approver, pin: pin.trim() }); }
     catch (reason) {
-      if (!open.current) { await report({ error: failureText(reason, "разрешение не принято") }); return; }
+      if (!open.current) { await report({ error: failureText(reason, "разрешение не принято") }, press); return; }
       setPin(""); setError(await refusalOf(reason, "Разрешение не принято", onStale)); setBusy(false); return;
     }
     setBusy(false);
     if (open.current) close();
-    await report({ done: `Отгрузка без УПД разрешена: ${shipmentTitle(shipment)} — ${name}`, said: serverWords(result) });
+    await report({ done: `Отгрузка без УПД разрешена: ${shipmentTitle(shipment)} — ${name}`, said: serverWords(result) }, press);
   }
   return <PageWindow label={`Отгрузка без УПД · ${shipmentTitle(shipment)}`} close={close} size="s">
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
