@@ -2201,10 +2201,46 @@ def packed_by_index(lines: tuple[ShipmentLine, ...] | list[ShipmentLine]) -> lis
 _WEIGHT = re.compile(r"^\d+(,\d+)?$")
 
 
-def check_boxes(packed: list[PackedItem], boxes: list[dict]) -> tuple[ShipmentBox, ...]:
-    """`shipBoxesCheck_`: каждая КБ разложена ровно на упакованное, пустых коробов нет, вес — число."""
+def _box_quantity(raw: object, label: str) -> Decimal:
+    """Количество КБ в месте, как прислали: пусто и ноль — «в этом месте её нет», не число и минус — отказ, а не молчаливый ноль."""
+    try:
+        amount = Decimal(str(raw if raw is not None else "").strip().replace(",", ".") or 0)
+    except ArithmeticError:
+        amount = Decimal("NaN")
+    if not amount.is_finite() or amount < 0:
+        raise ShippingValidationError(f"{label}: количество — число не меньше нуля, например 12")
+    return amount
+
+
+class _WholeBoxes:
+    """Штуки в месте — только целым числом (владелец 17.12.2026; обход 26.12.2026, INT-03: в PL печаталось «5,5 шт»).
+
+    Записанное до правила не держит сохранение: дробь, которая уже стоит в местах этой отправки, проходит, пока человек её
+    не менял. Набрано дробно (старая запись) — разложить без дроби нельзя, она допустима у одного места. То же правило у
+    экрана (`boxLayout.ts`), обоих сверяет `boxPieces.json`."""
+
+    def __init__(self, packed: list[PackedItem], stored: Sequence[ShipmentBox]):
+        self.units = {item.item_index: item.unit for item in packed}
+        self.odd = {item.item_index for item in packed if item.quantity != item.quantity.to_integral_value()}
+        self.stored = [(item.item_index, _round2(item.quantity)) for box in stored for item in box.items]
+
+    def check(self, index: str, amount: Decimal, label: str) -> None:
+        if amount == amount.to_integral_value() or unit_key(self.units[index]) != "шт":
+            return
+        if (index, _round2(amount)) in self.stored:
+            self.stored.remove((index, _round2(amount)))
+        elif index in self.odd:
+            self.odd.remove(index)
+        else:
+            require_whole(self.units[index], amount, label)
+
+
+def check_boxes(packed: list[PackedItem], boxes: list[dict], stored: Sequence[ShipmentBox] = ()) -> tuple[ShipmentBox, ...]:
+    """`shipBoxesCheck_`: каждая КБ разложена ровно на упакованное, пустых коробов нет, вес — число, штуки — целые.
+    `stored` — места, которые у отправки уже записаны."""
     need = {item.item_index: _round2(item.quantity) for item in packed}
     got = {key: Decimal("0") for key in need}
+    whole = _WholeBoxes(packed, stored)
     if not boxes:
         raise ShippingValidationError("Нет ни одного короба.")
     out: list[ShipmentBox] = []
@@ -2212,14 +2248,15 @@ def check_boxes(packed: list[PackedItem], boxes: list[dict]) -> tuple[ShipmentBo
         items: list[BoxItem] = []
         for entry in raw.get("items") or []:
             index = str(entry.get("item_index") or "").strip()
-            try:
-                quantity = _round2(Decimal(str(entry.get("quantity") or 0).replace(",", ".")))
-            except ArithmeticError:
-                quantity = Decimal("0")
-            if not quantity > 0:
+            amount = _box_quantity(entry.get("quantity"), f"Место {number}, {index}")
+            quantity = _round2(amount)
+            if not amount > 0:
                 continue
             if index not in need:
                 raise ShippingValidationError(f"Место {number}: {index} нет в отправке.")
+            whole.check(index, amount, f"Место {number}, {index}")
+            if not quantity > 0:
+                continue
             got[index] = _round2(got[index] + quantity)
             items.append(BoxItem(index, quantity))
         if not items:

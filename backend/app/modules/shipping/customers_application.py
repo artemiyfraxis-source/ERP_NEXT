@@ -27,7 +27,7 @@ from .customers import (
     extract_inn, is_generic_name, is_pickup, master_carrier, master_inn, master_kpp, master_name, matching_inn,
 )
 from .customers_references import project_customer, project_customer_name, without_stale_records
-from .domain import MARKS, DeliveryTerms, ShippingValidationError
+from .domain import MARKS, PICKUP_HIDES, DeliveryTerms, ShippingValidationError
 
 ADDRESS, CONTACT, CARRIER = "address", "contact", "carrier"
 ADDED, SAME, HIDDEN = "added", "same", "hidden"
@@ -501,16 +501,36 @@ def _texts_under_lock(uow: UnitOfWork, pick: Callable[[], list]) -> Callable[[],
     return again
 
 
+def _hides_from(kind: str, terms: DeliveryTerms | None) -> bool:
+    """Карточка, КБ или отправка на самовывозе: адрес, который в ней с прежних времён остался, никто не видит — и правка адреса
+    в справочнике до него не доходит."""
+    return kind == ADDRESS and terms == DeliveryTerms.PICKUP
+
+
+def _with_hidden(before: Any, after: Any, terms: DeliveryTerms | None) -> Any:
+    """ОДНО ПРАВИЛО для всякого, кто идёт за записью справочника, — КБ, карточки, неупакованной отправки: правка получателя на
+    самовывозе меняет только получателя, а спрятанные адрес и перевозчик, ссылка адреса и отметки «своё» / «из карточки» — ровно
+    как были записаны. Обычная правка их стирает, но её просит человек, а эту — справочник."""
+    if terms != DeliveryTerms.PICKUP:
+        return after
+    hidden = {key: getattr(before, key) for key in (*PICKUP_HIDES, COLUMN[ADDRESS], MARKS[COLUMN[ADDRESS]])}
+    for marks in ("overridden", "inherited"):  # у КБ — что своё, у отправки — что из карточки
+        if hasattr(before, marks):
+            hidden[marks] = getattr(after, marks) - set(PICKUP_HIDES) | getattr(before, marks) & set(PICKUP_HIDES)
+    return replace(after, **hidden)
+
+
 def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], by: By) -> tuple[int, str]:
     """Запись исправили — текст, взятый из неё карточками, доставкой КБ и отправками, которые ещё не упакованы, меняется
     вместе с ней, с «было → стало» в их журнале. Карточка — не документ: она идёт за записью и у завершённого проекта.
     Упакованная и всякая с выданным документом или треком остаётся как на бумаге: идущая за карточкой сперва получает
     снимок (`freeze_papers`), ссылка на исправленную запись снята; их называет `notice`. Уехавшие, закрытые и отменённые не
-    трогаются. Порядок один: доставка КБ, карточка и за ней её отправки без снимка, затем остальные — каждая читается
-    заново и меняется один раз."""
+    трогаются. На самовывозе КБ, карточка и отправка берут из справочника получателя, а спрятанный адрес остаётся как был
+    (`_hides_from`, `_with_hidden`); о пропущенном говорит `notice`. Порядок один: доставка КБ, карточка и за ней её отправки
+    без снимка, затем остальные — каждая читается заново и меняется один раз."""
     column, mark = COLUMN[kind], MARKS[COLUMN[kind]]
     fields = {"shipping_point": row.text} if kind == ADDRESS else {"contact": row.person, "phone": row.phone}
-    changed, kept = 0, []
+    changed, kept, hidden = 0, [], []
 
     def chosen(current: Any) -> dict:
         return {column: row.id, mark: getattr(current, mark)}  # не выбор человека: кто поставил ссылку, остаётся
@@ -527,24 +547,34 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
     for text in sorted(texts, key=lambda item: ("item", "card", "shipment").index(item.place)):
         where = {"project": text.project}
         if text.place == "item":
-            current = uow.item_addressees.get(text.project, text.item_index)
-            updated = current.edit(fields, (), chosen(current))
-            if differs(current):
+            current, card = uow.item_addressees.get(text.project, text.item_index), uow.addressees.get(text.project)
+            terms = current.terms_under(card.terms if card is not None else None)
+            if differs(current) and _hides_from(kind, terms):
+                hidden.append(f"{text.item_index} ({text.project})")
+            elif differs(current):
+                updated = _with_hidden(current, current.edit(fields, (), chosen(current), card), terms)
                 updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
                 uow.item_addressees.add(updated)
                 written("item", item_addressee_id(text.project, text.item_index), current, updated, {**where, "item_index": text.item_index})
         elif text.place == "card":
             current = uow.addressees.get(text.project)
-            updated = current.edit(fields, chosen(current))
             if not differs(current):
                 continue
+            if _hides_from(kind, current.terms):
+                hidden.append(f"проекта {text.project}")
+                continue
+            updated = _with_hidden(current, current.edit(fields, chosen(current)), current.terms)
             updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
             kept.extend(freeze_papers(text.project, current, updated, by.actor, by.now, uow))
             uow.addressees.add(updated)
             written("card", _addressee_id(text.project), current, updated, where)
             for shipment in uow.shipments.open_for_project(text.project):
-                followed = shipment.follow(updated)
-                if followed is not shipment and not shipment.holds_text:
+                if _hides_from(kind, shipment.terms):
+                    if shipment.shipping_point and "shipping_point" in shipment.inherited and not shipment.holds_text:
+                        hidden.append(f"отправки {shipment.label}")
+                    continue
+                followed = _with_hidden(shipment, shipment.follow(updated), shipment.terms)
+                if replace(followed, version=shipment.version) != shipment and not shipment.holds_text:
                     uow.shipments.add(followed)
                     written("shipment", shipment.id, shipment, followed, where)
         else:
@@ -560,11 +590,17 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
                 audit_frozen(current, loosened, fields, by.actor, by.now, uow)
                 kept.append(paper_label(current))
                 continue
-            updated = current.edit_head(fields, uow.addressees.get(text.project), chosen(current), current.customer_id)
+            if _hides_from(kind, current.terms):
+                hidden.append(f"отправки {current.label}")
+                continue
+            updated = _with_hidden(
+                current, current.edit_head(fields, uow.addressees.get(text.project), chosen(current), current.customer_id), current.terms)
             uow.shipments.add(updated)
             written("shipment", current.id, current, updated, where)
-    return changed, kept_notice(kept, "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался").replace(
-        "Нужна новая — выберите её", "Нужен новый — выберите его")
+    return changed, _joined(
+        f"У {_few(list(dict.fromkeys(hidden)))} под самовывозом сохранён прежний адрес — не изменён" if hidden else "",
+        kept_notice(kept, "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался").replace(
+            "Нужна новая — выберите её", "Нужен новый — выберите его"))
 
 
 def _freeze_before_mark(uow: UnitOfWork, text: Any, by: By) -> None:
@@ -575,7 +611,8 @@ def _freeze_before_mark(uow: UnitOfWork, text: Any, by: By) -> None:
 
 
 def _same_text(uow: UnitOfWork, customer_id: UUID, value: Any) -> list:
-    """Тексты в работе этого заказчика, которые дают ровно тот же ключ, что накопленное значение, и ссылки ещё не имеют."""
+    """Тексты в работе этого заказчика, которые дают ровно тот же ключ, что накопленное значение, и ссылки ещё не имеют. Проекты
+    архивного, которые он только показывает, — не его (`keeper`)."""
     found = []
     for text in uow.references.in_work():
         written = text.shipping_point if value.kind == ADDRESS else text.contact
@@ -583,7 +620,7 @@ def _same_text(uow: UnitOfWork, customer_id: UUID, value: Any) -> list:
             continue
         if (address_key(written) if value.kind == ADDRESS else contact_key(written, text.phone)) != value.key:
             continue
-        owner = project_customer(uow, text.project, text.customer.strip() or project_customer_name(uow, text.project))
+        owner = uow.customers.keeper(text.project, text.customer.strip() or project_customer_name(uow, text.project))
         if owner is not None and owner.id == customer_id:
             found.append(text)
     return found

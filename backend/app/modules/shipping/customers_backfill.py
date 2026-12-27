@@ -80,9 +80,7 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
     def ensure(name, project):
         """Чьё накопленное: к кому проект привязан, если так зовут его самого, — иначе чьё это название. Привязанный в архиве —
         ничьё: действующему тёзке адреса его проектов не достаются."""
-        row = directory.for_project(project)
-        if row is None or not directory.own_name(row, name):
-            row = directory.ensure(name, now) if create else directory.find(name)
+        row = directory.linked_by_name(project, name) or (directory.ensure(name, now) if create else directory.find(name))
         if row is None or row.archived_at is not None or only is not None and row is not only:
             return None
         spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None

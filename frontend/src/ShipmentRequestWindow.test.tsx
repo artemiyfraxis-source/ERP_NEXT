@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 
@@ -13,15 +13,16 @@ const goods = [good("g1", "КБ1", "100", "40", "60", "A1"), good("g2", "КБ2",
 const lot = (id: string, grn: string, free: string) => ({ id, grn, origin: "stock", origin_text: "на склад, без заказа", article: "A2", name: "Сборка", unit: "шт", quantity: free, free, location: "", reason: "" });
 let posts: Array<{ headers: Headers; body: Record<string, unknown> }>;
 let refusal: string | null;
+let created: Record<string, unknown>;
 
 beforeEach(() => {
-  posts = []; refusal = null;
+  posts = []; refusal = null; created = { shipment: {} };
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
     if (init?.method === "POST") {
       posts.push({ headers: new Headers(init.headers), body: JSON.parse(String(init.body)) });
-      return refusal ? json({ detail: refusal }, 422) : json({ shipment: {} });
+      return refusal ? json({ detail: refusal }, 422) : json(created);
     }
     if (url.includes("/stock-lots")) return json({ lots: url.includes("article=C") ? [{ ...lot("c1", "FRX.26.000009", "5"), article: "C" }] : url.includes("article=A2") ? [lot("l1", "FRX.26.000032", "50"), lot("l2", "FRX.26.000031", "20")] : [] });
     if (url.includes("/project-addressees")) return json({ addressees: [{ project: "394К.10", receiver: "ООО", contact: "Орлова М.", phone: "+7 495", shipping_point: "Москва", terms: "ДОСТАВКА ТК", carrier: "СДЭК", upd_type: "ЭДО" }] });
@@ -59,7 +60,8 @@ it("shows the stock-without-order block only for a shortage, defaults to min(fre
   await screen.findByText("FRX.26.000032");
   expect(screen.getByText("есть на складе — наберём и выпустим PL и DN")).toBeTruthy();
   expect(screen.getByText("на складе нет — ниже есть 70 без заказа, наберём 70, не хватает 10")).toBeTruthy();
-  expect(screen.getByText("в работе в цехе")).toBeTruthy();
+  expect(screen.getByText("на складе нет")).toBeTruthy();  // КБ3 никто не запускал: «в работе в цехе» сказать не с чего
+  expect(document.body.textContent).not.toContain("в работе в цехе");
   expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000032") as HTMLInputElement).value).toBe("50");
   expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000031") as HTMLInputElement).value).toBe("20");
   fill("Срок отгрузки", "2026-12-12");
@@ -322,4 +324,78 @@ it("INT-07: with stock «без заказа» below the shortage the pill says 
   fill("Отгрузить КБ2", "999");
   await screen.findByText("FRX.26.000032");
   expect(screen.getByText("на складе нет — ниже есть 70 без заказа, наберём 70, не хватает 929")).toBeTruthy();
+});
+
+it("INT-14: letter case does not matter; an unknown, a fully shipped and an unfinished project number get different words", async () => {
+  goods.push({ ...good("g8", "КБ1", "5", "5", "0", "S"), project: "900К.1" });
+  try {
+    render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} />);
+    await pick("999Z");
+    expect(screen.getByText("Проекта «999Z» нет среди неотгруженных.")).toBeTruthy();
+    const project = screen.getByLabelText(/Проект \/ заказчик/);
+    fireEvent.change(project, { target: { value: "900К.1" } });
+    expect(screen.getByText("Проект 900К.1 отгружен полностью — заявка не нужна.")).toBeTruthy();
+    for (const value of ["", "394"]) {
+      fireEvent.change(project, { target: { value } });
+      expect(screen.getByText("Выберите проект — покажем его КБ.")).toBeTruthy();
+    }
+    fireEvent.change(project, { target: { value: " 394к.10 " } });
+    expect(await screen.findByText("Сборка КБ2")).toBeTruthy();
+  } finally { goods.pop(); }
+});
+
+it("INT-14: a list that did not load is not «проекта нет»", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "сбой" }), { status: 500 })));
+  render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} initialProject="394К.10" />);
+  expect(await screen.findByText(/Список проектов не загружен/)).toBeTruthy();
+});
+
+it("INT-14: when the stock without an order covers the whole shortage nothing is «не хватает 0»; the ГРН is a print link of the app", async () => {
+  await open(vi.fn());
+  fill("Отгрузить КБ2", "50");
+  await screen.findByText("FRX.26.000032");
+  expect(screen.getByText("на складе нет — ниже есть 70 без заказа, наберём 50")).toBeTruthy();
+  expect(document.body.textContent).not.toContain("не хватает 0");
+  expect(screen.getByRole("button", { name: "FRX.26.000032" }).className).toBe("grn-link");
+});
+
+const QUESTION = "«терминал ТК, самовывоз с терминала» — это адрес доставки? Если груз забирает сам заказчик, выберите условие «Самовывоз»";
+const madeShipment = { id: "s9", status: "Упакована", ready_to_ship: false, pl_number: "PL394К.10-3", created_at: "2026-12-27T09:00:00", lines: [{ id: "l1", project: "394К.10", item_index: "КБ1", picked: "10" }] };
+
+it("INT-07: the created request goes to the page with its number, stage and the server's words", async () => {
+  created = { shipment: madeShipment, warnings: [QUESTION] };
+  const close = vi.fn(), done = vi.fn();
+  render(<ShipmentRequestWindow close={close} reload={vi.fn()} onDone={done} />);
+  await pick("394К.10");
+  await screen.findByText("Сборка КБ1");
+  fill("Отгрузить КБ1", "10");
+  fireEvent.click(create());
+  await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(done).toHaveBeenCalledWith({ done: "Заявка создана: 394К.10 · КБ1 · PL394К.10-3, этап «Упаковано»", said: [QUESTION] }, madeShipment);
+  expect(close).toHaveBeenCalledTimes(1);
+});
+
+it("INT-07: opened where nobody shows the result (a project card), the window itself says it and offers the shipment", async () => {
+  created = { shipment: madeShipment, warnings: [QUESTION] };
+  const close = vi.fn();
+  render(<ShipmentRequestWindow close={close} reload={vi.fn()} initialProject="394К.10" />);
+  await screen.findByText("Сборка КБ1");
+  fill("Отгрузить КБ1", "10");
+  fireEvent.click(create());
+  const dialog = within(await screen.findByRole("dialog", { name: "Заявка на отгрузку" }));
+  expect(await dialog.findByText(/^Заявка создана: 394К\.10/)).toHaveClass("success-banner");
+  expect(dialog.getByText(QUESTION).closest(".warning-inline")).toBeInTheDocument();
+  expect(dialog.queryByRole("button", { name: /^Создать заявку/ })).toBeNull();
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.click(dialog.getByRole("button", { name: "Открыть отправку" }));
+  expect(window.location.search).toBe("?section=intake&shipment=s9");
+  fireEvent.click(dialog.getByRole("button", { name: "Закрыть окно" }));
+  expect(close).toHaveBeenCalledTimes(1);
+  window.history.replaceState({}, "", "/");
+});
+
+it("INT-22: «Организация» is the first delivery field, «Получатель» next to it", async () => {
+  await open();
+  const order = [...document.querySelectorAll(".delivery-fields .delivery-label")].map((label) => label.textContent);
+  expect(order.slice(0, 4)).toEqual(["Организация", "Получатель", "Телефон", "Адрес доставки"]);
 });

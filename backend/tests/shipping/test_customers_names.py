@@ -721,6 +721,41 @@ def test_archiving_the_holder_lends_the_projects_and_restoring_returns_them(env)
     assert {key: value for key, value in links(sessions).items() if key != THIRD} == before[2] and loose(client) == {}
 
 
+def test_sorting_at_a_namesake_marks_nothing_of_the_archived_customer(env):
+    """A в архиве, у тёзки B разбирают ровно такой же адрес: в карточку проекта A ссылка на запись B не встаёт."""
+    client, sessions = env
+    first = create(client, "ООО «Клевер»", inn=INN)
+    good(client, PROJECT, "Клевер")
+    save_card(client, shipping_point=PLACE)
+    twin = create(client, "ООО «Клевер»", inn=INN_2)
+    good(client, OTHER, "Клевер, ИНН 7700000023")
+    save_card(client, OTHER, shipping_point=PLACE)
+    first = ok(client.get(f"{URL}/{first['id']}"))
+    ok(client.post(f"{URL}/{first['id']}/archive", json={"version": first["version"]}))
+    twin = ok(client.get(f"{URL}/{twin['id']}"))
+    assert twin["projects"] == [PROJECT, OTHER]
+    item = next(item for item in twin["unsorted"] if item["kind"] == "address")
+    ok(client.post(f"{URL}/{twin['id']}/values/{item['id']}/add", json={"version": item["version"]}))
+    with sessions() as session:
+        marked = {row.project: (row.address_id is not None, row.shipping_point) for row in session.scalars(select(ProjectAddresseeRow))}
+    assert marked == {PROJECT: (False, PLACE), OTHER: (True, PLACE)}
+
+
+def test_a_link_under_another_name_brings_no_suggestion(env):
+    """На проекте написан уже другой заказчик, а связь ещё с прежним: ни ему карточек прежнего, ни прежнему — его карточки."""
+    client, sessions = env
+    create(client, NAME)
+    for project in (PROJECT, OTHER):
+        good(client, project)
+        save_card(client, project, contact=f"Иванов {project}", shipping_point=PLACE)
+    write_customer(sessions, PROJECT, "ООО «Клевер»")
+    assert set(links(sessions)) == {PROJECT, OTHER}
+    assert suggested(client, PROJECT) == []
+    assert [project for source, project, _ in suggested(client, OTHER) if source == "project"] == []
+    write_customer(sessions, PROJECT, "")  # названия нет нигде — остаётся связь
+    assert {project for _, project, _ in suggested(client, PROJECT)} == {OTHER}
+
+
 def test_the_suggestion_follows_the_customer_the_project_stands_with(env):
     """A переименован, тёзка B остался с прежним названием: проекту A предлагают карточки и записи A, а не B. Проект без связи —
     как раньше: чьё название."""

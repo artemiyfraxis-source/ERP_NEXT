@@ -7,12 +7,14 @@ import { lineGrns } from "./dispatchPositionRows";
 import { formatDay, formatNumber, formatQty } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useCanPrint } from "./rights";
-import { Banners, ShipStatus, useMutate } from "./ShipmentCard";
-import { ShipmentDataWindow, updLabel } from "./ShipmentData";
+import { Banners, useMutate } from "./ShipmentCard";
+import { updLabel } from "./ShipmentData";
 import { orderShipmentRows, shipmentGroupKey, shipmentSequence } from "./ShipmentGroupHeader";
 import { openShippingForms } from "./shippingPrint";
 import { compareShipments, shipmentDay } from "./shipmentOrder";
+import { shipmentStageLabel } from "./dispatchStage";
 import { shipmentSearch } from "./shipmentSearch";
+import { ShipmentStageChip } from "./ShipmentStageChip";
 import { parseServerTime, serverDay as shopDayOf } from "./serverTime";
 
 /* Вид «Журнал → По отправкам» «Приёмки с производства» (23.12.2026, был окном из шапки) и окно «КБ проекта в готовую
@@ -90,11 +92,15 @@ export function useDocLink() {
       title={blocked ? `Не хватает: ${shipment.missing_data.join(", ")}` : `Печать ${kind} ${number}`} aria-label={`Печать ${kind} ${number}`}
       onClick={(event) => { event.stopPropagation(); void open(shipment, document); }}>{number}</button> : <span className="muted">—</span>;
   };
-  return { error, link };
+  /** Прежний отказ печати не переходит в карточку другой отправки. */
+  const clear = () => setError("");
+  return { error, link, clear };
 }
 
-export function JournalView({ shipments, initialQuery = "", selectedShipment, onShowAll, tools }: {
+export function JournalView({ shipments, initialQuery = "", selectedShipment, onShowAll, onOpen, tools }: {
   shipments: Shipment[]; initialQuery?: string;
+  /** Карточка отправки — та же, что с доски. */
+  onOpen: (shipment: Shipment) => void;
   /** Переключатель «По отправкам · По позициям» над таблицей. */
   tools?: ReactNode;
   /** Прямая ссылка на отправку: в журнале только она, пока не нажато «Показать все отправки» (`onShowAll`). */
@@ -103,20 +109,19 @@ export function JournalView({ shipments, initialQuery = "", selectedShipment, on
   const rows = useMemo(() => orderShipmentRows(journalRows(shipments, selectedShipment?.id)), [shipments, selectedShipment]);
   const sequence = useMemo(() => shipmentSequence(shipments.flatMap((shipment) => shipment.lines.map((line) => ({ project: line.project, shipment })))), [shipments]);
   const { error, link: docLink } = useDocLink();
-  const [opened, setOpened] = useState<Shipment | null>(null);
   const day = (value: string | null | undefined) => serverDay(value) || "—";
   const pickup = (row: JournalRow) => isPickupShipment(row.shipment);
-  const shipmentLink = (row: JournalRow) => <button type="button" className="link-button" aria-label={`Данные отправки ${shipmentTitle(row.shipment)}`}
-    onClick={() => setOpened(row.shipment)}>{shipmentTitle(row.shipment)}</button>;
+  const shipmentLink = (row: JournalRow) => <button type="button" className="link-button" aria-label={`Открыть ${shipmentTitle(row.shipment)}`}
+    onClick={() => onOpen(row.shipment)}>{shipmentTitle(row.shipment)}</button>;
   const field = (value: string | null | undefined) => value?.trim() ? value : <span className="tone-warn">не заполнено</span>;
   const extraGaps = (row: JournalRow) => [...new Set([...row.shipment.missing_data, ...row.shipment.missing_ship])]
     .filter((gap) => !["условия доставки", "организация", "телефон получателя", "перевозчик", "адрес доставки", "тип УПД", "файл УПД", "№ УПД", "трек-номер"].includes(gap)).join(", ");
   const allColumns: DataColumn<JournalRow>[] = [
-    // На виду (владелец: статус, дата, № УПД и трек без прокрутки): КБ · Наименование · Статус · Отгружена · Кол-во · ГРН ·
+    // На виду (владелец: статус, дата, № УПД и трек без прокрутки): КБ · Наименование · Этап · Отгружена · Кол-во · ГРН ·
     // № УПД · Трек · Организация. Редкие и повторяющиеся колонки — в «Колонках» и в Excel.
     { key: "kb", title: "КБ", value: (row) => row.line.item_index, width: 120 },
     { key: "name", title: "Наименование", value: (row) => row.line.name, wrap: true, grow: true, minWidth: 180, maxWidth: 280 },
-    { key: "status", title: "Статус", value: (row) => row.shipment.status, filter: true, width: 104, render: (row) => <ShipStatus status={row.shipment.status} /> },
+    { key: "status", title: "Этап", value: (row) => shipmentStageLabel(row.shipment), filter: true, width: 112, render: (row) => <ShipmentStageChip shipment={row.shipment} /> },
     { key: "shippedAt", title: "Отгружена", value: (row) => row.shipment.shipped_at, width: 96, render: (row) => day(row.shipment.shipped_at),
       exportValue: (row) => serverDay(row.shipment.shipped_at) },
     { key: "picked", title: "Кол-во", value: (row) => num(row.line.picked), numeric: true, width: 96,
@@ -129,6 +134,7 @@ export function JournalView({ shipments, initialQuery = "", selectedShipment, on
     { key: "track", title: "Трек", value: (row) => row.shipment.track_number, width: 136,
       render: (row) => row.shipment.track_number || (needsTrack(row.shipment) ? <span className="tone-warn">не заполнено</span> : "—") },
     { key: "receiver", title: "Организация", value: (row) => row.shipment.receiver, width: 160, render: (row) => field(row.shipment.receiver) },
+    { key: "shipmentStatus", title: "Статус отправки", hint: "Закрыта — уехала, документы на месте", value: (row) => row.shipment.status, filter: true, width: 120 },
     { key: "ordered", title: "В заказе", value: (row) => row.ordered, numeric: true, width: 88 },
     { key: "shipped", title: "Отгружено", value: (row) => row.shipped, numeric: true, width: 100,
       hint: "Уехавшее по отправке; пока отправка не ушла — пусто", render: (row) => row.shipped === "" ? "—"
@@ -193,7 +199,7 @@ export function JournalView({ shipments, initialQuery = "", selectedShipment, on
       picked: [...totals].map(([unit, amount]) => formatQty(amount, unit)).join(", "),
       sequence: `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
       shippedAt: SHIPPED.includes(row.shipment.status) ? day(row.shipment.shipped_at) : null };
-    // Вход в данные отправки не прячется вместе с колонками: скрыты «Отправка» и «Наименование» — ссылка в первой видимой.
+    // Вход в карточку отправки не прячется вместе с колонками: скрыты «Отправка» и «Наименование» — ссылка в первой видимой.
     if (!shown.has("shipment") && !shown.has("name") && visible.length) result[visible[0].key] = shipmentLink(row);
     return result;
   };
@@ -201,7 +207,7 @@ export function JournalView({ shipments, initialQuery = "", selectedShipment, on
       {tools && <div className="intake-journal-tools">{tools}</div>}
       {error && <div className="error-banner" role="alert">{error}</div>}
       {selectedShipment && <p className="intake-journal-one"><span>Показана одна отправка: <strong>{shipmentTitle(selectedShipment)}</strong>
-        {!selectedShipment.lines.length && <>{" · "}<ShipStatus status={selectedShipment.status} /> · В отгрузке нет позиций.</>}</span>
+        {!selectedShipment.lines.length && <>{" · "}<ShipmentStageChip shipment={selectedShipment} /> · В отгрузке нет позиций.</>}</span>
         {onShowAll && <button type="button" className="link-button" onClick={onShowAll}>Показать все отправки</button>}</p>}
       <DataTable label="Журнал отгрузок" storageKey="shipping-journal:positions:v4" rows={rows} columns={columns} rowKey={(row) => row.key}
         rowLabel={(row) => `${row.project} ${row.line.item_index}`}
@@ -212,8 +218,8 @@ export function JournalView({ shipments, initialQuery = "", selectedShipment, on
         searchText={(row) => shipmentSearch({ ...row.shipment, lines: [row.line] })}
         presets={[{ label: "Не уехали", test: (row) => !SHIPPED.includes(row.shipment.status) }, { label: "Отгружены", test: (row) => SHIPPED.includes(row.shipment.status) },
           { label: "Частичные", test: (row) => row.partial }]}
+        presetCountBy={(row) => row.shipment.id}
         emptyText="В журнале пусто — строки появятся, когда упакуете принятое." />
-      {opened && <ShipmentDataWindow shipment={opened} canEdit={false} canCorrectHistory={false} close={() => setOpened(null)} onSaved={() => undefined} />}
   </section>;
 }
 
