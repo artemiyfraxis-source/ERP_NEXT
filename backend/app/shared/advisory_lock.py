@@ -84,3 +84,17 @@ def advisory_lock(bind: Engine | Connection, key: int, *, wait: bool = True) -> 
                 del _local[key]
             else:
                 _local[key] = (lock, users - 1)
+
+
+def advisory_lock_held(session: Session, key: int) -> bool:
+    """Does anybody hold `key` now. Only looks, on the session's own connection: taking the lock to find out would turn
+    away a holder that comes at that very moment with `wait=False`."""
+    if session.get_bind().dialect.name == "postgresql":
+        # A bigint key is shown as two unsigned halves (objsubid 1).
+        return bool(session.scalar(text(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND granted "
+            "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+            "AND ((classid::bigint << 32) | objid::bigint) = :key)"), {"key": key}))
+    with _guard:
+        entry = _local.get(key)
+        return entry is not None and entry[0].locked()

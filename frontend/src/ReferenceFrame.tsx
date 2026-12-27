@@ -13,6 +13,9 @@ export type TabGroup = { title: string; tabs: TabDef[] };
 type Count = (def: TabDef) => number | string | null;
 
 const MORE_ROOM = 96;
+/** Меню вкладок: 1220 px, на узком экране — во всю ширину; от краёв экрана не ближе 16 px. */
+const MENU_WIDTH = 1220;
+const MENU_GAP = 16;
 
 export function ReferenceTabsHeader({ groups, tab, groupOf, count, onPick, aside }: {
   groups: TabGroup[];
@@ -94,7 +97,7 @@ function TabStrip({ tabs, tab, count, onPick }: { tabs: TabDef[]; tab: DbTab | n
 
 /** Выбор группы: кнопка с названием открытой группы; меню — все группы с их вкладками и числами. */
 function GroupPicker({ groups, current, tab, count, onPick }: { groups: TabGroup[]; current?: TabGroup; tab: DbTab | null; count: Count; onPick: (tab: DbTab) => void }) {
-  const [place, setPlace] = useState<{ top: number; left: number } | null>(null);
+  const [place, setPlace] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -124,10 +127,13 @@ function GroupPicker({ groups, current, tab, count, onPick }: { groups: TabGroup
       onClick={(event) => {
         if (place) { setPlace(null); return; }
         const box = event.currentTarget.getBoundingClientRect();
-        setPlace({ top: box.bottom + 4, left: box.left });
+        const width = Math.min(MENU_WIDTH, window.innerWidth - 2 * MENU_GAP);
+        const top = box.bottom + 4;
+        // под кнопкой, но целиком на экране: меню у правого края сдвигается влево, длинное прокручивается внутри
+        setPlace({ top, left: Math.max(MENU_GAP, Math.min(box.left, window.innerWidth - width - MENU_GAP)), width, maxHeight: Math.max(window.innerHeight - top - MENU_GAP, 200) });
       }}>{current?.title ?? "Вкладки"} <span aria-hidden="true">▾</span></button>
     {place && createPortal(<div className="rf-group-menu" role="menu" aria-label="Вкладки базы данных" ref={popup} data-esc-layer=""
-      style={{ position: "fixed", top: place.top, left: place.left }}>
+      style={{ position: "fixed", ...place }}>
       {groups.map((group) => <div key={group.title} role="group" aria-label={group.title} className="rf-group-block">
         <div className="rf-group-title" aria-hidden="true">{group.title}</div>
         {group.tabs.map((def) => {

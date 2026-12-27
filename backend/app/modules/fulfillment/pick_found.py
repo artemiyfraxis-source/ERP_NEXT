@@ -7,7 +7,9 @@
 только своего проекта), и строке хватает того, что даст ей `_reserve_for_kit`: ДОСТУПНО плюс «Со склада» её проекта
 плюс резерв техкарты ЕЁ КБ — резерв техкарты другой КБ этой строке не свободен. Строки идут КБ по порядку, партии по
 ГРН — как резервирует `_fill_line_fifo`, и найденная строка забирает свою часть у строк после неё. Короткая партия,
-другая единица или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам.
+другая единица или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но строке из неё
+не достанется ничего (вся уже взята, занята, не выдаётся) — `nothing_to_take`: выбирать нечего, а кто её держит, говорит
+`note` («вся партия уже взята в этот заказ», обход 26.12).
 
 «Набрать найденное» пересчитывает группы в своей транзакции и резервирует только строки, которые там «найдено» (все
 или выбранные), существующим `_fill_line_fifo` — те же правила резерва и журнал привязок, что у «Привязать партии
@@ -36,7 +38,9 @@ from .application import (
     kit_lot_refusal,
     refuse_duplicate_kits,
 )
-from .domain import FulfillmentLine, FulfillmentRequest, FulfillmentValidationError, item_index_key, kb_of, project_of
+from .domain import (
+    FulfillmentLine, FulfillmentRequest, FulfillmentValidationError, item_index_key, kb_of, project_of, shown_quantity,
+)
 from .pick_scan import project_requests, same_lot_unit
 
 ZERO = Decimal("0")
@@ -69,11 +73,18 @@ class FoundPosition:
     need: Decimal
     group: str
     lots: tuple[FoundLot, ...]
-    # «найдено»: точные выдаваемые партии позиции по ГРН — их отдаёт «набрать найденное» (не для ответа экрану).
+    # «Найдено»: точные выдаваемые партии позиции по ГРН — их отдаёт «набрать найденное» (не для ответа экрану).
     exact_ids: tuple[UUID, ...] = field(default=(), compare=False)
-    # Почему «похоже» (окно набора пишет это в строке): «другая единица», «не хватает: есть 10 шт», «похожий артикул».
+    # Все точные партии строки по ГРН и сколько свободно до неё — для листа набора: у «похоже» они есть, когда их не
+    # хватает, и `lots` показывает не больше `LOTS_SHOWN` из них (не для ответа экрану).
+    exact_lots: tuple[FoundLot, ...] = field(default=(), compare=False)
+    # Почему «похоже» (окно набора пишет это в строке): «другая единица», «не хватает: есть 10 шт», «похожий артикул»;
+    # кто держит партию, когда строке из неё ничего не взять (`nothing_to_take`).
     note: str = ""
     match: str = ""  # чем совпала первая партия строки (подпись «по наименованию» / «тот же артикул» на экране)
+    # Партия позиции на складе есть, но взять из неё нечего — «Выбрать…» открыло бы пустой список. Группа при этом
+    # прежняя («похоже» с партиями по нулю): экран, который признака не знает, показывает то же, что раньше.
+    nothing_to_take: bool = False
 
 
 def _item(line: FulfillmentLine) -> tuple[str, str]:
@@ -96,7 +107,9 @@ class _Holders:
     def __init__(self, uow, lots: Sequence[StockLot]):
         self.covers: dict[tuple[UUID, str], Decimal] = {}
         self.kit: dict[tuple[UUID, str, str], Decimal] = {}
-        ids = [lot.id for lot in lots if lot.reserved > 0]
+        self.uow = uow
+        self.lines: dict[UUID, list[tuple[UUID, str, Decimal]]] | None = None
+        self.ids = ids = [lot.id for lot in lots if lot.reserved > 0]
         covers = getattr(uow, "stock_covers", None)
         reserves = getattr(uow, "kit_reserves", None)
         for start in range(0, len(ids), _CHUNK):
@@ -110,6 +123,22 @@ class _Holders:
                 key = (reserve.lot_id, project_key(reserve.project), kb)
                 if key[1] and kb:
                     self.kit[key] = self.kit.get(key, ZERO) + reserve.quantity
+
+    def ours(self, lot_id: UUID, project: str, requests: Sequence[FulfillmentRequest]) -> Decimal:
+        """Сколько резерва партии держит сам этот заказ: строки его заявок в любом состоянии (и на полке выдачи) и резервы
+        техкарт его КБ. Заявка без проекта — только она сама. Строки читаются один раз и только когда спросили."""
+        if self.lines is None:
+            self.lines = {}
+            for start in range(0, len(self.ids), _CHUNK):
+                for request_id, _number, purpose, lot, _unit, reserved in self.uow.fulfillment.holders_on_lots(
+                        self.ids[start:start + _CHUNK]):
+                    self.lines.setdefault(lot, []).append((request_id, purpose, reserved))
+        key, mine = project_key(project), {request.id for request in requests}
+        lines = sum((reserved for request_id, purpose, reserved in self.lines.get(lot_id, ())
+                     if request_id in mine or (key and project_key(project_of(purpose)) == key)), ZERO)
+        kits = sum((amount for (lot, holder, _kb), amount in self.kit.items()
+                    if key and lot == lot_id and holder == key), ZERO)
+        return lines + kits
 
 
 class _Budget:
@@ -191,11 +220,29 @@ def _project_positions(
     же единице — для «найдено», первые `LOTS_SHOWN` по рангу — для «похоже»."""
     budget = _Budget(by_id, holders, project)
     refused: dict[UUID, bool] = {}
+    counted: dict[UUID, list[str]] = {}  # партия → КБ выше, которым её отдал этот расчёт (ещё не взято)
 
     def issuable(lot: StockLot) -> bool:
         if lot.id not in refused:
             refused[lot.id] = kit_lot_refusal(lot, project, uow, on_date) is not None
         return not refused[lot.id]
+
+    def busy_note(lot: StockLot, by: str = "наименованию") -> str:
+        """Почему из найденной партии строке ничего не взять: не выдаётся, отдана КБ выше, вся уже в этом заказе — или
+        занята другими."""
+        refusal = kit_lot_refusal(lot, project, uow, on_date)
+        if refusal:
+            return f"по {by} есть {lot.grn}, но занята: {refusal}"
+        order = "этого заказа" if project else "этой заявки"
+        if counted.get(lot.id):
+            return f"{lot.grn}: свободный остаток партии посчитан для {', '.join(counted[lot.id])} {order}"
+        ours = holders.ours(lot.id, project, requests)
+        if ours >= lot.reserved:
+            return f"{lot.grn}: вся партия уже взята в {'этот заказ' if project else 'эту заявку'}"
+        if ours > 0:
+            here = "этом заказе" if project else "этой заявке"
+            return f"{lot.grn}: часть партии уже в {here}, остальное — в резерве у других заявок"
+        return f"по {by} есть {lot.grn}, но занята: в резерве у других заявок"
 
     result: list[FoundPosition] = []
     for request in requests:
@@ -232,6 +279,7 @@ def _project_positions(
             )
             if exact and sum((budget.free(lot.id, kb_key) for lot in exact), ZERO) >= line.requirement:
                 need, taken = line.requirement, []
+                every = tuple(_found_lot(lot, budget.free(lot.id, kb_key), match=item.match_of.get(lot.id)) for lot in exact)
                 for lot in exact:
                     if need <= 0:
                         break
@@ -241,9 +289,12 @@ def _project_positions(
                         continue
                     taken.append(_found_lot(lot, free, give, item.match_of.get(lot.id)))
                     budget.take(lot.id, kb_key, give)
+                    names = counted.setdefault(lot.id, [])
+                    if (kb or request.number) not in names:
+                        names.append(kb or request.number)
                     need -= give
                 result.append(FoundPosition(
-                    **base, group=FOUND, lots=tuple(taken), exact_ids=tuple(lot.id for lot in exact),
+                    **base, group=FOUND, lots=tuple(taken), exact_ids=tuple(lot.id for lot in exact), exact_lots=every,
                     match=taken[0].match if taken else "",
                 ))
                 continue
@@ -254,14 +305,12 @@ def _project_positions(
                 if free_here(lot):
                     shown.append(_found_lot(lot, initial[lot.id], match=match))
             if named_busy:
-                busy = [(match, lot) for match, lot in item.named][:LOTS_SHOWN - len(shown)] if len(shown) < LOTS_SHOWN else []
-                first = busy[0][1] if busy else None
-                shown += [_found_lot(lot, ZERO, match=match) for match, lot in busy]  # занята: строке не даёт ничего
+                nothing = not shown  # свободна партия того же артикула КД — выбрать есть из чего
+                shown += [_found_lot(lot, ZERO, match=match)  # занята: строке не даёт ничего
+                          for match, lot in item.named[:LOTS_SHOWN - len(shown)]]
                 result.append(FoundPosition(
-                    **base, group=SIMILAR, lots=tuple(shown),
-                    note=(f"по наименованию есть {first.grn}, но занята: {_busy_reason(first, project, uow, on_date)}"
-                          if first else "по наименованию есть партия, но она занята"),
-                    match=shown[0].match if shown else "",
+                    **base, group=SIMILAR, lots=tuple(shown), note=busy_note(item.named[0][1]),
+                    match=shown[0].match if shown else "", nothing_to_take=nothing,
                 ))
                 continue
             article_only = [lot for match, lot in pool
@@ -269,8 +318,11 @@ def _project_positions(
             result.append(FoundPosition(
                 **base, group=SIMILAR if shown else ABSENT, lots=tuple(shown),
                 note=_similar_note(line, exact, [lot for lot in pool_exact if free_here(lot)], article_only, shown,
-                                   budget, kb_key) if shown else "",
+                                   budget, kb_key) if shown
+                else busy_note(pool_exact[0], "артикулу КД") if pool_exact else "",
                 match=shown[0].match if shown else "",
+                exact_lots=tuple(_found_lot(lot, initial[lot.id], match=item.match_of.get(lot.id)) for lot in exact),
+                nothing_to_take=not shown and bool(pool_exact),
             ))
     return result
 
@@ -293,17 +345,7 @@ def _similar_note(
     return "похоже по наименованию" if first.split("-", 1)[-1].startswith("name") and first.startswith("fuzzy") else "похожий артикул"
 
 
-def _busy_reason(lot: StockLot, project: str, uow, on_date: date) -> str:
-    """Почему партия, найденная по наименованию, недоступна строке: удержание / карантин / срок / чужое давальческое
-    (`kit_lot_refusal`), иначе её остаток в резерве других заявок."""
-    refusal = kit_lot_refusal(lot, project, uow, on_date)
-    return refusal if refusal else "в резерве у других заявок"
-
-
-def _qty(value: Decimal) -> str:
-    text = format(Decimal(value).normalize(), "f")
-    text = text.rstrip("0").rstrip(".") if "." in text else text
-    return text.replace(".", ",")
+_qty = shown_quantity
 
 
 def found_by_project(uow: UnitOfWork, projects: Sequence[str], on_date: date) -> dict[str, list[FoundPosition]]:
@@ -363,7 +405,7 @@ def bind_found(command: BindFoundCommand, uow: UnitOfWork) -> BindFoundResult:
     if not project:
         raise FulfillmentValidationError("Не выбран проект")
     if command.line_ids is None and command.versions is None:
-        raise FulfillmentValidationError("Нет версий заявок с экрана — обнови экран")
+        raise FulfillmentValidationError("Нет версий заявок с экрана — обновите экран")
     with uow:
         requests = project_requests(uow.fulfillment.open_requests(), project)
         refuse_duplicate_kits(requests)
@@ -379,7 +421,7 @@ def bind_found(command: BindFoundCommand, uow: UnitOfWork) -> BindFoundResult:
         if command.line_ids is not None:
             gone = command.line_ids - {position.line_id for position in found}
             if gone:
-                raise ConcurrentFulfillmentUpdate("Позиции на складе изменились после загрузки — обнови экран")
+                raise ConcurrentFulfillmentUpdate("Позиции на складе изменились после загрузки — обновите экран")
             found = [position for position in found if position.line_id in command.line_ids]
         if not found:
             raise FulfillmentValidationError("Найденных на складе позиций нет — набирать нечего")
@@ -390,10 +432,10 @@ def bind_found(command: BindFoundCommand, uow: UnitOfWork) -> BindFoundResult:
                     continue
                 if request.id not in command.versions:
                     raise ConcurrentFulfillmentUpdate(
-                        f"В проекте появилась заявка, которой нет на экране ({request.number}) — обнови экран"
+                        f"В проекте появилась заявка, которой нет на экране ({request.number}) — обновите экран"
                     )
                 if command.versions[request.id] != request.version:
-                    raise ConcurrentFulfillmentUpdate("Заявки проекта изменились после загрузки — обнови экран")
+                    raise ConcurrentFulfillmentUpdate("Заявки проекта изменились после загрузки — обновите экран")
         lines_of: dict[UUID, list[FoundPosition]] = {}
         for position in found:
             lines_of.setdefault(position.request_id, []).append(position)
@@ -422,7 +464,7 @@ def bind_found(command: BindFoundCommand, uow: UnitOfWork) -> BindFoundResult:
                 uow.fulfillment.add(request)
                 saved.append(request)
         if not bound:
-            raise FulfillmentValidationError("У найденных партий нет доступного остатка — обнови экран")
+            raise FulfillmentValidationError("У найденных партий нет доступного остатка — обновите экран")
         uow.commit()
         return BindFoundResult(positions=full, partial=partial, bound=tuple(bound), requests=tuple(saved))
 
@@ -516,9 +558,9 @@ def _take_order(
 def _refusal(position: FoundPosition) -> str:
     if position.group == PICKED:
         return "уже набрана"
-    if position.group == SIMILAR:
+    if position.group == SIMILAR and not position.nothing_to_take:
         return f"{position.note or 'похожий артикул'} — выберите партию"
-    return "на складе нет — ждёт поставки"
+    return position.note or "на складе нет — ждёт поставки"
 
 
 def take_lines(command: TakeLinesCommand, uow: UnitOfWork) -> TakeLinesResult:

@@ -8,7 +8,7 @@ import "./intakeCardWindow.css";
 import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
 import { correctionsOfActs, ItemCorrections, ItemCorrectionWindow, UndoCorrectionWindow, type FixAct } from "./ItemCorrection";
-import { updLabel } from "./ShipmentData";
+import { refreshed, updLabel } from "./ShipmentData";
 import "./deliveryFields.css";
 import type { ItemAddressee, ProjectAddressee } from "./api";
 import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
@@ -93,9 +93,9 @@ function pickNow(shipment: DispatchShipment, title: string, mutate: Mutate, pick
   return mutate(`pick:${shipment.id}`, () => shippingApi.action(shipment.id, "pick", shipment.version), (result) => {
     const next = (result as { shipment?: DispatchShipment }).shipment;
     const added = next ? Math.round((next.lines.reduce((sum, line) => sum + num(line.picked), 0) - before) * 100) / 100 : null;
-    if (added === 0) return { warning: "Набирать нечего: на складе нет свободных штук этих КБ" };
+    if (added === 0) return { partial: "Набирать нечего: на складе нет свободных штук этих КБ" };
     if (added === null) return `Заявка набрана из доступного остатка: ${title}`;
-    if (pick.free !== null && added < pick.free) return { warning: `Набрано ${pieces(added, pick.unit)} из ${pieces(pick.free, pick.unit)}: больше свободных штук на складе не нашлось` };
+    if (pick.free !== null && added < pick.free) return { partial: `Набрано ${pieces(added, pick.unit)} из ${pieces(pick.free, pick.unit)}: больше свободных штук на складе не нашлось` };
     return `Набрано ${pieces(added, pick.unit)}${pick.free !== null ? ` из ${pieces(pick.free, pick.unit)}` : ""}: ${title}`;
   });
 }
@@ -163,7 +163,7 @@ function ShipmentMenu({ shipment, rights, title, open, mutate, pick, onPrintErro
     disabled: Boolean(pick.reason), run: () => void pickNow(shipment, title, mutate, pick) });
   // «Взять данные КБ» (прежняя кнопка в «Организация, получатель и адрес»): снимок доставки заново из КБ, без вопроса, как было.
   if (rights.canEdit && !rights.viewing && ACTIVE.includes(shipment.status) && shipment.delivery_snapshot_at) moves.push({ label: "Взять данные КБ", run: () => void mutate(
-    `head:${shipment.id}:refresh`, () => shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true }), "Доставка обновлена. Перепечатайте этикетки и документы.") });
+    `head:${shipment.id}:refresh`, () => shippingApi.head(shipment.id, { version: shipment.version, refresh_delivery: true }), refreshed) });
   if (rights.canWarehouse && onlyUpdBlocks(shipment)) moves.push({ label: "Разрешить отгрузку без УПД…", run: () => open("noupd") });
   if (rights.canRollback && got && SHIPPABLE.includes(shipment.status) && !readyToShip(shipment) && (shipment.missing_ship ?? []).length > 0) moves.push({ label: "Отметить отгруженной без данных…", run: () => open("bare") });
   if (rights.canManage && ACTIVE.includes(shipment.status)) undo.push({ label: "Отменить заявку…", run: async () => {
@@ -268,7 +268,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const [fixing, setFixing] = useState<{ title: string; acts: FixAct[] } | null>(null);
   const [undoingId, setUndoingId] = useState("");
   // Свои баннеры: окно лежит поверх страницы, её сообщений не видно.
-  const { busy: rareBusy, error: rareError, notice: rareNotice, mutate: plainMutate, setError: setRareError } = useMutate(onReload ?? (() => undefined));
+  const { busy: rareBusy, error: rareError, notice: rareNotice, said: rareSaid, mutate: plainMutate, setError: setRareError } = useMutate(onReload ?? (() => undefined));
   // Один запрос окна за раз: `busy` из замыкания старого рендера его не держит (уход из «Заказано» и клик по «Вернуть…»
   // в одном движении). Действие во время сохранения получает понятный отказ, а не 409 с прежней версией.
   const inFlight = useRef(false);
@@ -347,7 +347,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
       {head}
       {leaveWindow}
-      <Banners error={rareError} notice={rareNotice} />
+      <Banners error={rareError} notice={rareNotice} said={rareSaid} />
       {fixWindows}
       {editing ? (editing.kind === "delivery"
         ? <ItemDeliveryWindow embedded project={card.project} items={deliveryItems.filter((item) => editing.items.includes(item.item_index))} close={() => setEditing(null)} onSaved={async () => { await onReload?.(); }} />
@@ -422,14 +422,14 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   if (rare === "reissue") return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     {leaveWindow}
-    <Banners error={rareError} notice={rareNotice} />
+    <Banners error={rareError} notice={rareNotice} said={rareSaid} />
     {fixWindows}
     <BoxesEditor shipment={shipment} busy={rareBusy || (busy ? "page" : "")} mutate={mutate} onDone={closeRare} />
   </section></div></PageWindow>;
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     {leaveWindow}
-    <Banners error={rareError} notice={rareNotice} />
+    <Banners error={rareError} notice={rareNotice} said={rareSaid} />
     {fixWindows}
     {rare === "bare" && <ShipWithoutDataWindow shipment={shipment} gaps={shipment.missing_ship ?? []} mutate={mutate} close={closeRare} />}
     {rare === "noupd" && <NoUpdWindow shipment={shipment} mutate={mutate} close={closeRare} />}

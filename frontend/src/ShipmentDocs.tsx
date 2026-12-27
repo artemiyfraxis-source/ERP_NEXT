@@ -33,7 +33,7 @@ export function docsLabel(shipment: DispatchShipment) {
 export function ShipmentDocsWindow({ shipment, rights, reload, close }: {
   shipment: DispatchShipment; rights: CardRights; reload: () => Promise<void> | void; close: () => void;
 }) {
-  const { busy, error, notice, mutate } = useMutate(reload);
+  const { busy, error, notice, said, mutate } = useMutate(reload);
   const { print, printLabels, printError, canPrintDocs, dnGaps } = useShipmentPrint(shipment);
   const [layout, setLayout] = useState(false);
   const upd = updState(shipment);
@@ -41,7 +41,7 @@ export function ShipmentDocsWindow({ shipment, rights, reload, close }: {
   return <PageWindow label={`Документы отправки ${shipmentTitle(shipment)}`} close={close} size="m">
     <section className="panel intake-window intake-docs-window">
       <header className="page-head"><h2>Документы отправки · {shipmentTitle(shipment)}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <Banners error={error || printError} notice={notice} />
+      <Banners error={error || printError} notice={notice} said={said} />
       <ul className="docs-list">
         <li><strong>PL</strong><span>{shipment.pl_number}</span>
           {canPrintDocs && <button type="button" className="secondary small" aria-label="Печать PL" onClick={() => void print("pl")}>Печать</button>}</li>

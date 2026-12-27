@@ -476,6 +476,7 @@ export function ConnectorGallery({ canEdit = false }: { canEdit?: boolean }) {
         onRowClick={(item) => { setOpenId(item.id); setMatch(null); setUnknown(null); }}
         rowTitle={(item) => `Открыть серию ${item.title}`}
         emptyText="Серий не найдено — «Проверить артикул» покажет, как ERP нарисует корпус."
+        emptyHint="«Проверить артикул» покажет, как ERP нарисует корпус."
         frame
         sortHint="тип, затем производитель и шаг"
         footNote={`${countLabel(series.length, ["серия", "серии", "серий"])} · ${countLabel(housings, ["корпус", "корпуса", "корпусов"])}`}

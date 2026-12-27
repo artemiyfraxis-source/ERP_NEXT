@@ -92,6 +92,7 @@ def key_hint(key: str) -> str:
 TIMEOUT, NO_CONNECTION, NOT_JSON, EMPTY_ANSWER, BAD_ANSWER, NO_TIME, NO_CALLS = (
     "timeout", "no_connection", "not_json", "empty_answer", "bad_answer", "no_time", "no_calls")
 MAIN, FALLBACK = "main", "fallback"
+READ = "read"  # no failure: the fallback model read what the main one did not (its own causes stand beside)
 
 
 @dataclass(frozen=True)
@@ -114,12 +115,12 @@ class LlmError(RuntimeError):
 
 class Calls:
     """How many times one document may still ask the service — its pages ask at once — and what the service refused of the
-    parameters: found out once, not on every page. `main_late` — the main model had its full time in this document and did
+    parameters, for each model of its own: found out once, not on every page. `main_late` — the main model had its full time in this document and did
     not answer: it is not asked again, a page that starts later goes to the fallback model at once."""
 
     def __init__(self, limit: int):
         self._left, self._lock = limit, threading.Lock()
-        self.refused: set[str] = set()
+        self.refused: set[tuple[str, str]] = set()  # (model, parameter)
         self.main_late = False
 
     def take(self) -> bool:
@@ -186,13 +187,13 @@ def _post(config: LlmConfig, payload: dict, timeout: float) -> dict:
 def complete(config: LlmConfig, model: str, messages: list, options: Mapping[str, object], timeout: float,
              calls: Calls | None = None, clock: Callable[[], float] = time.monotonic) -> dict:
     """One chat completion; a 400 that names an optional parameter drops it and asks again. With `calls` every request is
-    taken from them, a parameter once refused is not sent again, and what is asked again has only what is left of
+    taken from them, a parameter this model once refused is not sent to it again, and what is asked again has only what is left of
     `timeout`."""
     options = dict(options)
     ends = clock() + timeout
     while True:
         if calls is not None:
-            options = {name: value for name, value in options.items() if name not in calls.refused}
+            options = {name: value for name, value in options.items() if (model, name) not in calls.refused}
             timeout = ends - clock()
             if timeout <= 0:
                 raise LlmError("время на запрос вышло", code=TIMEOUT, retry=True)
@@ -206,7 +207,7 @@ def complete(config: LlmConfig, model: str, messages: list, options: Mapping[str
                 raise
             options.pop(named)
             if calls is not None:
-                calls.refused.add(named)
+                calls.refused.add((model, named))
 
 
 def message_text(answer: dict) -> str:
@@ -250,7 +251,9 @@ class Answer:
     error: str = ""  # every failed call, «model: why», joined by «; »
     status: int | None = None  # the last failed call's HTTP status (None — no HTTP answer)
     retry: bool = False  # the last failure was a 5xx / 429 / timeout (or the time ran out)
-    causes: tuple[Cause, ...] = ()  # every failed call, in order; () for an answer that was given
+    # Every failed call, in order. An answer that was given — (), or, asked with a plan and answered by the fallback model,
+    # what the main one failed with (nothing: it was not asked) and READ.
+    causes: tuple[Cause, ...] = ()
 
 
 def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, deadline: float, label: str,
@@ -296,7 +299,7 @@ def ask(config: LlmConfig, messages: list, options: Mapping[str, object], *, dea
             log.info("Документ: модель %s, %s — %.1f с, токенов %s (вход %s, выход %s)", model, label,
                      clock() - started, usage.get("total_tokens", "?"), usage.get("prompt_tokens", "?"),
                      usage.get("completion_tokens", "?"))
-            return Answer(data, model)
+            return Answer(data, model, causes=(*causes, Cause(READ, by)) if plan and by == FALLBACK else ())
     return Answer(None, error="; ".join(errors) or "модель не ответила", status=last.status if last else None,
                   retry=last.retry if last else False, causes=tuple(causes))
 
