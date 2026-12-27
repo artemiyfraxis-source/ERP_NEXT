@@ -1735,7 +1735,7 @@ def upd_file_url(file_id: UUID) -> str:
 
 def attach_upd_file(command: AttachUpdCommand, uow: UnitOfWork) -> Shipment:
     """`shipUpdAttach_`: файл кладётся в хранилище, ссылка встаёт в отправку, кладовщикам — уведомление."""
-    _check_upd_file(command.content, command.file_name)
+    check_upd_file(command.content, command.file_name)
     with uow:
         shipment = _packing_shipment(command.shipment_id, command.expected_version, uow)
         updated = _attach_upd(shipment, command.file_name, command.content_type, command.content, command.actor, command.now, uow)
@@ -1757,7 +1757,7 @@ class AttachCardUpdCommand:
 
 def store_card_upd_file(command: AttachCardUpdCommand, uow: UnitOfWork) -> StoredFile:
     """То же хранилище, что у файлов УПД отправок: файл помечен проектом, имя — как его приложили."""
-    _check_upd_file(command.content, command.file_name)
+    check_upd_file(command.content, command.file_name)
     project = str(command.project or "").strip()
     if not project:
         raise ShippingValidationError("Не указан проект")
@@ -1776,15 +1776,13 @@ def store_card_upd_file(command: AttachCardUpdCommand, uow: UnitOfWork) -> Store
     return stored
 
 
-def _check_upd_file(content: bytes, file_name: str = "") -> None:
+def check_upd_file(content: bytes, file_name: str = "") -> None:
     if not content:
         raise ShippingValidationError("Файл не передан.")
     if len(content) > UPD_FILE_LIMIT:
         raise ShippingValidationError("Файл УПД больше 20 МБ.")
-    if is_signature(content, file_name):
-        raise ShippingValidationError(SIGNATURE_FILE)
-    if not is_upd_document(content):
-        raise ShippingValidationError(NOT_UPD_FILE)
+    if not is_upd_document(content):  # сначала содержимое: настоящий документ под именем «….sig» — документ
+        raise ShippingValidationError(SIGNATURE_FILE if is_signature(content, file_name) else NOT_UPD_FILE)
 
 
 NOT_UPD_FILE = "Это не файл УПД: нужен PDF, фото или скан (JPG, PNG) либо файл ЭДО (XML, ZIP)"
@@ -2184,7 +2182,7 @@ def ship_project(command: ProjectShipCommand, uow: UnitOfWork) -> ProjectShipRes
     if not project:
         raise ShippingValidationError("Не указан проект")
     if command.upd_file is not None:
-        _check_upd_file(command.upd_file.content, command.upd_file.file_name)
+        check_upd_file(command.upd_file.content, command.upd_file.file_name)
     if not command.as_manager and command.addressee_fields:
         raise ShippingPermissionError("Карточку проекта заполняет менеджер (раздел «Отгрузка»)")
     into = command.shipment_id

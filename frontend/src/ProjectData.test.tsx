@@ -240,3 +240,13 @@ it("старая карточка (условий нет, перевозчик �
   await waitFor(() => expect(save).toHaveBeenCalledWith({ project: "591К.3", version: 1, note: "до обеда" }));
   expect(items).not.toHaveBeenCalled();
 });
+
+it("старая карточка: способ доставки тронули — условие уходит, даже если выбрали то же «Самовывоз»; о КБ не спрашивает", async () => {
+  const items = vi.spyOn(shippingApi, "itemAddressees");
+  const save = vi.spyOn(shippingApi, "saveAddressee").mockResolvedValue({ addressee: { project: "591К.3", version: 2, terms: "САМОВЫВОЗ" } as never });
+  render(<ProjectDataWindow project="591К.3" customer="З" canManage close={vi.fn()} onSaved={vi.fn()} stored={{ project: "591К.3", version: 1, ...FULL, terms: null, carrier: "Самовывоз", shipping_point: "" } as never} />);
+  for (const value of ["ДОСТАВКА ТК", "САМОВЫВОЗ"]) fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value } });
+  press("Сохранить");
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ project: "591К.3", version: 1, terms: "САМОВЫВОЗ" }));
+  expect(items).not.toHaveBeenCalled();  // карточка и была самовывозом: у КБ сервер ничего не снимает
+});

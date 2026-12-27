@@ -83,8 +83,6 @@ _CMS_SIGNED = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02"  # OID signedData
 
 def is_signature(content: bytes, file_name: str = "") -> bool:
     """Отдельный файл электронной подписи (.p7s, .sig, .sgn): в ЭДО он лежит рядом с документом, и его прикладывают по ошибке."""
-    if sniffed_type(content) is not None:
-        return False
     named = file_name.strip().casefold().endswith((".p7s", ".sig", ".sgn"))
     return named or (content[:1] == b"\x30" and _CMS_SIGNED in content[:32]) or content.lstrip().startswith((b"-----BEGIN PKCS7", b"-----BEGIN CMS"))
 

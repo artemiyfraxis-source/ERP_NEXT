@@ -13,13 +13,14 @@ import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
 import { formatDate } from "./format";
 import { useDirectory, withRecords } from "./CustomerPicker";
-import { NOTHING, notClosed, ServerSaid, serverWords, type Result } from "./ServerSaid";
+import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
 import "./dispatch.css";
 import { shopNow } from "./serverTime";
+import { useNotClosed } from "./useNotClosed";
 
 /* Данные отправки (владелец 28.10.2026): упаковывает и отгружает кладовщик, данные для отгрузки — тип доставки,
    перевозчик, адрес, получатель, телефон, УПД — вносит менеджер (Ульяна) или склад на доске «Приёмка с производства».
@@ -215,6 +216,8 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   // Скан или файл УПД сразу кладёт документ в отправку (версия растёт), поэтому окно ведёт свою копию отправки.
   const [shipment, setShipment] = useState<Shipment>(opened);
   const [delivery, setDelivery] = useState<string>(deliveryOf(shipment));
+  // Способ доставки трогали: у старой записи («Самовывоз» перевозчиком, условий нет) выбор того же, что показано, — тоже выбор.
+  const [termsTouched, setTermsTouched] = useState(false);
   const [carrier, setCarrier] = useState(isPickup(shipment.carrier) ? "" : shipment.carrier ?? "");
   const [point, setPoint] = useState(shipment.shipping_point ?? "");
   const [receiver, setReceiver] = useState(shipment.receiver ?? "");
@@ -237,6 +240,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const pickup = delivery === "САМОВЫВОЗ";
   const carrierTrip = delivery === "ДОСТАВКА ТК";
   const noUpd = updType === "БЕЗ УПД";
+  const notUpd = useNotClosed(shipment);
   const edoType = updType === "ЭДО";
   const directory = useDirectory({ project: shipment.lines[0]?.project ?? "", name: shipment.customer, stored: shipment, enabled: canEditHead && !shipped });
   // Распознавание идёт долго, а его ответ приходит из замыкания кнопки: свежее состояние — через ref.
@@ -251,7 +255,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
     const found = (answer.recognised.upd_number ?? "").trim();
     const typed = typedRaw.trim();
     if (!number && found && typed && typed !== found) { setReplacing({ answer, typed }); return; }
-    setReplacing(null); setApplying(true); setError(""); setNote("");
+    setReplacing(null); setApplying(true); setError(""); setNote(""); setResult(NOTHING);
     try {
       const result = await applyUpdAnswer(current, answer, number ?? "replace", edo);
       if (result.status === "conflict") { setReplacing({ answer, typed: result.current }); return; }
@@ -282,8 +286,9 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   /** Окно правит то, что сохранил сервер: запись справочника могла измениться, самовывоз — стереть ТК и адрес. */
   const adopt = (next: Shipment) => {
     directory.reset(); setShipment(next); setReceiver(next.receiver ?? ""); setContact(next.contact ?? ""); setPhone(next.phone ?? ""); setPoint(next.shipping_point ?? "");
-    setDelivery(deliveryOf(next)); setCarrier(isPickup(next.carrier) ? "" : next.carrier ?? "");
+    setDelivery(deliveryOf(next)); setTermsTouched(false); setCarrier(isPickup(next.carrier) ? "" : next.carrier ?? "");
   };
+  const sendsTerms = Boolean(delivery) && (delivery !== deliveryOf(shipment) || (termsTouched && delivery !== (shipment.terms ?? "")));
   const save = async () => {
     if (!canEdit) return;
     const records = canEditHead && !shipped ? directory.changes(pickup) : {};
@@ -298,7 +303,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         if (contact.trim() !== (shipment.contact ?? "").trim()) head.contact = contact.trim();
         if (phone.trim() !== (shipment.phone ?? "").trim()) head.phone = phone.trim();
         if (warehouseNote.trim() !== shipment.note.trim()) head.note = warehouseNote.trim();
-        if (delivery && delivery !== deliveryOf(shipment)) head.terms = delivery;  // не меняли — не шлём и у старой записи без условий
+        if (sendsTerms) head.terms = delivery;
         // Самовывоз не хранит ни адреса, ни перевозчика: скрытого форма не шлёт.
         if (delivery && !pickup && (carrier ?? "").trim() !== (shipment.carrier ?? "").trim()) head.carrier = (carrier ?? "").trim();
         if (!shipped && !pickup && (point ?? "").trim() !== (shipment.shipping_point ?? "").trim()) head.shipping_point = point.trim();
@@ -333,7 +338,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const dirty = canEdit && ([[updType, shipment.upd_type], [updNumber, shipment.upd_number], [updDate, shipment.upd_date]].some(([now, was]) => (now ?? "") !== (was ?? ""))
     || (Boolean(removedUrl) && shipment.upd_url === removedUrl)
     || (canEditHead && ([[receiver, shipment.receiver], [contact, shipment.contact], [phone, shipment.phone], [point, shipment.shipping_point],
-      [warehouseNote, shipment.note], [delivery, deliveryOf(shipment)], [carrier, isPickup(shipment.carrier) ? "" : shipment.carrier]].some(([now, was]) => (now ?? "").trim() !== (was ?? "").trim())
+      [warehouseNote, shipment.note], [sendsTerms ? "1" : "", ""], [delivery, deliveryOf(shipment)], [carrier, isPickup(shipment.carrier) ? "" : shipment.carrier]].some(([now, was]) => (now ?? "").trim() !== (was ?? "").trim())
       || Object.keys(directory.changes(pickup)).length > 0)));
   const gaps = shipment.missing_data;
   if (correcting && grantedEdit && canCorrectHistory && historical) return <ShipmentHistoryWindow
@@ -358,7 +363,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
             if (patch.contact !== undefined) setContact(patch.contact);
             if (patch.phone !== undefined) setPhone(patch.phone);
             if (patch.shipping_point !== undefined) setPoint(patch.shipping_point);
-            if (patch.terms !== undefined) setDelivery(patch.terms);
+            if (patch.terms !== undefined) { setDelivery(patch.terms); setTermsTouched(true); }
             if (patch.carrier !== undefined && patch.carrier !== PICKUP_CARRIER) setCarrier(patch.carrier);
             if (patch.upd_type !== undefined) setUpdType(patch.upd_type);
           }} />
@@ -405,7 +410,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
       <ItemCorrections notes={opened.corrections} hint={historical && !recentShipment(opened, shopNow())
         ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <ServerSaid done={result.done} said={[...new Set([...result.said, ...notClosed(shipment)])]} />
+      <ServerSaid done={result.done} said={[...new Set([...result.said, ...notUpd])]} />
       <div className="ship-actions"><span className="ship-actions-end">
         {canEditHead && <button type="button" className="secondary" disabled={saving || reading} onClick={async () => {
           setSaving(true); setError(""); setResult(NOTHING);

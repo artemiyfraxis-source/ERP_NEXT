@@ -86,5 +86,8 @@
 .dispatch-card > .page-head { flex-flow: row nowrap; align-items: flex-start; }
 .dispatch-card > .page-head h2 { flex: 1 1 auto; min-width: 0; }
 .dispatch-card > .page-head .win-x { flex: none; }
+.board-step.is-warn { border-color: var(--warn-border); background: var(--warn-soft); }
+.intake-file a.link-button { text-decoration: none; }
+.intake-file a.link-button:hover { text-decoration: underline; }
 .kb-loss { margin: 12px 0 0; }
 .dispatch-card .dispatch-actions { justify-content: flex-end; }

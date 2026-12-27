@@ -143,6 +143,22 @@ it("a УПД file is read: № and date appear with the grey «из файла»
   expect(screen.getByRole("link", { name: /Открыть файл УПД/ })).toHaveAttribute("href", "/api/shipping/files/f1");
 });
 
+it("слова прошлого сохранения не остаются над новым файлом: «файл — не УПД» было о другой отправке", async () => {
+  const why = "Нельзя закрыть: приложенный файл — не УПД";
+  const answer = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => String(input).endsWith("/s9/documents")
+    ? json({ shipment: { ...ship({ id: "s9", version: 4, status: "Отгружена", upd_number: "77", upd_url: "/f" }), not_closed_why: why } }) : answer(input, init));
+  const left = ship({ id: "s9", pl_number: "PL9-1", upd_url: "/f", track_number: "T", missing_ship: ["№ УПД"] });
+  render(<ShipmentDataTable shipments={[ship({ upd_number: "1" }), left]} rights={manager} reload={vi.fn()} />);
+  fireEvent.click(cellOf("внести: № УПД"));
+  const input = screen.getByRole("textbox", { name: /№ УПД/ });
+  fireEvent.change(input, { target: { value: "77" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect((await screen.findByText(why)).closest(".warning-inline")).toBeInTheDocument();
+  fireEvent.change(await screen.findByLabelText(/^Файл: Файл УПД/), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  await waitFor(() => expect(screen.queryByText(why)).toBeNull());
+});
+
 it("when the file cannot be read it is still attached and № / дата stay «внести»", async () => {
   scanOk = false;
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);

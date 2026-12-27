@@ -506,10 +506,56 @@ it("при открытом перевыпуске вопросы из «⋯» �
   expect(writes()).toEqual([]);
 });
 
-it("отгруженная с файлом «не УПД»: причина незакрытия стоит в карточке, у закрывшейся её нет", () => {
-  const why = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО";
-  const view = render(<ShipHost value={shipment({ upd_url: "/api/shipping/files/f1", not_closed_why: why })} />);
-  expect(screen.getByText(why).closest(".warning-inline")).toBeInTheDocument();
-  view.rerender(<ShipHost value={shipment({ upd_url: "/api/shipping/files/f1", status: "Закрыта" })} />);
-  expect(screen.queryByText(why)).toBeNull();
+/* Уехала со всеми данными, но файл — не УПД (F13, 27.12.2026): причину сервер говорит только в ответе об одной отправке. */
+const NOT_UPD = "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО";
+const FILE = { upd_url: "/api/shipping/files/f1" };
+const tile = () => document.querySelector<HTMLElement>('[data-step="УПД"]')!;
+
+it("файл — не УПД: карточка спрашивает об одной отправке, плитка без галочки, причина вверху; закрылась — ничего нет", async () => {
+  fetcher.mockImplementation(async (input: RequestInfo | URL) => json(String(input).includes("?shipment=s1") ? { shipments: [shipment({ ...FILE, not_closed_why: NOT_UPD })] } : {}));
+  const view = render(<ShipHost value={shipment(FILE)} />);
+  const reason = await screen.findByText(NOT_UPD);
+  expect(reason.closest(".warning-inline")).toBeInTheDocument();
+  expect(reason.compareDocumentPosition(tile()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(tile()).toHaveTextContent("файл — не УПД");
+  expect(tile()).not.toHaveTextContent("✓");
+  expect(tile()).toHaveClass("is-warn");
+  expect(tile()).not.toHaveClass("is-done");
+  view.rerender(<ShipHost value={shipment({ ...FILE, version: 6, status: "Закрыта" })} />);
+  expect(screen.queryByText(NOT_UPD)).toBeNull();
+  expect(tile()).toHaveTextContent("✓");
+});
+
+it("о закрытии не спрашивает, когда по полям видно, чего не хватает, и у неотгруженной", () => {
+  for (const value of [shipment(), shipment({ ...FILE, upd_number: "" }), shipment({ ...FILE, status: "Упакована", shipped_at: null }), shipment({ ...FILE, status: "Закрыта" })]) {
+    render(<ShipHost value={value} />);
+    cleanup();
+  }
+  expect(sent().filter((call) => call.url.includes("?shipment="))).toEqual([]);
+});
+
+it("№ → причина → новый файл: причины больше нет нигде", async () => {
+  const left = shipment({ ...FILE, upd_number: "" });
+  fetcher.mockImplementation(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/documents")) return json({ shipment: shipment({ ...FILE, version: 6, not_closed_why: NOT_UPD }) });
+    if (url.endsWith("/upd-scan/file")) return json({ id: "j1", status: "done", result: { scan_file: "f.pdf", recognised: { upd_number: "", upd_date: "", invoice_number: "" } } });
+    if (url.endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", shipment: shipment({ ...FILE, version: 7, status: "Закрыта" }) });
+    return json({});
+  });
+  function Live() {
+    const [value, setValue] = useState<Record<string, unknown>>(left);
+    return <IntakeCardWindow card={shipCard(value)} rights={FULL} focus={null} busy={false} docLink={() => null} piecesReady={() => 0} onAccept={vi.fn()} shares={() => []} onAction={vi.fn()}
+      onShipment={(next) => setValue(next as unknown as Record<string, unknown>)} onHistory={vi.fn()} onConflict={vi.fn()} onDelivery={vi.fn()} onReload={vi.fn()} onRollback={vi.fn()} onPrintLabel={vi.fn()} close={vi.fn()} />;
+  }
+  render(<Live />);
+  fireEvent.click(screen.getByRole("button", { name: /^внести: № УПД/ }));
+  const number = screen.getByRole("textbox", { name: /№ УПД/ });
+  fireEvent.change(number, { target: { value: "УПД-1" } });
+  fireEvent.keyDown(number, { key: "Enter" });
+  expect(await screen.findAllByText(NOT_UPD)).toHaveLength(1);  // одна причина — одно место
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File(["%PDF-1.4"], "upd.pdf", { type: "application/pdf" })] } });
+  await waitFor(() => expect(tile()).toHaveTextContent("✓"));
+  expect(screen.queryByText(NOT_UPD)).toBeNull();
+  expect(screen.queryByText("Сохранено")).toBeNull();
 });

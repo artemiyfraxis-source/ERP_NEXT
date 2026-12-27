@@ -89,6 +89,8 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const noUpd = shipment.upd_type === "БЕЗ УПД";
 
   const [said, setSaid] = useState<string[]>([]);
+  // Почему отгруженная не закрылась, карточка говорит вверху, пока файл не заменят: здесь — остальное.
+  const told = said.filter((text) => !notClosed(shipment).includes(text));
   /** Одна правка: шапка → документы → «Для перевозчика»; что успело сохраниться — в экран, отказ — словами сервера. */
   const save = async (draft: ShipmentDraft, records: RecordIds = {}) => {
     setSaid([]);
@@ -124,7 +126,7 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
-    setFileBusy(true); setFileError("");
+    setFileBusy(true); setFileError(""); setSaid([]);
     try {
       // Файл читается: № и дата документа встают в отправку сами; не прочиталось — файл приложен, № и дата «внести».
       const result = await attachUpdFile(shipment, file, (typed, found) =>
@@ -151,7 +153,7 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
     <span className="intake-field-label">Файл УПД</span>
     <span className="intake-field-value intake-file" data-label="Файл УПД">
       {shipment.upd_url
-        ? <a href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${name}`}>Открыть файл</a>
+        ? <a className="link-button" href={shipment.upd_url} target="_blank" rel="noreferrer" aria-label={`Открыть файл УПД ${name}`}>Открыть файл</a>
         : noUpd || !shipment.upd_type ? dash : fileGap && canFile ? null : <span className="muted">файл не приложен</span>}
       {canFile && <>
         <button type="button" className={fileGap && !shipment.upd_url ? "gap-cell-btn" : "link-button"} disabled={fileBusy} aria-label={`${shipment.upd_url ? "Заменить" : "Загрузить"} файл УПД ${name}`}
@@ -178,8 +180,7 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const any = (keys: DraftKey[]) => keys.some(can);
 
   return <div className="intake-info">
-    {/* Отгруженная с файлом «не УПД» не закрывается: причина стоит в карточке, пока файл не заменят. */}
-    <ServerSaid done={said.length > 0 ? "Сохранено" : ""} said={[...new Set([...said, ...notClosed(shipment)])]} />
+    {told.length > 0 && <ServerSaid done="Сохранено" said={told} />}
     <div className="intake-panels">
       <EditSection scope={shipment.id} title="Документы" editable={any(docKeys)} values={values(docKeys)} onSave={save}>
         <div className="intake-fields">

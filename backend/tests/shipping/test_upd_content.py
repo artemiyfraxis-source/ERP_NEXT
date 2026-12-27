@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import select, update
 
 from app.main import app
-from app.modules.shipping.infrastructure import ShippingFileRow
+from app.modules.shipping.infrastructure import ShippingFileRow, SqlAlchemyUpdFileRepository
 from app.shared.file_types import is_upd_document
 from tests.shipping.test_api import shipping_api  # noqa: F401 — fixture
 from tests.shipping.test_documents_api import _shipment, _stocked
@@ -80,9 +80,10 @@ def test_a_signature_alone_is_refused_in_its_own_words(shipping_api, content, na
     assert refused.status_code == 422 and refused.json()["detail"].startswith("Это файл подписи, а не УПД: приложите сам документ")
 
 
-def test_a_real_document_with_a_signature_name_is_still_taken(shipping_api):  # noqa: F811
+@pytest.mark.parametrize("name", ["pdf", "xml 1251", "xml utf-16", "zip xml", "jpg", "tiff"])
+def test_a_real_document_with_a_signature_name_is_still_taken(shipping_api, name):  # noqa: F811
     client = shipping_api
-    assert _upload(client, _paper(client), name="upd.pdf.sig").status_code == 200
+    assert _upload(client, _paper(client), content=REAL[name], name="upd.sig").status_code == 200
 
 
 def test_a_broken_archive_is_a_refusal_not_a_crash(shipping_api):  # noqa: F811
@@ -135,13 +136,13 @@ def test_an_old_fake_file_does_not_close_the_shipment_and_the_answer_says_why(sh
     left = _ship_with_stored(client, b"hello")
     assert (left["closed"], left["shipment"]["status"]) == (False, "Отгружена")
     assert left["why"] == "Нельзя закрыть: приложенный файл — не УПД. Замените его на PDF, фото или файл ЭДО"
-    # Причина — в самой отправке: в этом ответе, в списке и после правки №, когда вносить больше нечего.
-    listed = lambda: client.get("/api/shipping/shipments").json()["shipments"][0]  # noqa: E731
-    assert left["shipment"]["not_closed_why"] == listed()["not_closed_why"] == left["why"]
+    # Причина — в самой отправке: в этом ответе, в ответе о ней одной и после правки №, когда вносить больше нечего.
+    one = lambda: client.get("/api/shipping/shipments", params={"shipment": left["shipment"]["id"]}).json()["shipments"][0]  # noqa: E731
+    assert left["shipment"]["not_closed_why"] == one()["not_closed_why"] == left["why"]
     documents = {"upd_type": "БУМАГА", "upd_url": left["shipment"]["upd_url"], "track_number": ""}
     path = f"/api/shipping/shipments/{left['shipment']['id']}/documents"
     without = client.put(path, json={"version": left["shipment"]["version"], "upd_number": "", **documents}).json()["shipment"]
-    assert "not_closed_why" not in without and "not_closed_why" not in listed()  # не хватает и № — это видно по полям
+    assert "not_closed_why" not in without and "not_closed_why" not in one()  # не хватает и № — это видно по полям
     left["shipment"] = client.put(path, json={"version": without["version"], "upd_number": "78", **documents}).json()["shipment"]
     assert (left["shipment"]["status"], left["shipment"]["not_closed_why"]) == ("Отгружена", left["why"])
     url = f"/api/shipping/shipments/{left['shipment']['id']}"
@@ -149,7 +150,20 @@ def test_an_old_fake_file_does_not_close_the_shipment_and_the_answer_says_why(sh
     assert by_hand.status_code == 422 and by_hand.json()["detail"] == left["why"]
     # Настоящий файл — и отправка закрывается сама.
     closed = _upload(client, left["shipment"]).json()["shipment"]
-    assert closed["status"] == "Закрыта" and "not_closed_why" not in closed and "not_closed_why" not in listed()
+    assert closed["status"] == "Закрыта" and "not_closed_why" not in closed and "not_closed_why" not in one()
+
+
+def test_the_list_opens_no_file(shipping_api, monkeypatch):  # noqa: F811
+    """Доска перечитывает список постоянно, а файл — до 20 МБ: причину незакрытия говорит только ответ об одной отправке."""
+    client = shipping_api
+    left = _ship_with_stored(client, b"hello")
+    opened = []
+    read = SqlAlchemyUpdFileRepository.get
+    monkeypatch.setattr(SqlAlchemyUpdFileRepository, "get", lambda self, file_id: opened.append(file_id) or read(self, file_id))
+    (row,) = client.get("/api/shipping/shipments").json()["shipments"]
+    assert opened == [] and "not_closed_why" not in row and row["status"] == "Отгружена"
+    (row,) = client.get("/api/shipping/shipments", params={"shipment": left["shipment"]["id"]}).json()["shipments"]
+    assert len(opened) == 1 and row["not_closed_why"] == left["why"]
 
 
 def test_a_lost_file_does_not_close_and_a_link_of_a_moved_shipment_still_does(shipping_api):  # noqa: F811

@@ -48,13 +48,15 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
   // Карточка — какой её открыли: изменил её за это время другой — сервер откажет (409), а не примет старый текст поверх.
   const [card, setCard] = useState(stored);
   const directory = useDirectory({ project, stored: card });
-  // Условие шлём, только когда человек его сменил: у старой карточки «Самовывоз» стоит в перевозчике, и правка комментария не
-  // должна переводить проект на самовывоз — вместе с ним сервер снял бы свои адреса КБ.
+  // Условие шлём, только когда человек трогал это поле: у старой карточки «Самовывоз» стоит в перевозчике, и правка комментария не
+  // должна ничего решать за него. Тронул — шлём и то же, что показано: иначе «условия доставки» такой карточке не записать.
+  const [termsTouched, setTermsTouched] = useState(false);
   const moved = delivery !== formOf(card).delivery;
+  const sendsTerms = moved || (termsTouched && delivery !== (card?.terms ?? ""));
   const loss = usePickupLoss(project, moved ? delivery : "", "");
-  const dirty = JSON.stringify(form) !== JSON.stringify(formOf(card)) || Object.keys(directory.changes(pickup)).length > 0;
+  const dirty = sendsTerms || JSON.stringify(form) !== JSON.stringify(formOf(card)) || Object.keys(directory.changes(pickup)).length > 0;
   useUnsavedGuard(embedded && dirty, `Данные доставки проекта ${project}`);
-  const adopt = (next: ProjectAddressee) => { setCard(next); directory.reset(); setForm(formOf(next)); };
+  const adopt = (next: ProjectAddressee) => { setCard(next); directory.reset(); setForm(formOf(next)); setTermsTouched(false); };
 
   const save = async () => {
     const records = directory.changes(pickup);
@@ -67,7 +69,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
       const text: Array<[keyof ProjectAddressee, string]> = [["receiver", receiver], ["phone", phone], ["contact", contact]];
       for (const [key, value] of text) if (value.trim() !== was(key)) fields[key] = value.trim();
       if (!pickup && point.trim() !== was("shipping_point")) fields.shipping_point = point.trim();
-      if (moved) fields.terms = delivery || null;
+      if (sendsTerms) fields.terms = delivery || null;
       if (!pickup && delivery && (moved || (carrierTrip && carrier.trim() !== was("carrier")))) fields.carrier = carrier.trim();
       if (updType !== (card?.upd_type ?? "")) fields.upd_type = updType || null;
       if (canManage) for (const [key] of REQUISITES) if (requisites[key].trim() !== was(key)) fields[key] = requisites[key].trim();
@@ -95,6 +97,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
           stored={{ phone: card?.phone ?? "" }} directory={directory}
           onChange={(patch) => {
             const { terms, shipping_point, upd_type, carrier: chosen, ...person } = patch;
+            if (terms !== undefined) setTermsTouched(true);
             put({ ...person, ...(terms !== undefined ? { delivery: terms } : {}), ...(shipping_point !== undefined ? { point: shipping_point } : {}), ...(upd_type !== undefined ? { updType: upd_type } : {}),
               // «Самовывоз» перевозчиком — метка общего поля: выбранный раньше перевозчик ждёт в черновике.
               ...(chosen !== undefined && chosen !== PICKUP_CARRIER ? { carrier: chosen } : {}) });

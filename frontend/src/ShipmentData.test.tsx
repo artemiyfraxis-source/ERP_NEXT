@@ -298,6 +298,28 @@ describe("ShipmentDataWindow read-only mode", () => {
     expect(close).not.toHaveBeenCalled();
   });
 
+  it("старая отправка: способ доставки тронули — условие уходит, даже если выбрали то же «Самовывоз»", async () => {
+    const head = vi.spyOn(shippingApi, "head").mockResolvedValue({ shipment: { ...shipment, terms: "САМОВЫВОЗ", carrier: "", version: 5 } });
+    render(<ShipmentDataWindow shipment={{ ...shipment, terms: null, carrier: "Самовывоз", shipping_point: "" }} stage="packed" close={vi.fn()} onSaved={vi.fn()} />);
+    for (const value of ["ДОСТАВКА ТК", "САМОВЫВОЗ"]) fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(head).toHaveBeenCalledWith(shipment.id, { version: 4, terms: "САМОВЫВОЗ" }));
+  });
+
+  it("№ → «файл — не УПД» → новый файл: причина прежнего файла не остаётся", async () => {
+    const why = "Нельзя закрыть: приложенный файл — не УПД";
+    const left = { ...historical, status: "Отгружена", upd_type: "БУМАГА", upd_number: "", upd_url: "/api/shipping/files/f1" } as Shipment;
+    vi.spyOn(shippingApi, "documents").mockResolvedValue({ shipment: { ...left, upd_number: "77", version: 5, not_closed_why: why } as Shipment });
+    vi.spyOn(shippingApi, "updScan").mockReturnValue({ scanFile: async () => ({ id: "j", status: "done", result: { scan_file: "f.pdf", recognised: { upd_number: "", upd_date: "", invoice_number: "" } } }) } as never);
+    vi.spyOn(shippingApi, "applyUpdScan").mockResolvedValue({ status: "applied", invoice: "", shipment: { ...left, upd_number: "77", version: 7, status: "Закрыта" } as Shipment });
+    render(<ShipmentDataWindow shipment={left} close={vi.fn()} onSaved={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("№ УПД"), { target: { value: "77" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByText(why)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["%PDF-1.4"], "upd.pdf", { type: "application/pdf" })] } });
+    await waitFor(() => expect(screen.queryByText(why)).toBeNull());
+  });
+
   it("самовывоз отправки не шлёт ни скрытого адреса, ни перевозчика", async () => {
     const head = vi.spyOn(shippingApi, "head").mockResolvedValue({ shipment: { ...shipment, terms: "САМОВЫВОЗ", carrier: "", shipping_point: "", version: 5 } });
     render(<ShipmentDataWindow shipment={{ ...shipment, terms: "ДОСТАВКА ТК", carrier: "СДЭК" }} stage="packed" close={vi.fn()} onSaved={vi.fn()} />);

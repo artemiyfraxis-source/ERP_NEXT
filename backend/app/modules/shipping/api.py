@@ -898,11 +898,13 @@ def shipments(
             # Repository applies shipment-day ordering before the bounded journal selection.
             rows = uow.shipments.list(limit)
         notes = uow.corrections.notes_of_shipments([item.id for item in rows])
-        why = {item.id: text for item in rows if (text := not_closed_why(item, uow))}
+        # Почему отгруженная не закрылась — только в ответе об одной отправке: ради него читается весь файл УПД (до 20 МБ), а
+        # список доска перечитывает постоянно.
+        why = not_closed_why(rows[0], uow) if shipment is not None else ""
     # `corrections` — только в списке и только у исправленных: ответы команд отправки его не несут, экран оставляет прежнее.
     return {"shipments": [
         {**_shipment_result(item), **({"corrections": [correction_note(note) for note in notes[item.id]]} if item.id in notes else {}),
-         **({"not_closed_why": why[item.id]} if item.id in why else {})}
+         **({"not_closed_why": why} if why else {})}
         for item in rows]}
 
 
