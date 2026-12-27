@@ -1,6 +1,9 @@
 """ОТК, «Размеры»: измеренный размер — только положительное число; своя строка на каждый размер с допуском; пункты про
 печать и этикетки — в «Маркировке»; записанные раньше результаты читаются как были (L12-qc-dim, Q7)."""
 
+from dataclasses import replace
+from decimal import Decimal
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -14,10 +17,14 @@ from app.modules.production.qc_checklist import NO_NORM, ChecklistFacts, build_c
 from app.modules.production.qc_items import (
     DIMENSION_REFUSAL,
     ReviewCheck,
+    ReviewState,
+    batch_suggestions,
+    dimension_defect,
     dimension_value,
     out_of_tolerance,
     tolerance_range,
 )
+from app.modules.production.vswr import LossVerdict, VswrVerdict
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_board_projects import _statements
 from tests.production.test_qc_dims_control import _control
@@ -267,3 +274,40 @@ def test_a_card_with_many_toleranced_points_costs_no_more_statements(production_
     assert len(_dim_rows(_card(client, serial2))) == 30
     assert _statements(client, f"/api/production/qc/items/{serial2}") <= few + 2
     assert _statements(client, "/api/production/qc/board") <= board_few * 2
+
+# --- «Принять партию»: дефекты изделия, которое партией не принять (проверка #1716) ------------------------------------
+
+PLAN = {"4.1.1", "4.3.14", "5.8.1", "5.8.2", "4.13.1"}
+
+
+@pytest.mark.parametrize("title,criterion,codes,expected", [   # те же случаи, что у окна изделия (`dimensionDefect`)
+    ("Размеры", "длина 500 мм", PLAN, "4.1.1"), ("Размеры", "длина 500 мм", set(), None),
+    ("Размер: высота обжима", "1,14 - 1,24 мм", PLAN, "4.3.14"), ("Размеры", "длина 500 мм; высота обжима 1,2 мм", PLAN, None),
+    ("Размеры", "длина зачистки 6 мм", PLAN, None), ("Размеры", "по КД", PLAN, None)])
+def test_a_failed_size_gets_a_code_only_when_its_kind_is_named_and_the_plan_has_it(title, criterion, codes, expected):
+    check = replace(_check(criterion, "510"), title=title, result="fail")
+    assert dimension_defect(check, codes) == (expected, f"{title} — не годно", f"510 мм; требование: {criterion}")
+
+
+def _measured(vswr="pass", loss="pass", peak="1.2", incomplete=False):
+    verdict = VswrVerdict(vswr)
+    outcome = VswrVerdict.FAIL if loss == "fail" else verdict
+    return SimpleNamespace(outcome=outcome, verdict=verdict, incomplete=incomplete, loss_verdict=LossVerdict(loss), max_vswr=Decimal(peak),
+                           max_vswr_mhz=Decimal("1800"), norm_vswr_max=Decimal("1.35"), loss_peak_db=Decimal("1.9"),
+                           loss_peak_mhz=Decimal("3000"), loss_norm_db=Decimal("1.5"), verdict_reason="")
+
+
+def test_every_failed_check_is_suggested_and_an_incomplete_measurement_is_not_a_defect():
+    failed = replace(_check("длина 500 мм", "510"), result="fail")
+    passed = replace(_check("длина 500 мм", "500"), position=2, result="ok")
+    review = SimpleNamespace(state=ReviewState.OPEN, checks=(failed, passed))
+    size = ("4.1.1", "Размер: длина — не годно", "510 мм; требование: длина 500 мм")
+    vswr = ("5.8.1", "КСВН вне нормы", "1,42 при 1 800 МГц > 1,35")
+    loss = ("5.8.2", "Затухание сборки выше нормы", "1,90 дБ при 3 000 МГц > 1,50 дБ")
+    assert batch_suggestions(None, _measured("fail", peak="1.42"), PLAN) == [vswr]
+    assert batch_suggestions(None, _measured(loss="fail"), PLAN) == [loss]
+    assert batch_suggestions(review, _measured("fail", "fail", "1.42"), PLAN) == [vswr, loss, size]
+    assert batch_suggestions(review, _measured("fail", incomplete=True), PLAN) == [size]
+    assert batch_suggestions(None, _measured("fail", incomplete=True), PLAN) == []
+    assert batch_suggestions(review, None, set()) == [(None, *size[1:])]
+    assert batch_suggestions(SimpleNamespace(state=ReviewState.REWORK, checks=(failed,)), None, PLAN) == []

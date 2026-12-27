@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { formatDay, formatMoment, formatNumber, formatRecordedDay } from "./format";
 import { PageWindow } from "./PageWindow";
-import { QcRejectWindow, vswrDefectCode } from "./QcRejectWindow";
-import { qualityApi, type QcItemCard, type QcItemCheck, type QcLoss, type QcVswr } from "./qualityApi";
+import { defectLabel, MAX_DEFECTS } from "./QcDefectPicker";
+import { QcDecisionWindow, QcRejectWindow, vswrDefectCode, type DefectPrefill } from "./QcRejectWindow";
+import { qualityApi, type QcBoardItem, type QcDisposition, type QcItemCard, type QcItemCheck, type QcLoss, type QcVswr } from "./qualityApi";
 import { VswrUploadWindow } from "./VswrSection";
 import { isVectorAnalyser, suitsCheck } from "./instrumentKind";
-import { useCanPrint, useCanSee } from "./rights";
+import { useCanAct, useCanPrint, useCanSee } from "./rights";
+import { scanText } from "./vnaScan";
 import "./qcItemWindow.css";
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
@@ -23,16 +25,31 @@ export function vswrLine(vswr: QcVswr): string {
 }
 
 /** Текст дефекта «КСВН вне нормы» из РЕАЛЬНЫХ значений замера и нормы: «> норма» — только когда пик выше нормы; иначе причина
- *  сервера (полоса замера не покрывает норму, затухание), а не выдуманное сравнение. */
-export function vswrDefectText(vswr: QcVswr, loss?: QcLoss | null): string {
+ *  сервера (полоса замера не покрывает норму), а не выдуманное сравнение. */
+export function vswrDefectText(vswr: QcVswr): string {
   const peak = `КСВН ${num(vswr.max_vswr)} при ${num(vswr.max_vswr_mhz, 0)} МГц`;
   const norm = vswr.norm_vswr_max;
   if (norm != null && vswr.max_vswr > norm) return `${peak} > ${num(norm)}`;
   if (vswr.verdict_reason) return `${peak}${norm != null ? `, норма ≤ ${num(norm)}` : ""}: ${vswr.verdict_reason}`;
-  if (vswr.loss_verdict === "fail" && loss?.peak_db != null) {
-    return `Затухание ${num(loss.peak_db)} дБ${loss.peak_mhz != null ? ` при ${num(loss.peak_mhz, 0)} МГц` : ""}${loss.norm_db != null ? ` > ${num(loss.norm_db, 1)} дБ` : ""}; ${peak}${norm != null ? `, норма ≤ ${num(norm)}` : ""}`;
-  }
   return `${peak}${norm != null ? `, норма ≤ ${num(norm)}` : ""}${vswr.stand_note ? `; ${vswr.stand_note}` : ""}`;
+}
+
+/** Текст дефекта «Затухание выше нормы»: измеренное число и норма; числа нет (старый замер) — без него. */
+export const lossDefectText = (loss?: QcLoss | null): string => loss?.peak_db == null ? "затухание выше нормы"
+  : `Затухание ${num(loss.peak_db)} дБ${loss.peak_mhz != null ? ` при ${num(loss.peak_mhz, 0)} МГц` : ""}${loss.norm_db != null ? ` > ${num(loss.norm_db)} дБ` : ""}`;
+
+/** Дефекты негодного замера — по виду проверки, что не прошла: КСВН, затухание или оба; код — из плана изделия (СТО, разд. 5.8).
+ *  «Не годен» замер и по одному затуханию: тогда КСВН выше нормы в пределах погрешности ВАЦ — не дефект (причина сервера
+ *  «КСВН … при норме …», а не «… выше нормы …», `decide_by_rule`). */
+export function measureDefects(vswr: QcVswr | null, loss: QcLoss | null | undefined, defects: QcItemCard["defects"]): DefectPrefill[] {
+  if (vswr?.verdict !== "fail") return [];
+  const planned = (kind: RegExp) => defects.find((row) => /^5\.8(\.|$)/.test(row.section) && kind.test(row.defect))?.code;
+  const lossFailed = (vswr.loss_verdict ?? loss?.verdict) === "fail";
+  const over = vswr.norm_vswr_max != null && vswr.max_vswr > vswr.norm_vswr_max && !/КСВН [\d,]+ при норме/.test(vswr.verdict_reason ?? "");
+  return [
+    ...(over || !lossFailed ? [{ code: planned(/КСВН/i) ?? vswrDefectCode(defects), description: vswrDefectText(vswr) }] : []),
+    ...(lossFailed ? [{ code: planned(/затухан/i) ?? null, name: "Затухание сборки выше нормы", description: lossDefectText(loss) }] : []),
+  ];
 }
 
 /** «≤ 2,4 дБ» — критерий строки «Затухание»; нормы нет (в замере или в ЭТК) — «норма не задана (причина)». */
@@ -74,6 +91,29 @@ export function criterionText(text: string): string {
 export function resultValue(value: string): string {
   return /^-?\d+\.\d+$/.test(value.trim()) ? formatNumber(Number(value), { digits: 2, minDigits: 2 }) : value;
 }
+
+/** Строка чек-листа изделия, принятого партией ОТК, которую по изделию не проверяли (сервер: `BATCH_VALUE`). «Не требуется»
+ *  сказать нельзя: что требовала ЭТК, у такой строки уже не записано. */
+const byBatchOnly = (check: QcItemCheck) => check.value === "партией" && !check.result && !check.required;
+const notCheckedText = (check: QcItemCheck) => `принято партией, ${NEEDS_INSTRUMENT.has(check.kind) ? "не измерялось" : "отдельно не проверялось"}`;
+
+/** Дефект из «Размеров — не годно»: измеренное значение и требование строки. Код СТО — только когда вид размера назван
+ *  однозначно и код есть в плане изделия; иначе дефект без кода, под именем самой проверки. То же правило у «Принять партию»
+ *  на сервере (`qc_items.dimension_defect`). */
+export function dimensionDefect(check: Pick<QcItemCheck, "title" | "criterion" | "value">, defects: QcItemCard["defects"]): DefectPrefill {
+  const criterion = criterionText(check.criterion);
+  const text = `${check.title} ${criterion}`.toLocaleLowerCase("ru");
+  const height = /высот\S* обжима/.test(text), length = /длин/.test(text) && !/зачист|разделк|луж|трубк/.test(text);
+  const code = height === length ? null : height ? "4.3.14" : "4.1.1";
+  const value = check.value.trim() ? `${resultValue(check.value)} мм` : "";
+  return { code: code && defects.some((row) => row.code === code) ? code : null, name: `${check.title} — не годно`,
+    description: [value, criterion && `требование: ${criterion}`].filter(Boolean).join("; ").slice(0, 500) };
+}
+
+/** Дефект забракованного изделия словами: «5.8.1 КСВН вне нормы — разъём А»; старые решения — характер и описание. */
+export const rejectText = (item: Pick<QcBoardItem, "defects" | "defect_character" | "defect_description">): string =>
+  item.defects?.length ? item.defects.map((defect) => [defectLabel(defect), defect.location].filter(Boolean).join(" — ")).join("; ")
+    : [item.defect_character, item.defect_description].filter(Boolean).join(" — ");
 
 const SHORT_TITLE: Record<string, string> = { visual: "осмотр", dimensions: "размеры", marking: "маркировка", vswr: "КСВН", continuity: "прозвонка", insulation: "изоляция" };
 
@@ -138,7 +178,8 @@ export const checkPoints = (check: QcItemCheck): string[] =>
 function ResultText({ check, pressed = false }: { check: QcItemCheck; pressed?: boolean }) {
   if (!check.result) return null;
   const who = [check.checked_by, formatMoment(check.checked_at)].filter(Boolean).join(" · ");
-  const value = check.value ? resultValue(check.value) : "";
+  // Набранный размер стоит в поле ввода рядом — под ним его не повторяем.
+  const value = check.value && !(pressed && check.kind === "dimensions") ? resultValue(check.value) : "";
   const verdict = pressed ? value : [check.result === "ok" ? "годно" : "не годно", value].filter(Boolean).join(" · ");
   return <span className="qci-result">
     {verdict && <b className={check.result === "ok" ? "tone-ok" : "tone-danger"}>{verdict}</b>}
@@ -226,6 +267,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const [values, setValues] = useState<Record<number, string>>({});
   const [returning, setReturning] = useState(false);
   const [rejecting, setRejecting] = useState(false);
+  const [disposing, setDisposing] = useState(false);
   const [upload, setUpload] = useState<{ overview: VswrTaskOverview; capture: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   // Отгруженное без решения: контролёр сам открыл форму, чтобы записать проверку задним числом.
@@ -233,6 +275,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const panelRef = useRef<HTMLDivElement>(null);
   const canPrint = useCanPrint();
   const seesQuality = useCanSee("quality");
+  // Решение по браку — «Производство» на правку, как на доске ОТК (сервер: `production_edit_principal`).
+  const canDecide = useCanAct("production");
   const flowStarted = useRef(false);
   const loadSeq = useRef(0);
 
@@ -249,7 +293,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   }
   // Другое изделие — чистая карточка: ни выбранных СИ, ни набранных значений, ни причины доработки прежнего.
   useEffect(() => {
-    setCard(null); setPicked({}); setShowAll({}); setStepsOpen({}); setReopened({}); setValues({}); setReturning(false); setError(""); setNotice(""); setBackdated(false);
+    setCard(null); setPicked({}); setShowAll({}); setStepsOpen({}); setReopened({}); setValues({}); setReturning(false); setDisposing(false); setError(""); setNotice(""); setBackdated(false);
     flowStarted.current = false;
   }, [serialId]);
   useEffect(() => { void load(); }, [serialId, refreshKey]);
@@ -321,6 +365,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   // «Без проверки», но ЭТК велит мерить КСВН этого изделия (координатор 03.12.2026): без замера партию не принять.
   const needsVswr = Boolean(item && item.otk_control?.mode === "none" && item.vswr_missing);
   const accepted = item?.state === "accepted";
+  // Номер брака остаётся за изделием и после решения (доработка, «как есть»): красным — только пока оно брак.
+  const inReject = item?.state === "rejected" || item?.state === "scrapped";
+  const awaitsDecision = item?.state === "rejected" && !item.disposition;
   // Начатая попытка (`review_version`) — уже проверка: её показываем как обычно.
   const blind = Boolean(shippedWithoutQc && item && !item.review_version && !accepted);
   const folded = blind && !backdated;
@@ -393,10 +440,23 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
     if (done && next && next !== serialId) onNavigate?.(next);
   }
 
-  const vswrPrefill = card?.vswr && card.vswr.verdict === "fail" ? {
-    code: vswrDefectCode(card.defects),
-    description: vswrDefectText(card.vswr, card.loss),
-  } : undefined;
+  /** «Решение…» по браку этого изделия — то же окно, что на доске ОТК. */
+  async function dispose(disposition: QcDisposition, act: string) {
+    if (!card) return;
+    const text = `${shortName(card.item) || itemNumber(card.item)} — решение по ${card.item.defect_number || "браку"} записано: ${disposition}`;
+    let done = false;
+    await write(() => qualityApi.dispose(serialId, card.item.review_version, disposition, act), () => { setDisposing(false); done = true; });
+    if (!done) return;
+    if (onDecided) onDecided(text); else setNotice(text);
+    // Кнопка «Решение…» исчезла — фокус на строку этого же изделия, а не в никуда (Esc оттуда закрыл бы всё рабочее место).
+    if (workplace) onNavigate?.(serialId);
+  }
+
+  // Предложенные дефекты — из каждой проверки «не годно» с измеренным значением: КСВН, затухание, «Размеры».
+  const defectPrefill: DefectPrefill[] = card ? [
+    ...measureDefects(card.vswr, card.loss, card.defects),
+    ...card.checks.filter((check) => check.kind === "dimensions" && check.result === "fail").map((check) => dimensionDefect(check, card.defects)),
+  ].slice(0, MAX_DEFECTS) : [];
   // Реестр не пришёл (отказ, пусто): замер не должен быть невозможен — список из приборов задания и ВАЦ стенда.
   const registry: ProductionInstrument[] = instruments.length || !card ? instruments : card.instruments.map((entry) => ({
     id: entry.id, inventory_number: entry.inventory_number, name: entry.name, kind: "Средство измерений", status: "Действует",
@@ -429,6 +489,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           </span>}
           {close && <button type="button" className="secondary small qci-close" aria-label="Закрыть" onClick={close}>Закрыть</button>}
         </div>
+        {(item.defect_number || (inReject && rejectText(item))) && <p className={`qci-defect${inReject ? " bad" : ""}`} role="note" aria-label="Брак изделия">
+          {(item.state === "waiting" || item.state === "open") && <><span className="muted">До доработки:</span>{" "}</>}
+          {item.defect_number && <b className="tabular">{item.defect_number}</b>} <span>{rejectText(item)}</span>
+          {item.disposition && <>{" "}<span className="muted">решение: {item.disposition}{item.act_reference ? `, ${item.act_reference}` : ""}</span></>}</p>}
         {!canQuality && <p className="qci-readonly" role="note">только просмотр{seesQuality && <> · <a className="link-button" href={`?section=quality&item=${serialId}`}>Открыть в ОТК</a></>}</p>}
         {folded ? <>
           {error && <div className="error-banner" role="alert">{error}</div>}
@@ -467,7 +531,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             const folded = workplace && steps.length > 1 && !stepsOpen[check.position];
             return <tr key={check.position} data-check={check.position} className={[check.required ? "" : "qc-optional", check.result === "ok" ? "qci-row-ok" : check.result === "fail" ? "qci-row-fail" : ""].filter(Boolean).join(" ") || undefined}>
             <td className="num">{check.position}</td>
-            <th scope="row">{check.title}{!check.required && <small className="muted"> · не требуется</small>}</th>
+            <th scope="row">{check.title}{!check.required && !byBatchOnly(check) && <small className="muted"> · не требуется</small>}</th>
             <td><ol className={`qci-points${folded ? " qci-clamp" : ""}`}>{(folded ? steps.slice(0, 1) : steps).map((point, index) => <li key={index}>{point}</li>)}</ol>
               {folded && <button type="button" className="link-button qci-more" aria-expanded={false} onClick={() => setStepsOpen((current) => ({ ...current, [check.position]: true }))}>
                 ещё {steps.length - 1} {plural(steps.length - 1, ["шаг", "шага", "шагов"])}</button>}
@@ -490,7 +554,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
               {editable && <span className="qc-result-actions">
                 {check.kind === "marking" && <input aria-label={`Скан этикетки ${number}`} placeholder="Скан этикетки" autoComplete="off" disabled={busy}
                   value={values[check.position] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))}
-                  onKeyDown={(event) => { if (event.key === "Enter" && (values[check.position] ?? "").trim()) { event.preventDefault(); record(check, null, values[check.position]); } }} />}
+                  onKeyDown={(event) => { if (event.key === "Enter" && (values[check.position] ?? "").trim()) { event.preventDefault(); record(check, null, item.factory_number ? scanText(values[check.position]) : values[check.position]); } }} />}
                 {check.kind === "dimensions" && <input aria-label={`Замер «${check.title}»`} placeholder="мм" inputMode="decimal" className="qc-value" disabled={busy}
                   value={shownValue(check)} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))} />}
                 {check.kind === "dimensions" && !shownValue(check) && carried(check) !== "" && <button type="button" className="secondary small qci-carried" disabled={busy}
@@ -505,7 +569,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
               <ResultText check={check} pressed={editable} />
               {(check as QcItemCheck & { out_of_tolerance?: boolean | null }).out_of_tolerance === true
                 && <small className="tone-warn qci-oot" role="status">вне допуска — проверьте замер</small>}
-              {!editable && !check.result && <span className="muted">—</span>}
+              {!editable && !check.result && <span className="muted">{byBatchOnly(check) ? notCheckedText(check) : "—"}</span>}
             </td>
           </tr>; })}</tbody>
         </table></div>}
@@ -535,6 +599,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             {editable && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>На доработку…</button>}
           </>}
           <span className="qci-spacer" />
+          {awaitsDecision && (canDecide ? <button type="button" className="primary" disabled={busy} onClick={() => setDisposing(true)}>Решение…</button>
+            : <span className="qci-hint">Ждёт решения по браку</span>)}
           {!accepted && editable && !outside && problems.length > 0 && <small className="muted qci-hint" role="status">{remainingText(card)}</small>}
           {!accepted && editable && !outside && <button type="button" className="primary" disabled={busy || problems.length > 0 || Boolean(item.etk_unread)} title={item.etk_unread || undefined} onClick={() => void accept()}>
             {nextShort ? `Годно → ${nextShort}` : "Годно"}</button>}
@@ -549,18 +615,23 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             {editable && !outside && <small className="muted qci-hint" role="status">{problems.length > 0 ? remainingText(card) : "все проверки годны"}</small>}
           </>}
           <span className="qci-spacer" />
+          {/* В карточке задания «Решение…» стоит на плитке изделия. */}
+          {awaitsDecision && !embedded && (canDecide ? <button type="button" className="primary small" disabled={busy} onClick={() => setDisposing(true)}>Решение…</button>
+            : <span className="qci-hint">Ждёт решения по браку</span>)}
           {passportShown && !(vswrCheck && !outside) && passportActions}
           {passportBlocked}
           {accepted && close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
         </div>}
       </>}
     </div>
-    {returning && card && <QcRejectWindow mode="rework" serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
+    {returning && card && <QcRejectWindow mode="rework" serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={defectPrefill} busy={busy} error={error}
       close={() => { if (!busy) setReturning(false); }}
       submit={(found) => void decideAndMove({ version: card.item.version, decision: "rework", defects: found }, () => setReturning(false))} />}
-    {rejecting && card && <QcRejectWindow serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
+    {rejecting && card && <QcRejectWindow serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={defectPrefill} busy={busy} error={error}
       close={() => { if (!busy) setRejecting(false); }}
       submit={(rejected) => void decideAndMove({ version: card.item.version, decision: "reject", defects: rejected }, () => setRejecting(false))} />}
+    {disposing && card && <QcDecisionWindow group={{ key: `item:${serialId}`, column: "rejected", kind: "items", task: card.item.task, control: "", handed_at: null,
+      vswr: null, items: [card.item] }} item={card.item} busy={busy} error={error} close={() => { if (!busy) setDisposing(false); }} submit={(disposition, act) => void dispose(disposition, act)} />}
     {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={registry} standInstrumentId={card?.machine.analyser_id}
       registryNote={instrumentsError ? "Список приборов не загрузился — показаны приборы задания" : undefined}
       capture={upload.capture} flow={flow} close={() => setUpload(null)} onSaved={async () => { await load(); await onChanged(); }}
@@ -590,8 +661,10 @@ function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMea
   card: QcItemCard; check: QcItemCheck; accepted: boolean; editable: boolean; canMeasure: boolean; busy: boolean; onMeasure?: () => void;
   openUpload: (capture: boolean) => void; passport: ReactNode;
 }) {
-  // Решённое изделие карточка отдаёт без «текущего» замера — показываем последний.
-  const stale = measuredBeforeRework(card.item);
+  // Решённое изделие карточка отдаёт без «текущего» замера — показываем последний. Принятое партией без требования КСВН могли
+  // мерить до доработки: такой замер — со своей оговоркой.
+  const witness = card.item.vswr_witness;
+  const stale = measuredBeforeRework(card.item) || (!check.required && Boolean(witness?.own && witness.other_attempt));
   const vswr = card.vswr ?? (editable || stale ? null : card.measurements[0] ?? null);
   // Мерили до доработки: число видно, но не как годное — замер не в счёт.
   const old = !vswr && stale ? card.measurements[0] ?? null : null;
@@ -607,13 +680,15 @@ function MeasureStrip({ card, check, accepted, editable, canMeasure, busy, onMea
   const measuring = canMeasure && check.required;
   // «Выпущен» — только когда документ паспорта есть (его время); решение ОТК само паспорт не выпускает.
   const issuedAt = card.item.passport_issued_local || card.item.passport_issued_at;
+  // Замер есть — показан, требует его строка чек-листа или нет: у принятого партией строка КСВН уже «не обязательна» (обход 26.12).
+  const shown = check.required || vswr || old;
   return <div className="qci-strip">
-    <div className={`qci-tile ${check.required ? tone : ""}`} title={check.source || undefined}>
+    <div className={`qci-tile ${shown ? tone : ""}`} title={check.source || undefined}>
       <span className="qci-label">КСВН{normText}</span>
-      {check.required ? vswr
+      {shown ? vswr
         ? <span className={`qci-value ${tone === "ok" ? "tone-ok" : tone === "bad" ? "tone-danger" : "tone-warn"}`} title={vswrLine(vswr)}>{fixed2(vswr.max_vswr)}</span>
         : old ? <span className="qci-value muted">{fixed2(old.max_vswr)}</span> : <span className="qci-value tone-warn">не померено</span> : <span className="qci-value muted">—</span>}
-      <span className="qci-note">{check.required ? vswr
+      <span className="qci-note">{shown ? vswr
         ? `${vswr.verdict_name.toLocaleLowerCase("ru")}${vswr.stand_note ? ` (${vswr.stand_note})` : ""} · ${vswr.instrument} · ${formatMoment(vswr.measured_at)}${vswr.max_vswr_mhz != null ? ` · при ${num(vswr.max_vswr_mhz, 0)} МГц` : ""}`
         : old ? `замер до доработки — не в счёт · ${formatMoment(old.measured_at)}` : "замер на ВАЦ обязателен" : norm}</span>
     </div>

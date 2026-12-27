@@ -1,0 +1,8 @@
+/* Паспорта проекта (обход 26.12.2026): окно не шире экрана — вбок прокручивается только таблица, «Закрыть» всегда на виду. */
+.passport-fit { grid-template-columns: minmax(0, 1fr); }
+.passport-fit > * { min-width: 0; }
+.passport-fit h3 > span:last-child { flex: none; }
+.passport-scroll { max-width: 100%; overflow-x: auto; }
+.passport-scroll + .passport-scroll { margin-top: 8px; }
+.page-window > .passport-fit > :first-child { position: sticky; top: -18px; z-index: 2; margin: -18px -18px 0; padding: 14px 18px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
+.passport-fit > :first-child > button { flex: none; }
