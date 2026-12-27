@@ -45,8 +45,6 @@
 .fb-kb-tabs { margin: 0 0 10px; }
 .fb-portion-facts { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-portion-facts b { color: var(--foreground); }
-.fb-portion-left { margin-left: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-.fb-portion-left b { color: var(--foreground); }
 .fb-over-table { width: 100%; margin-bottom: 8px; }
 .fb-over-table th { text-align: left; font-weight: 400; }
 .fb-over-table .fb-over-sum th, .fb-over-table .fb-over-sum td { border-top: 1px solid var(--border); font-weight: 600; }

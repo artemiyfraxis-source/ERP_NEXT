@@ -770,11 +770,6 @@ td small { margin-top: 3px; color: var(--muted-foreground); font-size: 12px; lin
 .project-kb-bar { margin-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 16px; }
 .project-kb-bar .calendar-chips { margin-bottom: 0; flex: 0 1 auto; }
 .project-issue-btn { flex: none; white-space: nowrap; }
-.issue-chooser { margin: 12px 0 14px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 12px 0; }
-.issue-chooser h3 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
-.issue-chooser th.check, .issue-chooser td.check { width: 36px; text-align: center; }
-.issue-chooser td.check input { width: 16px; height: 16px; margin: 0; }
-.issue-chooser tr.muted-row td { color: var(--muted-foreground); }
 /* «Возможно есть» (owner 12.10.2026): the row of a position is tinted by what the warehouse may hold — green exact
    and enough, yellow lookalike or too little, red nothing, neutral already picked. The tint is a mix of the tone
    token over the page, so it reads in a dark theme too. */
@@ -812,10 +807,6 @@ td small { margin-top: 3px; color: var(--muted-foreground); font-size: 12px; lin
 .cand-cell .link-button { display: grid; gap: 1px; text-align: left; font-size: 13px; color: var(--foreground); text-decoration: underline dotted; text-underline-offset: 3px; }
 .cand-cell small, .cand-tag { color: var(--muted-foreground); font-size: 12px; }
 .cand-none-text { color: var(--tone-danger); font-size: 13px; }
-.issue-writeoff { margin-top: 10px; font-size: 13px; }
-.issue-writeoff summary { cursor: pointer; font-weight: 500; }
-.issue-writeoff .table-wrap { margin-top: 8px; }
-@media (pointer: coarse) { .issue-chooser td.check input { width: 22px; height: 22px; } }
 .lot-picker { display: grid; gap: 8px; }
 .lot-picker .lot-held td { color: var(--muted-foreground); }
 .lot-picker .status { margin-left: 6px; }
