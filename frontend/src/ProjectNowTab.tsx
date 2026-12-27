@@ -7,9 +7,9 @@ import { intakeApi, type DispatchShipment, type IntakeRow } from "./productionIn
 import { normalizeProjectNumber } from "./projectNumber";
 import type { ProjectNow } from "./projectsApi";
 import { KbTable } from "./ProjectSostavTab";
+import { ShipmentStageChip } from "./ShipmentStageChip";
 import { goToSection as openSection } from "./projectsShared";
 import { StageChangeDialog } from "./StageChangeDialog";
-import { StatusChip } from "./StatusChip";
 
 /* «Где сейчас» (UX-проход 09.12.2026; обход 26.12.2026: одна таблица КБ вместо двух вкладок): строка на каждую КБ — этап,
    комплектация, ТК, количества и действия (`KbTable`), под ней — отгрузки проекта с действиями менеджера. Числа — ссылки туда,
@@ -135,12 +135,12 @@ export function ProjectNowTab({ card, now, canEdit, canGen, canManage, permitPac
       {!board && !boardError && <div className="empty">Загрузка…</div>}
       {board && !shipments.length && <div className="empty">Отправок по проекту пока нет.</div>}
       {shipments.length > 0 && <table className="now-table">
-        <thead><tr><th>PL</th><th>КБ</th><th className="num">Шт</th><th>Статус</th><th className="num">Отгружена</th><th>Трек</th><th>Тип УПД</th><th>УПД</th><th /></tr></thead>
+        <thead><tr><th>PL</th><th>КБ</th><th className="num">Шт</th><th>Этап</th><th className="num">Отгружена</th><th>Трек</th><th>Тип УПД</th><th>УПД</th><th /></tr></thead>
         <tbody>{shipments.map(({ shipment, action }) => <tr key={shipment.id}>
           <td><button type="button" className="link-button now-link" onClick={() => openSection("intake", { shipment: shipment.id })}><strong>{shipment.pl_number || shipment.number}</strong></button></td>
           <td>{kbsText(shipmentKbs(shipment, key))}</td>
           <td className="num">{formatNumber(shipmentPieces(shipment, key))}</td>
-          <td><StatusChip status={shipment.status} /></td>
+          <td><ShipmentStageChip shipment={shipment} /></td>
           <td className="num">{shipment.shipped_at ? formatDay(shipment.shipped_at) : <span className="muted">—</span>}</td>
           <td>{shipment.track_number || <span className="muted">—</span>}</td>
           <td>{shipment.upd_type || <span className="muted">—</span>}</td>
