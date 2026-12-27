@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi, type ProductionInstrument, type VswrMeasurement, type VswrNorm, type VswrSerialRow } from "./api";
-import { VswrUploadWindow, incompleteText, isIncomplete } from "./VswrSection";
+import { VswrUploadWindow } from "./VswrSection";
+import { incompleteText, isIncomplete } from "./vswrIncomplete";
 
 /* «Загрузить файл замера» изделия (обход 26.12.2026): файл FRX.….КБ1.6 записывался в КБ1.3 как «Годен 1,25» и ушёл бы в паспорт. Чей
    замер в файле, решает сервер (`vswr_file_name.py`); окно показывает отказ или спрашивает. Данные выдуманные. */
@@ -13,7 +14,9 @@ const norm = { status: "ok", reason: "", vswr_max: 1.35, band_mhz: [1000, 3000] 
 const row = { position: 3, serial_id: "s3", serial_number: "ПЗ-0004-0003", factory_number: "FRX.591К.3.КБ1.3", status: "В работе", attempts: 0, in_sample: true, latest: null } as VswrSerialRow;
 const saved = (extra: object = {}) => ({ position: 3, measurement: { id: "m", attempt: 1, max_vswr: 1.25, max_vswr_mhz: 1800, norm_vswr_max: 1.35, verdict: "pass", verdict_name: "Годно", verdict_manual: false,
   verdict_reason: "", band_mhz: [1000, 3000], trace: [], file_meta: {}, ...extra } as unknown as VswrMeasurement });
-const refuse = (code: string, message: string) => new ApiError(message, 422, { code, message });
+const refuse = (code: string, message: string) => code === "file_item_unconfirmed"
+  ? new ApiError(`${message}. Если галочки подтверждения нет — обновите страницу (F5)`, 422, { code, question: message, message: `${message}. Если галочки подтверждения нет — обновите страницу (F5)` })
+  : new ApiError(message, 422, { code, message });
 const OTHER = "Файл «FRX.591К.3.КБ1.6.s2p» — замер другого изделия: в имени 591К.3.КБ1.6, а загружаете в FRX.591К.3.КБ1.3. Замер не записан";
 const ASKED = "В имени файла «8.s2p» нет номера изделия FRX.591К.3.КБ1.3 — подтвердите, что это замер FRX.591К.3.КБ1.3";
 
@@ -49,6 +52,7 @@ it("a name without an item number is a question: the answer is a tick, and anoth
   fireEvent.click(load());
   const asked = await screen.findByRole("alert");
   expect(asked).toHaveTextContent(ASKED);
+  expect(asked).not.toHaveTextContent("F5");   // совет — странице без галочки
   await waitFor(() => expect(within(asked).getByRole("checkbox")).toBeEnabled());
   expect(load()).toBeDisabled();
   fireEvent.click(within(asked).getByRole("checkbox", { name: "Это замер изделия КБ1.3" }));

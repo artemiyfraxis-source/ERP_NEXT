@@ -2,14 +2,14 @@
 
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from app.main import app
-from app.modules.production.infrastructure import ProductionSerialRow, ProductionVswrMeasurementRow
+from app.modules.production.infrastructure import ProductionArchiveItemRow, ProductionSerialRow, ProductionVswrMeasurementRow
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_items import _coax_task, _hand
-from tests.workflows.test_coax_vswr_api import (BAD, GOOD, NORM, _as, _body, _both, _capture_job, _card, _end_file, _instrument,
+from tests.workflows.test_coax_vswr_api import (BAD, GOOD, NORM, NOW, _as, _body, _both, _capture_job, _card, _end_file, _instrument,
                                                    _launch, _pair_body, _setup)
 
 URL = "/api/production/vswr"
@@ -49,7 +49,8 @@ def test_a_file_of_another_item_is_refused_by_name_and_nothing_is_stored(product
             assert refused.status_code == 422, refused.text
             detail = refused.json()["detail"]
             assert detail["code"] == "file_of_other_item"
-            assert "591К.3.КБ1.2" in detail["message"] and "FRX.591К.3.КБ1.3" in detail["message"]
+            assert detail["message"] == ("Файл «FRX.591К.3.КБ1.2.s2p» — замер изделия FRX.591К.3.КБ1.2, а вы загружаете его в FRX.591К.3.КБ1.3. "
+                                         "Переименуйте файл или загрузите его в FRX.591К.3.КБ1.2")
     assert stored() == before
     assert ask(client, "", task, instrument, "FRX.591К.3.КБ1.3.s2p", 3).status_code == 200
 
@@ -60,10 +61,12 @@ def test_a_name_without_a_number_is_a_question_answered_by_the_person(production
     before = stored()
     shown = ask(client, "/preview", task, instrument, "trace_0001.s2p", 1)
     assert shown.status_code == 200 and shown.json()["file_question"] == (
-        "В имени файла «trace_0001.s2p» нет номера изделия — подтвердите, что это замер FRX.591К.3.КБ1.1")
+        "В имени файла «trace_0001.s2p» нет однозначного номера изделия — подтвердите, что это замер FRX.591К.3.КБ1.1")
     refused = ask(client, "", task, instrument, "trace_0001.s2p", 1)
     assert refused.status_code == 422
-    assert refused.json()["detail"] == {"code": "file_item_unconfirmed", "message": shown.json()["file_question"]}
+    question = shown.json()["file_question"]
+    assert refused.json()["detail"] == {"code": "file_item_unconfirmed", "question": question,
+                                        "message": f"{question}. Если галочки подтверждения нет — обновите страницу (F5)"}
     assert stored() == before
     assert ask(client, "", task, instrument, "trace_0001.s2p", 1, file_confirmed=True).status_code == 200
     # Уже записанный файл — тот же замер, спрашивать не о чем; имя с номером вопроса не вызывает.
@@ -80,7 +83,7 @@ def test_a_batch_of_twenty_with_one_foreign_file_loses_only_that_one(production_
     instrument = _instrument(client)
     numbers = named(task)
     names = {position: f"{number}.s2p" for position, number in numbers.items()}
-    names[7] = f"{numbers[8].rsplit('.', 1)[0]}.99.s2p"
+    names[7] = f"{numbers[8]} повтор.s2p"
     answers = {}
     for position, name in names.items():
         content = sweep(1.10 + position / 100)
@@ -91,6 +94,29 @@ def test_a_batch_of_twenty_with_one_foreign_file_loses_only_that_one(production_
     with app.state.production_uow_factory() as uow:
         kept = {row.file_name for row in uow.session.scalars(select(ProductionVswrMeasurementRow))}
     assert kept == {name for position, name in names.items() if position != 7}
+
+
+def test_only_an_item_that_exists_is_another_item(production_api):  # noqa: F811
+    """Чужое — сверка с реестром, а не вид номера: изделие другого задания и архивное есть, «КБ1.99» и «КБ1 от 27.12» — нет."""
+    client, _ = production_api
+    _, task, instrument = _setup(client)
+    second = _launch(client, _card({"coaxVswrNorm": NORM}, index="КБ4"), key="other-kb", quantity=2)
+    assert named(second)[2] == "FRX.591К.3.КБ4.2"
+
+    def ask_name(name):
+        answer = ask(client, "/preview", task, instrument, name, 3)
+        return answer.json()["detail"]["code"] if answer.status_code == 422 else "question" if "file_question" in answer.json() else "own"
+    assert ask_name("591К.3 КБ4 2.s2p") == ask_name("ПЗ-0002-2.s2p") == "file_of_other_item"
+    assert {name: ask_name(name) for name in ("КБ1.99.s2p", "591К.3.КБ4.9.s2p", "591К.3.КБ1.2.12.2026.s2p", "КБ4.2.s2p")} == dict.fromkeys(
+        ("КБ1.99.s2p", "591К.3.КБ4.9.s2p", "591К.3.КБ1.2.12.2026.s2p", "КБ4.2.s2p"), "question")
+    assert ask_name("591k3-kb01_03.s2p") == ask_name("ПЗ-1-3.s2p") == "own"
+    with app.state.production_uow_factory() as uow:
+        good = uuid4()
+        uow.session.execute(text("PRAGMA foreign_keys=OFF"))
+        uow.session.add(ProductionArchiveItemRow(id=uuid4(), finished_good_id=good, project="700К.", item_index="КБ1", product_designation="КБ1", item_serial=5,
+                                                 factory_number="FRX.700К.КБ1.5", status="Отгружено", reason="Отгружено до заводских номеров", created_at=NOW))
+        uow.commit()
+    assert ask_name("FRX.700К.КБ1.5.s2p") == "file_of_other_item" and ask_name("FRX.700К.КБ1.6.s2p") == "question"
 
 
 def test_the_files_of_two_ends_and_a_capture_are_judged_too(production_api):  # noqa: F811
@@ -128,8 +154,21 @@ def test_an_incomplete_sweep_is_told_from_a_reject(production_api):  # noqa: F81
     assert ask(client, "/preview", task, instrument, "КБ1.1.s2p", 1).json()["measurement"]["incomplete"] is False
 
 
+def test_without_a_norm_an_incomplete_sweep_is_no_reject_and_the_journal_says_so(production_api):  # noqa: F811
+    client, _ = production_api
+    _, task, instrument = _setup(client, norm=None)
+    taken = ask(client, "", task, instrument, "КБ1.1.s1p", 1, _end_only(), band_from_mhz=1000, band_to_mhz=3000)
+    assert taken.status_code == 200, taken.text
+    assert (taken.json()["measurement"]["verdict"], taken.json()["measurement"]["incomplete"]) == ("fail", True)
+
+
+def _end_only() -> bytes:
+    return b"! Arinst VNA-DL\n# MHz S RI R 50\n1000 0.05 0\n3000 0.05 0\n"
+
+
 def test_the_overview_says_who_waits_for_a_measurement(production_api):  # noqa: F811
-    """`to_measure`: не мерили — да; измерено, забраковано, у монтажника — нет; сдано после доработки — снова да. Как в очереди."""
+    """`to_measure`: не мерили, негоден или неполный — да; годен, забраковано ОТК, у монтажника — нет; сдано после доработки — снова да.
+    Одно правило (`vna_waiting`): стенд, очередь ВАЦ и окно КБ называют одни и те же изделия."""
     client, _ = production_api
     task, instrument = _coax_task(client, "to-measure", quantity=5), _instrument(client)
     _hand(task, 5)
@@ -140,6 +179,9 @@ def test_the_overview_says_who_waits_for_a_measurement(production_api):  # noqa:
     def queued():
         row = next(one for one in client.get("/api/production/vna-bench/queue").json()["tasks"] if one["task_id"] == task["id"])
         return [unit["position"] for unit in row["units"]]
+
+    def carded():
+        return [row["position"] for row in client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"] if row["to_measure"]]
 
     def decide(position, decision, **extra):
         card = client.get(f"/api/production/qc/items/{overview()[position]['serial_id']}").json()["item"]
@@ -153,12 +195,19 @@ def test_the_overview_says_who_waits_for_a_measurement(production_api):  # noqa:
     assert ask(client, "", task, instrument, f"{numbers[2]}.s2p", 2, sweep(1.21)).status_code == 200
     decide(2, "rework", reason="Перепаять")
     decide(4, "reject", defect_character="5.8.1 КСВН вне нормы", defect_description="непропай")
-    assert waits() == [3, 5] == queued()
+    assert waits() == [3, 5] == queued() == carded()
+    # Негодный и неполный замер изделие не закрывают: ждёт нового, пока ОТК не решит.
+    assert ask(client, "", task, instrument, f"{numbers[3]}.s2p", 3, BAD).json()["measurement"]["verdict"] == "fail"
+    short = ask(client, "", task, instrument, f"{numbers[5]}.s2p", 5, _both([(1500, 1.10), (2000, 1.21), (2500, 1.10)])).json()["measurement"]
+    assert (short["verdict"], short["incomplete"]) == ("fail", True)
+    assert waits() == [3, 5] == queued() == carded()
+    decide(3, "reject", defect_character="5.8.1 КСВН вне нормы", defect_description="непропай")
+    assert waits() == [5] == queued() == carded()
     assert (overview()[4]["status"], overview()[4]["latest"]) == ("Брак", None)
     back = overview()[2]["serial_id"]
     _as({"production": "edit", "myops": "edit"}, name="Монтажник")
     done = client.post(f"/api/production/my/serials/{back}/rework-done")
     assert done.status_code == 200, done.text
     _as({"quality": "edit", "production": "edit"})
-    assert waits() == [2, 3, 5] == queued()
+    assert waits() == [2, 5] == queued() == carded()
     assert overview()[2]["vswr_gap"] == "нужен новый замер после доработки"

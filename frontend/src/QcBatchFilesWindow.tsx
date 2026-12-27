@@ -5,7 +5,8 @@ import { isUsable, isVectorAnalyser } from "./instrumentKind";
 import { PageWindow } from "./PageWindow";
 import { qualityApi } from "./qualityApi";
 import { RemeasurePresets } from "./RemeasureReason";
-import { FILE_ACCEPT, incompleteText, isIncomplete, readBase64 } from "./VswrSection";
+import { FILE_ACCEPT, readBase64 } from "./VswrSection";
+import { incompleteText, isIncomplete } from "./vswrIncomplete";
 import "./QcBatchFilesWindow.css";
 
 /* «Замеры КСВН партии» (макет 03 обхода ОТК 09.12.2026): несколько файлов ВАЦ разом. Изделие берётся из имени файла

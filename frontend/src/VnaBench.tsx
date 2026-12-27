@@ -1720,7 +1720,7 @@ function ObjectPanel({ fresh = "", onChosen, linkedNumber, state, session, calib
   const gridText = profile ? `${bandMhz(profile.start_mhz, profile.stop_mhz)} · ${formatNumber(profile.points)} точек · ${dbm(profile.power_dbm)}` : "";
 
   const allMeasured = overview && target?.kind === "assembly" && overview.task.id === target.task_id && !overview.serials.some((serial) =>
-    awaitsMeasure(serial) || serial.in_sample !== false && Boolean(serial.vswr_gap) && serial.status !== "Брак");   // ещё у монтажника — мерить придётся
+    awaitsMeasure(serial) && !(serial.position === target.position && serial.latest) || serial.in_sample !== false && Boolean(serial.vswr_gap) && serial.status !== "Брак");   // ещё у монтажника — мерить придётся
   function primary(): ReactNode {
     if (!canEdit) return null;   // почему — говорит пульт
     if (confirmationNeeded) return <form className="vna-confirm" onSubmit={(event) => { event.preventDefault(); void confirmPass(); }}>

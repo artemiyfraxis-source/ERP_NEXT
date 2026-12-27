@@ -3,12 +3,14 @@ import type { VswrSerialRow } from "./api";
 /* Какое изделие КБ мерить следующим — одно правило для окна стенда, прежнего окна и списка изделий (обход 26.12.2026: стенд предлагал
    забракованное КБ1.4 и пропускал вернувшееся из доработки КБ1.2). Порядок — по номеру, как в очереди «Ждут замера» и карточке задания. */
 
-/** `to_measure` — ответ сервера: нужен замер по плану, и ОТК изделие не отбраковал, не вернул и не принял. Старый сервер его не присылает. */
+/** `to_measure` — ответ сервера (`vna_waiting.awaits_measurement`, то же у очереди ВАЦ и окна КБ): не мерили, негоден, неполный или мерили
+ *  до доработки, а изделие «В работе». Старый сервер его не присылает. */
 export type BenchSerial = VswrSerialRow & { to_measure?: boolean };
 
 export function awaitsMeasure(serial: BenchSerial): boolean {
   if (serial.to_measure !== undefined) return serial.to_measure;
-  return serial.in_sample !== false && (!serial.latest || Boolean(serial.vswr_gap)) && (!serial.status || serial.status === "В работе");
+  const enough = serial.latest && (serial.latest.verdict === "pass" || serial.latest.verdict === "held");
+  return serial.in_sample !== false && (!enough || Boolean(serial.vswr_gap)) && (!serial.status || serial.status === "В работе");
 }
 
 /** Первое по номеру изделие, которое ждёт замера, кроме текущего; null — мерить нечего. */

@@ -39,7 +39,9 @@ it("never measured, accepted, still at the fitter, out of the sample, failed: wh
   expect(waits({ status: "Принято ОТК" })).toBe(false);
   expect(waits({ status: "На доработке", vswr_gap: GAP, latest: failed })).toBe(false);   // сервер такой замер не запишет
   expect(waits({ in_sample: false })).toBe(false);
-  expect(waits({ latest: failed })).toBe(false);   // решение — за ОТК, перемер — клавишей «Перемерить»
+  expect(waits({ latest: failed })).toBe(true);   // негодный и неполный замер изделие не закрывает, пока ОТК не решит
+  expect(waits({ latest: { ...failed, verdict: "held" } as never })).toBe(false);   // ждёт контролёра, а не замера
+  expect(waits({ latest: failed, status: "Брак" })).toBe(false);
   expect(waits({ latest: passed, vswr_gap: GAP })).toBe(true);
   expect(nextSerial([], 1)).toBeNull();
   expect([notMeasuredWord(serial(1, { status: "Брак" })), notMeasuredWord(serial(1, { status: "Принято ОТК" })), notMeasuredWord(serial(1)), notMeasuredWord(serial(1, { latest: passed }))]).toEqual(["брак", "принято ОТК", "", ""]);
@@ -182,4 +184,15 @@ it("a VNA no PC has seen yet: one line of what to do instead of steps that canno
   read.mockResolvedValue(state({ session: null }, { agent_online: false, vna_online: false, bound_agent_id: undefined, refusal }));
   render(<VnaBench canEdit />);
   expect(await within(await screen.findByRole("region", { name: "Действие" })).findByRole("list")).toBeInTheDocument();
+});
+
+it("the list calls an incomplete sweep «Неполный замер»; on an old answer — by its reason", () => {
+  const short = (extra: object) => serial(1, { latest: { ...failed, max_vswr: 1.21, ...extra } as never });
+  for (const extra of [{ incomplete: true }, { verdict_reason: "Конец А: файл не покрывает полосу нормы целиком" }]) {
+    const view = render(<VnaBatch overview={overview([short(extra)])} error="" current={9} next={1} locked={false} onPick={vi.fn()} />);
+    const line = screen.getByRole("button", { name: /КБ1\.1/ });
+    expect(line).toHaveTextContent("Неполный замер");
+    expect(line.querySelector(".tone-danger, [data-tone=danger]")).toBeNull();
+    view.unmount();
+  }
 });

@@ -427,7 +427,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
             # Готовность — худшее из КСВН и затухания (0226); «held» — «Годно», ждущее подтверждения контролёра.
             ready = readiness(verdict, loss, manual, meta)
             facts.setdefault(serial_id, []).append(SimpleNamespace(
-                attempt=attempt, measured_at=at, outcome=ready, incomplete=is_incomplete(verdict, top, norm),
+                attempt=attempt, measured_at=at, outcome=ready, incomplete=is_incomplete(verdict, top, norm, manual=manual),
                 box_rejects=box_rejects, before_rework=before_rework))
             if serial_id not in latest or attempt > latest[serial_id][0]:
                 latest[serial_id] = (attempt, ready, at, repeat_of is not None)

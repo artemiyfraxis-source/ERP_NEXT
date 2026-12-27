@@ -95,7 +95,7 @@ from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profi
                                                 closed_unrestored, resolved_profile)
 from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, ITEM_BAND, REMEASURE_REQUIRED,
                                          RecordVswrCommand, VswrFileInput, awaiting_controller, awaits_confirmation, border_decision,
-                                         confirm_pass, confirmation_reason, readiness, record_vswr, remeasure_reason,
+                                         confirm_pass, confirmation_reason, is_incomplete, readiness, record_vswr, remeasure_reason,
                                          valid_now)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
                                               cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
@@ -2171,6 +2171,9 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
                      task_number=r.number, position=r.position, attempt=r.attempt,
                      # «held» — «Годно», ждущее подтверждения контролёра (`vswr.readiness`).
                      verdict=readiness(r.verdict, r.loss_verdict, r.verdict_manual, r.file_meta),
+                     # The sweep did not cover the band or an end: not a reject of the item, a new one is needed.
+                     **({"incomplete": True} if r.loss_verdict != "fail" and is_incomplete(
+                         r.verdict, r.max_vswr, r.norm_vswr_max, manual=r.verdict_manual) else {}),
                      max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
                      norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
                      operator=r.inspector_name, remeasure_reason=r.remeasure_reason) for r in found[:HISTORY_LIMIT]]

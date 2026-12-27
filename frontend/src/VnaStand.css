@@ -104,6 +104,7 @@
 .vb-batch li[data-now] { margin: 0 -6px; padding: 0 6px; background: var(--bg-teal-7); }
 .vb .vb-batch-pick { flex: 1; min-width: 0; display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 6em; align-items: center; gap: 8px; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font-size: var(--fs-row); font-weight: 400; text-align: left; }
 .vb .vb-batch-pick[data-gap] { grid-template-columns: 10px minmax(0, 1fr) auto; gap: 0 8px; line-height: 1.25; } .vb-batch-pick[data-gap] b { display: none; } .vb .vb-batch-pick[data-gap] .gap { font-weight: 400; } .vb-batch-pick .gap { grid-column: 2 / -1; font-size: var(--fs-cap); }
+.vb .vb-batch-pick[data-long] { grid-template-columns: 10px minmax(0, 1fr) auto; gap: 0 8px; line-height: 1.25; } .vb-batch-pick[data-long] > span:last-child { grid-column: 2 / -1; font-size: var(--fs-cap); font-weight: 400; }   /* «Неполный замер» — под номером */
 .vb-batch-pick > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vb-batch-pick i { width: 10px; height: 10px; border: 1.5px solid var(--chip-box); border-radius: 50%; }
 .vb-batch-pick i[data-tone] { border: 0; background: var(--tone-warn); } .vb-batch-pick i[data-tone="success"] { background: var(--tone-ok); } .vb-batch-pick i[data-tone="danger"] { background: var(--tone-danger); }
@@ -119,7 +120,7 @@
 .vna-bench.vb .vb-log .n { text-align: right; } .vb-log .no { font-weight: 600; }
 .vna-bench.vb .vb-log :is(th, td):nth-child(2) { width: 100%; }
 .vna-bench.vb .vb-log :is(th, td):nth-child(5) { padding: 0 0 0 var(--gap); } .vna-bench.vb .vb-log td:nth-child(5) { font-weight: 400; line-height: 1.15; }
-@media (min-width: 1600px) { .vb .vb-batch-pick[data-gap] { grid-template-columns: 10px minmax(0, 1fr) 6em; } .vb-batch-pick[data-gap] .next { margin-right: 0; } .vb-batch-pick[data-gap] + .vb-batch-end { display: block; } }
+@media (min-width: 1600px) { .vb .vb-batch-pick[data-long] { grid-template-columns: 10px minmax(0, 1fr) auto 6em; } .vb .vb-batch-pick[data-gap] { grid-template-columns: 10px minmax(0, 1fr) 6em; } .vb-batch-pick[data-gap] .next { margin-right: 0; } .vb-batch-pick[data-gap] + .vb-batch-end { display: block; } }
 @media (max-width: 1599px) {
   .vb .vb-batch-pick { gap: 6px; grid-template-columns: 10px minmax(0, 1fr) auto auto; }
   .vb-batch-pick .word.ok { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

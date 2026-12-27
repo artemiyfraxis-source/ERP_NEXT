@@ -97,6 +97,7 @@ from app.workflows.coax_passport_pdf import loss_series, peak
 from app.workflows import vswr_file_name
 from app.workflows.techcard_build import enrich_coax_vswr_norm, load_coax_refs
 from app.workflows.vna_capture_instrument import capture_evidence
+from app.workflows.vna_waiting import awaits_measurement
 
 router = APIRouter(prefix="/api/production/vswr", tags=["production"])
 # Печать паспорта — просмотр «Производства» или «ОТК»: права правки не нужно (владелец 01.12).
@@ -634,24 +635,20 @@ def _record_command(payload: RecordVswrPayload, principal: Principal, now: datet
 
 
 def _file_question(payload: RecordVswrPayload, uow_factory) -> str | None:
-    """Чей замер в файле, по его имени: однозначно другого изделия — отказ с обоими номерами; номера в имени нет — вопрос
-    человеку (`file_confirmed`), None — имя назвало это изделие. Трассу, снятую с прибора заданием агента для этого
-    изделия, без номера в имени не спрашиваем: чей это замер, известно по заданию."""
+    """Чей замер в файле, по его имени (`vswr_file_name`): другого изделия реестра — отказ с обоими номерами; однозначного номера
+    нет — вопрос человеку (`file_confirmed`); None — имя назвало это изделие. Трассу, снятую с прибора заданием агента для
+    этого изделия, без номера в имени не спрашиваем: чей это замер, известно по заданию."""
     task = _task(uow_factory, payload.task_id)
-    with uow_factory() as uow:
-        serial = uow.serials.by_position(task.id, payload.position)
-    factory_number = serial.factory_number if serial is not None else None
-    chosen = factory_number or (serial.serial_number if serial is not None else f"{task.number}, № {payload.position}")
     question = None
-    for file in payload.files or (payload,):
-        name = file.file_name or ""
-        found = vswr_file_name.file_item(name, factory_number=factory_number, project=task.project or "", item=task.item or "",
-                                         serial_number=serial.serial_number if serial is not None else "")
-        if found.status == vswr_file_name.OTHER:
-            raise HTTPException(status_code=422, detail={"code": vswr_file_name.OTHER_CODE,
-                                                         "message": vswr_file_name.other_item_text(name, found.named, chosen)})
-        if found.status == vswr_file_name.UNNAMED and file.capture_job_id is None:
-            question = question or vswr_file_name.unnamed_text(name, chosen, found.named)
+    with uow_factory() as uow:
+        for file in payload.files or (payload,):
+            name = file.file_name or ""
+            found, chosen = vswr_file_name.file_item(uow.session, name, task=task, position=payload.position)
+            if found.status == vswr_file_name.OTHER:
+                raise HTTPException(status_code=422, detail={"code": vswr_file_name.OTHER_CODE,
+                                                             "message": vswr_file_name.other_item_text(name, found.named, chosen)})
+            if found.status == vswr_file_name.UNNAMED and file.capture_job_id is None:
+                question = question or vswr_file_name.unnamed_text(name, chosen, found.named)
     return question
 
 
@@ -668,7 +665,9 @@ def upload_measurement(
     Файл другого изделия не записывается, имя без номера — только с подтверждением (`_file_question`)."""
     command = _record_command(payload, principal, now, uow_factory, techcards_factory, refs_factory)
     if (question := _file_question(payload, uow_factory)) and not payload.file_confirmed:
-        raise HTTPException(status_code=422, detail={"code": vswr_file_name.CONFIRM_CODE, "message": question})
+        # Страница, открытая до выпуска, галочки не знает: она показывает `message`.
+        raise HTTPException(status_code=422, detail={"code": vswr_file_name.CONFIRM_CODE, "question": question,
+                                                     "message": f"{question}. {vswr_file_name.REFRESH}"})
     measurement = _guard(lambda: record_vswr(command, uow_factory()))
     return {"measurement": _measurement_result(measurement, trace=True), "position": payload.position}
 
@@ -814,10 +813,10 @@ def task_measurements(
     """По изделиям задания: действующий (последний) замер и число попыток; изделия без замера — attempts 0. Изделие,
     вернувшееся из доработки, мерить заново: `latest` — null, `vswr_gap` — почему, `in_sample` — и вне выборки.
     `passport_available` — выдаст ли сервер паспорт изделия сейчас (`qc_items_api.passport_positions`); `to_measure` — ждёт ли
-    изделие замера сейчас: нужен по плану, годного в счёт нет, и ОТК его ещё не отбраковал, не вернул и не принял."""
-    from app.modules.production.qc_items import latest_reviews, standing_and_stale
+    изделие замера сейчас (`vna_waiting.awaits_measurement` — то же правило у очереди ВАЦ и окна КБ)."""
+    from app.modules.production.qc_items import standing_and_stale
 
-    from .qc_items_api import can_measure, item_state, passport_positions
+    from .qc_items_api import passport_positions
 
     task = _task(uow_factory, task_id)
     rows = list(list_vswr_for_task(task.id, uow_factory()))
@@ -833,7 +832,6 @@ def task_measurements(
             serial = uow.serials.by_position(task.id, position)
             if serial is not None:
                 serials.append((position, serial))
-        reviews = latest_reviews(list(uow.qc_reviews.for_task(task.id)))
     from .otk_sample import ETK_UNREAD_TEXT, read_task_etk
 
     read = read_task_etk(techcards_factory, task)   # ЭТК не прочитана — норма «не задана» с этой причиной, не 500
@@ -853,9 +851,11 @@ def task_measurements(
     planned = {position for position, _ in serials if otk.measured(control, position)} | retest
 
     def to_measure(position: int, serial) -> bool:
-        state = item_state(serial, reviews.get(serial.id))   # брак до решения мерить можно, но предлагать его нечего
-        return (position in planned and state != "rejected" and can_measure(serial, state)
-                and (position in retest or serial.id not in latest))
+        measured_as = latest.get(serial.id)
+        return awaits_measurement(
+            status=serial.status, planned=position in planned, reworked=position in retest,
+            verdict=None if measured_as is None else measured_as.outcome.value,
+            task_done=task.status is ProductionStatus.DONE, boxed=serial.current_box_id is not None)
     return {
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
                  "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},

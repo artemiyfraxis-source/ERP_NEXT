@@ -45,6 +45,14 @@ it("puts the norm next to every verdict; without a norm — a dash", async () =>
   expect(cells).toEqual([["1,564 на 3\u202f000 МГц", "≤ 1,55"], ["1,600 на 3\u202f000 МГц", "≤ 1,60"], ["1,200 на 3\u202f000 МГц", "—"]]);
 });
 
+it("calls a sweep that did not cover the band incomplete, not a reject", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [row({ id: "a", max_vswr: 1.21, verdict: "fail", ...{ incomplete: true } }), row({ id: "b", max_vswr: 1.42, verdict: "fail" })] });
+  render(<VnaJournal />);
+  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  const cells = within(table).getAllByRole("row").slice(1).map((line) => (line as HTMLTableRowElement).cells[3]);
+  expect(cells.map((cell) => [cell.textContent, cell.className])).toEqual([["неполный замер", "tone-warn"], ["не годен", "tone-danger"]]);
+});
+
 // 0258, СТО ФРАК-002 п. 12.4.1: причина повторного измерения видна в журнале рядом с попыткой.
 it("shows the re-measure reason next to the attempt", async () => {
   vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [

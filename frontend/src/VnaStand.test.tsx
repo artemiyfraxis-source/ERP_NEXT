@@ -80,6 +80,14 @@ it("«Предыдущие замеры» lists the journal rows with the verdic
   expect(history).toHaveBeenCalledTimes(3);
 });
 
+it("an incomplete sweep is neither red nor «Не годен» in «Предыдущие замеры»", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [row({ verdict: "fail", max_vswr: 1.21, ...{ incomplete: true } })], truncated: false });
+  const { container } = render(<RecentMeasures refresh="a" />);
+  expect(await screen.findByText("Неполный замер")).toHaveClass("tone-warn");
+  expect(container.querySelector(".tone-danger")).toBeNull();
+  expect(screen.queryByText("Не годен")).toBeNull();
+});
+
 it("leaves out of the journal the pieces listed above it", async () => {
   vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [row({}), row({ id: "r2", factory_number: "FRX.2" })], truncated: false });
   render(<RecentMeasures refresh="a" without={new Set(["FRX.2"])} />);

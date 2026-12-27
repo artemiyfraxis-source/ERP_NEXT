@@ -20,6 +20,7 @@ import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import { VswrChart } from "./VswrChart";
 import { VnaCapture, VnaSettings, captureRefusals } from "./vnaCapture";
+import { incompleteText, isIncomplete } from "./vswrIncomplete";
 import "./VswrUpload.css";
 
 /* Замер КСВН изделия (окно «Загрузить файл замера» карточки изделия ОТК, план ОТК v2 §3): файл замера Arinst или чужого
@@ -87,20 +88,6 @@ export const VSWR_TONES: Record<VswrTone, { label: string; tone: Tone; hint: str
   fail: { label: "Брак", tone: "danger", hint: "не соответствует норме" },
   none: { label: "Не измерено", tone: "neutral", hint: "замера нет" },
 };
-
-/** Файл не покрыл полосу нормы или конец сборки: по нему изделие не годно и не брак — нужен новый замер. Поля нет (старый сервер) — по его причине. */
-export const isIncomplete = (measurement: { verdict: string; verdict_reason?: string; incomplete?: boolean } | null | undefined): boolean =>
-  measurement?.verdict === "fail" && (measurement.incomplete ?? (/не покрывает полосу|Не измерен конец|нет точек в требуемой полосе/.test(measurement.verdict_reason ?? "")
-    && !/КСВН выше нормы/.test(measurement.verdict_reason ?? "")));
-
-/** Чего не хватает неполному замеру: «файл не покрывает полосу 1 000–3 000 МГц»; оба конца одинаково — одной фразой. */
-export function incompleteText(reason: string | undefined, band: [number | null, number | null] | null | undefined): string {
-  const range = band?.[0] != null && band[1] != null ? ` ${num(band[0], 0)}–${num(band[1], 0)} МГц` : " нормы";
-  const parts = (reason ?? "").split("; ").filter(Boolean).map((part) => part.replace(/файл не покрывает полосу нормы целиком/, `файл не покрывает полосу${range}`));
-  const bare = parts.map((part) => part.replace(/^Конец [АБ]: /, ""));
-  const text = parts.length === 2 && bare[0] === bare[1] ? bare[0] : parts.join("; ") || `файл не покрывает полосу${range}`;
-  return text.replace(/^(Конец|Не)/, (word) => word.toLowerCase());
-}
 
 /** Коды отказа `workflows/vswr_file_name.py`: в имени файла нет номера изделия — запишется, когда человек подтвердит, чей это замер. */
 const UNCONFIRMED = "file_item_unconfirmed";
@@ -283,7 +270,8 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
       // Паспорт после замера не печатается: его выдаёт приёмка ОТК («Годен»), а не замер.
     } catch (reasonError) {
       const message = reasonError instanceof Error ? reasonError.message : "Замер не загружен";
-      if (reasonError instanceof ApiError && (reasonError.detail as { code?: unknown } | null | undefined)?.code === UNCONFIRMED) { setQuestion(message); return; }
+      const detail = reasonError instanceof ApiError ? reasonError.detail as { code?: unknown; question?: unknown } | null | undefined : null;
+      if (detail?.code === UNCONFIRMED) { setQuestion(typeof detail.question === "string" ? detail.question : message); return; }
       setError(message);
       if (message.includes("только с причиной")) setRemeasureLater(true);
     } finally {

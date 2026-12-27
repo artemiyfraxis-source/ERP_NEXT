@@ -8,6 +8,7 @@ import { vnaBenchApi, type VnaBenchDue, type VnaBenchState, type VnaBenchTarget,
 import { begunCheck, checkWhere } from "./vnaBenchWorkflow";
 import type { StandChain, StandStatus, StandTodo } from "./vnaStandModel";
 import { notMeasuredWord } from "./vnaNext";
+import { isIncomplete } from "./vswrIncomplete";
 import { countedMeasure, latestVerdict } from "./vswrLegacyBorder";
 
 /* Левый пульт окна стенда (вариант Б): лампа — отсчёт или что сделать руками — клавиши — ниже партия и прошлые замеры. Всё на
@@ -114,7 +115,7 @@ export function VnaBatch({ overview, error, onRetry, current, next, locked, onPi
       const latest = countedMeasure(serial), verdict = latest ? latestVerdict(latest) : null,   // замер до доработки не в счёт
          name = serial.factory_number || `№ ${serial.position}`, here = serial.position === current, idle = notMeasuredWord(serial);
       return <li key={serial.position} data-now={here || undefined}>
-        <button type="button" className="vb-batch-pick" data-gap={serial.vswr_gap ? true : undefined} aria-pressed={here} disabled={locked} onClick={() => onPick(otkTarget(task, serial))}>
+        <button type="button" className="vb-batch-pick" data-gap={serial.vswr_gap ? true : undefined} data-long={verdict && verdict.word.length > 10 || undefined} aria-pressed={here} disabled={locked} onClick={() => onPick(otkTarget(task, serial))}>
           <i data-tone={verdict?.tone} aria-hidden="true" /><span>{name}</span><b>{vswr(latest?.max_vswr)}</b>
           {serial.vswr_gap ? <><span className="next">{here ? "на стенде" : serial.position === next ? "следующее" : ""}</span><span className="gap tone-warn">{serial.vswr_gap}</span></> : <span className={verdict?.tone === "danger" ? "tone-danger" : verdict?.tone === "warning" ? "tone-warn" : verdict ? "word ok" : "word"}>{verdict ? verdict.word : here ? "на стенде" : serial.position === next ? "следующее" : idle || "ждёт"}</span>}</button>
         <span className="vb-batch-end">{latest && serial.passport_available && <button type="button" className="link-button" aria-label={`Паспорт ${name}`} onClick={() => void passport(serial.position)}>Паспорт</button>}</span>
@@ -151,7 +152,7 @@ export function RecentMeasures({ refresh, limit = 16, without }: { refresh: stri
         : shown.length === 0 ? <p className="cap">Других замеров на этом приборе пока нет.</p>
           : <div className="vb-log-scroll"><table className="vb-log"><thead><tr><th scope="col">Время</th><th scope="col">Изделие</th><th scope="col" className="n">КСВН</th><th scope="col" className="n">Норма</th><th scope="col">Итог</th></tr></thead>
             <tbody>{shown.flatMap((row, index) => {
-              const word = VERDICT_WORD[row.verdict] ?? { word: "—", tone: "neutral" }, day = dayOf(row.measured_at);
+              const word = isIncomplete(row) ? { word: "Неполный замер", tone: "warn" } : VERDICT_WORD[row.verdict] ?? { word: "—", tone: "neutral" }, day = dayOf(row.measured_at);
               // Прежний день — своей строкой над его замерами.
               const head = day !== today && (index === 0 || dayOf(shown[index - 1].measured_at) !== day) ? [<tr key={`d${day}`} className="day"><td colSpan={5}>{day}</td></tr>] : [];
               return [...head, <tr key={row.id}><td>{formatServerClock(row.measured_at)}</td>

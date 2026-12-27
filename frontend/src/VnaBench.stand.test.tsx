@@ -209,6 +209,18 @@ it("after a fail «Перемерить» is primary and first; a КБ result sa
   expect(within(result).queryByText(/Не записано/)).not.toBeInTheDocument();
 });
 
+it("after a fail with nobody else waiting: «К карточке ОТК» stands next to «Перемерить», though the failed piece itself still waits", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [finished("fail")] }) }));
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const rows = overview([1, 2, 3, 4]);
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...rows, serials: rows.serials.map((row) => ({ ...row, to_measure: row.position === 3,
+    ...(row.position === 3 ? { latest: { ...row.latest!, verdict: "fail" } } : {}) })) } as VswrTaskOverview);
+  render(<VnaBench canEdit />);
+  const result = await screen.findByRole("region", { name: "Замер" });
+  expect(await within(result).findByRole("button", { name: "К карточке ОТК" })).toHaveClass("secondary");
+  expect(within(result).getByRole("button", { name: "Перемерить" })).toHaveClass("primary");
+});
+
 it("«Измерить следующее» only selects the next item: its plan is requested, no measure command is sent", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [finished("pass")] }) }));
   const planned = vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);

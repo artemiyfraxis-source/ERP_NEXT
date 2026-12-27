@@ -4,6 +4,7 @@ import { EMPTY, formatNumber } from "./format";
 import { formatServerMoment } from "./serverTime";
 import { vnaBenchApi, type VnaHistoryRow } from "./vnaBenchApi";
 import { LEGACY_BORDER, legacyBorderState } from "./vswrLegacyBorder";
+import { isIncomplete } from "./vswrIncomplete";
 import "./VnaJournal.css";
 
 /* «Журнал замеров» карточки ВАЦ (ОТК-4): все замеры КСВН изделий этим прибором, новые сверху. Только чтение:
@@ -23,6 +24,7 @@ const unitKey = (row: VnaHistoryRow) => row.kind === "adhoc" ? `adhoc:${row.run_
  *  плитках. Строка журнала не несёт `repeat_of`, состояние — по строкам того же изделия в журнале: есть более поздняя
  *  попытка — история; перед ней уже был «на границе» — это перемер, ждёт решения контролёра; иначе — нужен новый замер. */
 function rowVerdict(row: VnaHistoryRow, rows: VnaHistoryRow[]): { text: string; tone: string } {
+  if (isIncomplete(row)) return { text: "неполный замер", tone: "tone-warn" };   // полоса не покрыта: не брак, нужен новый
   if (row.verdict !== "border") return VERDICT[row.verdict];
   const same = rows.filter((other) => unitKey(other) === unitKey(row) && other.id !== row.id);
   const repeat = same.some((other) => other.attempt < row.attempt && other.verdict === "border");
