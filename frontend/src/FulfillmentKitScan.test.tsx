@@ -245,7 +245,7 @@ it("a box given to a request without a project (server: project \"\") and scanne
 it("a refusal with an unknown reason code speaks the server's words, whatever they say: no question, no «уже в резерве»", async () => {
   const detail = "PPM.26.000001 (A-a): в заявках проекта 713К.4 нет ждущей позиции с этим артикулом";
   let count = 0;
-  onScan = (_path, code) => (count += 1) === 1 ? reserved(code) : json({ detail, code: "something_new" }, 422);
+  onScan = (_path, code) => (count += 1) === 1 ? reserved(code) : json({ detail, reason: "something_new" }, 422);
   const dialog = await open();
   scan("PPM.26.000001"); scan("PPM.26.000001");
   expect(await within(dialog).findByText(detail)).toBeInTheDocument();
@@ -307,6 +307,43 @@ it("the answer that comes while the КБ tab is open is there on return, and the
   fireEvent.click(within(dialog).getByRole("tab", { name: /^КБ1/ }));
   click(within(dialog).getByRole("button", { name: "Закрыть" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+});
+
+/* Код причины (`reason` рядом с `detail`) решает, что бы ни говорил текст: текст здесь у всех один и «подсказывает» вопрос.
+   `placed` — коробку уже ставили из этого окна. */
+const WORDS = "PPM.26.000001 (A-a): слова сервера, нет ждущей позиции, уже набрана";
+type Answer = "question" | "in reserve" | "search" | "words";
+it.each<[string, Answer, Answer]>([
+  ["no_waiting_position", "question", "in reserve"], ["already_picked", "words", "in reserve"], ["no_free_stock", "words", "in reserve"], ["not_a_grn", "search", "search"],
+  ...["lot_not_found", "lot_empty", "not_issuable", "several_packages", "no_project", "request_gone", "lookalike", "unit_mismatch", "held_by_other_kb", "changed", "a_code_of_tomorrow", "toString"]
+    .map((reason): [string, Answer, Answer] => [reason, "words", "words"]),
+])("the server's reason decides, not its text — %s", async (reason, fresh, placed) => {
+  const dialog = await open();
+  const field = within(dialog).getByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
+  const seen = async (): Promise<Answer> => {
+    await waitFor(() => expect(within(dialog).queryByText(/^Ставлю в резерв/)).not.toBeInTheDocument());
+    if ((field as HTMLInputElement).value === "PPM.26.000001") { expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument(); return "search"; }
+    if (within(dialog).queryByRole("button", { name: "Поставить другому заказу" })) return "question";
+    if (within(dialog).queryByText(/уже в резерве/)) return "in reserve";
+    return within(dialog).queryByText(WORDS) ? "words" : Promise.reject(new Error("a silent refusal"));
+  };
+  const refuse = () => json({ detail: WORDS, reason }, 422);
+  onScan = refuse;
+  scan("PPM.26.000001");
+  await waitFor(() => expect(scans()).toHaveLength(1));
+  expect(await seen()).toBe(fresh);
+  for (const x of within(dialog).queryAllByRole("button", { name: "Убрать сообщение" })) fireEvent.click(x);
+  onScan = (_path, code) => {
+    requests = [{ ...requests[0], version: 2, lines: [line("1-a", "a", { reserved: "4", lot: { ...lotOf("000001"), id: "l" } }), ...requests[0].lines.slice(1)] }];
+    return reserved(code);
+  };
+  scan("PPM.26.000001");
+  await within(dialog).findByText("PPM.26.000001 → 713К.4 КБ1: 4 шт");
+  onScan = refuse;
+  scan("PPM.26.000001");
+  await waitFor(() => expect(scans()).toHaveLength(3));
+  expect(await seen()).toBe(placed);
+  expect(within(dialog).getByRole("button", { name: "отменить" })).toBeInTheDocument();
 });
 
 function Listener({ onCode }: { onCode: (code: string) => void }) {

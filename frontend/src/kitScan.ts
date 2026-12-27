@@ -29,12 +29,13 @@ const sameCode = (code: string) => latinKeys(code.replace(/\s+/g, ""));
     не этикетка ГРН · `other` — карантин, удержание, чужое давальческое, резерв другой КБ, другая единица и всё незнакомое:
     слова сервера, без вопроса и без «уже в резерве». */
 type Refusal = "nobody" | "picked" | "label" | "other";
-/** Код причины с сервера (полоса F06) → что он значит. Кода нет в списке — `other`, что бы ни говорил текст. */
-const REFUSAL_BY_CODE: Record<string, Refusal> = {};
-/** Код — рядом с `detail`, как у других отказов ERP; прежний сервер кода не присылает — тогда решает текст. */
+/** Код причины с сервера (полоса F06) → что он значит. Остальные коды — `not_issuable`, `held_by_other_kb`, `unit_mismatch`,
+    `lot_empty`, … — и любой новый: `other`, что бы ни говорил текст. */
+const REFUSAL_BY_REASON: Record<string, Refusal> = { no_waiting_position: "nobody", already_picked: "picked", no_free_stock: "picked", not_a_grn: "label" };
+/** Код — `reason` рядом с `detail`; прежний сервер его не присылает — тогда решает текст. */
 function refusalOf(reason: unknown, text: string): Refusal {
-  const code = reason instanceof ApiError ? (reason.body as { code?: unknown } | undefined)?.code : undefined;
-  if (typeof code === "string" && code) return Object.hasOwn(REFUSAL_BY_CODE, code) ? REFUSAL_BY_CODE[code] : "other";
+  const code = reason instanceof ApiError ? (reason.body as { reason?: unknown } | null | undefined)?.reason : undefined;
+  if (typeof code === "string" && code) return Object.hasOwn(REFUSAL_BY_REASON, code) ? REFUSAL_BY_REASON[code] : "other";
   if (notAGrn(text)) return "label";
   if (!(reason instanceof ApiError && reason.status === 422)) return "other";
   if (/нет ждущей позиции/i.test(text)) return "nobody";
@@ -48,8 +49,6 @@ export interface KitLive {
   requests: FulfillmentRequest[];
   reload?: () => void | Promise<void>;
   onDirty?: (dirty: boolean) => void;
-  /** Есть ли строки по этим словам. */
-  finds: (words: string) => boolean;
   search: (words: string) => void;
   focusRow: (key: string) => void;
   /** Похожая строка («Выбрать…»), которой сервер предложил эту партию. */
@@ -65,7 +64,7 @@ export interface KitSession {
   /** Галочки, которые поставил или снял человек (и снятые вместе с пропавшей партией). */
   choice: ReadonlyMap<string, boolean>;
   notes: ScanNote[];
-  queue: Array<{ code: string; typed: boolean }>;
+  queue: string[];
   /** Код, который сейчас у сервера. */
   sending: string | null;
   undoing: boolean;
@@ -102,7 +101,7 @@ export function useKitSession(project: string, root: { current: Element | null }
 
 /** Окно ещё открыто — пусть таблицы сейчас и нет на экране (вкладка КБ). */
 const isOpen = (session: KitSession) => (session.win ? session.win.isConnected : session.mounted);
-export const codesOf = (session: KitSession) => [...(session.sending === null ? [] : [session.sending]), ...session.queue.map((item) => item.code)];
+export const codesOf = (session: KitSession) => [...(session.sending === null ? [] : [session.sending]), ...session.queue];
 export const isPending = (session: KitSession) => session.sending !== null || session.queue.length > 0;
 
 function tell(session: KitSession, note: ScanNote) { session.notes = withNote(session.notes, note); session.changed(); }
@@ -161,7 +160,7 @@ function placedOk(session: KitSession, code: string, result: FulfillmentScanResu
 /** Отказ сервера ничего не записал; без ответа и при 409 таблица перечитывается — на экране то, что на самом деле. */
 const rereadAfter = async (session: KitSession, reason: unknown) => { if (!(reason instanceof ApiError) || reason.status === 409) await session.live?.reload?.(); };
 
-async function scanHere(session: KitSession, code: string, typed: boolean) {
+async function scanHere(session: KitSession, code: string) {
   try {
     // Как скан с доски: партия действует сама по себе, версии заявок не сверяются — только проект этот.
     const result = await fulfillmentApi.scanGrn(session.project, code);
@@ -170,7 +169,7 @@ async function scanHere(session: KitSession, code: string, typed: boolean) {
   } catch (reason) {
     const text = failureText(reason, "Не удалось поставить ГРН в резерв");
     const refusal = refusalOf(reason, text);
-    if (refusal === "label" && (typed || session.live?.finds(code))) { session.live?.search(code); return; }
+    if (refusal === "label") { session.live?.search(code); return; }
     const placed = refusal === "nobody" || refusal === "picked" ? stillPlaced(session, code) : undefined;
     if (placed) { tell(session, already(code, placed)); return; }
     const alike = session.live?.alike(code);
@@ -194,13 +193,13 @@ async function working(session: KitSession, code: string, act: () => Promise<voi
 export async function pump(session: KitSession) {
   while (session.sending === null && !session.live?.busy && session.queue.length && isOpen(session)) {
     const next = session.queue.shift()!;
-    await working(session, next.code, () => scanHere(session, next.code, next.typed));
+    await working(session, next, () => scanHere(session, next));
   }
   // Таблицы на экране нет, а окно открыто: «есть незаконченное» снимает очередь, а не таблица.
   if (!session.mounted && isOpen(session) && !isPending(session)) session.live?.onDirty?.(false);
 }
-export function accept(session: KitSession, code: string, typed: boolean) {
-  session.queue.push({ code, typed });
+export function accept(session: KitSession, code: string) {
+  session.queue.push(code);
   session.changed();
   void pump(session);
 }
