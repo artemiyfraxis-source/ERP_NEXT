@@ -56,3 +56,68 @@ def test_two_part_numbers_in_the_name_stay_the_owners_rule():
 def test_without_a_lookalike_nothing_changes():
     a, b = lot("KD-1", "Гильза"), lot("KD-1", "Втулка")
     assert labels("KD-1", "Гильза", a, b) == {"Гильза": "exact", "Втулка": "exact"}
+
+
+# Разные детали, которые похожи друг на друга записью: вид тире, знак умножения, цвет, длина, префикс, сечение, пустые
+# поля, прочерк вместо артикула.
+DIFFERENT = (
+    ("НВ-4 0,5", "Провод НВ-4 0,5 мм²"), ("НВ–4 0,5", "Провод НВ–4 0,5 мм²"), ("НВ—4 0,5", "Провод НВ—4 0,5 мм²"),
+    ("НВ-4 0,35", "Провод НВ-4 0,35 мм²"), ("НВ-4 0,5 красный", "Провод НВ-4 0,5 мм² красный"),
+    ("НВ-4 0,5 синий", "Провод НВ-4 0,5 мм² синий"), ("НВ-4 0,5", "Провод НВ-4 0,5 мм² белый"),
+    ("КММ 4×0,35", "Кабель КММ 4×0,35"), ("КММ 4x0,35", "Кабель КММ 4x0,35"), ("КММ 2x0,35", "Кабель КММ 2x0,35"),
+    ("M3x10", "Винт M3x10"), ("M3x12", "Винт M3x12"), ("M3x100", "Винт M3x100"),
+    ("480699-0", "Корпус 480699-0"), ("1-480699-0", "Корпус 1-480699-0"), ("XHP-4", "Корпус XHP-4"),
+    ("XHP-4", "Корпус XHP-4 белый"), ("XHP-40", "Корпус XHP-40"), ("B-XHP-4", "Корпус B-XHP-4"),
+    ("", "Гайка М3"), ("", "Гайка М4"), ("-", "Гайка М5"), ("-", "Провод монтажный"), ("—", "Гайка М6"), ("-", ""),
+    ("KD-7", ""), ("BL2018P-04", "BL2018P-04 / SMP-04V-BC"),
+)
+
+
+def _exact(article: str, name: str, *lots) -> list:
+    """Что возьмёт «Взять» (`pick_found`): точные по наименованию; по одному артикулу — только если оно не нашло ничего."""
+    found = article_match.candidates(article, name, lots)
+    named = any(match.basis == "name" for match, _lot in found)
+    return [part for match, part in found if match.kind == article_match.EXACT and (match.basis == "name" or not named)]
+
+
+@pytest.mark.parametrize("own", range(len(DIFFERENT)), ids=str)
+def test_no_other_part_becomes_exact_and_the_own_one_does(own):
+    article, name = DIFFERENT[own]
+    others = [lot(*pair) for index, pair in enumerate(DIFFERENT) if index != own]
+    for other in others:  # по одной: другая деталь не точная; тот же артикул без похожей рядом — правило владельца 09.12
+        if not article_match.compact(article) or other.article != article:
+            assert _exact(article, name, other) == [], (other.article, other.name)
+    code = article_match.compact(name)[1:]
+    if len(code) < 4 or not any(char.isdigit() for char in code):
+        return  # в наименовании нет кода — похожей по нему партии не бывает
+    near = lot(code, "Похожая партия")  # артикул внутри наименования: наименование находит и её
+    assert _exact(article, name, *others, near) == []
+    mine = lot(article, name)
+    assert _exact(article, name, near, *others, mine) == ([mine] if article_match.compact(article) else [])
+
+
+def test_the_latin_and_the_cyrillic_x_are_one_sign_and_the_multiplication_sign_is_doubted():
+    assert labels("КММ 4x0,35", "Кабель КММ 4x0,35", lot("КММ 4х0,35", "Кабель КММ 4х0,35")) == {"Кабель КММ 4х0,35": "exact-name_kd"}
+    assert _exact("КММ 4x0,35", "Кабель КММ 4x0,35", lot("КММ 4×0,35", "Кабель КММ 4×0,35")) == []
+
+
+def test_a_dash_is_not_an_article():
+    """Прочерк в обоих артикулах делал «Гайку» точной партией «Провода»; с тем же наименованием — как было."""
+    assert labels("-", "Гайка М3", lot("-", "Провод монтажный")) == {}
+    assert labels("-", "Гайка М3", lot("-", "Гайка М3")) == {"Гайка М3": "exact"}
+    index = article_match.LotIndex([lot("-", "Провод монтажный"), lot("-", "Гайка М3")])
+    assert [(match.label, found.name) for match, found in index.matches("-", "Гайка М3")] == [("exact", "Гайка М3")]
+    # Прочерк с тем же наименованием рядом с похожей партией точным не становится: артикула, который подтвердил бы, нет.
+    near = lot("М3", "Гайка М3x0,5")
+    settled = article_match.settle("Гайка М3x0,5", [(article_match.Match("exact", ""), lot("-", "Гайка М3x0,5")),
+                                                   (article_match.Match("fuzzy", "name_in"), near)])
+    assert [match.label for match, _found in settled] == ["exact", "fuzzy-name_in"]
+
+
+def test_a_lot_named_with_two_part_numbers_is_doubted_for_the_position_smp():
+    """Партия названа парой «BL2018P-04 / SMP-04V-BC», позиция — SMP-04V-BC: одна она «похоже»; рядом со своей партией
+    SMP-04V-BC точна только своя."""
+    pair, smp = lot("BL2018P-04", "BL2018P-04 / SMP-04V-BC"), lot("SMP-04V-BC", "Колодка")
+    assert labels("SMP-04V-BC", "SMP-04V-BC", pair) == {pair.name: "fuzzy-name_in"}
+    assert labels("SMP-04V-BC", "SMP-04V-BC", pair, smp) == {smp.name: "exact-name_article", pair.name: "fuzzy-name_in"}
+    assert labels("SMP-04V-BC", "Колодка SMP-04V-BC", pair) == {pair.name: "fuzzy-in_name"}

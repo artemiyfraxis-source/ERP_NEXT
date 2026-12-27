@@ -15,6 +15,7 @@ from app.modules.fulfillment.pick_scan import (
     PickLotCommand,
     PickScanRefused,
     PickScanResult,
+    ScanReason,
     _item,
     _label,
     choose_position,
@@ -40,17 +41,18 @@ def scanned_lots(uow, code: str) -> list[StockLot]:
     scanned = parse_scan(code)
     if scanned.grn is None:
         raise PickScanRefused(
-            f"«{scanned.text or '—'}» — не этикетка ГРН: отсканируйте ГРН партии или подберите позицию вручную"
+            f"«{scanned.text or '—'}» — не этикетка ГРН: отсканируйте ГРН партии или подберите позицию вручную",
+            ScanReason.NOT_A_GRN,
         )
     lots = [
         lot for lot in uow.warehouse.with_grn_ending(scanned.grn.tail)
         if lot_matches(scanned.grn, lot.grn, lot.package)
     ]
     if not lots:
-        raise PickScanRefused(f"ГРН {scanned.text} не найден на складе — подберите позицию вручную")
+        raise PickScanRefused(f"ГРН {scanned.text} не найден на складе — подберите позицию вручную", ScanReason.LOT_NOT_FOUND)
     with_stock = [lot for lot in lots if lot.balance > 0]
     if not with_stock:
-        raise PickScanRefused(f"ГРН {scanned.text}: партия пуста — на складе ничего не осталось")
+        raise PickScanRefused(f"ГРН {scanned.text}: партия пуста — на складе ничего не осталось", ScanReason.LOT_EMPTY)
     return with_stock
 
 
@@ -62,11 +64,12 @@ def _single_lot(lots: list[StockLot], refusal: Callable[[StockLot], str | None])
     if not usable:
         lot, reason = reasons[0]
         code = f"{lot.grn} {lot.package}".strip()
-        raise PickScanRefused(f"{code}: {reason} — подберите вручную")
+        raise PickScanRefused(f"{code}: {reason} — подберите вручную", ScanReason.NOT_ISSUABLE)
     if len(usable) > 1:
         packages = ", ".join(lot.package or "—" for lot in usable)
         raise PickScanRefused(
-            f"У ГРН {usable[0].grn} несколько пакетов ({packages}) — отсканируйте этикетку пакета или подберите вручную"
+            f"У ГРН {usable[0].grn} несколько пакетов ({packages}) — отсканируйте этикетку пакета или подберите вручную",
+            ScanReason.SEVERAL_PACKAGES,
         )
     return usable[0]
 
@@ -170,7 +173,7 @@ def scan_project(
     held_by_kb: str | None = None
     # The lot IS the awaited position but may not go there (customer material of another project, nothing free): that
     # reason beats «только похожа» about a neighbour position (coordinator review of #1444).
-    exact_refusal: str | None = None
+    exact_refusal: tuple[str, ScanReason] | None = None
     groups = [(project_of(group[0].purpose).strip(), None, group) for group in by_project.values()]
     groups += [("", request, [request]) for request in sorted(manual, key=lambda request: request.number)]
     for project, single, group in groups:
@@ -183,7 +186,8 @@ def scan_project(
         refusal = kit_lot_refusal(lot, project, uow, on_date)
         if refusal is not None:
             exact_refusal = exact_refusal or (
-                f"{_label(lot)}: {refusal} ({_waiting_where(lot, ordered, wanted)}) — подберите вручную"
+                f"{_label(lot)}: {refusal} ({_waiting_where(lot, ordered, wanted)}) — подберите вручную",
+                ScanReason.NOT_ISSUABLE,
             )
             continue
         found = lot_for_waiting(uow, lot, project, ordered, wanted)
@@ -193,16 +197,24 @@ def scan_project(
             else:
                 exact_refusal = exact_refusal or (
                     f"{_label(lot)}: свободного нет — вся партия в резерве ({_waiting_where(lot, ordered, wanted)} её "
-                    "ждёт) — подберите другую партию вручную"
+                    "ждёт) — подберите другую партию вручную",
+                    ScanReason.NO_FREE_STOCK,
                 )
             continue
         owns = lot.grn_category == "CSM" and lot.grn_contract_version is not None  # прошёл проверку владельца
         candidates.append((project, ordered, wanted, owns or found.holds, single))
     if not candidates:
+        if held_by_kb:
+            raise PickScanRefused(held_by_kb, ScanReason.HELD_BY_OTHER_KB)
+        if mismatch:
+            raise PickScanRefused(mismatch, ScanReason.UNIT_MISMATCH)
+        if exact_refusal:
+            raise PickScanRefused(*exact_refusal)
+        lookalike = lookalike_refusal(lot, requests)
+        if lookalike:
+            raise PickScanRefused(lookalike, ScanReason.LOOKALIKE)
         raise PickScanRefused(
-            held_by_kb or mismatch or exact_refusal or lookalike_refusal(lot, requests)
-            or "Нет позиции под эту партию ни в одном наборе — подберите вручную"
-        )
+            "Нет позиции под эту партию ни в одном наборе — подберите вручную", ScanReason.NO_WAITING_POSITION)
     starts = kit_starts_many(production_factory, [project for project, *_rest in candidates if project])
     ranked: list[tuple] = []
     for project, ordered, wanted, holds, single in candidates:

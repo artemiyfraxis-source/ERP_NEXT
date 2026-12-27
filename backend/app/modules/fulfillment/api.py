@@ -7,6 +7,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
@@ -112,7 +113,7 @@ from .pick_items import (
     AbsentItemsCommand, FoundItem, TakeItem, TakeItemsCommand, found_with_items, mark_items_absent, take_items,
     take_message,
 )
-from .pick_scan import PickScanResult, UndoPickCommand, undo_pick
+from .pick_scan import PickScanRefused, PickScanResult, UndoPickCommand, undo_pick
 
 
 router = APIRouter(prefix="/api/issues", tags=["fulfillment"])
@@ -708,8 +709,7 @@ def _issue_sheet(request: FulfillmentRequest, now: datetime, uow: UnitOfWork) ->
               if any(line.waiting for line in request.lines) else {})
     wanted = {line.lot.lot_id for line in request.lines if line.lot is not None}
     wanted |= {lot.lot_id for offer in offers.values() for lot in offer.lots}
-    stock = {lot_id: lot for lot_id in wanted if (lot := uow.warehouse.get(lot_id)) is not None}
-    return build_issue_print_sheet(request, now, stock, offers)
+    return build_issue_print_sheet(request, now, uow.fulfillment.lots_by_ids(wanted), offers)
 
 
 @router.get("/{request_id}/return-sheet")
@@ -1288,12 +1288,11 @@ def scan_grn(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """Скан этикетки ГРН: партия → ждущая позиция проекта с тем же артикулом, КБ по порядку. Не ГРН, нет такой
-    позиции, несколько пакетов — 422 с подсказкой «подбери вручную»; заявки изменились — 409."""
-    result = _guarded(lambda: pick_scan(
+    позиции, несколько пакетов — 422 с подсказкой «подберите вручную» и кодом причины `reason`; заявки изменились — 409."""
+    return _scanned(lambda: pick_scan(
         project.strip(), payload.code, principal.actor, now, uow_factory,
         dict(payload.versions) if payload.versions is not None else None,
     ))
-    return _scan_body(result)
 
 
 @router.post("/scan-grn")
@@ -1308,10 +1307,27 @@ def scan_grn_any_project(
     точно ждут и чья КБ раньше всех уходит в цех (без плана — в конце, при равенстве — по номеру проекта); версии заявок
     — текущие. `project` в ответе — для «отменить скан» (`/projects/{project}/scan-grn/undo`). Нигде не ждут — 422
     «подберите вручную»."""
-    _project, result = _guarded(lambda: pick_scan_any(
+    return _scanned(lambda: pick_scan_any(
         payload.code, principal.actor, now, uow_factory,
         getattr(http_request.app.state, "production_read_uow_factory", None),
-    ))
+    )[1])
+
+
+def _scanned(scan: Callable[[], PickScanResult]) -> dict | JSONResponse:
+    """The scan's answer. A refusal is 422 with `detail` — the text, as everywhere — and `reason`, its stable code
+    (`ScanReason`): the screen decides by the code, so the words may change."""
+    refused: list[PickScanRefused] = []
+
+    def operation() -> PickScanResult | None:
+        try:
+            return scan()
+        except PickScanRefused as error:
+            refused.append(error)
+            return None
+
+    result = _guarded(operation)
+    if refused:
+        return JSONResponse(status_code=422, content={"detail": str(refused[0]), "reason": refused[0].reason.value})
     return _scan_body(result)
 
 

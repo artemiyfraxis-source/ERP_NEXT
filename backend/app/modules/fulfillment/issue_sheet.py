@@ -76,7 +76,9 @@ class _Sheet:
     doubts: list[str] = field(default_factory=list)
     offered: set[tuple] = field(default_factory=set)  # позиции, партии которых ещё не в резерве этой заявки
     held: dict[tuple, _Row] = field(default_factory=dict)
-    given: dict[UUID, Decimal] = field(default_factory=dict)  # сколько предложенной партии лист уже отдал строкам
+    # Предложенная партия: сколько в ней было свободно до первой строки заявки и сколько лист уже отдал строкам.
+    free: dict[UUID, Decimal] = field(default_factory=dict)
+    given: dict[UUID, Decimal] = field(default_factory=dict)
 
     def add(self, line: FulfillmentLine) -> None:
         if line.lot is None and not line.off_book:
@@ -124,30 +126,24 @@ class _Sheet:
             self._short(line, quantity, why)
 
     def _offered(self, line: FulfillmentLine, offer: FoundPosition) -> bool:
-        """Партии, которые предлагает «Взять»: точные — сколько из каждой; похожая — первая, с «проверьте». False — брать
-        неоткуда (предложенное уже отдано строке выше)."""
+        """Партии, которые предлагает «Взять»: все точные по ГРН — сколько из каждой осталось после строк выше; похожая —
+        первая, с «проверьте». False — брать неоткуда (предложенное уже отдано строке выше)."""
         need = line.requirement
-        for lot in offer.lots:
-            if lot.lot_id not in offer.exact_ids:
-                continue
-            give = min(need, lot.take if offer.group == FOUND else self._left(lot))
-            if give <= 0:
-                continue
-            self._offer_row(line, lot, lot.grn, give, give)
-            if offer.group == SIMILAR:
-                self.given[lot.lot_id] = self.given.get(lot.lot_id, ZERO) + give
-            need -= give
+        for lot in offer.exact_lots:
+            give = min(need, self._left(lot))
+            if give > 0:
+                self._offer_row(line, lot, lot.grn, give, give)
+                need -= give
         if need < line.requirement:
             self._nothing(line, need)  # партии мало: остаток строки ждёт поставку
             return True
         lot = next((lot for lot in offer.lots if self._left(lot) > 0), None)
-        if lot is None or offer.exact_ids:
+        if lot is None or offer.exact_lots:
             return False
         stock = self.stock.get(lot.lot_id)
         other_unit = stock is not None and bool(unit_mismatch(stock.unit, line.unit))
         give = ZERO if other_unit else min(need, self._left(lot))
         self._offer_row(line, lot, f"{lot.grn} — проверьте", need, give, unknown=other_unit)
-        self.given[lot.lot_id] = self.given.get(lot.lot_id, ZERO) + give
         what = ", ".join(part for part in dict.fromkeys((stock.article, stock.name)) if part) if stock is not None else ""
         why = f"партия в {stock.unit}, нужно в {line.unit}" if other_unit else offer.note.removesuffix(" — проверьте")
         if ZERO < give < need:
@@ -158,9 +154,11 @@ class _Sheet:
     def _offer_row(self, line, lot: FoundLot, grn: str, need: Decimal, pick: Decimal, unknown: bool = False) -> None:
         self.rows.append(_Row(line, grn, lot.package, "", lot.warehouse, lot.place, on_shelf=True, need=need, pick=pick,
                               unknown=unknown))
+        self.given[lot.lot_id] = self.given.get(lot.lot_id, ZERO) + pick
 
     def _left(self, lot: FoundLot) -> Decimal:
-        return lot.free - self.given.get(lot.lot_id, ZERO)
+        """Свободное у «найдено» уже уменьшено строками выше, у «похоже» — нет, поэтому счёт идёт от первого увиденного."""
+        return self.free.setdefault(lot.lot_id, lot.free) - self.given.get(lot.lot_id, ZERO)
 
     def _short(self, line: FulfillmentLine, quantity: Decimal, why: str = "") -> None:
         if quantity <= 0:

@@ -10,7 +10,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import re
-from typing import Callable, Iterable, Protocol, Sequence
+from typing import Callable, Collection, Iterable, Protocol, Sequence
 from uuid import UUID, uuid4, uuid5
 
 from app.modules.procurement.domain import StockCover, project_key
@@ -70,6 +70,10 @@ class ConcurrentFulfillmentUpdate(RuntimeError):
     pass
 
 
+class NoFreeStock(FulfillmentValidationError):
+    """The chosen lots have nothing left to reserve."""
+
+
 class FulfillmentRepository(Protocol):
     def get(self, request_id: UUID) -> FulfillmentRequest | None: ...
     def by_idempotency_key(self, key: str) -> FulfillmentRequest | None: ...
@@ -77,6 +81,9 @@ class FulfillmentRepository(Protocol):
     def live_kit_request(self, project_key: str, item_index: str) -> FulfillmentRequest | None: ...
     def list(self, limit: int = 200, after_id: UUID | None = None) -> Sequence[FulfillmentRequest]: ...
     def for_project(self, project: str) -> Sequence[FulfillmentRequest]: ...
+    # The kitting window: every request but «Отменена» of the project НАЗНАЧЕНИЕ names, free text too.
+    def kits_of(self, project: str) -> Sequence[FulfillmentRequest]: ...
+    def lots_by_ids(self, lot_ids: Collection[UUID]) -> dict[UUID, StockLot]: ...
     def add(self, request: FulfillmentRequest) -> None: ...
     def delete(self, request_id: UUID) -> None: ...
     # «Выдать набранное»: the given lines leave one request for another unchanged; all of them or none.
@@ -1408,7 +1415,7 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
                 uow.fulfillment.add(request)
                 saved.append(request)
         if not bound:
-            raise FulfillmentValidationError("У выбранных партий нет доступного остатка")
+            raise NoFreeStock("У выбранных партий нет доступного остатка")
         if command.scan_id is not None:
             _record_scan(command, bound, uow)
         uow.commit()

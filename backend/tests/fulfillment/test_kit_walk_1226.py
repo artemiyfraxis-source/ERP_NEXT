@@ -8,7 +8,7 @@ from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from app.modules.fulfillment.application import DeleteFulfillmentCommand, delete_fulfillment
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
@@ -236,6 +236,30 @@ def test_the_sheet_keeps_absent_and_off_book_marks(env):
     assert printed["note"] == "НЕДОБОР (на складе не хватило): Корпус JST XHP-4 — 20 шт"
 
 
+def test_two_lines_of_one_position_never_print_more_than_the_lot_holds(env):
+    """Проверка #1715: партия 25, строки 40 и 20 — лист велел набрать 25 + 20 и занижал недобор на 20."""
+    client, factory, _sessions = env
+    housing = shelf(factory, "PPM.26.000002", "25", *XHP, at="2B4")
+    for needs, picks, short in ((("40", "20"), ["25"], "35"), (("20", "40"), ["20", "5"], "35"), (("10", "10"), ["10", "10"], "")):
+        request = kit(client, "КБ1", *((*XHP, need, "шт") for need in needs), project=f"9{needs[0]}К.{needs[1]}")
+        printed = sheet(client, request)
+        assert [row[5] for row in brief(printed) if row[1] == housing.grn] == picks, needs
+        assert (f"Корпус JST XHP-4 — {short} шт" in printed["note"]) if short else "НЕДОБОР" not in printed["note"]
+
+
+def test_every_exact_lot_is_on_the_sheet_and_the_shortage_counts_them_all(env):
+    """Экран показывает первые 10 партий, лист — все: иначе недобор завышен на остальные."""
+    client, factory, _sessions = env
+    for number in range(1, 13):
+        shelf(factory, f"PPM.26.{number:06d}", "5", *XHP, at=f"2B{number}")
+    request = kit(client, "КБ1", (*XHP, "70", "шт"))
+    printed = sheet(client, request)
+    assert [row[1] for row in brief(printed)][:12] == [f"PPM.26.{number:06d}" for number in range(1, 13)]
+    assert "Корпус JST XHP-4 — 10 шт" in printed["note"]
+    [position] = order(client)["positions"]
+    assert position["note"] == "не хватает: есть 60 шт" and len(position["lots"]) == 10
+
+
 # ── «Весь заказ»: КБ на полке выдачи и выданные (KIT-05) ────
 
 
@@ -286,6 +310,70 @@ def test_a_waiting_kb_next_to_a_closed_one_takes_exactly_what_it_took_before(env
         "items": [{"article": XHP[0], "name": XHP[1], "unit": "шт"}], "versions": {kb2["id"]: kb2["version"]}})
     assert taken.status_code == 200, taken.text
     assert reserved_on(factory, housing.id) == Decimal("30")
+
+
+def _with_an_issued_kb(client, factory, article: str, name: str, unit: str) -> dict:
+    """КБ1 выдана своей партией (её больше нет), КБ2 ждёт 24."""
+    shelf(factory, "PPM.26.000001", "10", article, name, unit=unit)
+    kb1 = kit(client, "КБ1", (article, name, "10", unit))
+    assert take(client, kb1)["taken"] == 1
+    issue(client, kb1)
+    return kit(client, "КБ2", (article, name, "24", unit))
+
+
+def test_an_issued_kb_does_not_hide_the_doubt_about_the_lot_of_the_waiting_one(env):
+    """Проверка #1715: выданная КБ1 меняла «проверьте» на «не хватает: КБ2 — 24 м», а партия — тот же артикул КД с другим
+    наименованием, её выбирают глазами."""
+    client, factory, _sessions = env
+    _with_an_issued_kb(client, factory, "KD-17", "Разъём SMA вилка под RG-316", "м")
+    shelf(factory, "PPM.26.000020", "100", "KD-17", "Гильза", unit="м")
+    shelf(factory, "PPM.26.000021", "100", "RG-316", "Кабель коаксиальный RG-316", unit="м")
+    row = items(client)["Разъём SMA вилка под RG-316"]
+    assert (row["group"], row["take"], row["nothing_to_take"]) == ("similar", "0", False)
+    assert row["note"] == "тот же артикул КД, наименование другое — проверьте"
+    assert (row["need"], row["taken"], row["waiting"]) == ("34", "10", "24")
+
+
+def test_an_issued_kb_does_not_hide_the_other_unit(env):
+    client, factory, _sessions = env
+    _with_an_issued_kb(client, factory, *XHP, "м")
+    shelf(factory, "PPM.26.000020", "100", *XHP, unit="шт")
+    row = items(client)[XHP[1]]
+    assert (row["group"], row["take"], row["note"]) == ("similar", "0", "другая единица")
+
+
+@pytest.mark.parametrize("project", [PROJECT, "Стенд 5", "708К.4.012", "728К"])
+def test_the_order_window_reads_its_own_requests_whatever_the_project_is_called(env, project):
+    """Число запросов к базе не растёт ни с историей чужих заявок, ни с числом КБ и опустевших партий."""
+    client, factory, sessions = env
+
+    def issued_kbs(start: int, count: int) -> None:
+        for number in range(start, start + count):
+            shelf(factory, f"PPM.26.{number:06d}", "5", *XHP)
+            made = kit(client, f"КБ{number}", (*XHP, "5", "шт"), project=project)
+            take(client, made)
+            issue(client, made)
+
+    def queries() -> int:
+        seen: list[str] = []
+        engine = sessions.kw["bind"]
+        count = lambda *args: seen.append(args[2])  # noqa: E731
+        event.listen(engine, "before_cursor_execute", count)
+        try:
+            row = items(client, project)[XHP[1]]
+        finally:
+            event.remove(engine, "before_cursor_execute", count)
+        assert row["picked_articles"] == ["XHP-4"] and row["group"] == "picked"
+        return len(seen)
+
+    issued_kbs(1, 2)
+    kit(client, "КБ99", (*XHP, "5", "шт"), project="999К.1")  # открытая чужая: её читает и нынешнее окно
+    few = queries()
+    issued_kbs(3, 5)
+    for number in range(8):
+        kit(client, f"КБ{number}", (*XHP, "5", "шт"), project="999К.1")
+    assert len(items(client, project)[XHP[1]]["kbs"]) == 7
+    assert queries() == few
 
 
 def test_a_cancelled_kb_is_not_part_of_the_order_and_a_free_text_project_keeps_its_closed_one(env):
@@ -486,6 +574,32 @@ def test_pieces_come_back_whole_and_a_fraction_only_where_a_fraction_went_out(en
         written = [uow.warehouse.get(item.id).written_off for item in (whole, broken, wire)]
     good = field == "returned_good"
     assert written == ([Decimal("18"), Decimal("1"), Decimal("18.5")] if good else [Decimal("20"), Decimal("2.5"), Decimal("20")])
+
+
+@pytest.mark.parametrize(("issued", "good", "accepted"), [("5", "2.5", False), ("2.5", "1.5", True), ("5", "2", True)])
+def test_the_old_two_step_return_follows_the_same_rule(env, issued, good, accepted):
+    """«КБ Выдана» прежнего вида: «Принять возврат» → «Завершить возврат» (`complete_return`)."""
+    client, factory, _sessions = env
+    housing = shelf(factory, "PPM.26.000001", "50", *XHP)
+    done = kit(client, "КБ1", (*XHP, issued, "шт"))
+    take(client, done)
+    issue(client, done)
+    with factory() as uow:
+        uow.session.get(FulfillmentRequestRow, UUID(done["id"])).status = "КБ Выдана"
+        uow.commit()
+    back = client.post(f"/api/issues/{done['id']}/returned", json={
+        "version": fresh(client, done)["version"], "return_location": "Полка возврата"})
+    assert back.status_code == 200, back.text
+    response = client.post(f"/api/issues/{done['id']}/complete-return", json={
+        "version": fresh(client, done)["version"], "lines": [{"line_id": done["lines"][0]["id"], "returned_good": good}]})
+    with factory() as uow:
+        written = uow.warehouse.get(housing.id).written_off
+    if accepted:
+        assert response.status_code == 200 and written == Decimal(issued) - Decimal(good)
+    else:
+        assert response.status_code == 422 and written == Decimal(issued)
+        assert response.json()["detail"] == f"«Корпус JST XHP-4», возврат: штуки — целым числом, а указано {good.replace('.', ',')}"
+        assert fresh(client, done)["status"] == "КБ Возвращена"
 
 
 # ── Возвраты для «Истории» карточки ────

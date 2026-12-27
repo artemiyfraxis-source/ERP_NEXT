@@ -34,11 +34,9 @@ from decimal import Decimal
 from hashlib import sha256
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from app.modules.procurement.domain import project_key
 from app.modules.warehouse.domain import StockLot
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
-from app.shared.project_number import project_from_purpose
 from app.shared.units import unit_key
 
 from .application import (
@@ -55,8 +53,7 @@ from .application import (
     refuse_duplicate_kits,
 )
 from .domain import (
-    FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, item_index_key, kb_of,
-    unit_mismatch,
+    FulfillmentLine, FulfillmentRequest, FulfillmentValidationError, item_index_key, kb_of, unit_mismatch,
 )
 from .pick_found import (
     ABSENT, FOUND, PICKED, SIMILAR, FoundLot, FoundPosition, _Budget, _found_lot, _Holders, _lot_order, _Matches,
@@ -165,6 +162,9 @@ def _items(
             gone_of.setdefault(_line_key(line), []).append((request, line))
     order += [key for key in gone_of if key not in lines_of]
 
+    # Партии, которых на складе уже нет (остаток ноль), читаются одним запросом на весь заказ — для «Набрано».
+    empty = {line.lot.lot_id for request in (*requests, *closed) for line in request.lines if line.lot is not None} - by_id.keys()
+    known = {**by_id, **(uow.fulfillment.lots_by_ids(empty) if empty else {})}
     budget = _Budget(by_id, holders, project)
     result: list[FoundItem] = []
     for key in order:
@@ -235,11 +235,12 @@ def _items(
             group, note, match, shown = ABSENT, next((position.note for position in found if position.note), ""), "", ()
         held = [position.nothing_to_take for position in found if position.group in (SIMILAR, ABSENT)]
         taken = sum((kb.taken for kb in item_kbs), ZERO)
-        if group in (SIMILAR, ABSENT) and taken > 0:
+        if group in (SIMILAR, ABSENT) and any(kb.taken > 0 for kb in item_kbs if not kb.closed):
             # Часть уже взята, точных партий больше нет: строка говорит, каким КБ и сколько не хватает (следующая партия
-            # продолжит с них), а не «партия занята» — её держат КБ этого же заказа.
+            # продолжит с них), а не «партия занята» — её держат КБ этого же заказа. Выданная КБ тут не в счёт: партию
+            # ждущей ещё выбирать, и «проверьте» / «другая единица» важнее.
             note = short_note(item_kbs, first.unit)
-        articles = _picked_articles(uow, pairs, by_id)
+        articles = _picked_articles(pairs, known)
         relation_of = overall(first.article, articles)
         result.append(FoundItem(
             key=key, article=first.article, name=first.name, unit=first.unit, kbs=item_kbs,
@@ -256,13 +257,13 @@ def _items(
     return result
 
 
-def _picked_articles(uow, pairs, by_id: Mapping[UUID, StockLot]) -> tuple[str, ...]:
-    """Артикулы партий, взятых строками позиции, как их помнит склад (партия с нулевым остатком — тоже, по id)."""
+def _picked_articles(pairs, known: Mapping[UUID, StockLot]) -> tuple[str, ...]:
+    """Артикулы партий, взятых строками позиции, как их помнит склад (партия с нулевым остатком — тоже)."""
     seen: dict[str, None] = {}
     for _request, line in pairs:
         if line.lot is None:
             continue
-        lot = by_id.get(line.lot.lot_id) or uow.warehouse.get(line.lot.lot_id)
+        lot = known.get(line.lot.lot_id)
         article = str(lot.article if lot is not None else "").strip()
         if article:
             seen.setdefault(article, None)
@@ -284,26 +285,13 @@ def _bound_lots(pairs, by_id: Mapping[UUID, StockLot]) -> tuple[FoundLot, ...]:
     return tuple(seen.values())
 
 
-def project_kits(uow: UnitOfWork, project: str) -> list[FulfillmentRequest]:
-    """Все заявки проекта, кроме отменённых, в порядке КБ. Номер, который `for_project` читает иначе, чем окно («Стенд 5»,
-    «708К.4.012» — не № проекта), ищется перебором страниц: КБ не должна пропасть из заказа из-за имени."""
-    if project_from_purpose(project) == project_key(project):
-        rows = list(uow.fulfillment.for_project(project))
-    else:
-        rows, after = [], None
-        while page := list(uow.fulfillment.list(limit=200, after_id=after)):
-            rows += page
-            after = page[-1].id
-    return project_requests((request for request in rows if request.status is not FulfillmentStatus.CANCELLED), project)
-
-
 def found_with_items(uow: UnitOfWork, project: str, on_date: date) -> tuple[list[FoundPosition], list[FoundItem]]:
     """Окно проекта: строки по КБ, которые ещё набирают (как `found_positions`), и позиции одной строкой по ВСЕМ КБ
     заказа — «нужно» и «взято» считают и те, что на полке выдачи или уже выданы (обход 26.12: их позиции пропадали).
     Только чтение."""
     requests = project_requests(list(uow.fulfillment.open_requests()), project)
     still_open = {request.id for request in requests}
-    closed = [request for request in project_kits(uow, project) if request.id not in still_open]
+    closed = [request for request in project_requests(uow.fulfillment.kits_of(project), project) if request.id not in still_open]
     if not requests and not closed:
         return [], []
     lots = list(uow.warehouse.filtered(include_zero=False))

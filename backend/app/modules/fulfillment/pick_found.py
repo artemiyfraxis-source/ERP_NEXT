@@ -73,9 +73,11 @@ class FoundPosition:
     need: Decimal
     group: str
     lots: tuple[FoundLot, ...]
-    # Точные выдаваемые партии позиции по ГРН: у «найдено» их отдаёт «набрать найденное», у «похоже» они есть, только когда
-    # их не хватает, — для листа набора (не для ответа экрану).
+    # «Найдено»: точные выдаваемые партии позиции по ГРН — их отдаёт «набрать найденное» (не для ответа экрану).
     exact_ids: tuple[UUID, ...] = field(default=(), compare=False)
+    # Все точные партии строки по ГРН и сколько свободно до неё — для листа набора: у «похоже» они есть, когда их не
+    # хватает, и `lots` показывает не больше `LOTS_SHOWN` из них (не для ответа экрану).
+    exact_lots: tuple[FoundLot, ...] = field(default=(), compare=False)
     # Почему «похоже» (окно набора пишет это в строке): «другая единица», «не хватает: есть 10 шт», «похожий артикул»;
     # кто держит партию, когда строке из неё ничего не взять (`nothing_to_take`).
     note: str = ""
@@ -277,6 +279,7 @@ def _project_positions(
             )
             if exact and sum((budget.free(lot.id, kb_key) for lot in exact), ZERO) >= line.requirement:
                 need, taken = line.requirement, []
+                every = tuple(_found_lot(lot, budget.free(lot.id, kb_key), match=item.match_of.get(lot.id)) for lot in exact)
                 for lot in exact:
                     if need <= 0:
                         break
@@ -291,7 +294,7 @@ def _project_positions(
                         names.append(kb or request.number)
                     need -= give
                 result.append(FoundPosition(
-                    **base, group=FOUND, lots=tuple(taken), exact_ids=tuple(lot.id for lot in exact),
+                    **base, group=FOUND, lots=tuple(taken), exact_ids=tuple(lot.id for lot in exact), exact_lots=every,
                     match=taken[0].match if taken else "",
                 ))
                 continue
@@ -317,7 +320,8 @@ def _project_positions(
                 note=_similar_note(line, exact, [lot for lot in pool_exact if free_here(lot)], article_only, shown,
                                    budget, kb_key) if shown
                 else busy_note(pool_exact[0], "артикулу КД") if pool_exact else "",
-                match=shown[0].match if shown else "", exact_ids=tuple(lot.id for lot in exact),
+                match=shown[0].match if shown else "",
+                exact_lots=tuple(_found_lot(lot, initial[lot.id], match=item.match_of.get(lot.id)) for lot in exact),
                 nothing_to_take=not shown and bool(pool_exact),
             ))
     return result
