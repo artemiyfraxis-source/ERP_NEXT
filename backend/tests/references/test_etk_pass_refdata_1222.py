@@ -105,7 +105,7 @@ def postgres(tmp_path, monkeypatch):
     admin = create_engine(url, poolclass=NullPool)
     with admin.begin() as connection:
         connection.execute(CreateSchema(schema))
-    url = url.set(query={"options": f"-csearch_path={schema} -cstatement_timeout=30000"})
+    url = url.set(query={"options": f"-csearch_path={schema} -cstatement_timeout=30000 -capplication_name={schema}"})
     monkeypatch.setenv("ERP_DATABASE_URL", url.render_as_string(hide_password=False))
     engine = create_engine(url, poolclass=NullPool)
     try:
@@ -409,14 +409,19 @@ WAIT = 30  # s for the second session to come to the lock of the first: on a bus
 
 
 def waits_for_lock(base):
-    """Another session is waiting for a table of this test's schema (`WAIT` at most)."""
+    """A connection of this test waits for a table of its schema that another one of them holds; fails after `WAIT`. Anybody
+    else's wait — autovacuum queued behind the script's ACCESS EXCLUSIVE, say — is not the two sessions meeting."""
     deadline = time.monotonic() + WAIT
     while time.monotonic() < deadline:
-        if base.count("select count(*) from pg_locks l join pg_class c on c.oid = l.relation where not l.granted"
-                      " and c.relnamespace = current_schema()::regnamespace"):
+        if base.count("select count(*) from pg_locks l join pg_class c on c.oid = l.relation"
+                      " join pg_stat_activity second on second.pid = l.pid"
+                      " join pg_stat_activity first on first.pid = any (pg_blocking_pids(second.pid))"
+                      " where not l.granted and c.relnamespace = current_schema()::regnamespace"
+                      " and second.application_name = current_setting('application_name')"
+                      " and first.application_name = second.application_name"):
             return True
         time.sleep(0.05)
-    return False
+    pytest.fail(f"no connection of this test came to a table held by another one in {WAIT} s")
 
 
 def in_thread(work):
