@@ -56,7 +56,7 @@ export type Role = "manager" | "warehouse";
 export interface Todo { manager: string[]; warehouse: string[] }
 export interface Pill { text: string; tone: "ok" | "warn" | "info" | "wait" }
 /** Строка списка КБ на карточке: «КБ1 | 500 шт | ГРН | можно упаковать». */
-export interface KbRow { index: string; name: string; qty: string; grns: string[]; pill: Pill | null; note?: string; /** «недобор 994»: заявка просит больше, чем набрано. */ short?: string }
+export interface KbRow { index: string; name: string; qty: string; grns: string[]; pill: Pill | null; /** «недобор 994»: заявка просит больше, чем набрано. */ short?: string }
 
 export interface BoardCard {
   id: string;
@@ -81,8 +81,10 @@ export interface BoardCard {
   kbRows: KbRow[];
   /** Приглушённая строка под списком: «ещё 39 КБ в работе, цех их пока не сдавал». */
   more: string;
-  /** Справа в однострочной карточке «В работе в цехе» и в строке «отгружено …». */
+  /** «На отгрузку» — чем и с каким УПД уезжает («СДЭК · УПД № 635»); «Отгружено» — «отгружено 25.12». */
   brief: string;
+  /** Отгружена, до закрытия нет только файла УПД: на доске такие — одной свёрнутой группой. */
+  waitsFile?: boolean;
   todo: Todo;
   /** «На отгрузку»: данные есть, склад отгружает — зелёный блок. */
   shipReady: boolean;
@@ -113,30 +115,16 @@ export function kbFull(items: Array<{ item_index: string; name: string }>): stri
   return [...new Map(items.map((item) => [item.item_index, item])).values()].map((item) => `${item.item_index} ${item.name}`.trim()).join(", ");
 }
 
-/** Имена КБ на карточке — их различающаяся часть: общие начальные слова всех имён («Кабельная сборка …») заменяются
- *  на «…», если после них у каждого имени что-то остаётся. Одно имя, одинаковые имена — как есть; полное имя — в подсказке. */
-export function distinctKbNames(names: string[]): string[] {
-  const words = names.map((name) => name.trim().split(/\s+/).filter(Boolean));
-  if (new Set(names.map((name) => name.trim()).filter(Boolean)).size < 2 || words.some((list) => !list.length)) return names;
-  let shared = 0;
-  while (words.every((list) => shared < list.length && list[shared] === words[0][shared])) shared += 1;
-  // Одно имя целиком — начало другого («Кабельная сборка» и «Кабельная сборка RG58»): различать нечего, имена как есть.
-  if (words.some((list) => shared >= list.length)) return names;
-  const rest = words.map((list) => list.slice(shared).join(" ").replace(/^[\s,.;:—–-]+/, ""));
-  const cut = Boolean(shared) && rest.every(Boolean);
-  return cutCommonDesignation(cut ? rest : names.map((name) => name.trim()), cut);
-}
-
-/** Обозначения вида «ЛКФТ.301.07.02500.18.203.00» / «…18.208.00» различаются в хвосте, который обрезает многоточие карточки:
- *  общее начало первого слова (до «.» или «-», не меньше 4 знаков и с точкой — это обозначение, а не «1225-01») заменяется на «…». */
-function cutCommonDesignation(texts: string[], already: boolean): string[] {
-  const first = texts.map((text) => text.split(/\s+/)[0]);
+/** Имя КБ на карточке — целиком (владелец 02.12), двумя частями: общее начало имён карточки («Кабельная сборка АБВГ.002.») и
+ *  своё («203.00») — оно и выделено. Общее кончается на пробеле, точке или дефисе; одно имя и одинаковые имена — без деления. */
+export function nameParts(names: string[]): Array<{ same: string; own: string }> {
+  const texts = names.map((name) => name.trim().replace(/\s+/g, " "));
+  const whole = texts.map((own) => ({ same: "", own }));
+  if (new Set(texts).size < 2) return whole;
   let at = 0;
-  while (first.every((word) => at < word.length && word[at] === first[0][at])) at += 1;
-  const boundary = Math.max(first[0].lastIndexOf(".", at - 1), first[0].lastIndexOf("-", at - 1));
-  const keep = boundary + 1;
-  if (keep < 4 || !first[0].slice(0, keep).includes(".") || first.some((word) => word.length <= keep)) return already ? texts.map((text) => `…${text}`) : texts;
-  return texts.map((text) => `…${text.slice(keep)}`);
+  while (texts.every((text) => at < text.length && text[at] === texts[0][at])) at += 1;
+  const cut = Math.max(...[" ", ".", "-"].map((mark) => at > 0 ? texts[0].lastIndexOf(mark, at - 1) : -1)) + 1;
+  return cut && texts.every((text) => text.length > cut) ? texts.map((text) => ({ same: text.slice(0, cut), own: text.slice(cut) })) : whole;
 }
 
 /** Строка КБ: одна — с полным коротким именем, до трёх — «КБ1 Имя, КБ2 Имя», остальные — «и ещё N». */
@@ -198,9 +186,18 @@ const GAP_FIELD: Record<string, string> = {
   "телефон": "Телефон", "перевозчик": "ТК", "адрес доставки": "Адрес", "адрес": "Адрес", "тип УПД": "УПД", "№ УПД": "№ УПД", "трек-номер": "Трек",
 };
 const UPD_WORDS = new Set(["тип УПД", "№ УПД", "файл УПД", "разрешение на отгрузку без УПД"]);
+/** Когда ERP примет трек, если сейчас откажет (`_check_track`): «после УПД». Пусто — трек уже можно вписать, он есть или не нужен. */
+export function trackWait(shipment: DispatchShipment): string {
+  if (!needsTrack(shipment) || (shipment.track_number ?? "").trim() || !["Новая", "Собрана", "Упакована"].includes(shipment.status) || readyForTrack(shipment)) return "";
+  if (shipment.status !== "Упакована") return "после упаковки";
+  const others = shipmentGaps(shipment).filter((gap) => gap !== TRACK_GAP && !/^DN\b/i.test(gap));
+  const upd = others.some((gap) => UPD_WORDS.has(gap)); const data = others.some((gap) => !UPD_WORDS.has(gap));
+  return upd && data ? "после УПД и данных отправки" : upd ? "после УПД" : data ? "после данных отправки" : "";
+}
+
 /** Поле первого пробела отправки, которое можно заполнить прямо в окне. */
 export function firstGapField(shipment: DispatchShipment): string | null {
-  for (const gap of shipmentGaps(shipment)) if (GAP_FIELD[gap]) return GAP_FIELD[gap];
+  for (const gap of shipmentGaps(shipment)) if (GAP_FIELD[gap] && !(gap === TRACK_GAP && trackWait(shipment))) return GAP_FIELD[gap];
   return null;
 }
 
@@ -244,6 +241,7 @@ const CHIP: Record<string, string> = {
 /** Работа склада: трек и дата отгрузки; всё остальное из слов сервера — данные отправки, их вносит менеджер. */
 const WAREHOUSE_GAPS = new Set(["трек-номер", "дата отгрузки"]);
 const uniq = (list: string[]) => [...new Set(list)];
+const byNumber = (a: string, b: string) => a.localeCompare(b, "ru", { numeric: true });
 /** Пробелы по ролям: склад — трек, дата отгрузки; менеджер — способ доставки, ТК, адрес, получатель, телефон, УПД (тип, №, файл, разрешение). */
 export function splitGaps(gaps: string[]): Todo {
   const real = gaps.filter((gap) => !/^DN\b/i.test(gap));
@@ -252,10 +250,10 @@ export function splitGaps(gaps: string[]): Todo {
 const NO_TODO: Todo = { manager: [], warehouse: [] };
 
 /** Единственный источник пробелов отправки для доски и таблицы «Данные отправок»: «Упакована» (не готова к отгрузке) — слова сервера
- *  (`missing_data` + `missing_ship`, без DN); «Отгружена» — правила закрытия; остальные стадии пробелов не показывают. */
+ *  (`missing_data` + `missing_ship`, без DN и без трека, пока ERP его не примет); «Отгружена» — правила закрытия; остальные стадии пробелов не показывают. */
 export function stageGapWords(shipment: DispatchShipment): string[] {
   if (shipment.status === "Отгружена") return closingGaps(shipment);
-  if (shipment.status === "Упакована" && !shipment.ready_to_ship) return shipmentGaps(shipment).filter((gap) => !/^DN\b/i.test(gap));
+  if (shipment.status === "Упакована" && !shipment.ready_to_ship) return shipmentGaps(shipment).filter((gap) => !/^DN\b/i.test(gap) && !(gap === TRACK_GAP && trackWait(shipment)));
   return [];
 }
 /** Слово пробела → ключ ячейки таблицы «Данные отправок»; без ячейки (разрешение, дата отгрузки) — пусто. */
@@ -411,7 +409,7 @@ export function buildBoard({ rows, shipments, addressees, rights, now = shopNow(
     const closed = shipment.status === "Закрыта";
     const delivery = deliveryText(shipment);
     let blocker: Blocker | null = null; let action: CardAction | null = null; const extra: CardAction[] = [];
-    let todo: Todo = NO_TODO; let shipReady = false; let pill: Pill | null = null; let brief = "";
+    let todo: Todo = NO_TODO; let shipReady = false; let brief = ""; let waitsFile = false;
     if (column === "accepted") {
       const picked = shipment.lines.some((line) => num(line.picked) > 0);
       if (!picked) {
@@ -430,7 +428,6 @@ export function buildBoard({ rows, shipments, addressees, rights, now = shopNow(
       const split = splitGaps(gaps);
       const docs = !shipment.pl_number ? ["сформировать PL"] : !shipment.dn_number ? ["сформировать DN"] : [];
       todo = { manager: split.manager, warehouse: [...docs, ...split.warehouse] };
-      pill = { text: "упаковано", tone: "ok" };
       const upd = updGapAction(shipment);
       const dataGap = gaps.some((gap) => GAP_FIELD[gap] && !UPD_WORDS.has(gap) && gap !== "трек-номер");
       const candidates: Array<[Role, CardAction]> = [];
@@ -442,12 +439,14 @@ export function buildBoard({ rows, shipments, addressees, rights, now = shopNow(
       action = mine(candidates);
     } else if (column === "to_ship") {
       shipReady = true;
+      brief = [delivery, shipment.upd_number ? `УПД${NBSP}№${NBSP}${shipment.upd_number}` : ""].filter(Boolean).join(" · ");
       if (rights.canWarehouse) action = { id: "ship", label: "Отгрузить" };
       else if (rights.canManage) action = { id: "ship", label: "Отгрузить", disabled: true, note: "отгружает склад" };
     } else if (!closed) {
       blocker = closingBlocker(shipment);
       const missing = stageGapWords(shipment);
       todo = splitGaps(missing);
+      waitsFile = missing.length === 1 && missing[0] === "файл УПД";
       brief = `отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`;
       const candidates: Array<[Role, CardAction]> = [];
       if (missing.includes("№ УПД")) candidates.push(["manager", !shipment.upd_type || shipment.upd_type === "БЕЗ УПД" ? { id: "enter-upd", label: "Внести УПД…" } : { id: "enter-upd-number", label: "Вписать № УПД…" }]);
@@ -457,16 +456,16 @@ export function buildBoard({ rows, shipments, addressees, rights, now = shopNow(
     }
     if (stage === "shipped" && !brief) brief = `отгружено ${shipment.shipped_at ? formatDayMonth(shipment.shipped_at) : "—"}`;
     const shipmentKbShort = (list: typeof kbs) => new Set(list.map((line) => `${line.project}\u0000${line.item_index}`)).size === 1 && list[0].name.trim() ? `${list[0].item_index} · ${list[0].name}` : kbCompact(list);
-    const shown = column === "shipped" ? [] : kbs;
-    const kbRows: KbRow[] = shown.map((line, index) => ({
-      index: `${projects.length > 1 ? `${line.project} ` : ""}${line.item_index}`, name: line.name, qty: qtyText(num(line.picked), line.unit), grns: lineGrns(line), pill,
+    // По порядку номеров: КБ ищут глазами, а строки отправки идут в порядке набора.
+    const shown = column === "shipped" ? [] : [...kbs].sort((a, b) => byNumber(a.project, b.project) || byNumber(a.item_index, b.item_index));
+    const kbRows: KbRow[] = shown.map((line) => ({
+      index: `${projects.length > 1 ? `${line.project} ` : ""}${line.item_index}`, name: line.name, qty: qtyText(num(line.picked), line.unit), grns: lineGrns(line), pill: null,
       ...(num(line.shortage) > 0 && column !== "shipped" ? { short: `недобор ${formatNumber(num(line.shortage))}` } : {}),
-      ...(column === "to_ship" && index === 0 ? { note: [delivery, shipment.upd_number ? `УПД № ${shipment.upd_number}` : ""].filter(Boolean).join(" · ") } : {}),
     }));
     cards.push({
       id: `s:${shipment.id}`, column, project: projects.join(" + "), customer: shipment.customer, kbs: [], stage: "", started: [], shipment,
       kbLine: kbFull(kbs), kbShort: shipmentKbShort(kbs), closed, kbCount: new Set(shipment.lines.filter((line) => num(line.picked) > 0).map((line) => `${line.project}${line.item_index}`)).size,
-      kbRows, more: "", brief, todo, shipReady, blocker, action, extra, deadline: shipment.deadline, gaps: Boolean(blocker),
+      kbRows, more: "", brief, waitsFile, todo, shipReady, blocker, action, extra, deadline: shipment.deadline, gaps: Boolean(blocker),
       code: column === "accepted" ? "" : shipment.pl_number, search: [shipmentSearch(shipment).join(" "), shipment.customer, shipmentTitle(shipment)].join(" "),
       sortDay: shipment.shipped_at ?? "",
     });

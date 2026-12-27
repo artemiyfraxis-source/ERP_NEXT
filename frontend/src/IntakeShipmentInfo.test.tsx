@@ -48,6 +48,17 @@ describe("IntakeShipmentInfo", () => {
     expect(calls[1].body).toMatchObject({ version: 3, scan_file: "scan1.pdf", upd_number: "498", upd_date: "2026-11-28", number: "replace" });
   });
 
+  it("INT-13: a track the server would refuse is not asked for — «после УПД»; once it takes it, the field opens", () => {
+    const early = { ...base, track_number: "", missing_ship: ["файл УПД", "трек-номер"], missing_ship_codes: ["upd_file", "track_number"], ready_for_track: false } as unknown as DispatchShipment;
+    const view = show(early);
+    const track = () => within(screen.getByRole("region", { name: "Доставка" })).getByText("Трек-номер").parentElement!;
+    expect(track()).toHaveTextContent("после УПД");
+    expect(within(track()).queryByRole("button")).toBeNull();
+    view.unmount();
+    show({ ...early, upd_url: "/f/1", missing_ship: ["трек-номер"], missing_ship_codes: ["track_number"], ready_for_track: true } as unknown as DispatchShipment);
+    expect(within(track()).getByRole("button", { name: /внести/ })).toBeInTheDocument();
+  });
+
   it("when recognition fails the file is still attached by the plain upload and № / дата stay to fill", async () => {
     scanFails = true;
     const onShipment = vi.fn();

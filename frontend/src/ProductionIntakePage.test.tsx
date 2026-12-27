@@ -102,7 +102,7 @@ describe("доска по стадиям", () => {
     // Срок 02.12 и доставка — в окне: на карточке ни «доставка не выбрана», ни «срок».
     expect(packed[0].textContent).not.toMatch(/доставка|срок/);
     expect(cardsIn("На отгрузку")[0].textContent).not.toMatch(/срок/);
-    expect(cardsIn("На отгрузку")[0].textContent).toContain("✓ Все данные есть — склад отгружает");
+    expect(cardsIn("На отгрузку")[0].textContent).toContain("✓ Данные есть · ПЭК");
     // Закрытая отгруженная — одна строка: шапка с «✓», без списка КБ и блоков.
     const closed = cardsIn("Отгружено")[0];
     expect(closed).toHaveClass("is-closed");
@@ -331,7 +331,7 @@ describe("доска по стадиям", () => {
     let intake = screen.getAllByRole("dialog").at(-1)!;
     expect(intake.textContent).toContain("КБ3");
     expect(intake.textContent).not.toMatch(/КБ1|КБ2|КБ4/);
-    fireEvent.click(within(intake).getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(within(intake).getByRole("button", { name: "Закрыть окно" }));
     // Окно карточки: флажки у КБ, «Принять выбранные» — только отмеченные; несданная КБ без подставленного остатка.
     fireEvent.click(within(cardsIn("Производство")[0]).getByRole("button", { name: /^Открыть 800К\.1/ }));
     const card = await screen.findByRole("dialog", { name: /Карточка 800К\.1/ });
@@ -344,7 +344,7 @@ describe("доска по стадиям", () => {
     expect(intake.textContent).not.toMatch(/КБ2|КБ4/);
     const quantities = [...intake.querySelectorAll("input")].filter((input) => input.type === "number" || input.inputMode === "decimal" || input.className.includes("ship-qty"));
     expect(quantities.map((input) => input.value)).toEqual(["", "4"]);
-    fireEvent.click(within(intake).getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(within(intake).getByRole("button", { name: "Закрыть окно" }));
     fireEvent.click(within(card).getByRole("checkbox", { name: "Отметить КБ1" }));
     fireEvent.click(within(card).getByRole("checkbox", { name: "Отметить КБ3" }));
     expect(within(card).queryByRole("button", { name: /Принять выбранные/ })).toBeNull();
