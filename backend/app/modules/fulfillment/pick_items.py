@@ -45,6 +45,7 @@ from .application import (
     UnitOfWork,
     _audit_auto_complete,
     _fill_line_fifo,
+    _kit_order,
     _scan_bindings,
     apply_absent,
     kit_lot_refusal,
@@ -85,6 +86,8 @@ class ItemKb:
     taken: Decimal
     waiting: Decimal
     take: Decimal = ZERO
+    issued: Decimal = ZERO  # сколько из взятого уже ушло в цех
+    closed: bool = False  # КБ больше не набирают: на полке выдачи или выдана (закрыта) — ждать ей нечего
 
 
 @dataclass(frozen=True)
@@ -110,6 +113,8 @@ class FoundItem:
     picked_articles: tuple[str, ...] = ()
     substitute: bool = False
     picked_relation: str = ""
+    issued: Decimal = ZERO  # сколько из взятого уже ушло в цех, по всем КБ
+    nothing_to_take: bool = False  # ждёт, партия на складе есть, но ни одной КБ из неё ничего не взять (`note` — почему)
 
 
 def _exact_lots(matches: _Matches, line: FulfillmentLine, issuable) -> list[StockLot]:
@@ -129,10 +134,11 @@ def short_note(kbs: Sequence[ItemKb], unit: str) -> str:
 
 def _items(
     uow, project: str, requests: Sequence[FulfillmentRequest], by_id: Mapping[UUID, StockLot], holders: _Holders,
-    matches: _Matches, on_date: date, positions: Sequence[FoundPosition],
+    matches: _Matches, on_date: date, positions: Sequence[FoundPosition], closed: Sequence[FulfillmentRequest] = (),
 ) -> list[FoundItem]:
     """Позиции проекта одной строкой: строки всех КБ с тем же ключом, КБ по порядку (`requests` уже в нём). `take` —
-    раскладка точных партий по ждущим строкам в этом порядке на общем бюджете (как `_reserve_for_kit`)."""
+    раскладка точных партий по ждущим строкам в этом порядке на общем бюджете (как `_reserve_for_kit`). `closed` — КБ,
+    которые уже не набирают (полка выдачи, выданные): они входят в «нужно» и «взято», но не ждут и ничего не берут."""
     refused: dict[UUID, bool] = {}
 
     def issuable(lot: StockLot) -> bool:
@@ -150,13 +156,22 @@ def _items(
                 order.append(key)
                 lines_of[key] = []
             lines_of[key].append((request, line))
+    gone_of: dict[str, list[tuple[FulfillmentRequest, FulfillmentLine]]] = {}
+    for request in closed:
+        for line in request.lines:
+            gone_of.setdefault(_line_key(line), []).append((request, line))
+    order += [key for key in gone_of if key not in lines_of]
 
+    # Партии, которых на складе уже нет (остаток ноль), читаются одним запросом на весь заказ — для «Набрано».
+    empty = {line.lot.lot_id for request in (*requests, *closed) for line in request.lines if line.lot is not None} - by_id.keys()
+    known = {**by_id, **(uow.fulfillment.lots_by_ids(empty) if empty else {})}
     budget = _Budget(by_id, holders, project)
     result: list[FoundItem] = []
     for key in order:
-        pairs = lines_of[key]
+        open_pairs, gone = lines_of.get(key, []), gone_of.get(key, [])
+        pairs = open_pairs + gone
         first = pairs[0][1]
-        waiting_pairs = [(request, line) for request, line in pairs if line.waiting]
+        waiting_pairs = [(request, line) for request, line in open_pairs if line.waiting]
         lots = _exact_lots(matches, waiting_pairs[0][1], issuable) if waiting_pairs else []
         takes: dict[UUID, Decimal] = {}  # партия → сколько возьмёт позиция
         free_first: dict[UUID, Decimal] = {}
@@ -178,19 +193,28 @@ def _items(
                 kb_take[request.id] = kb_take.get(request.id, ZERO) + give
                 need -= give
         kbs: dict[UUID, ItemKb] = {}
-        for request, line in pairs:
+        for request, line in open_pairs:
             current = kbs.get(request.id) or ItemKb(request_id=request.id, kb=kb_of(request.purpose), need=ZERO,
                                                     taken=ZERO, waiting=ZERO, take=kb_take.get(request.id, ZERO))
             kbs[request.id] = replace(
                 current, need=current.need + line.requirement,
                 taken=current.taken + (ZERO if line.waiting else line.requirement),
                 waiting=current.waiting + (line.requirement if line.waiting else ZERO),
+                issued=current.issued + line.issued,
             )
-        item_kbs = tuple(kbs.values())
+        for request, line in gone:
+            current = kbs.get(request.id) or ItemKb(request_id=request.id, kb=kb_of(request.purpose), need=ZERO,
+                                                    taken=ZERO, waiting=ZERO, closed=True)
+            kbs[request.id] = replace(
+                current, need=current.need + line.requirement,
+                taken=current.taken + (ZERO if line.waiting else line.requirement), issued=current.issued + line.issued,
+            )
+        place = {request.id: _kit_order(request) for request, _line in pairs}
+        item_kbs = tuple(sorted(kbs.values(), key=lambda kb: place[kb.request_id]))
         waiting = sum((kb.waiting for kb in item_kbs), ZERO)
         take = sum(takes.values(), ZERO)
-        similar = next((position_of[line.id] for _request, line in waiting_pairs
-                        if line.id in position_of and position_of[line.id].group == SIMILAR), None)
+        found = [position_of[line.id] for _request, line in waiting_pairs if line.id in position_of]
+        similar = next((position for position in found if position.group == SIMILAR), None)
         by_lot = {lot.id: lot for lot in lots}
         exact_shown = tuple(
             _found_lot(by_lot[lot_id], free_first.get(lot_id, ZERO), amount,
@@ -208,13 +232,15 @@ def _items(
         elif similar is not None:
             group, note, match, shown = SIMILAR, similar.note, similar.match, similar.lots
         else:
-            group, note, match, shown = ABSENT, "", "", ()
+            group, note, match, shown = ABSENT, next((position.note for position in found if position.note), ""), "", ()
+        held = [position.nothing_to_take for position in found if position.group in (SIMILAR, ABSENT)]
         taken = sum((kb.taken for kb in item_kbs), ZERO)
-        if group in (SIMILAR, ABSENT) and taken > 0:
+        if group in (SIMILAR, ABSENT) and any(kb.taken > 0 for kb in item_kbs if not kb.closed):
             # Часть уже взята, точных партий больше нет: строка говорит, каким КБ и сколько не хватает (следующая партия
-            # продолжит с них), а не «партия занята» — её держат КБ этого же заказа.
+            # продолжит с них), а не «партия занята» — её держат КБ этого же заказа. Выданная КБ тут не в счёт: партию
+            # ждущей ещё выбирать, и «проверьте» / «другая единица» важнее.
             note = short_note(item_kbs, first.unit)
-        articles = _picked_articles(uow, pairs, by_id)
+        articles = _picked_articles(pairs, known)
         relation_of = overall(first.article, articles)
         result.append(FoundItem(
             key=key, article=first.article, name=first.name, unit=first.unit, kbs=item_kbs,
@@ -225,17 +251,19 @@ def _items(
             picked_articles=articles,
             substitute=relation_of == REPLACED,
             picked_relation=relation_of,
+            issued=sum((kb.issued for kb in item_kbs), ZERO),
+            nothing_to_take=group in (SIMILAR, ABSENT) and bool(held) and all(held),
         ))
     return result
 
 
-def _picked_articles(uow, pairs, by_id: Mapping[UUID, StockLot]) -> tuple[str, ...]:
-    """Артикулы партий, взятых строками позиции, как их помнит склад (партия с нулевым остатком — тоже, по id)."""
+def _picked_articles(pairs, known: Mapping[UUID, StockLot]) -> tuple[str, ...]:
+    """Артикулы партий, взятых строками позиции, как их помнит склад (партия с нулевым остатком — тоже)."""
     seen: dict[str, None] = {}
     for _request, line in pairs:
         if line.lot is None:
             continue
-        lot = by_id.get(line.lot.lot_id) or uow.warehouse.get(line.lot.lot_id)
+        lot = known.get(line.lot.lot_id)
         article = str(lot.article if lot is not None else "").strip()
         if article:
             seen.setdefault(article, None)
@@ -258,16 +286,20 @@ def _bound_lots(pairs, by_id: Mapping[UUID, StockLot]) -> tuple[FoundLot, ...]:
 
 
 def found_with_items(uow: UnitOfWork, project: str, on_date: date) -> tuple[list[FoundPosition], list[FoundItem]]:
-    """Окно проекта: строки по КБ (как `found_positions`) и позиции одной строкой. Только чтение."""
+    """Окно проекта: строки по КБ, которые ещё набирают (как `found_positions`), и позиции одной строкой по ВСЕМ КБ
+    заказа — «нужно» и «взято» считают и те, что на полке выдачи или уже выданы (обход 26.12: их позиции пропадали).
+    Только чтение."""
     requests = project_requests(list(uow.fulfillment.open_requests()), project)
-    if not requests:
+    still_open = {request.id for request in requests}
+    closed = [request for request in project_requests(uow.fulfillment.kits_of(project), project) if request.id not in still_open]
+    if not requests and not closed:
         return [], []
     lots = list(uow.warehouse.filtered(include_zero=False))
     by_id = {lot.id: lot for lot in lots}
     holders = _Holders(uow, lots)
     matches = _Matches([lot for lot in lots if lot.balance > 0])
     positions = _project_positions(uow, project, requests, by_id, holders, matches, on_date)
-    return positions, _items(uow, project, requests, by_id, holders, matches, on_date, positions)
+    return positions, _items(uow, project, requests, by_id, holders, matches, on_date, positions, closed)
 
 
 @dataclass(frozen=True)

@@ -175,7 +175,7 @@ def test_a_missing_or_blank_receiver_is_422_and_nothing_moves(shop, body):
 
     assert [response.status_code for response in responses] == [422, 422, 422]
     if body.get("received_by", {}).get("name"):
-        assert all(response.json()["detail"] == "Укажи, кто получил комплект" for response in responses)
+        assert all(response.json()["detail"] == "Укажите, кто получил комплект" for response in responses)
     assert _rows(factory) == [] and _writeoffs(factory) == 0
     assert _listed(client, kit["id"])["status"] == "Укомплектован"
     assert _listed(client, str(portion.id))["pieces_issued"] == 0

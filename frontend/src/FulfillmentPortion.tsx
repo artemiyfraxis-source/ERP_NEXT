@@ -1,6 +1,7 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useState, type ReactNode } from "react";
 import { fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentReleased, type FulfillmentRequest } from "./api";
+import { parseDecimal } from "./decimalInput";
 import { kbName, overReportOf, portionMax, purposeTitle } from "./fulfillmentBoardModel";
 import { actionFailure, positionKey, positionNeeds } from "./fulfillmentShared";
 import { formatDayMonth, plural } from "./format";
@@ -27,9 +28,33 @@ const number = (value: string | number, digits = 3) => Number(value).toLocaleStr
 const qty = (value: string | number, unit: string) => `${number(value)} ${unit}`;
 const lotText = (grn: string | null, pkg: string | null, offBook: boolean) => offBook && !grn ? "есть, не заведено" : `${grn ?? "—"}${pkg ? ` · ${pkg}` : ""}`;
 
+// ---- Вписанное количество ------------------------------------------------------------------------------------------------
+/** Знаков после запятой, сколько принимает сервер (`NonnegativeQuantity`, fulfillment/api). */
+const DECIMALS = 6;
+
+/** Количество из текстового поля: пусто — 0; иначе число или причина отказа. Отказанное не превращается в другое число
+ *  (`type=number` в браузере с английским интерфейсом читал «5,5» как 55). `whole` — штуки: без запятой и точки, чтобы
+ *  «1,000» не стало одной штукой. */
+export function typedQuantity(text: string, whole: boolean): { value: number; error: string } {
+  const refused = (error: string) => ({ value: 0, error });
+  if (!text.trim()) return { value: 0, error: "" };
+  const value = parseDecimal(text);
+  if (value === null) return refused(whole ? "Введите целое число, например 5" : "Введите число, например 5 или 5,5");
+  if (value < 0) return refused("Не может быть меньше нуля");
+  if (whole && /[.,]/.test(text)) return refused("Штуки — целым числом, без запятой");
+  if (new RegExp(`[.,]\\d{${DECIMALS + 1}}`).test(text)) return refused(`Не больше ${DECIMALS} знаков после запятой`);
+  return { value, error: "" };
+}
+
+/** Кнопка записи не держит фокус после нажатия: Enter из очереди сканера не повторит действие. */
+export const unfocus = (event: { currentTarget: HTMLElement }) => event.currentTarget.blur();
+/** Окна, где кнопки нажимают только рукой: скан не нажимает ничего (`PageWindow`). */
+const SCAN_REFUSED = "Скан здесь не принимается — ничего не записано. Числа и фамилию вводите в поля.";
+
 /** `dirty` — вписанное ещё не отправлено: Esc, «×» и «Отмена» (`data-window-close`) сначала спрашивают. */
 export function Shell({ label, title, sub, meta, close, size, dirty = false, children }: { label: string; title: ReactNode; sub?: ReactNode; meta?: ReactNode; close: () => void; size: PageWindowSize; dirty?: boolean; children: ReactNode }) {
-  return <PageWindow label={label} close={close} size={size} dirty={dirty}>
+  // `replace` прячет окно, внутри которого открыто это (§3a: поверх окна — только подтверждение).
+  return <PageWindow label={label} close={close} size={size} dirty={dirty} replace scanRefusal={SCAN_REFUSED}>
     <div className="panel fb-portion">
       <header className="page-head"><h2>{title}</h2>{meta}{sub && <span className="fb-portion-sub">{sub}</span>}
         <button type="button" className="fb-window-x" data-window-close="" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
@@ -39,11 +64,11 @@ export function Shell({ label, title, sub, meta, close, size, dirty = false, chi
 }
 
 /** Вкладки КБ в окне, если на карточке их несколько. */
-export function KbTabs({ requests, active, pick }: { requests: FulfillmentRequest[]; active: string; pick: (id: string) => void }) {
+export function KbTabs({ requests, active, pick, disabled }: { requests: FulfillmentRequest[]; active: string; pick: (id: string) => void; disabled?: boolean }) {
   if (requests.length < 2) return null;
   return <div className="seg-tabs fb-kb-tabs" role="tablist" aria-label="КБ">
     {requests.map((request) => <button key={request.id} type="button" role="tab" aria-selected={request.id === active} className={request.id === active ? "on" : undefined}
-      onClick={() => pick(request.id)}>{kbName(request)}</button>)}
+      disabled={disabled} onClick={() => pick(request.id)}>{kbName(request)}</button>)}
   </div>;
 }
 
@@ -78,6 +103,12 @@ export function ResultBanner({ text }: { text: string }) {
 
 // ---- «Выдать на N шт» ---------------------------------------------------------------------------------------------------
 
+/** Что выдано этим нажатием: окно показывает только это, без формы (обход 26.12 — форма под итогом читалась как вторая выдача). */
+interface Handed {
+  id: string; version: number; title: string; message: string; receiver: string; left: number;
+  lines: FulfillmentPortionPreview["lines"];
+}
+
 export function PortionIssueWindow({ requests, close, done, stale }: PortionWindowProps) {
   const { request, pick } = useActive(requests);
   const max = request ? portionMax(request) : 0;
@@ -85,25 +116,30 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   const [preview, setPreview] = useState<FulfillmentPortionPreview | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState("");
-  const receiver = useReceiverChoice(request ? [request] : []);
-  const pieces = /^\d+$/.test(text.trim()) ? Number(text) : 0;
-  const valid = pieces >= 1 && pieces <= max;
+  const [handed, setHanded] = useState<Handed | null>(null);
+  // Фамилия, вписанная от руки, осталась после выдачи: это уже не «несохранённое».
+  const [keptName, setKeptName] = useState("");
+  const receiver = useReceiverChoice(request ? [request] : [], requests);
+  const typed = typedQuantity(text, true);
+  const pieces = typed.value;
+  const valid = !typed.error && pieces >= 1 && pieces <= max;
   const id = request?.id ?? "";
   const version = request?.version ?? 0;
+  // Итог — только своей КБ (или если её уже нет в списке): на вкладке другой КБ его не показываем.
+  const result = handed && (handed.id === id || !requests.some((item) => item.id === handed.id)) ? handed : null;
 
   // Другая КБ — число заново; после перечитывания списка введённое число и ошибка сервера остаются.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { setText(String(max)); setError(""); setResult(""); }, [id]);
+  useEffect(() => { setText(String(max)); setError(""); }, [id]);
   useEffect(() => {
     setPreview(null);
-    if (!id || !valid) return;
+    if (!id || !valid || result) return;
     let alive = true;
     fulfillmentApi.portionPreview(id, pieces)
-      .then((result) => { if (alive) { setPreview(result); setError(""); } })
+      .then((answer) => { if (alive) { setPreview(answer); setError(""); } })
       .catch((reason) => { if (alive) setError(actionFailure(reason, "Не удалось посчитать, что спишется")); });
     return () => { alive = false; };
-  }, [id, version, pieces, valid]);
+  }, [id, version, pieces, valid, Boolean(result)]);
 
   if (!request) return null;
   const lines = new Map<string, FulfillmentLine>(request.lines.map((line) => [line.id, line]));
@@ -114,13 +150,17 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   const presets = [10, 20].filter((value) => value < max);
 
   async function issue() {
-    if (!receiver.receiver) return;
+    if (!receiver.receiver || !preview) return;
+    const sent = { id, version, pieces, title: kitTitle(request!), receiver: receiver.receiver.name, lines: preview.lines };
+    const name = receiver.typed;
     setBusy(true);
     setError("");
     try {
-      const issued = await fulfillmentApi.issuePortion(id, version, pieces, receiver.receiver);
-      setResult(issued.message);
-      done(issued.message);
+      const answer = await fulfillmentApi.issuePortion(sent.id, sent.version, sent.pieces, receiver.receiver);
+      const left = (answer.request?.kb_quantity ?? total) - (answer.request?.pieces_issued ?? issued + sent.pieces);
+      setHanded({ ...sent, message: answer.message, left });
+      setKeptName(name);
+      done(answer.message);
     } catch (reason) {
       setError(actionFailure(reason, "Не удалось выдать"));
       stale();
@@ -129,51 +169,78 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
     }
   }
 
-  return <Shell label={`Выдать на N шт · ${kbName(request)}`} size="l" close={close} dirty={!result && (text.trim() !== String(max) || Boolean(receiver.typed.trim()))}
-    title={<>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {kitTitle(request)}</>} meta={<WinMeta request={request} />}>
-    <KbTabs requests={requests} active={request.id} pick={pick} />
-    {result && <ResultBanner text={result} />}
-    <div className="fb-portion-facts">
-      {request.workshop_start?.planned_start && <span>Цех начинает <b>{formatDayMonth(request.workshop_start.planned_start)}</b></span>}
-      <span>КБ: <b>{total} шт</b></span><span>Уже в цехе: <b>{issued} шт</b></span>
-      <span>Набрано на: <b>{request.pieces_covered ?? 0} шт</b></span><span>Можно выдать: <b>{max} шт</b></span>
-    </div>
-    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
-    <div className="fb-portion-pick">
-      <label>Выдать сейчас
-        <input type="number" inputMode="numeric" min={1} max={max} step={1} value={text} aria-invalid={!valid} aria-describedby={valid || max < 1 ? undefined : "fb-portion-error"} onChange={(event) => setText(event.target.value)} /></label>
-      <span className="muted">шт</span>
-      <div className="fb-presets" role="group" aria-label="Быстрый выбор">
-        {presets.map((value) => <button key={value} type="button" className={`fb-preset${pieces === value ? " on" : ""}`} aria-pressed={pieces === value} onClick={() => setText(String(value))}>{value}</button>)}
-        <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} aria-pressed={pieces === max} onClick={() => setText(String(max))}>все {max}</button>
+  // Пока список не перечитан после выдачи, «Выдать ещё» ждёт: со старой версией сервер ответил бы отказом.
+  const reread = result !== null && version !== result.version;
+  const again = result !== null && result.id === id && result.left > 0 && (!reread || max >= 1);
+  function restart() {
+    setText(String(max));
+    setError("");
+    setHanded(null);
+  }
+
+  return <Shell label={`Выдать на N шт · ${kbName(request)}`} size="l" close={close} dirty={!result && (text.trim() !== String(max) || receiver.typed.trim() !== keptName.trim())}
+    title={result ? <>Выдано · {result.title}</> : <>{issued > 0 ? "Выдать ещё" : "Выдать в цех"} · {kitTitle(request)}</>} meta={result && result.id !== id ? undefined : <WinMeta request={request} />}>
+    <KbTabs requests={requests} active={request.id} pick={pick} disabled={busy} />
+    {result ? <>
+      <ResultBanner text={result.message} />
+      <div className="fb-portion-facts">
+        <span>Получил: <b>{result.receiver}</b></span><span>Осталось выдать: <b>{result.left} шт</b></span>
       </div>
-      <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : null}</span>
-      {!valid && max >= 1 && <span id="fb-portion-error" className="fb-field-error" role="alert">{pieces > max ? `Набрано только на ${max} шт — введите` : "Введите"} число от 1 до {max}</span>}
-    </div>
-    <ReceiverSelect choice={receiver} />
-    <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
-    <div className="table-wrap"><table className="grid wide" aria-label="Спишется со склада"><thead><tr>
-      <th>Позиция</th><th className="num">Норма на 1 шт</th><th className="num">К выдаче</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
-    <tbody>
-      {!valid && <tr><td colSpan={5} className="muted">Введите, на сколько штук выдать.</td></tr>}
-      {valid && !preview && !error && <tr><td colSpan={5} className="muted">Считаю…</td></tr>}
-      {preview?.lines.map((item) => {
-        const source = lines.get(item.line_id);
-        const norm = source && total ? (need.get(positionKey(source)) ?? 0) / total : null;
-        return <tr key={item.line_id}>
-          <td>{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
-          <td className="num">{norm === null ? "—" : number(norm)}</td>
-          <td className="num"><b>{number(item.quantity)}</b></td><td>{item.unit}</td>
-          <td>{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
-        </tr>;
-      })}
-    </tbody></table></div>
-    <div className="fulfillment-actions">
-      {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
+      <h3>Списано со склада</h3>
+      <div className="table-wrap"><table className="grid wide fb-cards" aria-label="Списано со склада"><thead><tr>
+        <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
+      <tbody>
+        {result.lines.map((item) => <tr key={item.line_id}>
+          <td className="text">{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
+          <td className="num" data-label="Количество"><b>{number(item.quantity)}</b></td><td data-label="Ед.">{item.unit}</td>
+          <td data-label="ГРН / партия">{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
+        </tr>)}
+      </tbody></table></div>
+      <div className="fulfillment-actions">
+        {again && <button type="button" className="secondary" disabled={!reread} onClick={restart}>Выдать ещё</button>}
+        <button type="button" className="primary" onClick={close}>Готово</button>
+      </div>
+    </> : <>
+      <div className="fb-portion-facts">
+        {request.workshop_start?.planned_start && <span>Цех начинает <b>{formatDayMonth(request.workshop_start.planned_start)}</b></span>}
+        <span>КБ: <b>{total} шт</b></span><span>Уже в цехе: <b>{issued} шт</b></span>
+        <span>Набрано на: <b>{request.pieces_covered ?? 0} шт</b></span><span>Можно выдать: <b>{max} шт</b></span>
+      </div>
+      {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
+      <div className="fb-portion-pick">
+        <label>Выдать сейчас
+          <input type="text" inputMode="numeric" autoComplete="off" value={text} aria-invalid={!valid} aria-describedby={valid || max < 1 ? undefined : "fb-portion-error"} onChange={(event) => setText(event.target.value)} /></label>
+        <span className="muted">шт</span>
+        <div className="fb-presets" role="group" aria-label="Быстрый выбор">
+          {presets.map((value) => <button key={value} type="button" className={`fb-preset${pieces === value ? " on" : ""}`} aria-pressed={pieces === value} onClick={() => setText(String(value))}>{value}</button>)}
+          <button type="button" className={`fb-preset${pieces === max ? " on" : ""}`} aria-pressed={pieces === max} onClick={() => setText(String(max))}>все {max}</button>
+        </div>
+        <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : null}</span>
+        {!valid && max >= 1 && <span id="fb-portion-error" className="fb-field-error" role="alert">{typed.error ? `${typed.error}. Нужно число от 1 до ${max}` : `${pieces > max ? `Набрано только на ${max} шт — введите` : "Введите"} число от 1 до ${max}`}</span>}
+      </div>
+      <ReceiverSelect choice={receiver} />
+      <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
+      <div className="table-wrap"><table className="grid wide fb-cards" aria-label="Спишется со склада"><thead><tr>
+        <th>Позиция</th><th className="num">Норма на 1 шт</th><th className="num">К выдаче</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
+      <tbody>
+        {!valid && <tr><td colSpan={5} className="muted">Введите, на сколько штук выдать.</td></tr>}
+        {valid && !preview && !error && <tr><td colSpan={5} className="muted">Считаю…</td></tr>}
+        {preview?.lines.map((item) => {
+          const source = lines.get(item.line_id);
+          const norm = source && total ? (need.get(positionKey(source)) ?? 0) / total : null;
+          return <tr key={item.line_id}>
+            <td className="text">{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
+            <td className="num" data-label="Норма на 1 шт">{norm === null ? "—" : number(norm)}</td>
+            <td className="num" data-label="К выдаче"><b>{number(item.quantity)}</b></td><td data-label="Ед.">{item.unit}</td>
+            <td data-label="ГРН / партия">{lotText(item.grn, item.package, item.off_book)}{item.off_book && <span className="muted"> · без списания</span>}</td>
+          </tr>;
+        })}
+      </tbody></table></div>
+      <div className="fulfillment-actions">
         <button type="button" className="secondary" data-window-close="" onClick={close}>Отмена</button>
-        <button type="button" className="primary" disabled={busy || !valid || !preview || !receiver.receiver} onClick={() => void issue()}>Выдать на {valid ? pieces : "…"} шт</button>
-      </>}
-    </div>
+        <button type="button" className="primary" disabled={busy || !valid || !preview || !receiver.receiver} onClick={(event) => { unfocus(event); void issue(); }}>Выдать на {valid ? pieces : "…"} шт</button>
+      </div>
+    </>}
   </Shell>;
 }
 
