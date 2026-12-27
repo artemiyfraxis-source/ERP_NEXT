@@ -6,7 +6,7 @@ import { setRightsPrincipal } from "./rights";
 
 const person = (permissions: Principal["permissions"]) => ({ user: { id: "u1", email: "k@example.test", name: "Сотрудник", department: "Склад" },
   roles: ["storekeeper"], access_level: "storekeeper", permissions }) as Principal;
-afterEach(() => { cleanup(); setRightsPrincipal(null); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); document.querySelector(".pack-toast")?.remove(); setRightsPrincipal(null); vi.unstubAllGlobals(); });
 
 it("«Отгрузка — склад» на правку даёт редактируемое решение упаковки; просмотр и чужой раздел — нет", () => {
   const label = (permissions: Principal["permissions"], editable = true) => {
@@ -38,7 +38,7 @@ it("«Разрешить ещё»: «1,5» читается как 1,5, а не 
     expect(screen.getByText(message)).toBeTruthy();
   }
   fireEvent.change(input, { target: { value: "1,5" } });
-  expect(screen.getByText("Общий лимит: 11.5")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Разрешить 1,5 м · КБ1" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /^(Разрешить|Сохранить разрешения)/ }));
   await waitFor(() => expect(bodies).toHaveLength(1));
   expect(JSON.stringify(bodies[0])).toContain("11.5");
@@ -59,4 +59,33 @@ it("КБ в штуках: «1,5» — отказ под полем, «Сохра
   expect((screen.getByRole("button", { name: /^(Разрешить|Сохранить разрешения)/ }) as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: /^(Разрешить|Сохранить разрешения)/ }));
   expect(writes).toHaveLength(0);
+});
+
+it("заголовок повторяет кнопку; сохранили — окно закрылось, итог тостом, даже если экран не перечитался", async () => {
+  setRightsPrincipal(person({ shipping: "edit" }));
+  const permission = { item_index: "КБ1", name: "Жгут", unit: "шт", quantity: "0", consumed: "0", remaining: "0", physical_remaining: "4", version: 0, updated_by: null, updated_at: null };
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ permissions: [permission] }))));
+  const close = vi.fn();
+  render(<PackingPermissionWindow project="614К.1" items={["КБ1"]} editable close={close} saved={async () => { throw new Error("нет связи"); }} />);
+  expect(screen.getByRole("heading", { name: "Разрешить упаковку · 614К.1" })).toBeTruthy();
+  fireEvent.click(await screen.findByRole("button", { name: "Разрешить 4 шт · КБ1" }));
+  await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  expect(screen.getByRole("status").textContent).toBe("Разрешено упаковать: 4 шт · КБ1");
+  expect(screen.queryByText(/не сохранены/)).toBeNull();
+});
+
+it("окно закрыли, пока сохраняется: поздний ответ ничего не закрывает — там может стоять окно другого проекта", async () => {
+  setRightsPrincipal(person({ shipping: "edit" }));
+  const permission = { item_index: "КБ1", name: "Жгут", unit: "шт", quantity: "0", consumed: "0", remaining: "0", physical_remaining: "4", version: 0, updated_by: null, updated_at: null };
+  let answer: (value: Response) => void = () => undefined;
+  vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => init?.method === "POST" ? new Promise<Response>((resolve) => { answer = resolve; })
+    : Promise.resolve(new Response(JSON.stringify({ permissions: [permission] })))));
+  const close = vi.fn(), saved = vi.fn(async () => undefined);
+  const view = render(<PackingPermissionWindow project="П1" items={["КБ1"]} editable close={close} saved={saved} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Разрешить 4 шт · КБ1" }));
+  view.unmount();
+  answer(new Response(JSON.stringify({ permissions: [permission] })));
+  await waitFor(() => expect(saved).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(close).not.toHaveBeenCalled();
 });

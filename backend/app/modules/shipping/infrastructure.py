@@ -1106,9 +1106,11 @@ class SqlAlchemyShipmentRepository:
         if self.session.get_bind().dialect.name == "postgresql":
             created_at = func.timezone(SHOP_TZ.key, created_at)
         effective_day = func.coalesce(ShipmentRow.shipped_at, ShipmentRow.deadline, func.date(created_at))
-        rows = self.session.scalars(select(ShipmentRow).order_by(
-            effective_day.desc(), ShipmentRow.created_at.desc(), ShipmentRow.id.desc(),
-        ).limit(limit))
+        newest = (effective_day.desc(), ShipmentRow.created_at.desc(), ShipmentRow.id.desc())
+        # The limit cuts only the finished ones: an unclosed shipment still waits for somebody, however old it is.
+        finished = ShipmentRow.status.in_((ShipmentStatus.CLOSED.value, ShipmentStatus.CANCELLED.value))
+        kept = select(ShipmentRow.id).where(finished).order_by(*newest).limit(limit)
+        rows = self.session.scalars(select(ShipmentRow).where(or_(~finished, ShipmentRow.id.in_(kept))).order_by(*newest))
         return [self._domain(row) for row in rows]
     def for_project(self, project: str) -> list[Shipment]:
         """Отправки, где есть позиция проекта (точно по `normalize_project_number`, по индексу ключа позиций)."""
