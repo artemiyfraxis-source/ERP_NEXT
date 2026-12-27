@@ -9,8 +9,9 @@ import pytest
 
 from app.main import app
 from app.modules.fulfillment.application import (
-    CloseRemainderCommand, CreateExtraIssueCommand, ExtraIssueLine, ReturnDisposition, ReturnToStockCommand,
-    BindLotCommand, bind_lot, close_remainder, create_extra_issue, return_to_stock,
+    BindLotCommand, CloseRemainderCommand, ConfirmOverReportCommand, CreateExtraIssueCommand, ExtraIssueLine,
+    ReturnDisposition, ReturnToStockCommand, bind_lot, close_remainder, confirm_over_report, create_extra_issue,
+    return_to_stock,
 )
 from app.modules.operations.infrastructure import SqlAlchemyOperationsUnitOfWork
 from app.modules.production.application import LaunchProductionCommand, launch_production
@@ -115,6 +116,18 @@ def test_more_than_the_run_adds_no_second_signal(shop, steps):  # noqa: F811
     _hand_out(shop, 6, (extra, "whole"))
 
     assert _signals(shop) == [(f"{TITLE} КБ1", "production", kit.id, "open", _at(len(steps)))]
+
+
+def test_a_confirmed_over_report_shrinks_the_kit_the_signal_waits_for(shop):  # noqa: F811
+    """Выдано 5, сдано 10, перевыпуск подтверждён: в КБ осталось 15 — сигнал даёт порция, с которой ушли все 15."""
+    kit = _portioned(shop)
+    _hand_out(shop, 1, (kit, "portion", 5))
+    confirm_over_report(ConfirmOverReportCommand(kit.id, shop.request(kit).version, ACTOR, _at(2), 5, 10), shop.uow())
+    assert _signals(shop) == []
+
+    _hand_out(shop, 3, (kit, "portion", 10))
+
+    assert _signals(shop) == [(f"{TITLE} КБ1", "production", kit.id, "open", _at(3))]
 
 
 def test_each_kit_of_the_project_has_its_own_signal(shop):  # noqa: F811

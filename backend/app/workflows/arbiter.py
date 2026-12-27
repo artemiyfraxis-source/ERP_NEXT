@@ -156,6 +156,16 @@ def _issued_kit(session: Session, trigger: Trigger) -> Subject | None:
     return Subject(project_of(request.purpose), index, request.id)
 
 
+def _kit_issued_by_portions(session: Session, trigger: Trigger) -> Subject | None:
+    """Выдана порция («Выдать на N шт»): то же, что «комплект выдан», — когда с ней ушла последняя штука КБ. Сколько выдано
+    и сколько в КБ, говорит само событие (`after`, `kb_quantity`), а не заявка сейчас: при разборе с опозданием сигнал
+    всё равно даёт последняя порция. «Закрыть остаток» и «сдано больше, чем выдано» — не выдача, сигнала не дают."""
+    issued, whole = trigger.details.get("after"), trigger.details.get("kb_quantity")
+    if not isinstance(issued, int) or not isinstance(whole, int) or issued < whole:
+        return None
+    return _issued_kit(session, trigger)
+
+
 def _good(session: Session, good_id: UUID) -> Subject | None:
     good = SqlAlchemyFinishedGoodsRepository(session).get(good_id)
     return None if good is None else Subject(good.project, good.item_index, good.id)
@@ -495,6 +505,7 @@ KINDS: dict[str, TaskKind] = {kind.key: kind for kind in (PLAN, LAUNCH, SHIP)}
 RULES: tuple[Rule, ...] = (
     Rule("techcards.project_issued", PLAN.key, _issued_techcard),  # техкарта выдана → планированию
     Rule("fulfillment.issued", LAUNCH.key, _issued_kit),  # комплект выдан в цех → задание можно запускать
+    Rule("fulfillment.issued_portion", LAUNCH.key, _kit_issued_by_portions),  # …порциями — с последней из них
     Rule("shipping.good_accepted", SHIP.key, _accepted_good),  # ГП принята складом → отгрузке
     Rule("production.box_handed_to_finished_goods", SHIP.key, _handed_good),  # ГП сдана из цеха → отгрузке
 )
