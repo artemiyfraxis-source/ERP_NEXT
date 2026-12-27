@@ -72,7 +72,9 @@ def scan_document(receipt: Mapping[str, Any], file: ReceiptFile, reading: ScanRe
     warehouse_receipts comes in `receipt`, so a new field of the delivery is mapped here and nowhere else. The seller's
     INN is the one read off the scan when the scan names the same seller (the storekeeper may have retyped it). The
     basis and the payments are the reading's full wording (every basis document, every payment with its date) while
-    the delivery keeps the invoice and the ПРД the scan gave; where the storekeeper typed others, his."""
+    the delivery keeps the invoice and the ПРД the scan gave; where the storekeeper typed others, his. A sheet that is no
+    УПД among the document's gives the registry nothing (`ScanReading.counted`): the next scan of this УПД reads its rows here."""
+    reading = reading.counted if reading is not None else None
     supplier = str(receipt.get("supplier") or "").strip()
     invoice = str(receipt.get("invoice_number") or "").strip()
     basis = f"Счёт № {invoice}" + (f" от {_day(receipt.get('invoice_date'))}" if receipt.get("invoice_date") else "")

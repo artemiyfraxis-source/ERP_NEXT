@@ -138,7 +138,9 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
         return _answer(sources, link, reading)
     return {**_answer(sources, link, aside.own), "foreign": {
         "words": aside.words, "places": list(dict.fromkeys(aside.places)), "everything": aside.everything,
-        "rows": [{**line_answer(line), "sheet": place} for place, line in aside.rows]}}
+        "rows": [{**line_answer(line), "sheet": place, **({"unsure": True} if place in aside.unsure else {})} for place, line in aside.rows],
+        # goods come with a waybill or a receipt too: the whole document as it was read, for «внести как есть»
+        **({"as_is": _answer(sources, link, replace(reading, aside=None))} if aside.everything else {})}}
 
 
 def _answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
@@ -325,7 +327,8 @@ def file_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: C
     kept = reading_from_json(scan_recognition(uow_factory(), file_id))
     if kept is not None:
         return Kept(kept)
-    return keep_reading(uow_factory(), file_id, _read_file(uow_factory, file_id, config), in_time)
+    new = set_aside(_read_file(uow_factory, file_id, config), lambda: item_types(uow_factory()))
+    return keep_reading(uow_factory(), file_id, new, in_time)
 
 
 def sheet_reading(uow_factory: Callable[[], UnitOfWork], file_id: UUID,
@@ -387,8 +390,8 @@ def _read_again(uow_factory: Callable[[], UnitOfWork], file_id: UUID, config: Ca
             raise RuntimeError(BROKEN_OFF)
         new = _read_file(uow_factory, file_id, config)
         kept = reading_from_json(scan_recognition(uow_factory(), file_id))
-        if kept is not None and kept.aside is not None:  # a glued file: its strangers keep the sheets' names
-            new = set_aside(new, lambda: item_types(uow_factory()), sheets=kept.aside.sheets)
+        # what the first reading told apart stays told apart: the sheets' names, and a page this reading calls УПД
+        new = set_aside(new, lambda: item_types(uow_factory()), before=set_aside(kept).aside if kept is not None else None)
     except Exception:  # noqa: BLE001 — the old reading is still there
         old = reading_from_json(scan_recognition(uow_factory(), file_id))
         if old is None:

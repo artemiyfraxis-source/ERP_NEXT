@@ -6,8 +6,13 @@ and rows, as if the stranger were not there) and, apart from it, the stranger's 
 show it as a question, a shipment takes the file without № and date.
 
 A page is a stranger when the model called it OTHER («не документ поставки») and read something on it, or when nothing else is
-in the file. A page nobody read is never one. An empty OTHER page (the back of a sheet) gives nothing and changes nothing.
-A reading without a stranger is kept to the byte as before.
+in the file. A page nobody read is never one. An empty OTHER page or sheet (a back) gives nothing and changes nothing. Two
+readings that disagree about a page leave it in question. A document without a single УПД page may still be goods (a waybill, a
+receipt): the screen offers it «как есть», as `main` read it, by a press. A reading without a stranger is kept to the byte as
+before.
+
+What was told apart is kept with the reading; whoever counts the document's rows afterwards (the УПД registry, «Продолжить
+поставку») takes `ScanReading.counted`. A reading kept before 27.12.2026 has no `aside` and counts as it did.
 
 Pure."""
 
@@ -63,11 +68,22 @@ def sheet_name(number: int, name: str) -> str:
     return f"лист {number}" + (f" «{name}»" if name else "")
 
 
-def named(places: Sequence[str], everything: bool) -> str:
-    if everything:
-        return "Документ не похож на УПД" if len(places) < 2 else f"Ни один лист не похож на УПД: {', '.join(places)}"
-    listed = places[0] if len(places) == 1 else f"{', '.join(places[:-1])} и {places[-1]}"
-    return f"{listed[:1].upper()}{listed[1:]} — не УПД"
+def named(places: Sequence[str], everything: bool, unsure: Sequence[str] = (), listed: bool = False) -> str:
+    """«Лист 2 «счёт.pdf» — не УПД»; `unsure` — two readings of it disagree; `listed` — the sheets of a document without a
+    single УПД are named one by one."""
+    said = []
+    if places and everything and not unsure:
+        said.append(f"Ни один лист не похож на УПД: {', '.join(places)}" if listed else "Документ не похож на УПД")
+    elif places:
+        said.append(_capital(places[0] if len(places) == 1 else f"{', '.join(places[:-1])} и {places[-1]}") + " — не УПД")
+    if unsure:
+        what = "Документ" if everything and not places and not listed else _capital(", ".join(dict.fromkeys(unsure)))
+        said.append(f"{what}: одно чтение говорит, что это УПД, другое — что нет")
+    return ". ".join(said)
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def _own_part(reading: ScanReading, pages: tuple[dict | None, ...], foreign: ScanReading, types: Sequence[str]) -> ScanReading:
@@ -86,47 +102,66 @@ def _own_part(reading: ScanReading, pages: tuple[dict | None, ...], foreign: Sca
     return replace(reading, found=found, lines=lines, note=header_note(found, lines), missing=own_missing(lines), checks=own_checks(lines), pages=pages, aside=None)
 
 
-def set_aside(reading: ScanReading, item_types: Callable[[], Sequence[str]] = lambda: ITEM_TYPES_CANON, *, sheets: Sequence[tuple[str, int]] = ()) -> ScanReading:
-    """The reading with its strangers told apart (`aside`); itself when there are none. `sheets` — the name and the page
-    count of each sheet of a glued file."""
+def _nothing_read(reading: ScanReading) -> bool:
+    """Every page of the sheet was called OTHER and none said anything: the empty back a flatbed scans as a sheet of its own."""
+    return bool(reading.pages) and all(_other(page) and not _says_something(page) for page in reading.pages)
+
+
+def set_aside(reading: ScanReading, item_types: Callable[[], Sequence[str]] = lambda: ITEM_TYPES_CANON, *,
+              before: Aside | None = None) -> ScanReading:
+    """The reading with its strangers told apart (`aside`); itself when there are none. `before` — what an earlier reading of
+    the same file told apart: it names the sheets of a glued file, and a page it called a stranger stays in question when this
+    one calls it УПД."""
     if reading.aside is not None:
         return reading
-    strange = _strangers(reading.pages)
-    if not strange:
-        return reading
-    types = item_types()
     # `pages` has no entry for a page of the file that was not even drawn; the causes say which
     left_out = pages_unread(reading)
     numbers = [number for number in range(1, len(reading.pages) + len(left_out) + 1) if number not in left_out]
+    now = _strangers(reading.pages)
+    was = [index for index in range(len(reading.pages)) if before is not None and (before.everything or numbers[index] in before.numbers)]
+    if before is not None and before.numbers and not {numbers[index] for index in range(len(numbers))} & set(before.numbers):
+        was = list(range(len(reading.pages)))  # read otherwise (a text layer in one piece): it cannot be told where the page is
+    strange = sorted({*now, *was})
+    if not strange:
+        return reading
+    types, sheets = item_types(), before.sheets if before is not None else ()
     everything = len(strange) == len(reading.pages)
     places = [_place(numbers[index], sheets) for index in strange]
-    views = [model_view([reading.pages[index]], types) for index in strange]
-    pages = tuple(_emptied(page) if index in strange else page for index, page in enumerate(reading.pages))
+    unsure = [place for index, place in zip(strange, places) if index not in now]
+    pages = tuple(_emptied(page) if index in strange and page is not None else page for index, page in enumerate(reading.pages))
     foreign = model_view([reading.pages[index] for index in strange], types)
     own = replace(reading, found=RecognisedUpd(), lines=(), note="", missing="", checks=(), causes=(), pages=pages) if everything \
         else _own_part(reading, pages, foreign, types)
     return replace(reading, aside=Aside(
-        words=named([] if everything and not sheets else list(dict.fromkeys(places)), everything), own=own, everything=everything,
-        rows=tuple((place, line) for place, view in zip(places, views) for line in view.lines), places=tuple(places), sheets=tuple(sheets)))
+        words=named(list(dict.fromkeys(place for place in places if place not in unsure)), everything, unsure, len(reading.pages) > 1 and bool(sheets)),
+        own=own, everything=everything, places=tuple(places), unsure=tuple(unsure), sheets=tuple(sheets), numbers=tuple(numbers[index] for index in strange),
+        rows=tuple((place, line) for index, place in zip(strange, places) for line in model_view([reading.pages[index]], types).lines)))
 
 
 def merge_sheets(readings: Sequence[ScanReading], names: Callable[[], Sequence[tuple[str, int]]],
                  types: Sequence[str] = ITEM_TYPES_CANON) -> ScanReading:
-    """`merge_readings` of the sheets; one of them a stranger, or holding one, — told apart by its number and file name.
-    `names` — the name and the page count of each sheet, asked for only then."""
+    """`merge_readings` of the sheets; one of them a stranger, or holding one, — told apart by its number and file name. A
+    sheet on which nothing was read says nothing against the others. `names` — the name and the page count of each sheet,
+    asked for only when there is a stranger."""
     merged = merge_readings(list(readings), types)
     told = [set_aside(reading, lambda: types) for reading in readings]
+    if not all(map(_nothing_read, readings)):
+        told = [replace(reading, aside=None) if _nothing_read(reading) else reading for reading in told]
     if not any(reading.aside for reading in told):
         return merged
     own = merge_readings([reading.aside.own if reading.aside else reading for reading in told], types)
-    sheets, places, rows = tuple(names()), [], []
-    for number, (reading, (name, _count)) in enumerate(zip(told, sheets), start=1):
-        if (aside := reading.aside) is None:
-            continue
-        label = {place: sheet_name(number, name) + ("" if aside.everything else f", {place}") for place in aside.places}
-        places += dict.fromkeys(label.values())
-        rows += [(label[place], line) for place, line in aside.rows]
-    everything = all(reading.aside is not None and reading.aside.everything for reading in told)
+    sheets, places, unsure, rows, numbers, first = tuple(names()), [], [], [], [], 0
+    for number, (reading, (name, count)) in enumerate(zip(told, sheets), start=1):
+        if (aside := reading.aside) is not None:
+            label = {place: sheet_name(number, name) + ("" if aside.everything else f", {place}") for place in aside.places}
+            places += dict.fromkeys(label.values())
+            unsure += [label[place] for place in aside.unsure]
+            rows += [(label[place], line) for place, line in aside.rows]
+            numbers += range(first + 1, first + count + 1) if aside.everything else [first + page for page in aside.numbers]
+        first += count
+    everything = all(reading.aside is not None and reading.aside.everything or _nothing_read(reading) for reading in told)
     if everything:
         own = replace(own, note="", causes=())
-    return replace(merged, aside=Aside(words=named(places, everything), own=own, everything=everything, rows=tuple(rows), places=tuple(places), sheets=sheets))
+    return replace(merged, aside=Aside(
+        words=named([place for place in places if place not in unsure], everything, unsure, len(places) > 1), own=own, everything=everything, rows=tuple(rows),
+        places=tuple(places), unsure=tuple(unsure), sheets=sheets, numbers=tuple(numbers)))

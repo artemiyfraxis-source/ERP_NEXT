@@ -6,17 +6,23 @@ from __future__ import annotations
 import io
 import itertools
 import json
+from dataclasses import replace
+
+from uuid import UUID, uuid4
 
 import pytest
 
+from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
 from app.modules.warehouse.receipt_scan import RecognisedUpd
 from app.modules.warehouse.scan_foreign import merge_sheets, set_aside
-from app.modules.warehouse.scan_reading import ScanReading, merge_readings, model_view, reading_from_json, reading_json
+from app.modules.warehouse.scan_reading import ScanReading, better_reading, merge_readings, model_view, reading_from_json, reading_json
 from app.modules.warehouse.upd_lines import item_line
 from app.shared.doc_reader import pages as doc_pages
 from app.shared.doc_reader import reader
 from app.shared.doc_reader.transport import Cause
+from app.workflows.receipt_upd_registry import ReceiptFile, scan_document
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401  (fixture)
+from tests.warehouse.test_receipts import HEADER, LINE
 from tests.warehouse.test_receipt_llm import KEY, PAGE_1, PAGE_2, SETTINGS, _png, _reply, api, stand  # noqa: F401  (fixtures)
 
 BILL = {"docKind": "OTHER", "number": "СЧ-900", "date": "2026-01-15", "sellerName": "ООО «Чужой»", "sellerInn": "7707083893",
@@ -25,8 +31,10 @@ BILL = {"docKind": "OTHER", "number": "СЧ-900", "date": "2026-01-15", "sellerN
                    "vat": 15.4, "gross": 85.4}]}
 BLANK = {"docKind": "OTHER", "number": None, "lines": []}
 FOREIGN = ("900", "Чужой", "7707083893", "Чужая позиция", "Ч-1", "999")
+FAILS = 3  # requests a page that is never read costs: the main model twice, the fallback one once
 SCAN, MERGE, REREAD, JOBS = (f"/api/stock/receipts/{tail}" for tail in ("scan", "scan-merge", "scan-reread", "scan-jobs/"))
 # the sheets of the document: У — the first of the УПД, у — its second, С — a bill, О — an empty page called OTHER, ! — not read
+# «!»: every model fails on it, tesseract finds nothing
 PLACES = {"first": "СУу", "middle": "УСу", "last": "УуС", "only": "С", "two only": "СС", "with a failed page": "С!", "failed, then УПД": "С!У"}
 PAGES = {"У": PAGE_1, "у": PAGE_2, "С": BILL, "О": BLANK, "!": None}
 
@@ -77,8 +85,8 @@ def _drawn(monkeypatch) -> None:
 
 
 def _plan(document: str) -> list:
-    """The model's answers page by page; a page it fails on is asked again and handed to the fallback model."""
-    return [_reply(PAGES[page]) if PAGES[page] is not None else 500 for page in document]
+    """The model's answers page by page; for a page it fails on both models are asked."""
+    return [answer for page in document for answer in ([_reply(PAGES[page])] if PAGES[page] is not None else [500] * FAILS)]
 
 
 def _upload(admin, name: str, content: bytes) -> dict:
@@ -92,7 +100,7 @@ def _glued(admin, files: list[str]) -> dict:
 
 
 @pytest.mark.parametrize("way", ["together", "sheet by sheet", "one file", "reread of the glued file"])
-@pytest.mark.parametrize("place", ["first", "middle", "last", "only", "two only"])
+@pytest.mark.parametrize("place", PLACES)
 def test_every_way_in_answers_with_a_question_and_nothing_of_the_stranger(shop, api, monkeypatch, way, place):  # noqa: F811
     admin, _sessions = shop
     _drawn(monkeypatch)
@@ -128,6 +136,11 @@ def test_every_way_in_answers_with_a_question_and_nothing_of_the_stranger(shop, 
         own, foreign = _own(so_far), answer["foreign"]
         assert answer["recognised"]["upd_number"] == own.found.upd_number and [line["upd_name"] for line in answer["lines"]] == [line.name for line in own.lines]
         assert foreign["everything"] is (set(so_far) == {"С"})
+        assert ("as_is" in foreign) is foreign["everything"]
+        if foreign["everything"]:  # what `main` would have placed, for the press «внести как есть»
+            whole = merge_readings([model_view([BILL])] * count)
+            assert [line["upd_name"] for line in foreign["as_is"]["lines"]] == [line.name for line in whole.lines]
+            assert foreign["as_is"]["recognised"]["upd_number"] == whole.found.upd_number != ""
         assert len(foreign["rows"]) == so_far.count("С") and {row["upd_name"] for row in foreign["rows"]} == {"Чужая позиция"}
         number = document.index("С") + 1
         if way == "one file" and place != "only":
@@ -173,12 +186,46 @@ def test_a_failed_page_is_not_a_stranger_and_its_rows_stay():
 
 
 def test_an_empty_page_called_other_changes_nothing_but_alone_it_is_no_upd():
-    for document in ("УО", "УуО", "ОУ"):
+    names = lambda: pytest.fail("no stranger, no names")  # noqa: E731
+    for document in ("УО", "УуО", "ОУ", "УОу", "ОУОуО"):  # a flatbed scans every back as a sheet of its own
         reading = model_view([PAGES[page] for page in document])
         assert set_aside(reading) is reading
+        sheets = [model_view([PAGES[page]]) for page in document]
+        assert reading_json(merge_sheets(sheets, names)) == reading_json(merge_readings(sheets))
+        assert [line.name for line in merge_sheets(sheets, names).lines] == [line.name for line in _own(document).lines]
     assert set_aside(model_view([BLANK])).aside.words == "Документ не похож на УПД"
-    chosen = merge_sheets([model_view([PAGE_1]), model_view([BLANK])], lambda: [("1.pdf", 1), ("письмо.pdf", 1)])
-    assert chosen.aside.words == "Лист 2 «письмо.pdf» — не УПД", "a file a person chose is named though nothing was read on it"
+    mixed = merge_sheets([model_view([BLANK]), model_view([PAGE_1]), model_view([BILL])], lambda: [("1.pdf", 1), ("2.pdf", 1), ("3.pdf", 1)])
+    assert mixed.aside.words == "Лист 3 «3.pdf» — не УПД", "the back is not named, the bill is"
+    backs = merge_sheets([model_view([BLANK]), model_view([BILL])], lambda: [("1.pdf", 1), ("2.pdf", 1)])
+    assert backs.aside.everything and backs.aside.words == "Документ не похож на УПД"
+
+
+def test_two_readings_that_disagree_about_a_sheet_leave_the_question():
+    """The first reading called the bill a stranger; read again, the model calls it УПД."""
+    names = lambda: [("упд.pdf", 1), ("счёт.pdf", 1)]  # noqa: E731
+    before = merge_sheets([model_view([PAGE_1]), model_view([BILL])], names)
+    turned = {**BILL, "docKind": "UPD"}
+    again = set_aside(model_view([PAGE_1, turned]), before=before.aside)
+    assert again.aside.words == "Лист 2 «счёт.pdf»: одно чтение говорит, что это УПД, другое — что нет"
+    assert again.aside.own.found == model_view([PAGE_1]).found and [line.name for line in again.aside.own.lines] == [line.name for line in model_view([PAGE_1]).lines]
+    assert again.aside.unsure == ("лист 2 «счёт.pdf»",) and [line.name for _place, line in again.aside.rows] == ["Чужая позиция"]
+    third = set_aside(model_view([PAGE_1, turned]), before=again.aside)
+    assert third.aside == again.aside, "and the next one too"
+    # the other way round, a page nobody read this time, a text read in one piece, a document that was no УПД at all
+    assert set_aside(model_view([PAGE_1, BILL]), before=None).aside.words == "Стр. 2 — не УПД"
+    lost = set_aside(ScanReading(RecognisedUpd(), pages=(PAGE_1, None), causes=(Cause("timeout", "main", 2),)), before=before.aside)
+    assert lost.aside is not None and lost.aside.unsure
+    piece = set_aside(model_view([{**PAGE_1, "lines": [*PAGE_1["lines"], *BILL["lines"]]}]), before=before.aside)
+    assert piece.aside.everything and piece.aside.own.lines == (), "it cannot be told which rows are the bill's"
+
+
+def test_rows_read_without_a_header_never_take_the_strangers_one():
+    old = set_aside(ScanReading(model_view([BILL]).found, (), pages=(BILL, {"docKind": "UPD", "lines": []})))
+    assert old.found.upd_number and old.aside.own.found.empty
+    new = ScanReading(RecognisedUpd(), (item_line("Гайка", 5, "шт"),))
+    assert better_reading(old, new)[0].found.empty
+    kept = replace(old, aside=replace(old.aside, own=model_view([PAGE_1])))
+    assert better_reading(kept, new)[0].found.upd_number == "А-17"
 
 
 def test_a_page_that_was_not_drawn_does_not_shift_the_number():
@@ -192,7 +239,8 @@ def test_strangers_are_named_by_sheet_and_page():
     merged = merge_sheets([letter, book, letter], lambda: [("счёт.pdf", 1), ("упд.pdf", 2), ("", 1)])
     assert merged.aside.words == "Лист 1 «счёт.pdf», лист 2 «упд.pdf», стр. 2 и лист 3 — не УПД"
     assert [place for place, _line in merged.aside.rows] == ["лист 1 «счёт.pdf»", "лист 2 «упд.pdf», стр. 2", "лист 3"]
-    again = set_aside(model_view([BILL, PAGE_1, BILL, BILL]), sheets=merged.aside.sheets)
+    assert merged.aside.numbers == (1, 3, 4)
+    again = set_aside(model_view([BILL, PAGE_1, BILL, BILL]), before=merged.aside)
     assert again.aside.words == merged.aside.words, "a reread of the glued file names them the same"
     every = merge_sheets([letter, letter], lambda: [("а.pdf", 1), ("б.pdf", 1)])
     assert every.aside.words == "Ни один лист не похож на УПД: лист 1 «а.pdf», лист 2 «б.pdf»" and every.aside.everything
@@ -206,3 +254,48 @@ def test_a_document_without_strangers_is_kept_to_the_byte_as_before():
         for chosen in itertools.permutations(sheets, count):
             assert reading_json(merge_sheets(list(chosen), names)) == reading_json(merge_readings(list(chosen)))
             assert all(set_aside(reading) is reading for reading in chosen)
+
+
+# --- what counts the rows afterwards: the registry of purchasing, «Продолжить поставку», «Закрыть поставку…» ------------------------
+
+def _deliver(admin, link: str, line: dict) -> dict:
+    receipt = admin.post("/api/stock/receipts", headers=_csrf(admin), json={**HEADER, "scan_file": link}).json()
+    accepted = admin.post(f"/api/stock/receipts/{receipt['id']}/accept", headers=_csrf(admin), json={**LINE, "acceptance_id": str(uuid4()), **line})
+    assert accepted.status_code == 200, accepted.text
+    return receipt
+
+
+@pytest.mark.parametrize("way", ["glued", "one file"])
+def test_the_strangers_rows_are_nobodys_after_the_acceptance(shop, api, monkeypatch, way):  # noqa: F811
+    admin, sessions = shop
+    _drawn(monkeypatch)
+    one = {**PAGE_1, "lines": PAGE_1["lines"][:1]}
+    api(_reply(one), _reply(BILL))
+    if way == "glued":
+        answer = _glued(admin, [_upload(admin, "упд.pdf", _pdf(1))["scan_file"], _upload(admin, "счёт.pdf", _pdf(1))["scan_file"]])
+    else:
+        answer = _upload(admin, "все.pdf", _pdf(2))
+    [row] = answer["lines"]
+    receipt = _deliver(admin, answer["scan_file"], {"article": row["article"], "name": row["name"], "upd_name": row["upd_name"], "quantity": row["quantity"], "unit": row["unit"]})
+    state = admin.get(f"/api/stock/receipts/{receipt['id']}/unaccepted").json()
+    assert (state["lines"], state["missing"], state["finished"]) == (1, [], True), "the bill's row is not «не принято»"
+    listed = {item["id"]: item["continuable"] for item in admin.get("/api/stock/receipts").json()["receipts"]}
+    assert listed[receipt["id"]] is False
+    assert admin.get(f"/api/stock/receipts/{receipt['id']}").json()["receipt"]["scan_remark"] == answer["foreign"]["words"]
+    with sessions() as session:
+        kept = session.get(WarehouseReceiptFileRow, UUID(answer["scan_file"].rsplit("/", 1)[1])).recognition
+    file = ReceiptFile(uuid4(), "УПД.pdf", "application/pdf", kept)
+    document = scan_document({"upd_number": "А-17", "supplier": "ООО «Пример Кабель»"}, file, reading_from_json(kept))
+    assert [line.name for line in document.lines] == [PAGE_1["lines"][0]["name"]]
+    assert not [word for word in ("Чужая", "СЧ-900", "999") if word in json.dumps(document.pages, ensure_ascii=False)]
+    # a reading kept before this rule has no `aside`: what is counted of it does not change
+    old = json.loads(kept)
+    old.pop("aside")
+    before = reading_from_json(json.dumps(old))
+    assert before.counted is before and len(scan_document({}, file, before).lines) == 2
+
+
+def test_a_document_of_nothing_else_is_counted_whole():
+    """«Внести как есть»: goods came with a waybill — its rows are the delivery's."""
+    reading = set_aside(model_view([BILL]))
+    assert reading.aside.everything and reading.counted is reading and len(reading.counted.lines) == 1

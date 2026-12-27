@@ -472,9 +472,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     applyScanResult({ ...merged, lines: all.slice(known) }, merged);
     scanLinesRef.current = all.length;
     if (merged.settled) return;
-    // an earlier reading stands beside the table: now it is the whole document's
-    setFresh((shown) => shown && { answer: merged, text: `Прочитаны все листы: ${rowsWord(all.length)}`, tone: "ok", offer: false,
-      ending: "В таблицу добавлены только строки нового листа — остальные сверьте с чтением" });
+    // an earlier reading stands beside the table: now it is the whole document's; the question about a sheet is answered
+    setFresh((shown) => shown && !shown.answer.foreign ? { answer: merged, text: `Прочитаны все листы: ${rowsWord(all.length)}`, tone: "ok", offer: false,
+      ending: "В таблицу добавлены только строки нового листа — остальные сверьте с чтением" } : null);
     checkExpected(merged, pages.length, false);
   }
 
@@ -828,7 +828,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       scanFileRef.current = saved.scan_file ?? "";
       setScanFile(saved.scan_file ?? "");
       setScanNote(""); // of the scan taken before, not of this delivery
-      setScanWarnings([]);
+      setScanWarnings(saved.scan_remark ? [saved.scan_remark] : []);
       setScanPages([]);
       setScanEdo(Boolean(saved.scan_edo)); // an ЭДО file: there is no scan to read again
       const next = withTrailingBlank([...lots.map(lineFromLot), ...restored].slice(0, RECEIPT_LIMIT));
@@ -1440,10 +1440,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   }
   const pick = (code: string) => { if (placeRow !== null) patchLine(placeRow, (line) => editCell(line, "place", code)); };
   // a document with a sheet that is no УПД: may its other sheets go into this table, and what to say when they may not
-  const own = fresh?.answer.foreign && !fresh.answer.foreign.everything && fresh.answer.lines.length ? fresh.answer : null;
+  const own = fresh?.answer.foreign && ownSheets(fresh.answer).lines.length ? fresh.answer : null;
   const ownRule = own ? rereadRule(lines, laidRef.current, delivered()) : "keep";
-  const ownLaid = Boolean(own) && ownRule === "ask" && rowsPrint(own?.lines) === tableReading.current?.rows;
-  const ownEnding = !own ? undefined : ownLaid ? "Строки остальных листов уже в таблице" : ownRule === "keep" ? "Таблица уже начата: недостающее внесите вручную" : undefined;
+  const ownLaid = Boolean(own) && ownRule === "ask" && rowsPrint(own ? ownSheets(own).lines : []) === tableReading.current?.rows;
+  const ownEnding = !own ? undefined : ownLaid ? (own.foreign!.everything ? "Его строки уже в таблице" : "Строки остальных листов уже в таблице") : ownRule === "keep" ? "Таблица уже начата: недостающее внесите вручную" : undefined;
   const offering = fresh?.offer && rereadRule(lines, laidRef.current, delivered()) === "ask" ? fresh : null;
   const subtitle = [oldOnly ? "старые остатки, без документов" : scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
 
@@ -1667,7 +1667,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         </div>
       </PageWindow>}
       {/* another question or window is open — this one waits for its turn */}
-      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={offering.answer} text={offering.text || offering.answer.foreign?.words || ""}
+      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={ownSheets(offering.answer)} text={offering.text || offering.answer.foreign?.words || ""}
         also="Поля шапки, взятые из прежнего чтения, тоже обновятся." onKeep={() => setFresh({ ...offering, offer: false })} onReplace={() => replaceRows(offering)} />}
       {closing && <CloseDeliveryWindow id={closing.id} title={closing.title} warning={closing.warning} onClose={() => setClosing(null)}
         onDone={() => {

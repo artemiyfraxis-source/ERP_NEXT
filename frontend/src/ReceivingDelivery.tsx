@@ -725,12 +725,12 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
   const trouble = scanned ? scanTrouble(scanned) : "";
   const besideShown = Boolean(fresh && (takenRef.current || !fresh.offer));
   const asking = fresh?.offer && delivery && !takenRef.current && !dirty && !sending.current && !matching && !confirmWindow ? fresh : null;
-  const own = fresh?.answer.foreign && !fresh.answer.foreign.everything && fresh.answer.lines.length ? fresh.answer : null;
-  const ownLaid = Boolean(own && delivery && rowsPrint(own.lines) === rowsPrint(delivery.scan.lines));
+  const own = fresh?.answer.foreign && ownSheets(fresh.answer).lines.length ? fresh.answer : null;
+  const ownLaid = Boolean(own && delivery && rowsPrint(ownSheets(own).lines) === rowsPrint(delivery.scan.lines));
   const ownFree = Boolean(own) && !ownLaid && !takenRef.current && !matching && !reread.running;
   const readingLines = <>
     <ScanReadingLines reread={reread} file={rereadable} trouble={trouble} others={!canReread && !edo && Boolean(scan.lost || trouble)} said={!besideShown} />
-    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} ending={ownLaid ? "Строки остальных листов уже в поставке" : undefined}
+    {fresh && (besideShown ? <NewReading answer={fresh.answer} text={fresh.text} ending={ownLaid ? (own!.foreign!.everything ? "Его строки уже в поставке" : "Строки остальных листов уже в поставке") : undefined}
       onPlace={ownFree ? () => void placeOwn(fresh.answer) : undefined} />
       : dirty && !reread.running && <p className="upd-match-note">Введённое вами не заменено.{" "}
         <button type="button" className="secondary small" disabled={matching} onClick={() => void applyOffer(fresh.answer, fresh.text)}>Заполнить по новому чтению…</button></p>)}
@@ -786,7 +786,7 @@ export function UpdDeliveryWindow({ group, start, taken = false, onClose, onSent
           </ReceivingFrame>
         </section>
       )}
-      {asking && delivery && <ReplaceQuestion count={delivery.scan.lines.length} answer={asking.answer} text={asking.text}
+      {asking && delivery && <ReplaceQuestion count={delivery.scan.lines.length} answer={ownSheets(asking.answer)} text={asking.text}
         also="Отметки и количества поставки заполнятся по ним."
         onKeep={() => setFresh({ ...asking, offer: false })}
         onReplace={() => { setFresh({ ...asking, offer: false }); void refill(ownSheets(asking.answer), asking.text); }} />}
