@@ -233,6 +233,7 @@ def test_a_set_sent_while_the_card_is_written_waits_for_it(shop, tmp_path, pause
     after = _as_stored(shop, change)
     if item == "КБ1":
         assert isinstance(refused, TdIssueConflict) and (after.status, after.etk_revision) == ("draft", 2)
+        assert refused.detail == "Выпуск изменён другим пользователем или пересборкой — обновите и повторите"
     else:
         assert refused is None and after == replace(change, status="signing", version=change.version + 1)
 

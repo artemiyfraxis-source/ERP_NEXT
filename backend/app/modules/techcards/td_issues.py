@@ -264,7 +264,7 @@ class TdIssue:
 
     def check_version(self, expected: int) -> None:
         if expected != self.version:
-            raise TdIssueConflict("Выпуск изменён другим пользователем: обновите и повторите")
+            raise TdIssueConflict("Выпуск изменён другим пользователем или пересборкой — обновите и повторите")
 
     def _draft_only(self, action: str) -> None:
         if self.status != "draft":
