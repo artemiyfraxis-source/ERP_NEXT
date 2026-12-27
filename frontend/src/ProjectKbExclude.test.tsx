@@ -72,13 +72,18 @@ beforeEach(() => {
   }));
 });
 
-async function openCard(tab = "Состав", principal = editor) {
+async function openCard(tab = "Где сейчас", principal = editor) {
   render(<ProjectsPage principal={principal} />);
   fireEvent.click(await screen.findByText("663К.3"));
   fireEvent.click(await screen.findByRole("tab", { name: tab }));
 }
 
-const row = (index: string) => within(screen.getByRole("table", { name: "Состав проекта" })).getByText(index).closest("tr")!;
+const row = (index: string) => within(screen.getByRole("table", { name: "Где сейчас по КБ" })).getByText(index).closest("tr")!;
+/** «⋯» строки КБ: открыть и вернуть пункт. */
+const action = (index: string, name: string) => {
+  fireEvent.click(within(row(index)).getByRole("button", { name: `Действия с ${index}` }));
+  return within(screen.getByRole("menu", { name: `Действия с ${index}` })).getByRole("menuitem", { name });
+};
 const cardReads = () => (fetch as unknown as { mock: { calls: Array<[RequestInfo | URL, RequestInit?]> } }).mock.calls
   .filter(([input, init]) => decodeURIComponent(String(input)) === "/api/techcards/kitsets/663К.3" && !init?.method).length;
 
@@ -91,7 +96,7 @@ describe("КБ снята с заказа — карточка проекта", 
     expect(within(table).queryByRole("columnheader", { name: /Снят/ })).toBeNull();
   });
 
-  it("«Состав»: снятая КБ зачёркнута, со словами «снята с заказа» и кто / когда / почему; строка только на чтение", async () => {
+  it("«Где сейчас»: снятая КБ зачёркнута, со словами «снята с заказа» и кто / когда / почему; строка только на чтение", async () => {
     await openCard();
     const off = row("КБ4");
     expect(off).toHaveClass("kb-off");
@@ -106,29 +111,31 @@ describe("КБ снята с заказа — карточка проекта", 
     expect(screen.queryByLabelText("Этап КБ4")).toBeNull();
     expect(screen.queryByLabelText("Проверка ТК КБ4")).toBeNull();
     expect(within(off).queryByRole("button", { name: "Количества КБ4" })).toBeNull();
-    expect(within(off).queryByRole("button", { name: "＋ файл" })).toBeNull();
-    expect(within(off).queryByRole("button", { name: /готова/ })).toBeNull();
+    expect(within(off).queryByRole("button", { name: /КД КБ4/ })).toBeNull();
+    expect(within(off).queryByRole("button", { name: /^ТК КБ4/ })).toBeNull();
     // Вкладки ТК у снятой КБ нет: работы по ней не будет.
     expect(screen.getByRole("tab", { name: "ТК" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /КБ4/ })).toBeNull(); // снятой КБ нет и в выборе КБ на вкладке «ТК»
-    // Действие — в строке: у живой «Снять с заказа…», у снятой «Вернуть в заказ…».
-    expect(within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" })).toHaveTextContent("Снять с заказа…");
-    expect(within(off).getByRole("button", { name: "Вернуть КБ4 в заказ" })).toHaveTextContent("Вернуть в заказ…");
+    // Действие — в «⋯» строки: у живой «Снять с заказа…», у снятой только «Вернуть в заказ…».
+    expect(action("КБ1", "Снять с заказа…")).toHaveClass("kb-menu-danger");
+    action("КБ4", "Вернуть в заказ…");
+    expect(within(screen.getByRole("menu", { name: "Действия с КБ4" })).getAllByRole("menuitem")).toHaveLength(1);
   });
 
-  it("последняя живая КБ не снимается: кнопка выключена с подсказкой «отмените проект»", async () => {
+  it("последняя живая КБ не снимается: серый пункт открывает окно «отмените проект»", async () => {
     card = { ...baseCard, assemblies: [kb("КБ1"), kb("КБ4", { stage: null, excluded })] };
-    await openCard("Состав");
-    const last = within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" });
-    expect(last).toHaveAttribute("aria-disabled", "true");
-    expect(last.getAttribute("title")).toMatch(/последняя КБ — отмените проект/);
-    expect(within(row("КБ4")).getByRole("button", { name: "Вернуть КБ4 в заказ" })).toBeEnabled();
+    await openCard("Где сейчас");
+    fireEvent.click(action("КБ1", "Снять с заказа…"));
+    expect(screen.getByRole("dialog", { name: "Эту КБ снять нельзя" })).toHaveTextContent(/последняя КБ — отмените проект/);
+    expect(action("КБ4", "Вернуть в заказ…")).toBeEnabled();
   });
 
   it("без права правки — ни «Снять с заказа», ни «Вернуть в заказ», зачёркнутая КБ видна", async () => {
-    await openCard("Состав", viewer);
+    await openCard("Где сейчас", viewer);
     expect(row("КБ4")).toHaveClass("kb-off");
-    expect(screen.queryByRole("button", { name: /с заказа|в заказ/ })).toBeNull();
+    fireEvent.click(within(row("КБ1")).getByRole("button", { name: "Действия с КБ1" }));
+    expect(screen.queryByRole("menuitem", { name: /с заказа|в заказ|Количества|тираж|Проверка/ })).toBeNull();
+    expect(within(row("КБ4")).queryByRole("button")).toBeNull();
     expect(screen.queryByRole("columnheader", { name: "Заказ" })).toBeNull();
   });
 
@@ -160,13 +167,14 @@ describe("КБ снята с заказа — карточка проекта", 
       return json({ project: "663К.3", index: "КБ1", version: 8, excluded, journal: [], goods: null, reserve_error: "ГРН FRX.1 занят" });
     };
     await openCard();
-    fireEvent.click(within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" }));
+    fireEvent.click(action("КБ1", "Снять с заказа…"));
     const dialog = await screen.findByRole("dialog", { name: "Снять с заказа КБ1" });
     expect(dialog).toHaveTextContent("КБ1 «Жгут КБ1», 10 шт. КБ не будет");
     expect(dialog).toHaveTextContent("КБ не будет отправляться на комплектацию, планироваться и запускаться; её можно вернуть");
     const submit = within(dialog).getByRole("button", { name: "Снять с заказа" });
     expect(submit).toBeDisabled();
     expect(within(dialog).getByText("укажите причину")).toBeTruthy();
+    expect(within(dialog).getByLabelText("Причина")).toHaveAttribute("data-autofocus");  // курсор сразу в причине (PRJ-16)
     fireEvent.change(within(dialog).getByLabelText("Причина"), { target: { value: "  заказчик убрал позицию " } });
     expect(submit).toBeEnabled();
     fireEvent.click(submit);
@@ -193,7 +201,7 @@ describe("КБ снята с заказа — карточка проекта", 
       return json({ project: "663К.3", index: "КБ4", version: 9, excluded: null, journal: [], goods: null, reserve_error: "" });
     };
     await openCard();
-    fireEvent.click(within(row("КБ4")).getByRole("button", { name: "Вернуть КБ4 в заказ" }));
+    fireEvent.click(action("КБ4", "Вернуть в заказ…"));
     const dialog = await screen.findByRole("dialog", { name: "Вернуть в заказ КБ4" });
     expect(dialog).toHaveTextContent(/КБ4 «Жгут КБ4», 10 шт — снята с заказа: Петрова А\., 10\.12(?:\.2026)? \d\d:30 — заказчик убрал позицию\./);
     fireEvent.click(within(dialog).getByRole("button", { name: "Вернуть в заказ" }));

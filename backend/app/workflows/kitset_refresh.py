@@ -177,7 +177,7 @@ def settle_kbs(
                 holds, cancellable = [_GOODS_HOLD], False
         if holds:
             words = f"{index} больше нет в расчёте, в заказе оставлена: {'; '.join(holds)}"
-            tail = (" Если КБ не нужна, отмените это и снимите её: «Состав» → «Снять с заказа…»." if cancellable else "")
+            tail = (" Если КБ не нужна, отмените это и снимите её: «Где сейчас» → «⋯» → «Снять с заказа…»." if cancellable else "")
         elif mark.returned_by:
             words, tail = f"{index} больше нет в расчёте, в заказе оставлена: её вернул в заказ {mark.returned_by}", ""
         elif len(kitset.live_assemblies) <= 1:
@@ -190,7 +190,7 @@ def settle_kbs(
             })
             lots = _bound_lots(assembly)
             notes.append(f"{index} больше нет в расчёте — снята с заказа. Состав, КД и ТК остались в карточке; "
-                         "нужна — «Состав» → «Вернуть в заказ…»."
+                         "нужна — «Где сейчас» → «⋯» → «Вернуть в заказ…»."
                          + (f" Резерв за ней больше не держится: {', '.join(lots)}." if lots else ""))
             continue
         notes.append(f"{words}.{tail}{_same_kb_note(kitset, assembly, in_calc)}")

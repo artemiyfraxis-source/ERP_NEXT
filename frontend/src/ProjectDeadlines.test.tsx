@@ -65,6 +65,18 @@ it("lists projects with forecast, signed slack in working days, the holding step
   expect(new URLSearchParams(window.location.search).get("q")).toBe("708К.2");
 });
 
+it("names both parallel steps, each with its owner and only the button the viewer may press", async () => {
+  const both = row({ project: "717К.1", step: "Отправить на комплектацию · Выпустить ТК", owner: "менеджер, технолог", place: "project", can: false, steps: [
+    { step: "Отправить на комплектацию", owner: "менеджер", place: "project", can: false }, { step: "Выпустить ТК", owner: "технолог", place: "techcards", can: true }] });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ today: "2026-12-10", rows: [both] }));
+  render(<ProjectDeadlines principal={{ ...planner, permissions: { ...planner.permissions, techcards: "edit" } } as Principal} openPlan={vi.fn()} />);
+  const tr = within(await screen.findByRole("region", { name: "Сроки проектов" })).getByText("717К.1").closest("tr")!;
+  expect(within(tr).getByText("менеджер, технолог")).toBeInTheDocument();
+  expect(within(tr).getByText("Отправить на комплектацию").parentElement).toHaveTextContent("делает менеджер");
+  fireEvent.click(within(within(tr).getByText("Выпустить ТК").parentElement!).getByRole("button", { name: "Выпустить ТК…" }));
+  expect(new URLSearchParams(window.location.search).get("section")).toBe("techcards");
+});
+
 it("reads once on open and again only by «Обновить»", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ today: "2026-12-10", rows }));
   render(<ProjectDeadlines principal={planner} openPlan={vi.fn()} />);

@@ -62,8 +62,8 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
 
-/** Открыть карточку 708К.4 из списка и перейти на «Состав» (первая вкладка карточки — «Где сейчас»). */
-async function openCard(tab = "Состав") {
+/** Открыть карточку 708К.4 из списка; первая вкладка — «Где сейчас» с таблицей КБ. */
+async function openCard(tab = "Где сейчас") {
   fireEvent.click(await screen.findByText("708К.4"));
   fireEvent.click(await screen.findByRole("tab", { name: tab }));
 }
@@ -128,7 +128,7 @@ describe("ProjectsPage", () => {
   it("makes «Дальше» the row's action: a link to where the step is done, plain text without the right", async () => {
     const { unmount } = render(<ProjectsPage principal={editor} />);
     let table = await screen.findByRole("table");
-    expect(within(table).getByRole("columnheader", { name: /Осталось, раб\. дн\./ })).toBeTruthy();
+    expect(within(table).getByRole("columnheader", { name: /^Осталось/ })).toBeTruthy();
     // Без права на комплектацию — текст и кто делает.
     expect(within(table).queryByRole("button", { name: "Набрать комплект" })).toBeNull();
     expect(within(table).getByText("Набрать комплект").getAttribute("title")).toMatch(/набирает склад/);
@@ -235,7 +235,7 @@ describe("ProjectsPage", () => {
     expect(calls[0]).toEqual({ action: "marker", field: "kit_picked", value: "да" });
   });
 
-  it("«Состав» has no marks column: the marks live once, in the header (PJ-CARD F-11)", async () => {
+  it("«Где сейчас» has no marks column: the marks live once, in the header (PJ-CARD F-11)", async () => {
     window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const marked = { ...card, assemblies: [{ ...card.assemblies[0], stage: { ...card.assemblies[0].stage, tc: true, kit: false } }] };
     vi.mocked(fetch).mockImplementation(async (input) => {
@@ -244,7 +244,7 @@ describe("ProjectsPage", () => {
       return json({});
     });
     render(<ProjectsPage principal={editor} />);
-    const table = await screen.findByRole("table", { name: "Состав проекта" });
+    const table = await screen.findByRole("table", { name: "Где сейчас по КБ" });
     expect(within(table).queryByRole("columnheader", { name: "Отметки" })).toBeNull();
     expect(within(table).queryByText("ТК готова")).toBeNull();
   });
@@ -278,8 +278,8 @@ describe("ProjectsPage", () => {
     fireEvent.change(within(dialog).getByLabelText("Готово"), { target: { value: "4" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить количества" }));
     await waitFor(() => expect(posted).toEqual([{ counts: { done: 4 }, expected_sequence: 7, expected_run: 10 }]));
-    await waitFor(() => expect(screen.getByLabelText("Этап КБ2")).toHaveTextContent("авто: В работе"));
-    expect(screen.getByLabelText("Количества КБ2", { selector: ".t-sub" })).toHaveTextContent("Начато: 4 · Готово: 4На ОТК: — · ОТК прошло: —");
+    await waitFor(() => expect(screen.getByLabelText("Этап КБ2")).toHaveDisplayValue("В работе"));
+    expect(screen.getByLabelText("Количества КБ2", { selector: "div" })).toHaveTextContent("начато 4 · готово 4");
     expect(vi.mocked(fetch).mock.calls.some(([input]) => decodeURIComponent(String(input)).includes("/progress/КБ1"))).toBe(false);
     expect(vi.mocked(fetch).mock.calls.filter(([input]) => decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4")).toHaveLength(2);
     fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
@@ -339,7 +339,7 @@ describe("ProjectsPage", () => {
     vi.mocked(fetch).mockImplementation(async (input, init) => decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4"
       ? json({ ...card, assemblies: [{ ...card.assemblies[0], stage: { ...card.assemblies[0].stage, progress } }] }) : base(input, init));
     render(<ProjectsPage principal={viewer} />);
-    expect(await screen.findByLabelText("Количества КБ1")).toHaveTextContent("Начато: 0 · Готово: —На ОТК: — · ОТК прошло: —");
+    expect(await screen.findByLabelText("Количества КБ1")).toHaveTextContent("начато 0");
     expect(screen.queryByRole("button", { name: /Количества/ })).toBeNull();
     expect(vi.mocked(fetch).mock.calls.some(([input]) => String(input).includes("/progress/"))).toBe(false);
   });
@@ -435,7 +435,7 @@ describe("ProjectsPage", () => {
     expect(screen.getByRole("menuitem", { name: "Снять СТОП" })).toBeTruthy();
   });
 
-  it("«Состав» has no finished-goods column and never asks for it (owner 14.10)", async () => {
+  it("«Где сейчас» has no finished-goods column and never asks for it (owner 14.10)", async () => {
     window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     render(<ProjectsPage principal={editor} />);
     expect(await screen.findByLabelText("Этап КБ1")).toBeTruthy();
@@ -651,7 +651,7 @@ describe("ProjectsPage", () => {
     await waitFor(() => expect(posted).toEqual([{ kind: "note", text: "позвонили заказчику", deadline: null }]));
   });
 
-  it("changes one КБ stage from «Состав» through the confirm dialog and shows the journal «было → стало»", async () => {
+  it("changes one КБ stage from «Где сейчас» through the confirm dialog and shows the journal «было → стало»", async () => {
     const skippedCard = { ...card, status: "В работе",
       assemblies: [{ ...card.assemblies[0], stage: { ...card.assemblies[0].stage, status: "Отгружено", manual: true, skipped: ["КБ на складе"] } }],
       journal: [{ id: "e1", occurred_at: "2026-09-28T10:00:00", who: "РП", kind: "Этап КБ", blocker: "", text: "В работе → Отгружено · пропущены: КБ на складе · причина: сделали вживую", item_index: "КБ1", value: "Отгружено", from_value: "В работе", reason: "сделали вживую" }] };
@@ -1028,7 +1028,7 @@ describe("ProjectsPage", () => {
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", techcards: "edit", tcgen: "edit" } }} />);
     await openCard();
-    fireEvent.click(await screen.findByRole("button", { name: "готова · 1 эт." }));
+    fireEvent.click(await screen.findByRole("button", { name: "ТК КБ1: не проверена" }));
     expect(await screen.findByRole("tab", { name: "ТК", selected: true })).toBeTruthy();
     expect(await screen.findByText("Отрезать")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Пересобрать/ }));
@@ -1522,7 +1522,7 @@ describe("ProjectsPage", () => {
     });
     const view = render(<ProjectsPage principal={{ ...editor, permissions: { ...editor.permissions, tcgen: "view" as const } }} />);
     await openCard();
-    fireEvent.click(await screen.findByRole("button", { name: "Добавить КД КБ1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "КД КБ1: нет" }));
     expect(await screen.findByRole("button", { name: "Создать в редакторе" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "＋ файл" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Чертёж жгута" })).toBeNull();
@@ -1533,7 +1533,7 @@ describe("ProjectsPage", () => {
     expect(screen.getByRole("tab", { name: "Чертёж", selected: true })).toBeTruthy();
     expect(window.location.search).not.toContain("harness=");
     fireEvent.click(screen.getByRole("button", { name: "← Назад" }));
-    expect(await screen.findByRole("button", { name: "Добавить КД КБ1" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "КД КБ1: нет" })).toBeTruthy();
     view.unmount();
 
     window.history.replaceState({}, "", "/?section=projects");

@@ -1,5 +1,7 @@
+import { Fragment } from "react";
 import type { Principal } from "./api";
 import { canSee } from "./navigation";
+import type { NextStepItem } from "./projectsApi";
 import { goToSection, openProjectInUrl } from "./projectsShared";
 
 /* «Дальше» проекта — одно действие в строке списка и в строке фактов карточки (UX: действие строки живёт в строке).
@@ -14,6 +16,14 @@ export const NEXT_PLACES: Record<string, { who: string; can: (principal: Princip
   qc: { who: "проверяет ОТК", can: (p) => canSee(p, "quality"), go: (project) => goToSection("quality", { project }) },
   stock: { who: "делает склад ГП («Приёмка с производства»)", can: (p) => canSee(p, "shipping") || canSee(p, "shipping_goods"), go: (project) => goToSection("intake", { q: project }) },
 };
+
+/** Все шаги «Дальше» строкой: у каждого своя ссылка. */
+export function NextSteps({ steps, ...rest }: {
+  project: string; steps: NextStepItem[]; principal: Principal; className?: string; here?: Partial<Record<string, () => void>>;
+}) {
+  if (!steps.length) return <span className="muted">—</span>;
+  return <>{steps.map((item, index) => <Fragment key={item.step}>{index > 0 && " · "}<NextStep {...rest} step={item.step} place={item.place} /></Fragment>)}</>;
+}
 
 /** Ссылка туда, где шаг делается; без права на раздел — текст с подсказкой, кто делает шаг. `here` — шаг, который
  *  делается в этом же экране (карточка проекта открывает «Генератор» своей вкладкой, а не переходом). */

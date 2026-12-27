@@ -192,9 +192,29 @@ def _kb_stage(stage) -> dict[str, Any]:
     }
 
 
-def _next(action: tuple[str, str]) -> dict[str, str]:
-    """«Дальше» и где он делается (`project_now.next_action`) — одинаково в списке и в карточке."""
-    return {"next_step": action[0], "next_place": action[1]}
+def _next(steps: tuple[tuple[str, str], ...]) -> dict[str, Any]:
+    """«Дальше» (`project_now.next_actions`): одной строкой с местом первого шага и списком — у двух шагов разные люди."""
+    return {
+        "next_step": " · ".join(text for text, _place in steps), "next_place": steps[0][1] if steps else "",
+        "next_steps": [{"step": text, "place": place} for text, place in steps],
+    }
+
+
+def _kit_requests(request: Request, facts: flow.KitsetFacts) -> dict[str, list] | None:
+    """Заявки на комплектацию по проектам для «Дальше: Отправить на комплектацию»; None — комплектация не подключена."""
+    return None if fulfillment_factory(request) is None else now_flow.requests_by_project(facts.fulfillment)
+
+
+def _remainder(request: Request, facts: flow.KitsetFacts, header: now_flow.ProjectFacts, stage, project: str) -> bool:
+    """«Остаток N»: что вышло из цеха, читается одним проектом и только когда остальное сошлось (`remainder_open`)."""
+    def handed_in():
+        canon = normalize_project_number(project)
+        tasks = [task for task in facts.tasks if normalize_project_number(task.project) == canon]
+        with production_factory(request)() as uow:
+            delivered = read_delivered(uow, tasks)
+        return now_flow.handed_in_pieces(stage, tasks=tasks, delivered=delivered, boxes=facts.boxes,
+                                         inspected=facts.inspected, journal=facts.box_journal)
+    return now_flow.remainder_open(header, stage, handed_in)
 
 
 @router.get("")
@@ -218,6 +238,7 @@ def kitsets(
         items, events=facts.events, snapshots=facts.projects, cards=facts.cards, goods=facts.goods, today=today,
         holidays=holidays, weekdays=weekdays,
     )
+    requests = _kit_requests(request, facts)
     rows = []
     for kitset in items:
         stage, blocker = stages[kitset.project]
@@ -231,7 +252,12 @@ def kitsets(
             "status": stage.status, "kb_stages": [_kb_stage(item) for item in stage.kits], "blocker": blocker,
             **markers.payload(),
             **extra[kitset.project].payload(),
-            **_next(extra[kitset.project].next_action(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked)),
+            "work_over": extra[kitset.project].work_over(stage.status),
+            **_next(extra[kitset.project].next_actions(
+                stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
+                to_send=bool(now_flow.unsent_kbs(kitset, stage, requests)),
+                remainder=_remainder(request, facts, extra[kitset.project], stage, kitset.project),
+            )),
         })
     rows = sort_kitsets(rows, sort, statuses)
     for row in rows:
@@ -826,11 +852,17 @@ def project_now(
         },
         # Ручная отметка «КБ набрана» побеждает и в строке (как в чипе шапки), закрытый остаток — в подсказке.
         kit_manual=markers.kit_manual == "да",
+        progress={item_index_key(item.item_index): item.progress for item in stage.kits if item.progress is not None},
     )
     return {
         "project": kitset.project, "customer": kitset.customer, **header.payload(),
         # Тот же «Дальше», что в строке списка: одна функция по лестнице этапов.
-        **_next(header.next_action(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked)),
+        **_next(header.next_actions(
+            stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
+            to_send=bool(now_flow.unsent_kbs(kitset, stage, _kit_requests(request, facts))),
+            remainder=_remainder(request, facts, header, stage, kitset.project),
+            ships=section_allowed(principal, ("shipping", "shipping_goods"), "edit"),
+        )),
         "rights": {"work": rights.work, "quality": rights.quality, "shipping": rights.shipping, "kitting": rights.kitting},
         "kbs": [row.payload() for row in rows],
     }
