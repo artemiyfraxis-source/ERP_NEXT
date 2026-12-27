@@ -6,6 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 scripts=(deploy/update.sh deploy/lan.sh deploy/rehearse.sh deploy/backup-loop.sh deploy/restore.sh deploy/bootstrap.sh
          deploy/auto-update.sh deploy/update-request.sh deploy/backup-read.sh deploy/erp.sh deploy/load-real-data.sh
+         deploy/lock.sh deploy/recover.sh deploy/after-update.sh test/deploy/locks.test.sh test/deploy/recover.test.sh test/deploy/python.sh test/deploy/serverstate.test.sh
          test/deploy/auto-update.test.sh test/deploy/images.test.sh test/deploy/pull-backup.test.sh
          test/deploy/image-start.sh test/deploy/update-real.sh test/deploy/first-release-real.sh
          backend/docker-entrypoint.sh test/deploy/run.sh test/deploy/update.test.sh test/deploy/entrypoint.test.sh
