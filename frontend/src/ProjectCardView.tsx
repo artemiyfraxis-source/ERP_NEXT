@@ -37,7 +37,7 @@ import { backToProjects, message, gone, openSection, projectsPlace, setCardTabIn
 import { exclusionText, SostavTab } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
-import { specSaves } from "./projectSpecApi";
+import { canSendKb, specSaves } from "./projectSpecApi";
 import { ProjectPrintWindow } from "./ProjectPrintWindow";
 import { NoticeLines } from "./NoticeLines";
 import { ProjectWindow } from "./ProjectWindow";
@@ -173,7 +173,12 @@ type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "history" | `gen:${str
 /** Действия карточки, у каждого — свой итог: КД из папки, расчёт, папка, этап, отправка на комплектацию, вкладки. */
 type OutcomeKey = "kd" | "calc" | "folder" | "status" | "issue" | "sostav" | "spec" | "gen";
 type OutcomeTexts = Partial<Record<OutcomeKey, string>>;
-const OUTCOME_KEYS: OutcomeKey[] = ["status", "issue", "calc", "kd", "folder", "sostav", "spec", "gen"];
+/** Чей это итог: имя действия стоит первым в ошибке и замечаниях, чтобы их не приняли за итог соседнего. */
+const OUTCOME_NAMES: Record<OutcomeKey, string> = {
+  status: "Этап проекта", issue: "Отправить на комплектацию", calc: "Обновить из расчёта", kd: "Подтянуть КД", folder: "Папка проекта",
+  sostav: "Состав", spec: "Спецификация", gen: "Генератор",
+};
+const OUTCOME_KEYS = Object.keys(OUTCOME_NAMES) as OutcomeKey[];
 
 const TABS = /^(now|sostav|supply|spec|gen|history|(gen|tc|hn|rt):.+)$/;
 
@@ -229,8 +234,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const seesShipping = canSee(principal, "shipping") || canSee(principal, "shipping_goods");
   const managesShipping = canAct(principal, "shipping") || canAct(principal, "shipping_goods");
   const [delivery, setDelivery] = useState<ItemAddressee[] | null>(null);
-  // КБ, которые ещё можно отправить на комплектацию: заявки нет, набирать есть что; null — ещё читается, не прочиталось — пусто.
-  const [unsent, setUnsent] = useState<string[] | null>(null);
+  // КБ, которые покажет к отправке окно «Отправить на комплектацию» (`canSendKb`), и сколько их всего; null — ещё читается, не
+  // прочиталось — пусто.
+  const [unsent, setUnsent] = useState<{ kbs: string[]; total: number } | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [requesting, setRequesting] = useState(false);
   const [permitting, setPermitting] = useState(false);
@@ -344,8 +350,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     if (!latest()) return;
     if (seesShipping) shippingApi.itemAddressees(project).then((result) => { if (latest()) setDelivery(result.items ?? []); }).catch(() => { if (latest()) setDelivery(null); });
     if (canEdit) kitsetsApi.issueState(project)
-      .then((result) => { if (latest()) setUnsent((result.assemblies ?? []).filter((item) => !item.request && item.has_items && !item.nothing_to_pick).map((item) => item.index)); })
-      .catch(() => { if (latest()) setUnsent([]); });
+      .then((result) => { const all = result.assemblies ?? []; if (latest()) setUnsent({ kbs: all.filter(canSendKb).map((item) => item.index), total: all.length }); })
+      .catch(() => { if (latest()) setUnsent({ kbs: [], total: 0 }); });
     setRefreshKey((key) => key + 1);
   }
   /** Карточка и «Где сейчас» вместе: отправка на комплектацию версию карточки не меняет, без этого «не отправлена» держится до F5 (PRJ-05). */
@@ -421,16 +427,17 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
      «Выпустить ТК» (генератор этой же карточки). Иначе главной кнопки нет: шаг делают в другом разделе — ссылка «Дальше». */
   // Набрана ли КБ, решает сервер: отметка проекта или КБ (`stage.kit` — заявка набрана, отметка вручную или этап дальше «В работе»).
   const allMade = Number(now?.ordered) > 0 && Number(now?.made) >= Number(now?.ordered);
-  const toSend = card.kit_picked || allMade ? [] : (unsent ?? []).filter((index) => {
+  const mustSend = !card.kit_picked && !allMade && (unsent?.kbs ?? []).some((index) => {
     const assembly = card.assemblies.find((item) => item.index === index);
     return !assembly?.excluded && !assembly?.stage?.kit;  // КБ, которой карточка ещё не знает, тоже ждёт отправки
   });
+  // Число — всё, что перечислит окно, вместе с КБ, набранными без заявки.
+  const sendCount = unsent && unsent.kbs.length < unsent.total ? ` · ${unsent.kbs.length} КБ` : "";
   // Пока неизвестно, есть ли что отправлять, «Выпустить ТК» не показывается: иначе кнопка сменилась бы под курсором.
   const sendKnown = !canEdit || unsent !== null;
   const primary = closed ? null
     : managesShipping && waitingPack > 0 ? { kind: "ship", label: "Заявка на отгрузку", run: () => setRequesting(true) }
-    : canEdit && toSend.length > 0 ? { kind: "send", run: () => setIssuing(true),
-      label: `Отправить на комплектацию${toSend.length < liveAssemblies.length ? ` · ${toSend.length} КБ` : ""}` }
+    : canEdit && mustSend ? { kind: "send", label: `Отправить на комплектацию${sendCount}`, run: () => setIssuing(true) }
     : sendKnown && now?.next_place === "tc" && now.next_step && canAct(principal, "tcgen") && !tab.startsWith("gen")
       ? { kind: "tc", label: now.next_step, run: () => setTab(lastGen()) }
     : null;
@@ -485,9 +492,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       <p className="pw-refusal">{card.delete_refusal}</p>
     </ProjectWindow>}
     {(["card", "now"] as const).map((key) => readErrors[key] && <Outcome key={key} tone="error" text={readErrors[key]} close={() => readError(key, "")} />)}
-    {OUTCOME_KEYS.map((key) => errors[key] && <Outcome key={key} tone="error" text={errors[key]} close={() => outcome(key).fail("")} />)}
+    {OUTCOME_KEYS.map((key) => errors[key] && <Outcome key={key} tone="error" name={OUTCOME_NAMES[key]} text={errors[key]} close={() => outcome(key).fail("")} />)}
     {note && <Outcome tone="success" text={note.text} close={() => setNote(null)} />}
-    {OUTCOME_KEYS.map((key) => warnings[key] && <Outcome key={key} tone="warning" text={warnings[key]} close={() => outcome(key).warn("")} />)}
+    {OUTCOME_KEYS.map((key) => warnings[key] && <Outcome key={key} tone="warning" name={OUTCOME_NAMES[key]} text={warnings[key]} close={() => outcome(key).warn("")} />)}
     <div className="seg-tabs" role="tablist">
       {tabs.map(([key, label]) => { const on = KB_TABS.some(([kind]) => key.startsWith(`${kind}:`) && tab.startsWith(`${kind}:`)) || tab === key;
         return <button key={label} role="tab" aria-selected={on} className={on ? "on" : ""} onClick={() => setTab(key)}>{label}</button>; })}
@@ -607,9 +614,9 @@ export function FolderDialog({ project, current, onSaved, onClose }: {
 }
 
 /** Итог действия плашкой под строкой фактов; × убирает её, следующая удача того же действия — тоже. */
-function Outcome({ tone, text, close }: { tone: "error" | "success" | "warning"; text: string; close: () => void }) {
+function Outcome({ tone, name, text, close }: { tone: "error" | "success" | "warning"; name?: string; text: string; close: () => void }) {
   return <div className="kit-outcome">
-    <div className={`${tone}-banner`} role={tone === "success" ? "status" : "alert"}><NoticeLines text={text} /></div>
+    <div className={`${tone}-banner`} role={tone === "success" ? "status" : "alert"}>{name && <><strong>{name}:</strong>{" "}</>}<NoticeLines text={text} /></div>
     <button type="button" className="kit-outcome-close" aria-label="Закрыть сообщение" onClick={close}>×</button>
   </div>;
 }

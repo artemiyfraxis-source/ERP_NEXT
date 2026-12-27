@@ -41,7 +41,7 @@ from app.modules.techcards.project_cards import ProjectTechcard
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, create_schema
-from app.workflows.project_track import TrackEntry, _order, project_track
+from app.workflows.project_track import TrackEntry, _order, _stamp, project_track
 from tests.factories import Actor
 from tests.procurement.test_backorder_flow import NOW as PURCHASE_AT
 from tests.procurement.test_backorder_flow import inspect, paid_procurement_line
@@ -208,7 +208,7 @@ def test_track_follows_the_project_through_every_module_in_time_order(erp, seede
         ("Отгрузка", "Отправка уехала", seeded.shipment.pl_number or seeded.shipment.label, "Отгружена", "КБ1"),
         ("Отгрузка", "Готовая продукция ожидается", f"{PROJECT}КБ2", "В очереди: 4 шт", "КБ2"),
     ]
-    dated = [item.at for item in entries if item.at is not None]
+    dated = [_stamp(item.at) for item in entries if item.at is not None]  # PostgreSQL: moments with an offset next to bare days
     assert dated == sorted(dated)
     assert entries[-1].at is None and all(item.at is not None for item in entries[:-1])
 
@@ -216,8 +216,10 @@ def test_track_follows_the_project_through_every_module_in_time_order(erp, seede
 def test_every_entry_has_the_documented_shape(erp, seeded):
     first, *_rest, last = (item.payload() for item in track(erp))
 
+    # PostgreSQL gives the moment back with the shop's offset, SQLite without one: the same shop time.
+    assert datetime.fromisoformat(first.pop("at")).replace(tzinfo=None) == at(19, 9)
     assert first == {
-        "at": "2026-09-19T09:00:00", "module": "Проекты", "kind": "Карточка проекта из расчёта",
+        "module": "Проекты", "kind": "Карточка проекта из расчёта",
         "ref": PROJECT, "status": "Создана", "item_index": "",
         "history": {"what": "Проект заведён", "group": "scope", "now": "из расчёта"},
     }

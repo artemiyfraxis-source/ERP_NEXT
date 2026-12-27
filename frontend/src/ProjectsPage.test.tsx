@@ -451,6 +451,30 @@ describe("ProjectsPage", () => {
     kit_error: "", journal: "Тираж КБ1: 10 → 90 · причина: …", reason_placeholder: "…", reserve: false, ...over,
   });
 
+  it("a failed «Подтянуть КД» next to a successful quantity change says whose failure it is (PRJ-18)", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = decodeURIComponent(String(input));
+      if (url.endsWith("/documents/from-folder")) return json({ detail: "Нет доступа к папке" }, 422);
+      if (url.endsWith("/run/preview")) return json(runPreview({ run_to: JSON.parse(String(init?.body)).run }));
+      if (url.endsWith("/run")) return json({ res: { project: "708К.4", index: "КБ1", run: "90", run_from: "10", version: 3, ship_error: "", kit: null, kit_error: "", reserve_error: "", journal: "" } });
+      if (url === "/api/techcards/kitsets/708К.4") return json({ ...card, calc_source: "https://docs.google.com/spreadsheets/d/1AbC/edit" });
+      return json({});
+    });
+    render(<ProjectsPage principal={editor} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Подтянуть КД из папки" }));
+    await waitFor(() => expect(document.querySelector(".kit-outcome .error-banner")).not.toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Изменить тираж КБ1: 10" }));
+    const dialog = screen.getByRole("dialog", { name: "Изменить тираж КБ1" });
+    fireEvent.change(within(dialog).getByLabelText("Станет"), { target: { value: "90" } });
+    expect(await within(dialog).findByText("135")).toBeTruthy();
+    fireEvent.change(within(dialog).getByLabelText("Причина"), { target: { value: "добавили" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" }));
+    expect(await screen.findByText("КБ1: тираж 10 → 90")).toBeTruthy();
+    expect(document.querySelector(".kit-outcome .error-banner")?.textContent).toBe("Подтянуть КД: Нет доступа к папке");
+  });
+
   it("changes a КБ run in a window that shows the server's preview, and offers a retry when a follow-up failed (115К.5, #1343)", async () => {
     window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     let current: unknown = card;
@@ -819,6 +843,7 @@ describe("ProjectsPage", () => {
     // Каждое замечание — своей строкой, порядок как пришёл.
     await waitFor(() => expect([...document.querySelectorAll(".warning-banner li")].map((item) => item.textContent))
       .toEqual([...notes, "Резерв ГРН пересчитан не полностью: партия занята"]));
+    expect(document.querySelector(".warning-banner")?.textContent).toMatch(/^Обновить из расчёта: /);
     expect(document.querySelectorAll(".warning-banner")).toHaveLength(1);
     // Одно замечание — просто текст, без списка из одного пункта.
     notes.length = 1;
@@ -830,7 +855,7 @@ describe("ProjectsPage", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /Обновить из расчёта/ }));
-    await waitFor(() => expect(document.querySelector(".warning-banner")?.textContent).toBe(notes[0]));
+    await waitFor(() => expect(document.querySelector(".warning-banner")?.textContent).toBe(`Обновить из расчёта: ${notes[0]}`));
     expect(document.querySelector(".warning-banner li")).toBeNull();
   });
 
@@ -1214,7 +1239,7 @@ describe("ProjectsPage", () => {
         return json({ created: [{ no: "REQ.26.0000030", index: "КБ2", shortfall: [] }], skipped: [], message: "Заявок создано: 1; уже отправлены: КБ1 (REQ.26.0000018)." });
       });
       await openSpec();
-      fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию · 1 КБ" }));
 
       const list = await screen.findByRole("list", { name: "КБ проекта" });
       expect(within(list).getByText("уже отправлена: REQ.26.0000018 · Недоукомплектован")).toBeTruthy();
@@ -1222,6 +1247,16 @@ describe("ProjectsPage", () => {
       fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
       fireEvent.click(screen.getByRole("button", { name: "Отправить: КБ2" }));
       await waitFor(() => expect(posts).toHaveLength(1));
+    });
+
+    it("the number on the main button is the number the window offers to send", async () => {
+      const row = (index: string, request: object | null = null) => ({ index, name: "Жгут", has_items: true, request });
+      // КБ1 отмечена набранной, заявки у неё нет: окно её перечислит, кнопка её считает.
+      serve({ ...card, assemblies: [{ ...card.assemblies[0], stage: { ...card.assemblies[0].stage, kit: true } }] }, (url, method) => url.endsWith("/issue") && method === "GET"
+        ? json({ project: "708К.4", assemblies: [row("КБ1"), row("КБ2"), row("КБ3", { id: "r1", no: "REQ.26.0000018", status: "Новая" })] }) : undefined);
+      await openSpec();
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить на комплектацию · 2 КБ" }));
+      expect(await screen.findByLabelText("Все неотправленные: 2 КБ")).toBeTruthy();
     });
 
     it("sends nothing when every КБ already has its request", async () => {

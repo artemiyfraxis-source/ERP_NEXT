@@ -221,7 +221,12 @@ describe("KitsetCardView", () => {
   it("главная кнопка: не отправлено, часть набрана, «КБ набрана», сделано, отгружено, отменён (PRJ-02)", async () => {
     unsent("КБ1", "КБ2");
     expect(await mainButton(withKbs([kb("КБ1", "Новый", false), kb("КБ2", "Новый", false)]))).toBe(SEND);
-    expect(await mainButton(withKbs([kb("КБ1", "В работе", true), kb("КБ2", "Новый", false)]))).toBe(`${SEND} · 1 КБ`);  // КБ2 ещё не набрана
+    expect(await mainButton(withKbs([kb("КБ1", "В работе", true), kb("КБ2", "Новый", false)]))).toBe(SEND);  // КБ2 ещё не набрана; окно перечислит обе
+    vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ project: "713К.4", assemblies: [
+      { index: "КБ1", name: "", has_items: true, request: null }, { index: "КБ2", name: "", has_items: true, request: null }, { index: "КБ3", name: "", has_items: true, request: { id: "r", no: "REQ-3", status: "Новая" } }] });
+    // Число — как в окне: и КБ1, отмеченная набранной без заявки.
+    expect(await mainButton(withKbs([kb("КБ1", "В работе", true), kb("КБ2", "Новый", false), kb("КБ3", "Новый", false)]))).toBe(`${SEND} · 2 КБ`);
+    unsent("КБ1", "КБ2");
     expect(await mainButton(withKbs([kb("КБ1", "В работе", true), kb("КБ2", "Новый", true)]))).toBe("");
     expect(await mainButton(withKbs([kb("КБ1", "Новый", false), kb("КБ2", "Новый", false)], { kit_picked: true }))).toBe("");  // отметка проекта вручную
     expect(await mainButton(withKbs([kb("КБ1", "В работе", true), { ...kb("КБ2", "Новый", false), excluded: { who: "А", at: "", reason: "x" } }]))).toBe("");  // КБ2 снята с заказа
@@ -293,12 +298,12 @@ describe("KitsetCardView", () => {
     vi.spyOn(kitsetsApi, "load").mockRejectedValue(new Error("Расчёт не читается"));
     render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
     await choose("Подтянуть КД из папки");
-    expect((await screen.findByRole("alert")).textContent).toBe("Google не настроен");
+    expect((await screen.findByRole("alert")).textContent).toBe("Подтянуть КД: Google не настроен");
     await choose("Подтянуть КД из папки");
     expect((await screen.findByRole("status")).textContent).toBe("Вложено файлов: 1");
     expect(screen.queryByRole("alert")).toBeNull();
     await choose("Обновить из расчёта");
-    expect((await screen.findByRole("alert")).textContent).toBe("Расчёт не читается");
+    expect((await screen.findByRole("alert")).textContent).toBe("Обновить из расчёта: Расчёт не читается");
     // Удача другого действия и фоновое сохранение «Спецификации» свежую ошибку расчёта не стирают.
     await choose("Подтянуть КД из папки");
     await waitFor(() => expect(kitsetsApi.pullKd).toHaveBeenCalledTimes(3));
@@ -306,7 +311,7 @@ describe("KitsetCardView", () => {
     const reads = vi.mocked(projectNowApi.now).mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "фоновое сохранение" }));
     await waitFor(() => expect(vi.mocked(projectNowApi.now).mock.calls.length).toBeGreaterThan(reads));
-    expect(screen.getByRole("alert").textContent).toBe("Расчёт не читается");
+    expect(screen.getByRole("alert").textContent).toBe("Обновить из расчёта: Расчёт не читается");
     expect(screen.getByRole("status").textContent).toBe("Вложено файлов: 1");
     fireEvent.click(screen.getAllByRole("button", { name: "Закрыть сообщение" })[0]);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -320,10 +325,10 @@ describe("KitsetCardView", () => {
     const load = vi.spyOn(kitsetsApi, "load").mockResolvedValue({ res: { project: "713К.4", assemblies: 1, lines: 3, notes: ["КБ1: тираж 1 → 2 по расчёту."] } as never });
     render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
     await choose("Обновить из расчёта");
-    expect((await screen.findByRole("alert")).textContent).toBe("КБ1: тираж 1 → 2 по расчёту.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Обновить из расчёта: КБ1: тираж 1 → 2 по расчёту.");
     await choose("Подтянуть КД из папки");
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Новых файлов нет, уже были 2"));
-    expect(screen.getByRole("alert").textContent).toBe("КБ1: тираж 1 → 2 по расчёту.");
+    expect(screen.getByRole("alert").textContent).toBe("Обновить из расчёта: КБ1: тираж 1 → 2 по расчёту.");
     load.mockResolvedValue({ res: { project: "713К.4", assemblies: 1, lines: 3, notes: [] } as never });
     await choose("Обновить из расчёта");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
