@@ -25,7 +25,9 @@ from app.shared.notifications import (
     publish_notification,
 )
 
-from .customers_references import chosen_records, project_customer_name, shipment_records, taken_from_card, without_stale_records
+from .customers_references import (
+    KINDS, at_kept_card, chosen_records, moved_to_kept, project_customer_name, shipment_records, taken_from_card, without_stale_records,
+)
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ID_FIELDS, ItemAddressee, delivery_records, item_delivery, kept_records,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, normalize_phone_input, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
@@ -1909,6 +1911,7 @@ def update_documents(command: UpdateDocumentsCommand, uow: UnitOfWork) -> Shipme
             upd_date=command.upd_date, upd_url=command.upd_url,
             track_number=track or "", card=_card(shipment, uow),
         )
+        updated = _off_paper(updated, command.actor, command.now, uow)
         uow.shipments.add(updated)
         _audit(shipment.id, "shipping.documents_updated", command.actor, command.now, {}, uow)
         _notify_documents(shipment, updated, command.now, uow)
@@ -2414,6 +2417,7 @@ def merge_shipments(command: MergeShipmentsCommand, uow: UnitOfWork) -> Shipment
         if _picked_by_good((merged, emptied)) != _picked_by_good((source, target)) \
                 or _lots_by_source((merged, emptied)) != _lots_by_source((source, target)):
             raise ShippingValidationError("Объединение изменило бы набранное — отменено")
+        merged = _off_paper(merged, command.actor, command.now, uow)
         raised = uow.shipments.pack_raises(source.id)
         uow.shipments.add(emptied)
         uow.shipments.add(merged)
@@ -2489,14 +2493,28 @@ ROLLBACK_SHIPPED_DENIED = "Откатить «Отгружено» может т
 
 
 def _back_to_work(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> Shipment:
-    """Уехавшая отправка снова в работе, а запись справочника с тех пор исправили: ссылка снята, текст остаётся вписанным.
-    Без снимка её пустое печать берёт из карточки — сначала снимок."""
-    if without_stale_records(uow, shipment) == shipment:
+    """Отправка снова в работе, а запись справочника с тех пор исправили: ссылка снята, текст остаётся вписанным. Без снимка её
+    пустое печать берёт из карточки — сначала снимок. Карточку заказчика объединили с другой — ссылка переходит на запись остающейся:
+    дальше её правка до отправки доходит."""
+    moved = without_stale_records(uow, at_kept_card(uow, shipment))
+    if moved == shipment:
         return shipment
-    base = shipment if shipment.delivery_snapshot_at is not None else replace(shipment.frozen(_card(shipment, uow), now), version=shipment.version)
-    updated = without_stale_records(uow, base)
-    audit_frozen(shipment, updated, _record_text(shipment, uow), actor, now, uow)
+    updated = moved
+    if any(getattr(shipment, key) is not None and getattr(moved, key) is None for key in KINDS):
+        base = shipment if shipment.delivery_snapshot_at is not None else replace(shipment.frozen(_card(shipment, uow), now), version=shipment.version)
+        updated = without_stale_records(uow, at_kept_card(uow, base))
+        audit_frozen(shipment, updated, _record_text(shipment, uow), actor, now, uow)
+    if updated.customer_id is not None and updated.customer_id != shipment.customer_id:
+        _audit(shipment.id, "shipping.head_customer_merged", actor, now, {
+            "project": shipment.lines[0].project if shipment.lines else "", "customer": uow.customers.customer(updated.customer_id).name,
+            "moved_from": uow.customers.customer(shipment.customer_id).name, **moved_to_kept(uow, shipment, updated)}, uow)
     return updated
+
+
+def _off_paper(shipment: Shipment, actor: Actor, now: datetime, uow: UnitOfWork) -> Shipment:
+    """Отправка больше не бумага, но никуда не уезжала (стёрли трек, взяла доставку у упакованной): меняется, только если карточку её
+    заказчика объединили с другой."""
+    return shipment if shipment.holds_text or at_kept_card(uow, shipment) == shipment else _back_to_work(shipment, actor, now, uow)
 
 
 def _record_text(shipment: Shipment, uow: UnitOfWork) -> dict[str, object]:

@@ -107,8 +107,14 @@ def _customer(uow: UnitOfWork, customer_id: UUID, version: int | None = None, *,
     if version is not None:
         _check_version(row, version, "Заказчик изменился после загрузки формы: обновите данные")
     if row.archived_at is not None and not archived:
-        raise ShippingConflict("Заказчик в архиве: сначала верните его")
+        raise ShippingConflict(_merged_away(uow, row) or "Заказчик в архиве: сначала верните его")
     return row
+
+
+def _merged_away(uow: UnitOfWork, row: Any) -> str:
+    """Карточку объединили с другой: назад её не вернуть, и ничего нового в неё не попадёт."""
+    now = uow.customers.successor(row)
+    return "" if now is row else f"Карточка «{row.name}» объединена с «{now.name}»: всё — в карточке «{now.name}»"
 
 
 def _refuse_taken(uow: UnitOfWork, *, key: str, inn: str | None, own_id: UUID | None = None) -> None:
@@ -198,6 +204,7 @@ class _Reach:
 
     uow: UnitOfWork
     pick: Callable[[], tuple[Collection[str], Collection[str | None]]]
+    more: Callable[[], Collection[str]] = tuple  # проекты, которых касается команда, хотя названия на них другие
 
     def __post_init__(self) -> None:
         self.gone = Released()
@@ -210,7 +217,7 @@ class _Reach:
 
     def _all_projects(self) -> set[str]:
         found = {normalize_project_number(project) for project, _ in self.projects.values()}
-        return found.union(*(item.projects for item in self.uow.customers.shipments_read()
+        return found.union(map(normalize_project_number, self.more()), *(item.projects for item in self.uow.customers.shipments_read()
                              if found & set(item.projects) or item.customer and self._covers(item.customer, self.keys)))
 
     def _read(self) -> tuple[set[str], dict[str, tuple[str, str]]]:
@@ -335,8 +342,8 @@ class _Reach:
         if not named and projects.isdisjoint(now):
             return False
         customer_id = self.uow.customers.record_by_id(KINDS[column], getattr(text, column)).customer_id
-        if _written(self.uow.customers, text.project, text.customer) == customer_id:
-            return False  # он и вписан в отправку: чей проект, ей не важно
+        if _written(self.uow.customers, text.project, text.customer) == customer_id or self.archive and self.written.get(text.shipment_id) == customer_id:
+            return False  # он и вписан в отправку — хотя бы и в архиве: чей проект, ей не важно
         if any(customer_id in self.owners[project] - now[project] for project in projects & now.keys()):
             return True
         return named and not self.archive and (self.written.get(text.shipment_id) == customer_id or customer_id in (
@@ -528,6 +535,8 @@ def archive_customer(customer_id: UUID, version: int, archived: bool, by: By, uo
         row = _customer(uow, customer_id, version, archived=True)
         if (row.archived_at is not None) == archived:
             raise ShippingConflict("Заказчик уже в архиве" if archived else "Заказчик не в архиве")
+        if merged := _merged_away(uow, row):
+            raise ShippingConflict(merged)
         if not archived:
             _refuse_taken(uow, key=row.name_key, inn=row.inn, own_id=row.id)
         reach.before(by.now)
@@ -1330,7 +1339,8 @@ def release_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork,
         back: dict[UUID, Any] = {}
         for project, text in mine.values():
             former = uow.customers.moved_from(project)
-            if former is not None and directory.own_name(former, text):
+            # Карточку, у которой забирали, объединили с этой же — возвращать некому.
+            if former is not None and former is not customer and directory.own_name(former, text):
                 uow.customers.link_project(project, former, by.now)
                 back[former.id] = former
             else:
@@ -1342,6 +1352,8 @@ def release_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork,
                 uow.customers.gather(former, by.now)
         now = uow.customers.loaded()
         gone = sorted(project for project, _ in mine.values() if now.for_project(project) is not customer)
+        if projects is not None and not gone:
+            raise ShippingConflict(f"Проект останется у заказчика «{customer.name}»: больше так никого не называют. Другое название ставят на самом проекте")
         # Отправка с этим названием в чужом проекте — тоже ушла вместе с тем, что в неё вписано.
         sent = {key for item in reach.shipments() if reach.shipped[item.id] is customer and now.shipment_holder(item) is not customer
                 for key in item.projects if now.for_project(key) is not customer}

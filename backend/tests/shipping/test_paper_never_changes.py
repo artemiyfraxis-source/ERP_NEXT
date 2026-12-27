@@ -52,6 +52,7 @@ WRITERS = {
     # Проект ушёл от заказчика — командой справочника или сохранением карточки: ссылки на его записи сняты, отправка на бумаге пропущена.
     "modules/shipping/customers_application.py:let_records_go": DIRECTORY,
     "modules/shipping/customers_application.py:return_value": DIRECTORY,
+    "modules/shipping/customers_merge.py:_carry_references": DIRECTORY,  # две карточки стали одной: ссылки — на записи остающейся
     "modules/shipping/application.py:rollback_shipped": DIRECTORY,  # откат отгрузки снимает устаревшую ссылку
     "modules/shipping/application.py:freeze_papers": RULE,
     "modules/shipping/application.py:follow_card": HAND,
@@ -262,6 +263,19 @@ def name_taken_off(client, sessions, customer, good, kind):
     assert card_of(client, PROJECT)[f"{kind}_id"] is None
 
 
+def merged_with_another(client, sessions, customer, good, kind):
+    """Карточку объединили с другой: карточка проекта ссылается на её записи, печать та же и у отправок без снимка."""
+    customer = _sorted_all(client, customer, kind)
+    with sessions() as session:
+        session.execute(update(ShipmentRow).where(ShipmentRow.inherited_fields != "").values(delivery_snapshot_at=None))
+        session.commit()
+    before = card_of(client, PROJECT)[f"{kind}_id"]
+    kept = create(client, "ООО «Лютик»")
+    ask = client.get(f"{URL}/{kept['id']}/merge", params={"other": customer["id"]})
+    ok(client.post(f"{URL}/{kept['id']}/merge", json={"other": customer["id"], "token": ask.json()["question"]["token"]}))
+    assert card_of(client, PROJECT)[f"{kind}_id"] not in (None, before)
+
+
 def saved_for_another(client, sessions, customer, good, kind):
     """На проекте уже другой заказчик, карточку просто сохранили — ссылки прежнего сняты, печать та же и у отправок без снимка."""
     _sorted_all(client, customer, kind)
@@ -296,7 +310,7 @@ def unship(client, sessions, customer, good, kind):
 # (действие, функции `WRITERS`, через которые оно пишет)
 DIRECTORY_WRITERS = ((edit_record, "_follow_record"), (pick, "_set_project_addressee"), (project_ship, "_set_project_addressee"),
                      (settle, "_decide"), (undo, "return_value"), (name_taken_off, "let_records_go"),
-                     (saved_for_another, "let_records_go"), (unship, "rollback_shipped"))
+                     (saved_for_another, "let_records_go"), (merged_with_another, "_carry_references"), (unship, "rollback_shipped"))
 
 
 @pytest.mark.parametrize("kind", ["address", "contact"])

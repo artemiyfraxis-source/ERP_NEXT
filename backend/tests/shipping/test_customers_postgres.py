@@ -39,6 +39,7 @@ from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, DismissedNameRow,
     SqlAlchemyCustomerDirectory,
 )
+from app.modules.shipping.customers_merge import merge_customers, merge_question
 from app.modules.shipping.domain import ProjectAssembly
 from app.modules.shipping.infrastructure import (
     FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentBoxRow, ShipmentLineLotRow, ShipmentLineRow, ShipmentRow,
@@ -188,6 +189,9 @@ BAD = {
     "ck_shipping_customers_verified": [customer(verified_at=NOW), customer(verified_by="Менеджер")],
     "ck_shipping_customers_version": [customer(version=0)],
     "ck_shipping_customers_name": [customer(name=""), customer(name_key="")],
+    "ck_shipping_customers_merged_archived": [customer(merged_into_id=A)],
+    "ck_shipping_customers_merged_other": [customer(id=B_PLACE, merged_into_id=B_PLACE, archived_at=NOW)],
+    "fk_shipping_customers_merged_into": [customer(merged_into_id=uuid4(), archived_at=NOW)],
     "ux_shipping_customers_live_inn": [customer(inn=INN)],
     "ux_shipping_customers_live_name_no_inn": [customer(name_key="василек")],
     # названия
@@ -253,6 +257,7 @@ BAD = {
 GOOD = [
     customer(inn="7700000023", kpp="770001001"), customer(inn=INN, archived_at=NOW), customer(default_terms="САМОВЫВОЗ"),
     customer(default_carrier="СДЭК"), customer(verified_at=NOW, verified_by="Менеджер"),
+    customer(merged_into_id=A, archived_at=NOW),
     customer(name_key="василек", archived_at=NOW), customer(name_key="василек", inn="7700000023"),
     (CustomerNameRow, {"name_key": "ромашка", "customer_id": B, "name": "Р", "created_at": NOW}),
     use(customer_id=B, kind="carrier", decision="added", sets_carrier=True, **DECIDED),
@@ -1219,3 +1224,180 @@ def test_versions_are_guarded_by_the_update_itself(sessions):
         with pytest.raises(HTTPException) as refusal:
             _run(session.commit)
         assert refusal.value.status_code == 409
+
+
+# ------------------------------------------------------------------ две карточки одной организации
+
+def _two_cards(sessions):
+    """«Берёзка» и «Гвоздика» с проектом, карточкой, накопленным и адресом, который выбран в карточке и в отправке: (остаётся, уйдёт)."""
+    _project(sessions, "Гвоздика")
+    kept, gone = (UUID(_alone(sessions, create_customer, {"name": name}).id) for name in ("ООО «Берёзка»", "ООО «Гвоздика»"))
+    place = UUID(add_record(ADDRESS, gone, {"text": "г. Тула, ул. Мира, д. 1"}, BY, SqlAlchemyShippingUnitOfWork(sessions)).address_records[0].id)
+    _saved()(SqlAlchemyShippingUnitOfWork(sessions))
+    set_project_addressee(SetProjectAddresseeCommand("901К.1", {"address_id": place}, 1, BY.actor, NOW), SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        good.accepted = 5
+        row = ShipmentRow(**{**SHIPMENT, "id": uuid4(), "number": "ОТГ-1", "receiver": "Склад", "shipping_point": "г. Тула, ул. Мира, д. 1", "tk_note": "", "customer_id": gone, "address_id": place})
+        session.add(row)
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=row.id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=0, unit="шт"))
+        session.commit()
+    return kept, gone
+
+
+def _merging(sessions, kept, gone):
+    """Нажатие «Объединить» — с отпечатком вопроса, который прочитали сейчас."""
+    token = _alone(sessions, merge_question, kept, gone).token
+    return lambda uow: merge_customers(kept, gone, token, BY, uow)
+
+
+def _in_one_card(sessions, kept, gone):
+    with sessions() as session:
+        directory = SqlAlchemyCustomerDirectory(session)
+        assert {row.customer_id for row in session.scalars(select(CustomerProjectRow))} == {kept}
+        assert session.get(CustomerRow, gone).archived_at is not None and session.get(CustomerRow, kept).archived_at is None
+        assert directory.successor(session.get(CustomerRow, gone)).id == kept
+        texts = sorted(row.text for row in session.scalars(select(CustomerAddressRow).where(CustomerAddressRow.customer_id == kept)))
+        card, shipment = session.get(ProjectAddresseeRow, "901К.1"), session.scalar(select(ShipmentRow))
+        assert session.get(CustomerAddressRow, card.address_id).customer_id == kept
+        return texts, shipment
+
+
+@pytest.mark.parametrize("way", ["the_same", "towards_each_other", "the_kept_goes_on", "into_two"])
+def test_two_merges_at_once_leave_one_card(sessions, way):
+    kept, gone = _two_cards(sessions)
+    third = UUID(_alone(sessions, create_customer, {"name": "ООО «Лютик»"}).id)
+    first = _merging(sessions, kept, gone)
+    second = _merging(sessions, *{"the_same": (kept, gone), "towards_each_other": (gone, kept), "the_kept_goes_on": (third, kept), "into_two": (third, gone)}[way])
+    results = race(sessions, first, second)
+    assert not isinstance(results[0], HTTPException), results
+    assert isinstance(results[1], HTTPException) and results[1].status_code == 409, results
+    assert way == "the_kept_goes_on" or "объединена с «ООО «Берёзка»»" in results[1].detail
+    texts, shipment = _in_one_card(sessions, kept, gone)
+    assert texts == ["г. Тула, ул. Мира, д. 1"] and shipment.customer_id == kept
+    assert _count(sessions, CustomerRow) == 3 and _stands(sessions) == (["ООО «Берёзка»"], [])
+
+
+@pytest.mark.parametrize("merge_first", [True, False])
+@pytest.mark.parametrize("step", ["card", "pack", "sorting", "new_address", "edited_address", "archive", "new_project"])
+def test_a_merge_meets_another_writer(sessions, step, merge_first):
+    """Пока объединяют, второй карточкой пользуются. Объединение первым — остальное видит уже остающуюся или отказывает; вторым — вопрос
+    устарел: 409, новый вопрос, и вписанное в это время тоже переходит. Не теряется ничего, и взаимной блокировки нет."""
+    kept, gone = _two_cards(sessions)
+    with sessions() as session:
+        value = session.scalar(select(CustomerUseRow).where(CustomerUseRow.customer_id == gone, CustomerUseRow.kind == "contact"))
+        place = session.scalar(select(CustomerAddressRow).where(CustomerAddressRow.customer_id == gone))
+        version = session.get(CustomerRow, gone).version
+        card = session.get(ProjectAddresseeRow, "901К.1").version
+
+    def pack(uow):
+        with uow:  # как упаковка: под замком проекта, по прочитанной заново строке
+            uow.lock_projects(["901К.1"])
+            row = uow.session.scalar(select(ShipmentRow).execution_options(populate_existing=True))
+            row.status, row.version = "Упакована", row.version + 1
+            uow.commit()
+
+    other = {
+        "card": _saved("Петров Пётр", card), "pack": pack, "sorting": lambda uow: sort_values(gone, [Decision(value.id, value.version, "added")], BY, uow),
+        "new_address": lambda uow: add_record(ADDRESS, gone, {"text": "г. Клин, ул. Своя, д. 2"}, BY, uow),
+        "edited_address": lambda uow: edit_record(ADDRESS, gone, place.id, place.version, {"text": "г. Клин, ул. Своя, д. 2"}, BY, uow),
+        "archive": lambda uow: archive_customer(gone, version, True, BY, uow),
+        "new_project": lambda uow: queue_project(QueueProjectCommand("902К.1", "Гвоздика", (ProjectAssembly("КБ1", "Жгут", Decimal(5), "A-1"),), BY.actor, NOW), uow),
+    }[step]
+    merging = _merging(sessions, kept, gone)
+    results = race(sessions, *((merging, other) if merge_first else (other, merging)))
+    assert not isinstance(results[0], HTTPException), results
+    if merge_first:
+        refused = step in ("sorting", "new_address", "edited_address", "archive")
+        if refused and sessions.kw["bind"].dialect.name == "sqlite":  # в работе у SQLite один писатель; строку она не запирает
+            refused = isinstance(results[1], HTTPException)
+        assert isinstance(results[1], HTTPException) is refused, results
+        assert not refused or results[1].status_code == 409 and ("объединена" in results[1].detail or "изменил" in results[1].detail)
+    else:
+        if step == "new_project" and not isinstance(results[1], HTTPException):
+            pass  # проекта ещё не видно: его привязали ко второй уже после — и стоит он у остающейся
+        else:
+            assert isinstance(results[1], HTTPException) and results[1].status_code == 409, results
+            if step == "archive":
+                assert "в архиве" in results[1].detail
+                return
+            _merging(sessions, kept, gone)(SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        assert session.get(CustomerRow, gone).archived_at is not None
+        directory = SqlAlchemyCustomerDirectory(session)
+        summary = directory.summary(kept)
+        assert set(summary.projects) == {"901К.1", *(["902К.1"] if step == "new_project" else [])}
+        texts = {item.text for item in summary.address_records}
+        assert texts == ({"г. Клин, ул. Своя, д. 2"} if step == "edited_address" and not merge_first else {"г. Тула, ул. Мира, д. 1", "г. Клин, ул. Своя, д. 2"}
+                         if step == "new_address" and not merge_first else {"г. Тула, ул. Мира, д. 1"})
+        people = {item.usage.value for item in summary.values if item.kind == "contact"}
+        assert people == {"Иванов Иван", *(["Петров Пётр"] if step == "card" else [])}
+        shipment = session.scalar(select(ShipmentRow))
+        on_paper_first = step == "pack" and not merge_first
+        assert shipment.customer_id == (gone if on_paper_first else kept) and summary.shipments_count == 1
+        assert session.get(CustomerAddressRow, shipment.address_id).customer_id == shipment.customer_id
+        assert session.get(CustomerAddressRow, session.get(ProjectAddresseeRow, "901К.1").address_id).customer_id == kept
+    assert _stands(sessions) == (["ООО «Берёзка»"], [])
+
+
+def test_the_database_keeps_a_merged_card_in_the_archive(sessions):
+    """Вернуть объединённую или объединить с самой собой не даёт сама база; заново посчитанный ключ названия и строка названия её не
+    оживляют."""
+    kept, gone = _two_cards(sessions)
+    _merging(sessions, kept, gone)(SqlAlchemyShippingUnitOfWork(sessions))
+    for values, name in (({"archived_at": None}, "ck_shipping_customers_merged_archived"), ({"merged_into_id": gone}, "ck_shipping_customers_merged_other")):
+        with pytest.raises(IntegrityError, match=name), sessions() as session:
+            session.execute(update(CustomerRow).where(CustomerRow.id == gone).values(**values))
+            session.commit()
+    with pytest.raises(IntegrityError), sessions() as session:
+        session.execute(CustomerRow.__table__.delete().where(CustomerRow.id == kept))
+        session.commit()
+    with sessions() as session:
+        row = session.get(CustomerRow, gone)
+        assert row.name_key == "гвоздика"  # ключ прежний: пересчёт названий его не меняет
+        session.add(CustomerNameRow(customer_id=gone, name_key="гвоздика", name="Гвоздика", created_at=NOW))
+        session.commit()
+        for directory in (SqlAlchemyCustomerDirectory(session), SqlAlchemyCustomerDirectory(session).loaded()):
+            assert [found.id for found in directory.claimants("гвоздика")] == [kept] and directory.find("Гвоздика").id == kept
+    assert _stands(sessions) == (["ООО «Берёзка»"], [])
+
+
+@pytest.mark.parametrize("merge_first", [True, False])
+def test_a_merge_meets_the_real_packing(sessions, merge_first):
+    """Настоящая команда упаковки: первой — отправка на бумаге, и её ссылка остаётся у второй карточки; второй — уже у остающейся."""
+    kept, gone = _two_cards(sessions)
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        line = session.scalar(select(ShipmentLineRow))
+        session.scalar(select(FinishedGoodRow)).packed = 1
+        shipment.status, shipment.terms, shipment.carrier, shipment.contact, shipment.phone, shipment.upd_type, line.picked, line.grn = (
+            "Собрана", "ДОСТАВКА ТК", "СДЭК", "Иванов Иван", "+7 900 000-00-01", "ЭДО", 1, "")
+        shipment.delivery_snapshot_at = NOW
+        session.commit()
+        shipment_id = shipment.id
+    pack = lambda uow: pack_shipment(ShipmentCommand(shipment_id=shipment_id, expected_version=1, actor=BY.actor, now=NOW), uow)  # noqa: E731
+    merging = _merging(sessions, kept, gone)
+    results = race(sessions, *((merging, pack) if merge_first else (pack, merging)))
+    assert not isinstance(results[0], HTTPException), results
+    if merge_first:
+        assert not isinstance(results[1], HTTPException), results
+    else:
+        assert isinstance(results[1], HTTPException) and results[1].status_code == 409, results
+        _merging(sessions, kept, gone)(SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        assert (row.status, bool(row.pl_number), row.customer_id) == ("Упакована", True, kept if merge_first else gone)
+        assert session.get(CustomerAddressRow, row.address_id).customer_id == row.customer_id
+    assert _stands(sessions) == (["ООО «Берёзка»"], [])
+
+
+def test_the_question_waits_for_nobody_and_leaves_no_locks(sessions):
+    """Вопрос проделывает всё под замками и откатывает: после него ни строки, ни замка."""
+    kept, gone = _two_cards(sessions)
+    before = _count(sessions, AuditEventRow), _count(sessions, CustomerAddressRow), _count(sessions, CustomerUseRow)
+    first = _alone(sessions, merge_question, kept, gone)
+    assert first == _alone(sessions, merge_question, kept, gone)
+    assert (_count(sessions, AuditEventRow), _count(sessions, CustomerAddressRow), _count(sessions, CustomerUseRow)) == before
+    assert _alone(sessions, edit_customer, gone, 1, {"comment": "после вопроса"}).comment == "после вопроса"

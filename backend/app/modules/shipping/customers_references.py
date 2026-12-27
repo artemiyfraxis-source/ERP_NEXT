@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
+from .customers_proposals import same_record
 from .domain import MARKS, RECORD_FIELDS, DeliveryTerms, ShippingValidationError, same_address, same_contact
 
 KINDS = {"address_id": "address", "contact_id": "contact"}
@@ -34,6 +35,10 @@ def _refuse(uow: Any, kind: str, record_id: UUID, owner: Any, name: str) -> None
     if record is None:
         raise ShippingValidationError(f"{WORDS[kind]} не найден в справочнике заказчиков")
     holder = uow.customers.customer(record.customer_id)
+    kept = uow.customers.successor(holder)
+    if kept is not holder:
+        raise ShippingValidationError(f"{WORDS[kind]} из карточки «{holder.name}», а её объединили с «{kept.name}»: выберите {'адрес' if kind == 'address' else 'получателя'} "
+                                      f"заказчика «{kept.name}»")
     if holder.archived_at is not None:
         raise ShippingValidationError(f"Заказчик «{holder.name}» в архиве: верните его — {WHERE}")
     if owner is None:
@@ -118,6 +123,29 @@ def shipment_records(uow: Any, records: Mapping[str, UUID | None], text: Mapping
     kept = {name: records.get(name) if key in rows and rows[key].customer_id == customer_id else None
             for key in KINDS for name in (key, MARKS[key])}
     return kept, customer_id if any(kept[key] for key in KINDS) else None
+
+
+def at_kept_card(uow: Any, shipment: Any) -> Any:
+    """Отправка ссылается на карточку, которую объединили с другой: на бумаге так и остаётся, а бумага кончилась — та же запись у
+    остающейся. Её там с тех пор исправили — ссылки нет, текст прежний, как у всякой исправленной записи (`without_stale_records`)."""
+    former = uow.customers.customer(shipment.customer_id) if shipment.customer_id is not None else None
+    if former is None or (kept := uow.customers.successor(former)) is former:
+        return shipment
+    found = {name: getattr(shipment, name) for name in RECORD_FIELDS}
+    for key, kind in KINDS.items():
+        if found[key] is None:
+            continue
+        mine = uow.customers.record_by_id(kind, found[key])
+        same = sorted((row for row in uow.customers.records(kind, kept.id) if same_record(kind, row, mine)), key=lambda row: row.archived_at is not None)
+        found[key] = same[0].id if same else None
+        found[MARKS[key]] = uow.customers.value_of_kept(found[MARKS[key]], kept.id, found[key]) if same else None
+    return shipment.with_records(found, kept.id)
+
+
+def moved_to_kept(uow: Any, before: Any, after: Any) -> dict:
+    """Для журнала отправки: взятое из карточки проекта остаётся взятым из неё и под новым номером (`taken_from_card`)."""
+    taken = uow.customers.taken_from_card(before.id)
+    return {TAKEN: {key: str(getattr(after, key)) for key in KINDS if getattr(after, key) is not None and taken.get(key) == str(getattr(before, key))}}
 
 
 TAKEN = "card_record_ids"  # деталь журнала отправки: {колонка: номер записи}

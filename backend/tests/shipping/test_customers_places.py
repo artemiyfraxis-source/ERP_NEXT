@@ -270,6 +270,16 @@ def _given(client, row):
     return client.post(f"{URL}/{row['id']}/names", json={"source": BARE, "projects": projects})
 
 
+def _merged(client, row):
+    """Объединить с другим действующим; с «Пихтой», которая вписана в чужие отправки, — когда больше не с кем."""
+    others = [item for item in client.get(URL).json()["customers"] if item["id"] != row["id"]]
+    other = min(others, key=lambda item: item["name"] == ANOTHER, default=row)["id"]  # одна осталась — сама с собой: отказ
+    asked = client.get(f"{URL}/{row['id']}/merge", params={"other": other})
+    if asked.status_code != 200:
+        return asked
+    return client.post(f"{URL}/{row['id']}/merge", json={"other": other, "token": asked.json()["question"]["token"]})
+
+
 STATES = {
     "holder": lambda client: [_holder(client, inn=INN)],
     "holder_without_inn": lambda client: [_holder(client)],
@@ -279,6 +289,8 @@ STATES = {
     "twins": lambda client: [create(client, BARE, inn=INN), create(client, BARE, inn=INN_2)],
     "formers": lambda client: [ok(edit(client, create(client, BARE, inn=inn), name=name)) for inn, name in ((INN, "ООО «Лютик»"), (INN_2, "ООО «Клевер»"))],
     "stranger": lambda client: [create(client, "АО «Василёк»")],
+    "two_cards_of_one": lambda client: [_holder(client, inn=INN), create(client, "АО «Василёк»")],
+    "two_cards_of_one_without_inn": lambda client: [create(client, "АО «Василёк»"), _holder(client)],
     "stranger_beside_dismissed": lambda client: [registered(client), dismiss(client, BARE), create(client, "АО «Василёк»")][2:],
 }
 COMMANDS = {
@@ -308,6 +320,7 @@ COMMANDS = {
     "restore": lambda client, row: client.post(f"{URL}/{row['id']}/restore", json={"version": row["version"]}),
     "address_chosen": _chosen_in_cards,
     "sorted_at_once": _sorted_at_once,
+    "merged": _merged,
 }
 STORED = {"text_changed": _retyped}  # правят и голые строки: на проекте другой текст
 
@@ -318,8 +331,9 @@ class Model:
     def __init__(self, sessions):
         with sessions() as session:
             self.people = {row.id: (row.name_key, row.inn, row.archived_at is None) for row in session.scalars(select(CustomerRow))}
+            self.became = {row.id: row.merged_into_id for row in session.scalars(select(CustomerRow)) if row.merged_into_id}  # объединённая → с кем
             self.names = {(row.customer_id, row.name_key) for row in session.scalars(select(CustomerNameRow))}
-            self.links = {row.project_key: row.customer_id for row in session.scalars(select(CustomerProjectRow))}
+            self.links = {row.project_key: self.now(row.customer_id) for row in session.scalars(select(CustomerProjectRow))}
             self.owners = {row.id: row.customer_id for row in session.scalars(select(CustomerAddressRow))}
             self.referring = {(row.project, "карточка"): row.address_id for row in session.scalars(select(ProjectAddresseeRow)) if row.address_id} | {
                 (row.project_key, row.item_index): row.address_id for row in session.scalars(select(ItemAddresseeRow)) if row.address_id}
@@ -330,6 +344,9 @@ class Model:
             # Выбранное человеком и бумага: каждая колонка строки.
             self.kept = {row.number: tuple(repr(getattr(row, column.key)) for column in ShipmentRow.__table__.columns)
                          for row in shipments if row.number.startswith(UNTOUCHED)}
+            self.paper = {number: row for number, row in self.kept.items() if number.startswith("упакована")}
+            refs = {"customer_id", "address_id", "contact_id", "address_value_id", "contact_value_id"}
+            self.text = {row.number: tuple(repr(getattr(row, column.key)) for column in ShipmentRow.__table__.columns if column.key not in refs) for row in shipments}
             self.written = {row.number: row.customer for row in shipments}
             self.dismissed = {(row.name_key, row.inn) for row in session.scalars(select(DismissedNameRow))}
             self.texts = {row.project: row.customer for row in session.scalars(select(FinishedGoodRow)) if row.customer}
@@ -354,7 +371,14 @@ class Model:
             return None
         return found[0]
 
+    def now(self, who):
+        while who in self.became:
+            who = self.became[who]
+        return who
+
     def calls_himself(self, who, text):
+        if who in self.became:
+            return False
         key, number = customer_key(text), matching_inn(text)
         inn = self.people[who][1]
         if number and inn:
@@ -375,8 +399,8 @@ class Model:
 
     def shipment(self, number):
         text, recorded, _status, projects = self.shipments[number]
-        if self.live(recorded):
-            return recorded
+        if self.live(self.now(recorded)):
+            return self.now(recorded)
         return next(filter(None, (self.held(project, text) for project in projects)), None) or self.named(text) if text else None
 
     def seen(self, number):
@@ -426,10 +450,18 @@ def run(client, sessions, name, row, before, where):
     if answer.status_code != 200:  # отказ ничего не записал: положение то же, оно уже сверено
         if name in ("same_and_back", "not_customer_back"):  # первая половина могла пройти
             return check(client, sessions, where)
-        assert answer.status_code == 409 and name not in STORED and vars(Model(sessions)) == vars(before), (where, answer.text)
+        assert answer.status_code in (409, *((422,) if name == "merged" else ())) and name not in STORED and vars(Model(sessions)) == vars(before), (where, answer.text)
         return before
     after = check(client, sessions, where)
-    assert after.kept == before.kept, where  # выбранное человеком в отправке и бумагу не меняет никто
+    if name == "merged":  # бумага — до знака прежняя; выбранное человеком — та же запись, но уже у остающейся: текст и версия прежние
+        assert (after.paper, after.text) == (before.paper, before.text), where
+        gone = after.became.keys() - before.became.keys()
+        assert len(gone) == 1 and not set(after.links.values()) & gone, where
+        kept = after.became[next(iter(gone))]
+        assert all(after.now(before.project(project)) == after.project(project) for project in before.texts if before.project(project) in {kept, *gone}), where
+        assert all(kept in after.seen(number) for number in before.shipments if before.seen(number) & {kept, *gone}), where
+    else:
+        assert after.kept == before.kept, where  # выбранное человеком в отправке и бумагу не меняет никто
     if name in ("archive", "restore", "save_card", "save_shipment", "another_item"):
         for project, who in before.links.items():  # попутное и архив своей связи не трогают — и у заказчика в архиве
             assert after.links.get(project) == who or not before.calls_himself(who, before.texts[project]) and name.startswith(("save", "another")), (
@@ -508,6 +540,20 @@ def test_the_sweep_meets_every_place(env):  # noqa: F811
     kinds = {(project in model.links, model.live(model.links.get(project)), model.project(project) is not None) for project in model.texts}
     assert kinds == {(True, True, True), (True, False, True), (True, False, False), (False, False, False)}
     assert model.project("961К.1") == UUID(rows[1]["id"]) != model.links["961К.1"]
+
+
+@pytest.mark.parametrize("state,index,done", [("two_cards_of_one", 0, True), ("two_cards_of_one", 1, True), ("two_cards_of_one_without_inn", 1, True),
+                                              ("two_cards_of_one_without_inn", 0, True), ("holder_and_twin", 0, False)])
+def test_the_sweep_really_merges_and_really_refuses(env, state, index, done):  # noqa: F811
+    """Проверка самой проверки: в переборе карточки и правда объединяются, а тёзкам с разными ИНН отказано."""
+    client, sessions = env
+    queued(sessions)
+    rows = STATES[state](client)
+    shipped(sessions, rows[0]["id"])
+    referred(sessions)
+    before = check(client, sessions, "до")
+    after = run(client, sessions, "merged", rows[index], before, state)
+    assert bool(after.became) is done
 
 
 MOVES = {  # (положение, команда, кто её получает): каждая забирает проекты у заказчика
