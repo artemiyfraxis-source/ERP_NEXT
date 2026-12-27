@@ -301,6 +301,15 @@ describe("ShipmentDataWindow read-only mode", () => {
 });
 
 describe("attachUpdFile", () => {
+  it.each([["не прочиталось, но файл — УПД: приложен", true], ["не УПД: отказ сервера, а не «файл приложен»", false]])("%s", async (_name, real) => {
+    const kept = { ...source, id: "s1", version: 5, upd_url: "/api/shipping/files/f1" } as unknown as Shipment;
+    vi.spyOn(shippingApi, "updScan").mockReturnValue({ scanFile: async () => { throw new ApiError("Скан УПД — файл PDF, JPG или PNG", 422); } } as never);
+    const refusal = new ApiError("Это не файл УПД: нужен PDF, фото или скан (JPG, PNG) либо файл ЭДО (XML, ZIP)", 422);
+    vi.spyOn(shippingApi, "uploadUpd").mockImplementation(async () => { if (!real) throw refusal; return { shipment: kept }; });
+    const attached = attachUpdFile({ ...kept, version: 4, upd_url: "", upd_number: "" }, new File(["hello"], "bad.txt"), () => true);
+    if (real) expect(await attached).toMatchObject({ shipment: kept, recognised: false });
+    else await expect(attached).rejects.toBe(refusal);
+  });
   const scanAnswer = { scan_file: "/api/stock/receipts/files/f1", recognised: { supplier: "", inn: "", upd_number: "773", upd_date: "2026-12-10", invoice_number: "", invoice_date: "" } };
   const sent = async (upd_type: string) => {
     const applied: Array<Record<string, unknown>> = [];
