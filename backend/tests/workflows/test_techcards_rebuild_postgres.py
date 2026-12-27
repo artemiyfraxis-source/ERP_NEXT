@@ -20,7 +20,6 @@ import pytest
 from sqlalchemy import create_engine, func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
@@ -28,7 +27,7 @@ from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.modules.techcards.kitsets import KitComponent
-from app.modules.techcards.td_issues import TdIssue, TdIssueInput, create_issue, move_issue
+from app.modules.techcards.td_issues import TdIssue, TdIssueConflict, TdIssueInput, create_issue, move_issue
 from app.modules.techcards.td_issues_infrastructure import TdIssueRow
 from app.workflows import techcards_rebuild as tool
 from tests.workflows.test_td_auto import _staff
@@ -93,7 +92,7 @@ def _change(shop, item: str = "КБ1") -> TdIssue:
         was = uow.td_issues.active_for_card(card.id)
     value = TdIssueInput(litera=was.litera, method_code=was.method_code, signatories=was.signatories, notice_no=f"ИИ-7-{item}",
                          reason="по замечанию ОТК", workshop=was.workshop, site=was.site)
-    return _as_stored(shop, create_issue(shop.techcards(), card.id, value, was.snapshot, "Технолог", NOW))
+    return _as_stored(shop, create_issue(shop.techcards(), card.id, value, lambda _card: was.snapshot, "Технолог", NOW))
 
 
 def _as_stored(shop, change: TdIssue) -> TdIssue:
@@ -231,7 +230,7 @@ def test_a_set_sent_while_the_card_is_written_waits_for_it(shop, tmp_path, pause
     assert code == 0 and "записана ревизия 2" in said and stored(shop).revision == 2, said
     after = _as_stored(shop, change)
     if item == "КБ1":
-        assert isinstance(refused, StaleDataError) and (after.status, after.etk_revision) == ("draft", 2)
+        assert isinstance(refused, TdIssueConflict) and (after.status, after.etk_revision) == ("draft", 2)
     else:
         assert refused is None and after == replace(change, status="signing", version=change.version + 1)
 
@@ -251,3 +250,61 @@ def test_two_runs_on_one_card_make_one_revision_and_one_line_of_the_rollback(sho
     assert code == 1 and "── 100К. КБ1 · НЕ ЗАПИСАНА: карту изменили одновременно с этой записью" in said, said
     assert stored(shop).revision == 2 and not (tmp_path / "2.jsonl").exists()
     assert _return(shop, tmp_path / "1.jsonl")[1] == 0
+
+
+def _opened(shop, item: str, uow=None) -> TdIssue:
+    """A change of the card's set, opened as the API opens it: the snapshot is what the card is when the lock is had."""
+    card = stored(shop, item)
+    with shop.techcards() as reading:
+        was = reading.td_issues.active_for_card(card.id)
+    value = TdIssueInput(litera=was.litera, method_code=was.method_code, signatories=was.signatories, notice_no=f"ИИ-7-{item}",
+                         reason="по замечанию ОТК", workshop=was.workshop, site=was.site)
+
+    def snapshot_of(_card_id):
+        return {**was.snapshot, "revision": stored(shop, item).revision}
+    return create_issue(uow or shop.techcards(), card.id, value, snapshot_of, "Технолог", NOW)
+
+
+def test_a_change_opened_and_sent_while_the_card_is_written_waits_and_stays_sent(shop, tmp_path, paused):
+    """The card's set is approved — the write has no row of a set to lock. The change waits for the project, is opened over the
+    new revision, and sending it is not undone by the write."""
+    _issued(shop)
+    checked, go_on = paused
+    with ThreadPoolExecutor(2) as pool:
+        running = pool.submit(_press, shop, tmp_path / "old.jsonl")
+        assert checked.wait(15)  # the write holds its locks, `_signing(lock=True)` is behind it
+        sending = pool.submit(lambda: move_issue(shop.techcards(), (change := _opened(shop, "КБ1")).id, change.version, "signing", NOW))
+        _somebody_waits(shop)
+        go_on.set()
+        said, code = running.result(20)
+        sent = sending.result(20)
+    assert code == 0 and "записана ревизия 2" in said, said
+    assert (sent.status, sent.etk_revision, _as_stored(shop, sent)) == ("signing", 2, sent)
+
+
+@pytest.mark.parametrize("items", [("КБ1", "КБ2"), ("КБ1", "КБ1")])
+def test_two_sets_of_one_project_opened_at_once_take_turns(shop, items):
+    """The second waits for the first and reads what it left: two cards get two numbers, one card — one change in work."""
+    _issued(shop)
+    _issued(shop, "КБ2")
+    written, go_on = Event(), Event()
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(_opened, shop, items[0], _Pause(shop.sessions, written, go_on))
+        assert written.wait(15)
+        second = pool.submit(_opened, shop, items[1])
+        _somebody_waits(shop)
+        go_on.set()
+        opened, refused = first.result(20), second.exception(20)
+    if items[0] == items[1]:
+        assert isinstance(refused, TdIssueConflict) and "уже есть выпуск в работе" in refused.detail
+        return
+    other = second.result()
+    assert refused is None and other.sequence_no != opened.sequence_no
+    written, go_on = Event(), Event()
+    with ThreadPoolExecutor(2) as pool:  # and sent at once
+        first = pool.submit(move_issue, _Pause(shop.sessions, written, go_on), opened.id, opened.version, "signing", NOW)
+        assert written.wait(15)
+        second = pool.submit(move_issue, shop.techcards(), other.id, other.version, "signing", NOW)
+        _somebody_waits(shop)
+        go_on.set()
+        assert (first.result(20).status, second.result(20).status) == ("signing", "signing")
