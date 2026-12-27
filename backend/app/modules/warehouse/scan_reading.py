@@ -127,8 +127,6 @@ class ScanReading:
     undecoded: str = ""
     # Why a part was not read by the one who should have (codes, `REASONS`); () — nothing failed.
     causes: tuple[Cause, ...] = ()
-    # Of a merge: the sheets that are no УПД, or may be none, in words for the screen (`merge_sheets`); «» — all are.
-    strangers: str = ""
 
     @property
     def complete(self) -> bool:
@@ -590,54 +588,6 @@ def merge_readings(readings: list[ScanReading], types: Sequence[str] = ITEM_TYPE
     return ScanReading(found, tuple(lines), note, warning, engine, pages, _checks(lines), _missing(lines), undecoded, causes)
 
 
-# What is read of a sheet that is no УПД goes nowhere by itself: its header is left out, its rows wait for a word each.
-STRANGER = ("Лист {sheet} — не УПД: шапка с него не взята{rows}. В склеенном файле он остался; он лишний — загрузите УПД "
-            "без него")
-STRANGER_ROWS = ", строк с него {count} — подтвердите количество каждой или уберите её"
-STRANGER_CHECK = "лист {number} — не УПД"
-NO_UPD_ON_SHEET = "Лист {sheet}: ни шапки, ни строк УПД не нашлось — проверьте, тот ли это лист"
-NO_UPD_AT_ALL = "Ни один лист не похож на УПД — проверьте, те ли это файлы"
-_NOTHING = ("nothing_found", "no_rows", "ocr_empty")  # read, and nothing of a УПД is there
-
-
-def _kinds(reading: ScanReading) -> set[str]:
-    return {str(page.get("docKind") or "").strip().upper() for page in reading.pages if isinstance(page, dict)}
-
-
-def _emptied(reading: ScanReading) -> ScanReading:
-    """A sheet that keeps its place (and number) in the document and gives it nothing."""
-    drop = (*closing.HEADER_KEYS, *closing.TOTAL_KEYS, "crossCheckTotal", closing.TEXT_INNS, "lines")
-    return replace(reading, found=RecognisedUpd(), lines=(), pages=tuple(
-        page and {key: value for key, value in page.items() if key not in drop} for page in reading.pages))
-
-
-def merge_sheets(readings: Sequence[ScanReading], names: Sequence[str], types: Sequence[str] = ITEM_TYPES_CANON) -> ScanReading:
-    """`merge_readings` of the files a person chose as the sheets of one УПД, one of which may be another document (a bill,
-    a letter — the model calls every page of it OTHER). The others are read as if it were not there: nothing of it goes
-    into the document or its sums; its rows, when the model gave some, stand where the sheet does, with a doubtful
-    quantity. A sheet with nothing of a УПД and no word of the model on what it is — a question. Said by the sheet's
-    number and file name."""
-    said = lambda number: f"{number} «{names[number - 1]}»" if names[number - 1] else str(number)  # noqa: E731
-    strange = [number for number, reading in enumerate(readings, start=1) if _kinds(reading) == {"OTHER"}]
-    if strange and len(strange) == len(readings):
-        return replace(merge_readings(list(readings), types), strangers=NO_UPD_AT_ALL)
-    own = [_emptied(reading) if number in strange else reading for number, reading in enumerate(readings, start=1)]
-    merged = merge_readings(own, types)
-    known = {_line_key(line) for reading in own for line in reading.lines}
-    lines, remarks = list(merged.lines), []
-    something = bool(merged.lines) or not merged.found.empty  # nothing on any sheet — the reading itself says why
-    for number, reading in reversed(list(enumerate(readings, start=1))):  # from the last: the places before stay
-        if number in strange:
-            rows = [replace(line, check=STRANGER_CHECK.format(number=number)) for line in reading.lines if _line_key(line) not in known]
-            before = len(merge_readings(own[:number - 1], types).lines) if number > 1 else 0
-            lines[before:before] = rows
-            remarks.append(STRANGER.format(sheet=said(number), rows=STRANGER_ROWS.format(count=len(rows)) if rows else ""))
-        elif something and not reading.lines and reading.found.empty and not _kinds(reading) - {""} \
-                and all(cause.code in _NOTHING for cause in reading.causes):
-            remarks.append(NO_UPD_ON_SHEET.format(sheet=said(number)))
-    return replace(merged, lines=tuple(lines), strangers=". ".join(reversed(remarks)))
-
-
 # --- kept with the file ------------------------------------------------------------------------------------------
 
 def _plain(value):
@@ -657,7 +607,6 @@ def reading_json(reading: ScanReading) -> str:
         **({"missing": reading.missing} if reading.missing else {}),
         **({"undecoded": reading.undecoded} if reading.undecoded else {}),
         **({"causes": [asdict(cause) for cause in reading.causes]} if reading.causes else {}),
-        **({"strangers": reading.strangers} if reading.strangers else {}),
     }, ensure_ascii=False)
 
 
@@ -710,7 +659,6 @@ def reading_from_json(text: str | None) -> ScanReading | None:
         return ScanReading(header, lines, str(data.get("note") or ""), str(data.get("warning") or ""),
                            str(data.get("engine") or ""),
                            tuple(page if isinstance(page, dict) else None for page in pages), tuple(map(str, checks)),
-                           str(data.get("missing") or ""), str(data.get("undecoded") or ""), _causes(data.get("causes")),
-                           str(data.get("strangers") or ""))
+                           str(data.get("missing") or ""), str(data.get("undecoded") or ""), _causes(data.get("causes")))
     except (ValueError, KeyError, TypeError, AttributeError):
         return None

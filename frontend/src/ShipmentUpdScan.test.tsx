@@ -114,12 +114,6 @@ it("следующая страница: сверяется с тем, что в
   expect(applied[1]).toMatchObject({ seen: { upd_number: "77", upd_url: "/f" } });
 });
 
-it("лист не от УПД назван под итогом", async () => {
-  show();
-  await arrives({ ...read(), remark: "Лист 2 «счёт.pdf» — не УПД: шапка с него не взята" });
-  expect((await screen.findByText("Лист 2 «счёт.pdf» — не УПД: шапка с него не взята")).closest(".warning-inline")).toBeInTheDocument();
-});
-
 it("окно закрыли, пока документ читался: сканирование остановлено, поздний ответ отправку не трогает", async () => {
   const { close, onApplied } = show();
   fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));

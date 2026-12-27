@@ -95,7 +95,6 @@ export function NewReading({ answer, text, ending }: { answer: ReadScan; text: s
   const head = [supplier, dated("УПД", upd_number, upd_date), dated("счёт", invoice_number, invoice_date)].filter(Boolean).join(" · ");
   return <div className="wr-reading">
     <p className="wr-scan-status" role="status">{text}. {ending ?? `Строки не изменены${rows.length ? ` — сверьте с ${kept(answer) ? "сохранённым" : "новым"} чтением` : ""}`}</p>
-    {answer.remark && <p className="warning-inline wr-expected">{answer.remark}</p>}
     {rows.length > 0 && <details open onToggle={measure}>
       <summary>{kept(answer) ? "Сохранённое чтение" : "Новое чтение"} · {rowsWord(rows.length)}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
       <div ref={box} className="wr-reading-scroll" role="region" aria-label="Новое чтение" tabIndex={0} onScroll={measure}>

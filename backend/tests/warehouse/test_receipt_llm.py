@@ -25,7 +25,7 @@ from app.main import app
 from app.modules.warehouse import receipt_llm, receipt_ocr
 from app.modules.warehouse.receipt_scan import NO_TEXT, PARTLY, RecognisedUpd, parse_upd_text, prd_refs
 from app.modules.warehouse.scan_reading import (
-    PAGES_FAILED, ScanReading, merge_readings, merge_sheets, model_view, read_scan, reading_from_json, reading_json,
+    PAGES_FAILED, ScanReading, merge_readings, model_view, read_scan, reading_from_json, reading_json,
 )
 from app.modules.warehouse.upd_lines import item_line, line_answer
 from app.shared.doc_reader import pages as doc_pages
@@ -561,63 +561,6 @@ def test_file_scan_is_read_by_the_model_in_the_background_and_merged_from_kept_r
     assert result["recognised"]["supplier"] == "ООО «Пример Кабель»"
     assert [line["supplier_code"] for line in result["lines"]] == ["00-0001", "00-0002", "00-0003"]
     assert KEY not in json.dumps(merged)
-
-
-BILL = {"docKind": "OTHER", "number": "СЧ-900", "date": "2026-01-15", "sellerName": "ООО «Чужой»", "sellerInn": "7707083893",
-        "basis": "Счет № 900 от 15.01.2026", "paymentDoc": "№ 5 от 01.01.2026", "totalGross": 999, "crossCheckTotal": 999, "lines": []}
-BILL_ROW = {"seq": 1, "article": "Ч-1", "name": "Чужая позиция", "unit": "шт", "qty": 7, "price": 10, "net": 70, "vatRate": "22%", "vat": 15.4, "gross": 85.4}
-
-
-@pytest.mark.parametrize("place", [0, 1, 2])
-@pytest.mark.parametrize("rows", [0, 1])
-def test_a_sheet_that_is_no_upd_is_named_and_the_others_are_read_without_it(place, rows):
-    """A bill chosen with the sheets of a УПД (26.12.2026): first, between or last — its №, seller, basis, payment and totals
-    never become the delivery's; a row it gave asks for its quantity; the УПД sheets read as without it."""
-    alone = merge_readings([model_view([PAGE_1]), model_view([PAGE_2])])
-    sheets, names = [model_view([PAGE_1]), model_view([PAGE_2])], ["упд-1.pdf", "упд-2.pdf"]
-    sheets.insert(place, model_view([{**BILL, "lines": [BILL_ROW] * rows}]))
-    names.insert(place, "счёт.pdf")
-    merged = merge_sheets(sheets, names)
-    assert merged.found == alone.found and (merged.note, merged.missing) == (alone.note, alone.missing)
-    assert [line for line in merged.lines if line.name != "Чужая позиция"] == list(alone.lines)
-    assert [line.check for line in merged.lines if line.name == "Чужая позиция"] == [f"лист {place + 1} — не УПД"] * rows
-    assert merged.strangers.startswith(f"Лист {place + 1} «счёт.pdf» — не УПД: шапка с него не взята")
-    assert ("подтвердите количество" in merged.strangers) is bool(rows)
-    assert closing_doc(merged.pages).number == "А-17", "the registry takes the same document"
-    assert reading_json(reading_from_json(reading_json(merged))) == reading_json(merged)
-
-
-def test_sheets_that_may_be_no_upd_are_asked_about_never_left_out():
-    upd, last = model_view([PAGE_1]), model_view([{"docKind": "UPD", "lines": []}])
-    assert merge_sheets([upd, last], ["1.pdf", "подписи.pdf"]).strangers == "", "the signatures' sheet of the same УПД"
-    silent = ScanReading(RecognisedUpd(), note=NO_TEXT)
-    asked = merge_sheets([upd, silent], ["1.pdf", ""])
-    assert asked.strangers == "Лист 2: ни шапки, ни строк УПД не нашлось — проверьте, тот ли это лист"
-    assert asked.lines == upd.lines and asked.found == upd.found
-    late = replace(silent, causes=(transport.Cause("timeout", "main", 1),))
-    assert merge_sheets([upd, late], ["1.pdf", "2.pdf"]).strangers == "", "not read in time: the reading says that itself"
-    assert merge_sheets([silent, silent], ["1.pdf", "2.pdf"]).strangers == ""
-    bills = [model_view([BILL]), model_view([{**BILL, "number": "СЧ-901"}])]
-    every = merge_sheets(bills, ["1.pdf", "2.pdf"])
-    assert every.strangers == "Ни один лист не похож на УПД — проверьте, те ли это файлы" and every.found == merge_readings(bills).found
-
-
-def test_sheets_that_are_all_upd_merge_to_the_byte_as_before():
-    for sheets in ([model_view([PAGE_1]), model_view([PAGE_2])], [model_view([PAGE_1]), ScanReading(RecognisedUpd(), (item_line("Гайка", 5, "шт"),))]):
-        assert reading_json(merge_sheets(sheets, ["1.pdf", "2.pdf"])) == reading_json(merge_readings(sheets))
-
-
-def test_a_bill_among_the_files_is_named_above_the_table(stand, api):
-    admin, _sessions = stand
-    admin.put(SETTINGS, headers=_csrf(admin), json={"base_url": "https://llm.example.test/v1", "api_key": KEY})
-    api(_reply(BILL), _reply(PAGE_1))
-    links = [admin.get("/api/stock/receipts/scan-jobs/" + admin.post(
-        "/api/stock/receipts/scan", headers=_csrf(admin), files={"file": (name, _png(), "image/png")}).json()["id"]).json()["scan_file"]
-        for name in ("счёт.png", "упд.png")]
-    result = admin.post("/api/stock/receipts/scan-merge", headers=_csrf(admin), json={"files": links}).json()["result"]
-    assert result["recognised"]["upd_number"] == "А-17" and result["recognised"]["supplier"] == "ООО «Пример Кабель»"
-    assert [line["supplier_code"] for line in result["lines"]] == ["00-0001", "00-0002"]
-    assert result["remark"].startswith("Лист 1 «") and "не УПД" in result["remark"]
 
 
 def test_the_poll_never_reads_and_restarts_a_lost_reading(stand, api, monkeypatch):

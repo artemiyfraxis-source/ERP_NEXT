@@ -852,21 +852,6 @@ it("«Принять по УПД» refuses 21 sheets the same way", async () => 
   expect(calls.filter((call) => call.path.endsWith("/scan"))).toHaveLength(0);
 });
 
-it("a sheet that is no УПД is named above the table; its row waits for a quantity", async () => {
-  const remark = "Лист 2 «счёт.pdf» — не УПД: шапка с него не взята, строк с него 1 — подтвердите количество каждой или уберите её";
-  const merged = reading([["XH-2P", "10"], ["ZZ-9", "4"]], { remark, scan_file: "/api/stock/receipts/files/f-12" });
-  merged.lines[1].check = "лист 2 — не УПД";
-  let uploads = 0;
-  await openSupply({
-    "POST /api/stock/receipts/scan": () => { uploads += 1; return json(job(reading(uploads === 1 ? [["XH-2P", "10"]] : [["ZZ-9", "4"]], { scan_file: `/api/stock/receipts/files/f-${uploads}` }), `s${uploads}`)); },
-    "POST /api/stock/receipts/scan-merge": () => json(job(merged, "m1")),
-  });
-  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: pdfs(2) } });
-  expect(await screen.findByText(remark)).toBeInTheDocument();
-  expect(rows()).toEqual(["XH-2P|10|", "ZZ-9||"]);
-  expect(cell("Кол-во", 2)).toHaveAttribute("placeholder", "4?");
-});
-
 it("a continued delivery whose document is an ЭДО file has no «Прочитать заново»; an older server says nothing — it has", async () => {
   for (const [edo, buttons] of [[true, 0], [undefined, 1]] as const) {
     const receipt = { ...continuedWithScan, ...(edo === undefined ? {} : { scan_edo: edo }) };
