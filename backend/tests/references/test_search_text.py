@@ -13,6 +13,7 @@ from tests.references.test_api import references_api  # noqa: F401 — фикс�
     ("МГТФ 0,35", "MГТФ"), ("МГТФ 0,35", "мгтф 0.35"), ("МГТФ 0.35", "0,35"),
     ("Наконечник НШВИ", "HШBИ"), ("PK 50-3-11", "РК 50"), ("СЦНК", "CЦHK"),
     ("Molex Micro-Fit 3.0", "  fit   molex "),
+    ("ШВВП 2x0,5", "ШВВП 2×0,5"), ("ШВВП 2х0,5", "шввп 2×0.5"), ("ШВВП 2×0,5", "2x0,5"), ("ШВВП 2×0,5", "2х0,5"),
 ])
 def test_finds_what_the_shop_types(value, query):
     assert matches_search([value], search_words(query))
@@ -22,6 +23,7 @@ def test_every_word_must_match_and_words_do_not_span_values():
     assert not matches_search(["Molex", "Micro-Fit 3.0"], search_words("micro jst"))
     assert not matches_search(["Molex", "5557"], search_words("molex5557"))
     assert not matches_search(["МГТФ 0,35"], search_words("0,5"))
+    assert not matches_search(["ШВВП 2x0,75"], search_words("ШВВП 2×0,5"))
     assert not matches_search(["3,00 - 3,50"], search_words("0,35"))  # соседние числа не склеиваются
     assert matches_search(["что угодно"], search_words("  -  "))
 

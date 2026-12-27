@@ -77,13 +77,13 @@ def test_replaces_both_editable_maps_atomically(references_api):
 
 
 def test_blank_rows_are_dropped_and_literal_supplier_keys_are_kept(references_api):
-    """RF-2 (References.gs saveReferences drops empty rows) and RF-1 (supplierKey_ keeps «Склад»/«Вода» literals)."""
+    """RF-2 (a wholly empty row is no row; a half-filled one is refused — test_refs_server_1227.py) and RF-1 (supplierKey_
+    keeps «Склад»/«Вода» literals)."""
     response = references_api.put("/api/references/maps", json={
         "suppliers": [
             {"key": "", "value": ""}, {"key": "Склад", "value": "Склад"}, {"key": "Вода", "value": "ООО \"Польза природы\""},
-            {"key": "kroks.ru", "value": ""},
         ],
-        "countries": [{"key": "  ", "value": "Россия"}],
+        "countries": [{"key": "  ", "value": " "}],
         "gost_awg": [{"key": "", "value": ""}],
     })
 
@@ -133,8 +133,10 @@ def test_supplier_maps_are_the_buyers_and_gost_awg_is_never_saved_with_them(refe
         email="user@example.test", roles=frozenset({role}), permissions=permissions,
     )
     app.dependency_overrides[authenticated_principal] = lambda: as_user({"procurement": "edit", "erpref": "view"}, "buyer")
+    loaded = references_api.get("/api/references/maps").json()
     buyer = references_api.put("/api/references/maps", json={
         "suppliers": [{"key": "chipdip.ru", "value": "ЧИП И ДИП"}], "countries": [], "gost_awg": [],
+        "loaded": {"suppliers": loaded["suppliers"], "countries": loaded["countries"]},
     })
     app.dependency_overrides[authenticated_principal] = lambda: as_user({"erpref": "view"}, "staff")
     viewer = references_api.put("/api/references/maps", json={"suppliers": [], "countries": [], "gost_awg": []})

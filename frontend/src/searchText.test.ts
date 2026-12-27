@@ -21,6 +21,13 @@ describe("поиск по базам", () => {
     expect(matchesSearch(["Ёмкость"], "емкость")).toBe(true);
   });
 
+  it("знак «×» — тоже x, как русская «х» (те же случаи — в backend test_search_text.py)", () => {
+    for (const stored of ["ШВВП 2x0,5", "ШВВП 2х0,5", "ШВВП 2×0.5"])
+      for (const query of ["ШВВП 2×0,5", "шввп 2x0.5", "2х0,5"]) expect(matchesSearch([stored], query)).toBe(true);
+    expect(matchesSearch(["ШВВП 2x0,75"], "ШВВП 2×0,5")).toBe(false);
+    expect(searchKey("2×0,5")).toBe("2x0.5");
+  });
+
   it("десятичная запятая равна точке", () => {
     expect(matchesSearch(["МГТФ 0.35"], "0,35")).toBe(true);
     expect(matchesSearch(["МГТФ 0,35"], "0.35")).toBe(true);

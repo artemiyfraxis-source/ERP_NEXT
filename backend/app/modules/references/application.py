@@ -25,7 +25,7 @@ from .cable_structure import (
     validate_aliases, validate_gauges, vocabulary_cells, vocabulary_changes, written_back_fields,
 )
 from .cables import (
-    DIAMETERS, CableKind, CableRow, auto_kind, cable_mark, cable_rows, clean_diameter, connectors_by_cable, diameter_index,
+    DIAMETERS, CableKind, CableRow, dia_cable, auto_kind, cable_mark, cable_rows, clean_diameter, connectors_by_cable, diameter_index,
     NOT_HOOKUP_REASON, hookup_series, lan_fill, resolve_kind,
 )
 from .domain import (
@@ -37,6 +37,10 @@ from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color
 from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, SnapshotSkips, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .domain import checked_values, shown_title
+from .domain import (
+    SUPPLIER_BY_LINK, CableMarkInUseError, ExistingRecord, ExistingRecordError, MapChange, StaleMapsError, article_twin_key,
+    cable_twin_key, half_filled_problem, merge_country_pairs, wire_twin_key,
+)
 from .lugs import ter_kind_of
 from .core_colors import CORE_COLORS_FIELD, CORES_FIELD as CORES_COUNT_FIELD, core_colors_problem
 from .equipment import (
@@ -100,6 +104,12 @@ class OperationTemplateCodes(Protocol):
     def codes(self) -> set[str]: ...
 
 
+class CableMarkPlaces(Protocol):
+    """Port (app/workflows/cable_mark_places.py): the ETKs, kit sets and drafts that name a coax cable by its mark, read in
+    the transaction of the rename. A unit of work without it renames no cable that has D1–D3."""
+    def places(self, mark: str) -> list[str]: ...
+
+
 class UnitOfWork(Protocol):
     references: ReferenceRepository
     tech_operations: TechOperationRepository
@@ -127,6 +137,9 @@ class ReplaceMapsCommand:
     # The maps this actor may change (None = all). The others keep what is stored: supplier and country maps are the
     # buyer's (portalCanWork_), ГОСТ→AWG belongs to «Справочник» (erpref).
     kinds: frozenset[ReferenceKind] | None = None
+    # The rows the client loaded, as it was given them (`shown_map`); None — a client that does not say (a page open
+    # since before this release): what is stored and not among its rows stays, nobody knows whether it saw it.
+    loaded: Mapping[ReferenceKind, tuple[ReferencePair, ...]] | None = None
 
 
 @dataclass(frozen=True)
@@ -170,23 +183,71 @@ def _audit(event_type: str, actor: Actor, now: datetime, details: dict, uow: Uni
     ))
 
 
+def shown_map(kind: ReferenceKind, entries: Iterable[ReferenceEntry]) -> list[tuple[str, str]]:
+    """What «Соответствия» shows of a map: suppliers — the saved rows, the SUPPLIER_BY_LINK seed while neither map was
+    ever saved (stored on the first save); countries — the saved rows and the seed for the keys not saved (owner
+    12.10.2026); sizes — the saved rows."""
+    entries = list(entries)
+    saved = [(entry.key, entry.value) for entry in entries if entry.kind == kind]
+    if kind == ReferenceKind.SUPPLIER and not any(
+            entry.kind in (ReferenceKind.SUPPLIER, ReferenceKind.COUNTRY) for entry in entries):
+        return list(SUPPLIER_BY_LINK)
+    return merge_country_pairs(saved) if kind == ReferenceKind.COUNTRY else saved
+
+
+def map_changes(kind: ReferenceKind, loaded: Iterable[ReferencePair], entries: Iterable[ReferenceEntry]) -> list[MapChange]:
+    """The rows of a map that are not what the client loaded, in the order stored, then those gone. The place of a row
+    is no change."""
+    def by_key(pairs: Iterable[tuple[str, str]]) -> dict[str, tuple[str, str]]:
+        found = {}
+        for key, value in pairs:
+            with contextlib.suppress(ReferenceValidationError):
+                found[ReferenceEntry.create(kind, key, value, 0).normalized_key] = (key.strip(), value.strip())
+        return found
+
+    was, now = by_key((pair.key, pair.value) for pair in loaded), by_key(shown_map(kind, entries))
+    return [*(MapChange(kind.value, key, was[name][1] if name in was else None, value)
+              for name, (key, value) in now.items() if was.get(name) != (key, value)),
+            *(MapChange(kind.value, key, value, None) for name, (key, value) in was.items() if name not in now)]
+
+
 def replace_maps(command: ReplaceMapsCommand, uow: UnitOfWork) -> tuple[ReferenceEntry, ...]:
+    """«Соответствия»: the whole set of the maps in `kinds`. The rows stored must be the ones the client loaded
+    (`command.loaded`) — else 409 with the rows changed since, nothing written; the writes themselves are compared again
+    under a row lock (`ReferenceRepository.replace`), so two saves at once never lose a row. A half-filled row is refused
+    by name, a wholly empty one is no row; the same set as stored writes nothing."""
     kinds = frozenset(MAP_KINDS) if command.kinds is None else command.kinds
     given = {
         ReferenceKind.SUPPLIER: command.suppliers,
         ReferenceKind.COUNTRY: command.countries,
         ReferenceKind.GOST_AWG: command.gost_awg,
     }
+    if halves := [problem for kind in MAP_KINDS if kind in kinds for pair in given[kind]
+                  if (problem := half_filled_problem(kind, pair.key, pair.value))]:
+        raise ReferenceValidationError("; ".join(halves) + ". Заполните или уберите строку — ничего не записано")
     fresh = tuple(
         ReferenceEntry.create(kind, pair.key, pair.value, position)
         for kind in (ReferenceKind.SUPPLIER, ReferenceKind.COUNTRY, ReferenceKind.GOST_AWG) if kind in kinds
         for position, pair in enumerate(pair for pair in given[kind] if not pair_is_blank(pair.key, pair.value))
     )
     with uow:
-        kept = tuple(entry for entry in uow.references.list() if entry.kind not in kinds)
-        entries = kept + fresh
+        stored = tuple(uow.references.list())
+        if command.loaded is not None:
+            if changes := [change for kind in MAP_KINDS if kind in kinds and kind in command.loaded
+                           for change in map_changes(kind, command.loaded[kind], stored)]:
+                raise StaleMapsError(changes)
+            unknown: tuple[ReferenceEntry, ...] = ()
+        else:
+            named = {(entry.kind, entry.normalized_key) for entry in fresh}
+            rows = Counter(entry.kind for entry in fresh)
+            unknown = tuple(replace(entry, position=rows[entry.kind] + entry.position) for entry in stored
+                            if entry.kind in kinds and (entry.kind, entry.normalized_key) not in named)
+        entries = tuple(entry for entry in stored if entry.kind not in kinds) + fresh + unknown
         validate_entries(entries)
+        if _as_shown(entries) == _as_shown(stored):
+            return stored
         uow.references.replace(entries)
+        entries = tuple(uow.references.list())  # with what somebody added meanwhile: the client is given what is stored
         _audit("references.maps_replaced", command.actor, command.now, {
             name: sum(1 for entry in entries if entry.kind is kind)
             for name, kind in (
@@ -196,6 +257,12 @@ def replace_maps(command: ReplaceMapsCommand, uow: UnitOfWork) -> tuple[Referenc
         }, uow)
         uow.commit()
     return entries
+
+
+def _as_shown(entries: Iterable[ReferenceEntry]) -> list[tuple[str, str, str]]:
+    """The rows of the entries in their order, without the ids and the numbers of their places."""
+    return [(entry.kind.value, entry.key, entry.value)
+            for entry in sorted(entries, key=lambda entry: (entry.kind.value, entry.position))]
 
 
 def replace_snapshot(command: ReplaceSnapshotCommand, uow: UnitOfWork) -> int:
@@ -427,6 +494,29 @@ def _identities(tab: TechOperationTab, fields: Mapping[str, str]) -> list[tuple[
     return []
 
 
+def _twin_identities(tab: TechOperationTab, fields: Mapping[str, str]) -> list[tuple[str, str]]:
+    """`_identities` to refuse a second row by (REF-W07): a cable's mark and a coax connector's article × cable folded
+    («2×0,5» = «2x0.5», «SMA-female» = «SMA female»). Never to resolve a text (`_resolution_keys`): two rows stored
+    before this stay two rows for the ETK build, each found as it was."""
+    if tab == TechOperationTab.COAX:
+        article = str(fields.get("coaxArticle") or fields.get("Артикул") or "").strip()
+        wire = str(fields.get("coaxWire") or fields.get("Провод") or "").strip()
+        return [(f"{article_twin_key(article)}|{cable_twin_key(wire)}", words) for _key, words in _identities(tab, fields)]
+    if tab in CABLE_TABS:
+        return [(cable_twin_key(fields.get(MARK_FIELD)), words) for _key, words in _identities(tab, fields)]
+    return _identities(tab, fields)
+
+
+def existing_record(record: TechOperationRecord, uow) -> ExistingRecord:
+    """The row that is there, as a refusal names and opens it."""
+    article = (cable_mark(record) if record.tab in CABLE_TABS else row_article(record.fields) if record.tab in TERMINAL_TABS
+               else operation_code(record.fields) if record.tab == TechOperationTab.OPERATION
+               else record.fields.get("coaxArticle") or record.fields.get("Артикул") if record.tab == TechOperationTab.COAX
+               else record.fields.get("Наименование"))
+    return ExistingRecord(record.id, record.tab.value, str(article or record.display_text).strip(),
+                          record.id in archived_record_reasons(uow))
+
+
 def _lock_identity(uow: UnitOfWork, tab: TechOperationTab, key: str) -> None:
     """Serializes the writers of one record identity of a base family until the transaction ends (the store's lock):
     a double or concurrent submit waits, then reads the first one's row and is refused."""
@@ -441,29 +531,38 @@ def _part_locks(tab: TechOperationTab, fields: Mapping[str, str]) -> set[str]:
 
 
 def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfWork,
-                  self_id: UUID | None = None) -> None:
+                  self_id: UUID | None = None, before: Mapping[str, str] | None = None) -> None:
     """REFA-01: no second record of the same identity (`_identities`) in the base family — a double submit or a retry
     after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`. A terminal that is
-    there (`self_id`) may take the article only an archived one has, as any part of it (the repository's `_refuse_twin`)."""
-    identities = dict(_identities(tab, fields))
-    if keys := sorted({*identities, *_part_locks(tab, fields)}):  # one order for every writer: two writers never wait on each other's second key
+    there (`self_id`) may take the article only an archived one has, as any part of it (the repository's `_refuse_twin`).
+    `before` — what the row said: an edit that only respells its own size («2×0,5» → «2x0,5») is no new identity, it is
+    refused by an equal spelling alone — two such rows stored before 27.12.2026 stay editable."""
+    identities = dict(_twin_identities(tab, fields))
+    known_by = _twin_identities
+    locked = {*identities, *_part_locks(tab, fields)}
+    if before is not None and identities.keys() == dict(_twin_identities(tab, before)).keys():
+        identities, known_by = dict(_identities(tab, fields)), _identities
+    if keys := sorted(locked):  # one order for every writer: two writers never wait on each other's second key
         uow.tech_operations.lock_identities(family_root(tab).value, keys)
     if not identities:
         return
     for other in uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
         if other.id == self_id:
             continue
-        others = ({cable_key(cable_mark(other))} if tab in CABLE_TABS
-                  else {key for key, _words in _identities(other.tab, other.fields)})
+        there = known_by(other.tab, {MARK_FIELD: cable_mark(other)} if other.tab in CABLE_TABS else other.fields) \
+            if other.tab != TechOperationTab.WIRE else [
+                (cable_twin_key(cable_mark(other)) if known_by is _twin_identities else cable_key(cable_mark(other)),
+                 f"Кабель «{cable_mark(other)}»")]
+        others = dict(there)
         same = next((key for key in identities if key in others), None)
         if same is not None:
             archived = archived_record_reasons(uow)
             if other.id in archived:  # one article, one row: the archived one comes back instead of a second one
                 if self_id is not None and tab in TERMINAL_TABS:
                     continue
-                raise ReferenceValidationError(f"{identities[same]} {archived_message(archived[other.id])}")
-            raise ReferenceValidationError(
-                f"{identities[same]} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
+                raise ExistingRecordError(f"{others[same]} {archived_message(archived[other.id])}", existing_record(other, uow))
+            raise ExistingRecordError(
+                f"{others[same]} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся", existing_record(other, uow))
 
 
 def _check_edit_count(edits: tuple[FieldEdit, ...]) -> None:
@@ -571,11 +670,11 @@ def load_keys(tab: TechOperationTab, row: Mapping[str, str]) -> set[str]:
     (REEL)»), the identity is the schema value they fill (`terArticle`): both readings, so an old key never hides a new
     column."""
     if tab in CABLE_TABS:
-        return {cable_key(str(row.get(MARK_FIELD) or ""))} - {""}
+        return {cable_twin_key(row.get(MARK_FIELD))} - {""}
     synced = sync_schema_fields(tab.value, {name: str(value or "").strip() for name, value in row.items()})
     if tab == TechOperationTab.OPERATION:
         return {code.casefold() for fields in (row, synced) if (code := operation_code(fields))}
-    return {key for fields in (row, synced) for key in (*(key for key, _words in _identities(tab, fields)), *_part_locks(tab, fields))}
+    return {key for fields in (row, synced) for key in (*(key for key, _words in _twin_identities(tab, fields)), *_part_locks(tab, fields))}
 
 
 def lock_new_identities(uow, tab: TechOperationTab, rows: Iterable[Mapping[str, str]]) -> None:
@@ -754,9 +853,11 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
     _check_core_colors(record.cable_kind if record.tab in CABLE_TABS else None, updated.fields, edited)
     if (_identities(record.tab, record.fields), _part_locks(record.tab, record.fields)) \
             != (_identities(record.tab, updated.fields), _part_locks(record.tab, updated.fields)):  # a terminal — its BAG article too
-        _check_unique(record.tab, updated.fields, uow, record.id)
+        _check_unique(record.tab, updated.fields, uow, record.id, record.fields)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
-        _check_wire_row(updated.fields, uow, record.id)
+        _check_wire_row(updated.fields, uow, record.id, record.fields)
+    if record.tab in CABLE_TABS and MARK_FIELD in edited:
+        _check_mark_kept(record, updated, uow)
     uow.tech_operations.save(updated)
     _join_group(updated, uow)
     if not primary:
@@ -772,22 +873,117 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
 
 # --- «Монтажные провода»: one row per colour (owner 20.10.2026) ---
 
-def _check_wire_row(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | None = None) -> None:
-    """A монтажный wire row holds one colour, and no other монтажный row has its mark and colour. Read under the
-    transaction of the write."""
+NO_MARK_REASON = "Марка: заполните — кабель без марки не найти и не заказать"
+
+
+def _check_cable_mark(tab: TechOperationTab, fields: Mapping[str, str]) -> None:
+    """REF-W09: a new cable of any base has a mark; the rows stored without one stay editable."""
+    if tab in CABLE_TABS and not cable_key(fields.get(MARK_FIELD)):
+        raise ReferenceValidationError(NO_MARK_REASON)
+
+
+_PLACES_NAMED = 5
+
+
+def connectors_of_mark(mark: str, uow: UnitOfWork) -> list[tuple[UUID, str, str]]:
+    """The БД.КОАКС rows made for the cable `mark`, the archived ones too (the ETK build reads them): (id, article, the
+    cable as the row names it)."""
+    found = []
+    for record in uow.tech_operations.list(tab=TechOperationTab.COAX, query="", limit=100_000):
+        wire = str(record.fields.get("coaxWire") or record.fields.get("Провод") or "").strip()
+        if cable_key(wire) == cable_key(mark):
+            found.append((record.id, str(record.fields.get("coaxArticle") or record.fields.get("Артикул") or record.display_text).strip(), wire))
+    return found
+
+
+def _lock_diameters(uow: UnitOfWork, *keys: str) -> None:
+    """The D rows of these cable keys belong to one writer until the transaction ends — taken before they are read: a
+    rename and a save of D1–D3, or two saves of a cable without a row yet, come one after the other. A rename reads every
+    card under this lock, so the wait has its limit (`LOCK_WAIT`): «запись занята», not a hang."""
+    if getattr(uow.tech_operations, "locks", False):
+        uow.tech_operations.wait_briefly()
+    uow.tech_operations.lock_identities("diameters", sorted(set(keys)))
+
+
+def _check_mark_kept(before: TechOperationRecord, updated: TechOperationRecord, uow: UnitOfWork) -> None:
+    """A cable given another mark. D1–D3, the maker's card and the connectors of a coax cable are joined to it by the
+    mark (`cable_key`: a respelling «RG316» → «RG-316» is found as before), and so do the cards find them:
+    - the D row goes along, renamed in the same transaction — unless somebody names the old mark: a connector, the
+      maker's card, an ETK, a kit set, a draft (`uow.cable_marks`) would lose the diameters without a word, so the rename
+      is refused with their list; so is one that only leaves the maker's card behind;
+    - the new mark has D1–D3 of its own: the cable has those, when they are the same numbers, and the old row stays for
+      whoever names it; other numbers — refused, nobody here can say which are right."""
+    old, new = cable_mark(before), str(updated.fields.get(MARK_FIELD) or "").strip()
+    if str(before.fields.get(MARK_FIELD) or "").strip() and not cable_key(new):
+        raise ReferenceValidationError(NO_MARK_REASON)
+    if before.tab != TechOperationTab.CAB_COAX or not cable_key(new) or cable_key(old) == cable_key(new):
+        return
+    ops, keys = uow.tech_operations, (cable_key(old), cable_key(new))
+    _lock_diameters(uow, *keys)
+    ids = [record.id for record in ops.list(tab=TechOperationTab.KAB_COAX, query="", limit=100_000)
+           if cable_key(dia_cable(record)) in keys]
+    hold_records(uow, ids)
+    rows = [held_record(record_id, uow) for record_id in ids]
+    index = diameter_index(rows)
+    own, there = (index.get(key) for key in keys)
+    moves = own is not None and there is None
+    cards = {card.name_key: card.name for card in uow.cable_structure.cards()}
+    card = cards.get(keys[0]) if moves or keys[1] not in cards else None
+    named = connectors_of_mark(old, uow) if moves or card else []
+    places: list[str] = []
+    if moves:
+        if (marks := getattr(uow, "cable_marks", None)) is None:
+            raise ReferenceValidationError(f"Марка: где названа «{old}», здесь не проверить — диаметры D1–D3 остались бы без ЭТК")
+        places = marks.places(old)
+    if card or named or places:
+        def listed(names: Iterable[str]) -> str:
+            names = list(dict.fromkeys(names))
+            return ", ".join(names[:_PLACES_NAMED]) + (f" и ещё {len(names) - _PLACES_NAMED}" if len(names) > _PLACES_NAMED else "")
+
+        by = [*([f"карточка кабеля «{card}»"] if card else []),
+              *([f"разъёмы {listed(f'«{article}»' for _id, article, _wire in named)}"] if named else []),
+              *([listed(places)] if places else [])]
+        way = ("Заведите новую запись под новой маркой" if card or places
+               else "Сначала поправьте марку у разъёмов или заведите новую запись под новой маркой")
+        raise CableMarkInUseError(
+            f"Марка: «{old}» не меняется на «{new}» — эту марку называют {', '.join(by)}: после замены они не нашли бы "
+            f"кабель и его диаметры D1–D3. {way}", named, places)
+    if own is None:
+        return
+    if there is not None:
+        values = [[str(record.fields.get(name) or "").strip().replace(",", ".") for name in DIAMETERS] for record in (own, there)]
+        if values[0] != values[1]:
+            shown = ["; ".join(f"{name} {value or '—'}" for name, value in zip(DIAMETERS, given)) for given in values]
+            raise ReferenceValidationError(
+                f"Марка: у «{new}» уже есть свои диаметры ({shown[1]}), а у «{old}» другие ({shown[0]}) — сделайте их "
+                "одинаковыми, потом меняйте марку")
+        return
+    for record in rows:  # every row of the old mark: the lookup takes the last of its key
+        name = "Кабель" if "Кабель" in record.fields else next(iter(record.fields))
+        moved = replace(record, display_text=new, fields={**record.fields, name: new}, edited_in_erp=True)
+        ops.save(replace(moved, normalized_search=_search_text(moved)))
+
+
+def _check_wire_row(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | None = None,
+                    before: Mapping[str, str] | None = None) -> None:
+    """A монтажный wire row holds one colour, and no other монтажный row has its mark (the size folded, `wire_twin_key`)
+    and colour. `before` — what the row said: a respelling of its own size is refused by an equal spelling alone
+    (`_check_unique`). Read under the transaction of the write."""
     check_wire_color(fields.get(WIRE_COLOR_FIELD))
-    identity = wire_identity(fields)
+    key_of = wire_identity if before is not None and wire_twin_key(before) == wire_twin_key(fields) else wire_twin_key
+    identity = key_of(fields)
     if not identity[0]:
         return
     for other in uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100_000):
-        if other.id != self_id and other.cable_kind == CableKind.WIRE.value and wire_identity(other.fields, cable_mark(other)) == identity:
+        if other.id != self_id and other.cable_kind == CableKind.WIRE.value and key_of(other.fields, cable_mark(other)) == identity:
             color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
             which = f"цвета «{color}»" if color else "без цвета"
             archived = archived_record_reasons(uow)
             if other.id in archived:
-                raise ReferenceValidationError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}")
-            raise ReferenceValidationError(
-                f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка")
+                raise ExistingRecordError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}",
+                                          existing_record(other, uow))
+            raise ExistingRecordError(
+                f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка", existing_record(other, uow))
 
 
 def wire_siblings(record: TechOperationRecord, uow: UnitOfWork) -> list[TechOperationRecord]:
@@ -1107,11 +1303,13 @@ def add_column(command: ColumnCommand, uow: UnitOfWork) -> int:
                     uow.instrument_catalog.update_custom(record.id, {**item.custom_fields, name: ""}, command.actor, command.now)
                 else:
                     uow.tech_operations.save(replace(record, fields={**record.fields, name: ""}, edited_in_erp=True))
+        there = custom_columns(tab, uow)
+        # the last read before the write: `replace` compares with it
         entries = [entry for entry in uow.references.list() if not (
             entry.kind == ReferenceKind.REMOVED_COLUMN and entry.key.startswith(custom_column_prefix(tab))
             and column_identity(tab, entry.value) == name)]
         position = max((entry.position for entry in entries if entry.kind == ReferenceKind.CUSTOM_COLUMN), default=-1) + 1
-        if not derived and name not in BASE_COLUMNS.get(tab, ()) and name not in custom_columns(tab, uow):
+        if not derived and name not in BASE_COLUMNS.get(tab, ()) and name not in there:
             entries.append(ReferenceEntry.create(ReferenceKind.CUSTOM_COLUMN, custom_column_prefix(tab) + name, name, position))
         uow.references.replace(tuple(entries))
         _audit("references.column_added", command.actor, command.now, {
@@ -1322,8 +1520,9 @@ def _check_operation_code(before: TechOperationRecord | None, fields: Mapping[st
             f"Операция «{old}» в архиве: номер не меняется. Верните её из архива, затем правьте")
     _lock_identity(uow, TechOperationTab.OPERATION, new.casefold())  # a double «Сохранить» waits, then is refused
     others = [item for item in _operation_rows(uow) if before is None or item.id != before.id]
-    if new and any(operation_code(item.fields).casefold() == new.casefold() for item in others):
-        raise ReferenceValidationError(f"Операция с номером «{new}» уже есть — номер операции должен быть уникальным")
+    if new and (same := next((item for item in others if operation_code(item.fields).casefold() == new.casefold()), None)):
+        raise ExistingRecordError(f"Операция с номером «{operation_code(same.fields)}» уже есть — номер операции должен быть уникальным",
+                                  existing_record(same, uow))
     templates: OperationTemplateCodes | None = getattr(uow, "operation_templates", None)
     if (old and templates is not None and old in templates.codes()
             and not any(operation_code(item.fields) == old for item in others)):
@@ -1541,15 +1740,21 @@ def _cells_listed(row: TechOperationRecord, cells: Iterable[str]) -> str:
 
 
 def part_switch_refusal(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> str:
+    """The words of `part_switch`."""
+    return part_switch(record, archive, uow)[0]
+
+
+def part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> tuple[str, TechOperationRecord | None]:
     """Why «В архив» (`archive`) or «Вернуть из архива» of a terminal, a lug is refused: a line of the reason, a line of what to do; "" — it is not. The archive
     never hands a part from one row to another in silence (coordinator 24.12.2026). «Вернуть» — not beside a live row of the part: two live ones there cannot
     be. «В архив» — not while an archived row has a part of this one: the cards that write the shared article would take the norm of that row, and nothing asks
     for a check of the issued ones. An edit does ask, so the article leaves the live row first — then both ways are open.
-    What to clear is asked of the live row as it is now (`part_cells`): every cell the shared articles stand in, all at once — with these empty the command passes."""
+    What to clear is asked of the live row as it is now (`part_cells`): every cell the shared articles stand in, all at once — with these empty the command passes.
+    → (the words, the other row — the first one named)."""
     shared = uow.tech_operations.part_twins(record, live=not archive) if record.tab in TERMINAL_TABS else {}
     others = [(other, keys) for record_id, keys in shared.items() if (other := uow.tech_operations.get(record_id)) and part_cells(other.fields, keys)]
     if not others:
-        return ""
+        return "", None
     others.sort(key=lambda item: "terArticle" not in part_cells(record.fields, item[1]))  # the row of the REEL article first
     own = part_cells(record.fields, {key for _other, keys in others for key in keys})
     live = [(record, own)] if archive else [(other, part_cells(other.fields, keys)) for other, keys in others]
@@ -1558,21 +1763,23 @@ def part_switch_refusal(record: TechOperationRecord, archive: bool, uow: UnitOfW
     written = {f"«{article}»" for _row, cells in live for article in cells.values()}
     articles, one, single = _listed(f"«{article}»" for _row, cells in live for article in cells.values()), len(others) == 1, len(written) == 1
     if archive:
-        return (f"В архив нельзя: {'у строки' if one else 'у строк'} в архиве {places} {'тот же артикул' if single else 'те же артикулы'} {articles} — карты с "
+        words = (f"В архив нельзя: {'у строки' if one else 'у строк'} в архиве {places} {'тот же артикул' if single else 'те же артикулы'} {articles} — карты с "
                 f"{'ним' if single else 'ними'} молча взяли бы норму из {'неё' if one else 'них'}.\n"
                 f"Сначала очистите {_cells_listed(record, own)} этой строки: карты с {articles} возьмут норму {'строки' if one else 'строк'} из архива, проверка выданных ЭТК "
                 f"запросится. Нужна {'та строка' if one else 'одна из тех строк'} — после этого верните её из архива.")
+        return words, others[0][0]
     clear = _listed(f"{'в той строке' if one else f'в строке {name(row)}'} {_cells_listed(row, cells)}" for row, cells in live)
     return (f"Вернуть нельзя: {_listed(f'«{article}»' for article in own.values())} — {'та же деталь' if len(set(own.values())) == 1 else 'те же детали'}, что у "
             f"{'действующей строки' if one else 'действующих строк'} {places}, а двух действующих строк у одной детали не бывает.\n"
-            f"Сначала очистите {clear}: карты с {articles} возьмут норму из этой записи, проверка выданных ЭТК запросится.")
+            f"Сначала очистите {clear}: карты с {articles} возьмут норму из этой записи, проверка выданных ЭТК запросится."), others[0][0]
 
 
 def _refuse_part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> None:
     if not archive:  # two returns of one part at once: the second one sees the row of the first
         uow.tech_operations.lock_identities(family_root(record.tab).value, sorted(_part_locks(record.tab, record.fields)))
-    if refusal := part_switch_refusal(record, archive, uow):
-        raise ReferenceValidationError(refusal)
+    refusal, other = part_switch(record, archive, uow)
+    if other is not None:
+        raise ExistingRecordError(refusal, existing_record(other, uow))
 
 
 def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[str, object]:
@@ -1697,9 +1904,10 @@ def _create_in(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork,
         raise ReferenceValidationError("Заполни хотя бы одно поле")
     if tab in CABLE_TABS:
         kind = CableKind(CABLE_KIND_BY_TAB[tab])
+        _check_cable_mark(tab, fields)
         fields = _wire_fields(kind, fields, uow, pad_own=True)
         if kind == CableKind.WIRE:
-            _lock_identity(uow, tab, cable_key(fields.get(MARK_FIELD)))
+            _lock_identity(uow, tab, cable_twin_key(fields.get(MARK_FIELD)))
             _check_wire_row(fields, uow)
     else:
         # the owner's columns given empty — not those removed from the table (БД.КОАКС «Дата цены», 25.10.2026)
@@ -2462,7 +2670,13 @@ def set_coax_diameters_in(command: SetCoaxDiametersCommand, uow: UnitOfWork,
     numbers in mm or empty; the old values must match (stale otherwise). The row is marked edited in ERP, so a mirror
     reload keeps it. Inside an open unit of work, nothing committed; `details` go into the audit."""
     key = normalized_cable_key(command.cable)
+    _lock_diameters(uow, key)  # a rename of the cable carries the row away (`_check_mark_kept`)
     current = diameter_index(uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10_000)).get(key)
+    if current is not None:
+        hold_records(uow, [current.id])
+        current = held_record(current.id, uow)
+        if cable_key(dia_cable(current)) != key:
+            raise StaleRecordError("Диаметры этого кабеля уже поменяли — откройте его заново")
     kept = current.fields if current is not None else {}
     # a D value the save does not change stays as stored («—» of the sheet): only what is written is checked (REFA-05)
     values = {name: (str(kept.get(name, "")).strip()
