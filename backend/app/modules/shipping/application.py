@@ -25,7 +25,7 @@ from app.shared.notifications import (
     publish_notification,
 )
 
-from .customers_references import chosen_records, project_customer_name, shipment_records, without_stale_records
+from .customers_references import chosen_records, project_customer_name, shipment_records, taken_from_card, without_stale_records
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ID_FIELDS, ItemAddressee, delivery_records, item_delivery, kept_records,
     HISTORY_CORRECTION_LIMITS, AcceptanceAct, normalize_phone_input, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
@@ -895,6 +895,7 @@ def _create_shipment(
     raised = _raise_for_request(shipment, command.actor, command.now, uow) if command.grant_pack else []
     _audit(shipment.id, "shipping.created", command.actor, command.now, {
         "number": shipment.number, "inherited": sorted(address.inherited), **(details or {}),
+        **taken_from_card(uow, shipment),
         # Насколько отправка менеджера подняла лимиты упаковки [[проект, КБ, штук]] — отмена отдаёт неиспользованное.
         **({"pack_raised": raised} if raised else {}),
         **({"stock_lots": transferred} if transferred else {}),
@@ -1371,27 +1372,35 @@ def _before_after(before, after, fields) -> dict:
     return details
 
 
-def _remember_delivery(uow: UnitOfWork, project: str, actor: Actor, now: datetime, *, customer: str = "", source=None) -> None:
+def _remember_delivery(uow: UnitOfWork, project: str, actor: Actor, now: datetime, *, customer: str = "", source=None):
     """Справочник заказчиков (01.12.2026): каждая запись данных доставки пополняет накопленное у заказчика — если он в
     справочнике есть. Название, которого там нет, остаётся текстом проекта: заказчика заводит человек. Проект привязан к
     тому, чей он (`project_customer_name`), а пока ГП нет — остаётся у прежнего; `customer` — заказчик самой отправки.
-    `source` — карточка или отправка: текст, взятый из самого справочника, не копится."""
+    `source` — карточка или отправка: текст, взятый из самого справочника, не копится. Проект этим сохранением уходит от прежнего
+    заказчика — ссылки на его записи сперва сняты тем же правилом, что у команд справочника (`leave_former_customer`). Ответ — `source`, каким он записан теперь."""
+    from .customers_application import leave_former_customer
+
     own = project_customer_name(uow, project)
     name = customer.strip() or own
     if not name:
         known = uow.customers.for_project(project)
         name = known.name if known is not None else ""
     if not name:
-        return
+        return source
+    released = leave_former_customer(uow, project, own or name, actor, now)
+    if released and source is not None:  # снятая ссылка была и у того, что сохраняют: его текст копится у нового заказчика
+        source = uow.addressees.get(source.project) if isinstance(source, ProjectAddressee) else uow.shipments.get(source.id)
 
     def unlinked(former) -> None:
-        _audit(former.id, "shipping.customer_project_unlinked", actor, now, {"customer": former.name, "project": project, "source": own or name}, uow)
+        _audit(former.id, "shipping.customer_project_unlinked", actor, now, {
+            "customer": former.name, "project": project, "source": own or name, **({"released": str(released)} if released else {})}, uow)
 
     values = {} if source is None else {
         "address": "" if source.address_id else source.shipping_point, "contact": "" if source.contact_id else source.contact,
         "phone": "" if source.contact_id else source.phone, "carrier": source.carrier,
         "upd_type": source.upd_type.value if source.upd_type else None}
     uow.customers.remember(project=project, customer=name, now=now, project_name=own or name, unlinked=unlinked, **values)
+    return source
 
 
 def _addressee_id(project: str) -> UUID:
@@ -1436,7 +1445,7 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
         **_before_after(current, updated, {**command.fields, **fields}),
     }, uow)
     if command.track_directory:
-        _remember_delivery(uow, project, command.actor, command.now, source=updated)
+        updated = _remember_delivery(uow, project, command.actor, command.now, source=updated)
     if updated.note != current.note:
         publish_notification(uow.outbox, notification_requested(
             key=f"shipping:warehouse-comment:{project}:v{updated.version}", now=command.now,
@@ -1569,9 +1578,10 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
             return shipment
         uow.shipments.add(updated)
         if updated.lines and command.track_directory:
-            _remember_delivery(uow, updated.lines[0].project, command.actor, command.now, customer=updated.customer, source=updated)
+            updated = _remember_delivery(uow, updated.lines[0].project, command.actor, command.now, customer=updated.customer, source=updated)
         _audit(shipment.id, "shipping.head_edited", command.actor, command.now,
                {"fields": sorted(fields), "refresh_delivery": command.refresh_delivery,
+                **(taken_from_card(uow, updated) if command.refresh_delivery else {}),
                 **_before_after(shipment, updated, fields)}, uow)
         if updated.note != shipment.note:
             publish_notification(uow.outbox, notification_requested(
@@ -2352,6 +2362,7 @@ def _pack_into(
             "goods": [str(good.id) for good, _ in goods], **({"warning": warning} if warning else {}),
             "status_before": target.status.value, "pl": shipment.pl_number, "dn": shipment.dn_number,
             "reissue": reissued, "places": len(shipment.boxes), **({"pack_raised": raised} if raised else {}),
+            **taken_from_card(uow, grown, target),
         },
     ))
     return ProjectShipResult(shipment=shipment, why="", added=True, reissued=reissued, warning=warning)

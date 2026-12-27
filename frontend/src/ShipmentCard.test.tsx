@@ -107,7 +107,7 @@ it("уехала, но не закрылась: причина сервера у
   render(<ShipWithoutDataWindow shipment={gappy} gaps={["трек-номер"]} report={report} close={vi.fn()} />);
   fireEvent.change(screen.getByLabelText("Почему без данных"), { target: { value: "позже" } });
   fireEvent.click(screen.getByRole("button", { name: "Отметить отгруженной" }));
-  await waitFor(() => expect(report).toHaveBeenCalledWith({ done: expect.stringMatching(/^Отмечена отгруженной без данных: .* Не заполнено: трек-номер$/), said: [word] }));
+  await waitFor(() => expect(report).toHaveBeenCalledWith({ done: expect.stringMatching(/^Отмечена отгруженной без данных: .* Не заполнено: трек-номер$/), said: [word] }, expect.any(Number)));
 });
 
 it("INT-08: «без данных» с набранной причиной и раскладка с правкой спрашивают перед закрытием, нетронутые — нет", async () => {

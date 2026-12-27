@@ -1,3 +1,4 @@
+import type { Printing } from "./actionOutcomes";
 import { shipmentTitle } from "./shipmentTitle";
 import { useMemo, useState, type ReactNode } from "react";
 import { failureText, shippingApi, type Shipment } from "./api";
@@ -75,12 +76,13 @@ export function journalRows(shipments: Shipment[], selectedId = ""): JournalRow[
 }
 
 /** Печать PL / DN по номеру прямо из строки таблицы (журнал, «Приёмка с производства»). */
-export function useDocLink() {
+export function useDocLink(printing?: Printing) {
   const canPrint = useCanPrint();
   const [error, setError] = useState("");
   const open = async (shipment: Shipment, document: "pl" | "dn") => {
     setError("");
-    try { openShippingForms((await shippingApi.print(shipment.id, document)).forms); }
+    const printed = printing?.(shipment.id);
+    try { openShippingForms((await shippingApi.print(shipment.id, document)).forms); printed?.(); }
     catch (reason) { setError(failureText(reason, "Не удалось подготовить печать")); }
   };
   const link = (shipment: Shipment, document: "pl" | "dn") => {
@@ -97,7 +99,7 @@ export function useDocLink() {
   return { error, link, clear };
 }
 
-export function JournalView({ shipments, initialQuery = "", selectedShipment, onShowAll, onOpen, tools }: {
+export function JournalView({ shipments, initialQuery = "", selectedShipment, onShowAll, onOpen, tools, printing }: {
   shipments: Shipment[]; initialQuery?: string;
   /** Карточка отправки — та же, что с доски. */
   onOpen: (shipment: Shipment) => void;
@@ -105,10 +107,11 @@ export function JournalView({ shipments, initialQuery = "", selectedShipment, on
   tools?: ReactNode;
   /** Прямая ссылка на отправку: в журнале только она, пока не нажато «Показать все отправки» (`onShowAll`). */
   selectedShipment?: Shipment; onShowAll?: () => void;
+  printing?: Printing;
 }) {
   const rows = useMemo(() => orderShipmentRows(journalRows(shipments, selectedShipment?.id)), [shipments, selectedShipment]);
   const sequence = useMemo(() => shipmentSequence(shipments.flatMap((shipment) => shipment.lines.map((line) => ({ project: line.project, shipment })))), [shipments]);
-  const { error, link: docLink } = useDocLink();
+  const { error, link: docLink } = useDocLink(printing);
   const day = (value: string | null | undefined) => serverDay(value) || "—";
   const pickup = (row: JournalRow) => isPickupShipment(row.shipment);
   const shipmentLink = (row: JournalRow) => <button type="button" className="link-button" aria-label={`Открыть ${shipmentTitle(row.shipment)}`}

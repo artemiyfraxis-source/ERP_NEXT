@@ -8,11 +8,12 @@ import { fieldTitle } from "./referenceLabels";
 import { groupRecordFields } from "./recordFields";
 import { ServerSaid } from "./ServerSaid";
 import { useConfirm } from "./useConfirm";
+import { existingOf } from "./RecordWindow";
 import { ColorPicker, MakersInput } from "./WireFieldWidgets";
-import { MAKERS, STANDARD } from "./wireMakers";
+import { MAKERS, STANDARD, joinMakers, parseMakers } from "./wireMakers";
 import "./cableRecord.css";
 
-/* Общее у окон записи кабелей (REF-W14): подписи и группы полей, своё под полями (цвет, производители, перенос в другой
+/* Общее у окон записи кабелей (REF-W14): подписи и группы полей, свои редакторы (цвет, производители, перенос в другой
    список), отказ и чужая правка этих полей. Сами поля, вопрос при уходе и кнопки — у RecordWindow. */
 
 export const CABLE_KIND_LABELS: Record<CableKind, string> = {
@@ -88,7 +89,8 @@ export function markChangeSaid(change: MarkChange): { done: string; said: string
 
 type Touched = { base: string; value: string };
 
-/** Всё, что в окне записи кабеля не поле: цвет и производители со своими редакторами, перенос, отказ сменить марку. */
+/** Всё, что в окне записи кабеля не поле: цвет и производители со своими редакторами, перенос, отказ сменить марку.
+    `pair` — редакторы цвета и производителей отдельно, для окна, которое ставит их в группу полей. */
 export function useCableForm({ row, kind, extras, gone = false, seriesColors = "", makerNames, kindSelect, reread }: {
   row: CableRow | null;
   kind: CableKind;
@@ -101,6 +103,7 @@ export function useCableForm({ row, kind, extras, gone = false, seriesColors = "
   reread: () => Promise<void>;
 }) {
   const [touched, setTouched] = useState<Record<string, Touched>>({});
+  const [maker, setMaker] = useState(""); // typed in «Производители», not yet a chip
   const [moveTo, setMoveTo] = useState<CableKind>(row?.kind ?? kind);
   const [inUse, setInUse] = useState<{ mark: string; answer: MarkInUse } | null>(null);
   const [confirm, confirmWindow] = useConfirm();
@@ -116,6 +119,10 @@ export function useCableForm({ row, kind, extras, gone = false, seriesColors = "
   // Коллега поправил то же поле: чьё значение оставить, решает человек — до этого запись не уходит.
   const clashes = edits.filter((edit) => edit.old !== stored(edit.field)).map((edit) => edit.field);
   const moves = Boolean(row?.record) && moveTo !== row?.kind;
+  // The typed maker is input too: Esc asks before it goes. Any click on a button makes it a chip first (blur).
+  const names = parseMakers(valueOf(MAKERS));
+  const typing = extras.includes(MAKERS) && !edits.some((edit) => edit.field === MAKERS)
+    && joinMakers([...names, ...parseMakers(maker)]) !== joinMakers(names);
 
   /** Вопрос о переносе окном ERP; `false` — человек передумал, ничего не ушло. */
   const agreed = async (name: string) => !moves || confirm({
@@ -140,9 +147,11 @@ export function useCableForm({ row, kind, extras, gone = false, seriesColors = "
       const theirs = staleFields(failure.message, extras);
       if (theirs.length) {
         await reread();
-        throw new Error(`${theirs.map((name) => `«${name}»`).join(", ")} поправил коллега, пока шла правка — выберите внизу окна, чьё значение оставить`);
+        throw new Error(`${theirs.map((name) => `«${name}»`).join(", ")} поправил коллега, пока шла правка — чьё значение оставить, выберите под полем`);
       }
-      throw failure;
+      // «уже есть» keeps the row it names: the window shows «Открыть …» under the words.
+      const existing = existingOf(reason);
+      throw existing ? Object.assign(failure, { body: { existing } }) : failure;
     }
   }
 
@@ -151,18 +160,20 @@ export function useCableForm({ row, kind, extras, gone = false, seriesColors = "
     <button type="button" className="link-button" onClick={() => drop(name)}>взять значение коллеги</button>
     <button type="button" className="link-button" onClick={() => setTouched((now) => ({ ...now, [name]: { base: stored(name), value: now[name].value } }))}>оставить моё</button>
   </small>;
-  const extra = (own?: ReactNode) => <div className="rw-extra cr-extra">
+  const pair = extras.length > 0 && <div className="cr-pair">
+    {extras.includes(COLOR) && <div className="rw-group"><ColorPicker single label="Цвет" value={valueOf(COLOR)} onChange={(value) => set(COLOR, value)} seriesColors={seriesColors} />{clash(COLOR)}</div>}
+    {extras.includes(MAKERS) && <div className="rw-group"><MakersInput value={valueOf(MAKERS)} onChange={(value) => set(MAKERS, value)} onDraft={setMaker} suggestions={makerNames} />{clash(MAKERS)}</div>}
+  </div>;
+  const extra = (own?: ReactNode, withPair = true) => <div className="rw-extra cr-extra">
     {gone && <p className="error-banner cr-gone" role="alert">Записи больше нет в этом списке: её перенесли, убрали в архив или список не прочитался. Введённое осталось в окне.</p>}
     {inUse && <ServerSaid said={[inUse.answer.text, /* в тексте — первые имена; длиннее — список целиком */
       ...(/ и ещё \d/.test(inUse.answer.text) ? [...inUse.answer.places, ...(inUse.answer.connectors.length ? [`Все разъёмы (${inUse.answer.connectors.length}): ${inUse.answer.connectors.map((item) => `«${item.article}»`).join(", ")}`] : [])] : [])]} />}
     {own}
-    {extras.length > 0 && <div className="cr-pair">
-      {extras.includes(COLOR) && <div className="rw-group"><ColorPicker single label="Цвет" value={valueOf(COLOR)} onChange={(value) => set(COLOR, value)} seriesColors={seriesColors} />{clash(COLOR)}</div>}
-      {extras.includes(MAKERS) && <div className="rw-group"><MakersInput value={valueOf(MAKERS)} onChange={(value) => set(MAKERS, value)} suggestions={makerNames} />{clash(MAKERS)}</div>}
-    </div>}
+    {withPair && pair}
     {row?.record && kindSelect?.(row, moveTo, setMoveTo)}
   </div>;
 
-  return { edits, valueOf, blocked: clashes.length > 0, moves, moveTo, agreed, send, extra, confirmWindow,
-    pending: edits.length + (moves ? 1 : 0), pendingLabel: moves && !edits.length ? `Перенести в «${CABLE_KIND_LABELS[moveTo]}»` : undefined };
+  return { edits, valueOf, blocked: clashes.length > 0, moves, moveTo, agreed, send, pair, extra, confirmWindow,
+    pending: edits.length + (moves ? 1 : 0) + (typing ? 1 : 0),
+    pendingLabel: moves && !edits.length && !typing ? `Перенести в «${CABLE_KIND_LABELS[moveTo]}»` : undefined };
 }

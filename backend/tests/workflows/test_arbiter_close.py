@@ -10,7 +10,7 @@
 
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import uuid4
@@ -41,10 +41,13 @@ from app.modules.shipping.application import (
 from app.modules.shipping.domain import PackPermission
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
+from app.shared.events import AuditEvent
+from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, create_schema
 from app.workflows.arbiter import (
+    PORTIONS_SINCE,
     REOPENED_BY_RULE_EVENT,
     close_followed_up,
+    feed_triggers,
     followed_up,
     main,
     plan_pass,
@@ -408,6 +411,23 @@ def test_a_reorder_after_the_kb_was_made_needs_a_launch_again(erp):
 
     assert sorted(task.kind for task in tasks(erp)) == ["launch_task", "ship_goods"]
     assert close_followed_up(at(30), erp.sessions) == 0
+
+
+def test_the_cut_off_of_the_portion_rule_is_shop_midnight(erp):
+    """Порция за секунду до 27.12.2026 00:00 по времени цеха в очередь не идёт, в 00:00 — идёт; «КБ выдана» — в любой день."""
+    second = timedelta(seconds=1)
+    events = {when: uuid4() for when in ("before", "at", "whole")}
+    with erp.sessions() as session:
+        journal = SqlAlchemyAuditRepository(session)
+        for when, kind, moment in (("before", "issued_portion", PORTIONS_SINCE - second), ("at", "issued_portion", PORTIONS_SINCE),
+                                   ("whole", "issued", PORTIONS_SINCE - second)):
+            journal.add(AuditEvent(id=events[when], aggregate_id=uuid4(), event_type=f"fulfillment.{kind}", actor=ACTOR,
+                                   occurred_at=moment, details={"after": 20, "kb_quantity": 20}))
+        session.commit()
+
+    assert feed_triggers(PORTIONS_SINCE + second, erp.sessions) == 2
+    with erp.sessions() as session:
+        assert set(session.scalars(select(OutboxMessageRow.id))) == {events["at"], events["whole"]}
 
 
 # ── Команда для прогона на копии базы ────────────────────────────────────

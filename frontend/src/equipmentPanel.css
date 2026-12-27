@@ -32,3 +32,12 @@
 @media (pointer: coarse) {
   .data-table .eq-crimp-list .eq-crimp-toggle { min-width: 40px; min-height: 40px; }
 }
+
+/* Phone: the card is never wider than its window — a wide table scrolls inside its own block, «Обслуживает» stands in a column. */
+@media (max-width: 640px) {
+  .eq-model > * { min-width: 0; }
+  .eq-model .tr-block { overflow-x: auto; }
+  .eq-model .eq-serves thead { display: none; }
+  .eq-model .eq-serves tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .eq-model .eq-serves td.eq-act { width: auto; text-align: left; }
+}

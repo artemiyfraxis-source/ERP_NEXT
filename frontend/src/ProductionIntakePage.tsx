@@ -1,4 +1,4 @@
-import { OutcomeLines, useOutcomes, type About } from "./actionOutcomes";
+import { covered, nextPress, OutcomeLines, useOutcomes, type About } from "./actionOutcomes";
 import { serverWords } from "./ServerSaid";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText, shippingApi, type ItemAddressee, type Principal, type ProjectAddressee, type ProjectForecast, type Shipment } from "./api";
@@ -144,6 +144,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);
   const [forecasts, setForecasts] = useState<Record<string, ProjectForecast>>({});
   const [raised, setRaised] = useState(0);
+  /** Карточка открыта поверх окна упаковки, а не под ним: итоги показывает верхнее. */
+  const [cardOver, setCardOver] = useState(false);
   const [leaveCard, leaveCardWindow] = useLeaveAsk();
   const [permissionProject, setPermissionProject] = useState<{ project: string; items?: string[] } | null>(null);
   const pageRef = useRef<HTMLElement>(null);
@@ -166,14 +168,14 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   }
   useEffect(() => { if (!linkedView(linked.current)) setUrlParam("view", view, "board"); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const [shipProgress, setShipProgress] = useState<{ done: number; total: number } | null>(null);
-  const { error: docError, link: docLink, clear: clearDocError } = useDocLink();
+  const { error: docError, link: docLink, clear: clearDocError } = useDocLink(outcomes.printing);
   /** Правка на месте вернула отправку: она заменяет прежнюю без перезагрузки всего списка. */
   const replaceShipment = (next: DispatchShipment) => setShipments((current) => current.map((item) => item.id === next.id ? { ...item, ...next } : item));
 
   // Два перечитывания подряд: ответ первого, пришедший позже, не возвращает на экран прежние данные.
   const reloads = useRef(0);
   async function reload() {
-    const turn = ++reloads.current;
+    const turn = ++reloads.current, press = nextPress();
     try {
       const [intakeResult, shipmentResult, addresseeResult] = await Promise.all([intakeApi.rows(), intakeApi.shipments(), shippingApi.addressees()]);
       const loadedRows = intakeResult.rows ?? [];
@@ -198,7 +200,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         }
       }
       if (turn !== reloads.current) return;
-      setRows(loadedRows); setShipments(loadedShipments); setLoadError("");
+      setRows(loadedRows); setShipments(loadedShipments); setLoadError(""); outcomes.board(press, loadedShipments);
       setAddressees(addresseeResult.addressees ?? []);
       setItemAddressees(deliveries);
     } catch (reason) {
@@ -260,9 +262,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     try { await outcomes.run(key, aboutOf(shipment), operation, message, reload); } finally { setBusy(""); }
   }
   /** Итог маленького окна доски, которое уже закрылось. */
-  const reportOf = (key: string, shipment: Shipment): Report => async (told) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told); await reload(); };
-  async function rolledBack(message: string) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }); await reload(); }
-  async function accepted(pieceCount: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }); await reload(); }
+  const reportOf = (key: string, shipment: Shipment): Report => async (told, press) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told, press); await reload(); };
+  async function rolledBack(message: string, press: number) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }, press); await reload(); }
+  async function accepted(pieceCount: number, press: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }, press); await reload(); }
 
   /** «Упаковать все разрешённые КБ» проекта: каждая КБ — на своё разрешение; по одной отправке на группу доставки, как в окне упаковки. */
   async function packAll(project: string, list: Array<{ kb: IntakeRow; quantity: number }>, skipped: number) {
@@ -279,6 +281,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (skipped ? ` Без разрешения пропущено: ${skipped} КБ.` : "");
     if (!window.confirm(question)) return;
     setBusy(`bulk-pack:${project}`); outcomes.begin();
+    const press = nextPress();
     const failed: string[] = []; const said = new Set<string>();
     let packedKb = 0; let packedPieces = 0;
     for (const entries of buckets.values()) {
@@ -306,7 +309,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     }
     outcomes.tell(`pack:${project}`, { id: `p:${project}`, title: project }, { said: [...said],
       ...(packedKb ? { done: `Упаковано ${packedKb} КБ · ${formatNumber(round2(packedPieces))} шт` } : {}),
-      ...(failed.length ? { error: `Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}` } : {}) });
+      ...(failed.length ? { error: `Не упаковано ${list.length - packedKb} КБ — ${failed.join("; ")}` } : {}) }, press);
     await reload();
     setBusy("");
   }
@@ -329,19 +332,21 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       + (others.length ? ` Отправка уезжает целиком: ${others.join("; ")}.` : "");
     if (!window.confirm(question)) return false;
     setBusy("bulk-ship"); outcomes.begin();
-    const gone: DispatchShipment[] = []; const said: string[] = [];
+    const all = nextPress();
+    const gone: Array<{ shipment: DispatchShipment; press: number }> = []; const said: string[] = [];
     for (const [index, shipment] of ready.entries()) {
       setShipProgress({ done: index, total: ready.length });
+      const press = nextPress();
       try {
         const answer = await shippingApi.action(shipment.id, "ship", shipment.version);
-        gone.push(shipment); outcomes.drop(`ship:${shipment.id}`);  // уехала — её прежний отказ снят
+        gone.push({ shipment, press }); outcomes.drop(`ship:${shipment.id}`, press, `${shippedText(1)}: ${shipmentTitle(shipment)}`);  // уехала — её прежний отказ снят
         said.push(...serverWords(answer).map((text) => `${shipmentTitle(shipment)}: ${text}`));  // уехала, но не закрылась — почему
       }
-      catch (reason) { outcomes.tell(`ship:${shipment.id}`, aboutOf(shipment), { error: failureText(reason, "не отгружена") }); }
+      catch (reason) { outcomes.tell(`ship:${shipment.id}`, aboutOf(shipment), { error: failureText(reason, "не отгружена") }, press); }
     }
     setShipProgress(null);
-    if (gone.length === 1) outcomes.tell(`ship:${gone[0].id}`, aboutOf(gone[0]), { done: `${shippedText(1)}: ${shipmentTitle(gone[0])}`, said });
-    else if (gone.length) outcomes.tell("ship", undefined, { done: shippedText(gone.length), said });
+    if (gone.length === 1) outcomes.tell(`ship:${gone[0].shipment.id}`, aboutOf(gone[0].shipment), { done: `${shippedText(1)}: ${shipmentTitle(gone[0].shipment)}`, said }, gone[0].press);
+    else if (gone.length) outcomes.tell("ship", undefined, { done: shippedText(gone.length), said }, all);
     await reload();
     setBusy("");
     return gone.length > 0;
@@ -357,7 +362,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const openCardOf = (id: string, focus: FocusField | null = null) => { clearSaid(); setCard({ id, focus }); };
   const openCard = (target: BoardCard, focus: FocusField | null = null) => openCardOf(target.id, focus);
   function closeCard() {
-    setCard(null); clearSaid();
+    setCard(null); setCardOver(false); clearSaid();
     // Закрытая карточка не открывается снова по F5; журнал по старой ссылке остаётся при своей отправке.
     if (view !== "journal") for (const name of ["shipment", "focus"]) setUrlParam(name, null);
   }
@@ -425,11 +430,12 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   /** Из окна упаковки: под ним может лежать карточка — этой отправки или другой. Она уступает место, поэтому спрашивает о своей
    *  несохранённой правке. */
   const openOverPack = (shipment: Shipment) => {
-    const show = () => { setRaised((turn) => turn + 1); openShipment(shipment); };
+    const show = () => { setRaised((turn) => turn + 1); setCardOver(true); openShipment(shipment); };
     if (open) leaveCard(show, open.shipment?.id); else show();
   };
   /** Свежая отправка для маленького окна доски: после отказа «изменилась» повторяют поверх неё. */
   const latestOf = (shipment: DispatchShipment) => shipments.find((item) => item.id === shipment.id) ?? shipment;
+  const packing = opened?.kind === "pack";
   const reads = [{ text: loadError }, { name: "Печать", text: docError, close: clearDocError }];
   const selectedShipment = linkedOnly ? shipments.find((shipment) => shipment.id === linkedOnly) : undefined;
   const journalTools = <div className="seg-tabs sub" role="tablist" aria-label="Вид журнала">
@@ -455,13 +461,13 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       </div></header>
     {/* Пока открыта карточка, итог действия говорит она: под окном его не видно. */}
     {lostLink && <div className="error-banner" role="alert">{lostLink}</div>}
-    {!open && <OutcomeLines outcomes={outcomes} reads={reads} onOpen={(id) => { const made = shipments.find((shipment) => shipment.id === id); if (made) openShipment(made); }} />}
+    {!open && <OutcomeLines outcomes={packing ? covered(outcomes) : outcomes} reads={reads} onOpen={(id) => { const made = shipments.find((shipment) => shipment.id === id); if (made) openShipment(made); }} />}
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
       {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}
-      {view === "journal" && <JournalView key={selectedShipment?.id ?? "all"} shipments={shipments} selectedShipment={selectedShipment} initialQuery={urlParam("q")} tools={journalTools} onOpen={openShipment}
+      {view === "journal" && <JournalView key={selectedShipment?.id ?? "all"} shipments={shipments} selectedShipment={selectedShipment} initialQuery={urlParam("q")} tools={journalTools} onOpen={openShipment} printing={outcomes.printing}
         onShowAll={() => { setUrlParam("q", null); choose("journal"); }} />}
-      {view === "positions" && <IntakePositions shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts} tools={journalTools}
+      {view === "positions" && <IntakePositions shipments={shipments} intake={rows} addressees={addressees} itemAddressees={itemAddressees} forecasts={forecasts} tools={journalTools} printing={outcomes.printing}
         room={pageRef.current?.clientWidth || undefined} canEdit={canDispatch} onOpen={openPosition} onEditDelivery={(project, items) => setDeliveryEdit({ project, items })} />}
       {boardSeen.current && <div hidden={view !== "board"}><IntakeBoard cards={cards} busy={Boolean(busy)} rights={{ canManage, canWarehouse, canPrint: canWarehouse }} onPrint={(grn) => void printLabel(grn)} initial={initialFilter} picked={TAB_COLUMN[linked.current.get("tab") ?? ""] ?? null}
         onOpen={(target) => openCard(target)} onAction={act} menuOf={menuOf} columnTools={columnTools} onJournal={() => choose("journal")} /></div>}
@@ -469,7 +475,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     </>}
     {open && <IntakeCardWindow key={`${open.id}:${raised}`} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
       rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback, canManage, viewing: Boolean(principal.viewing) }} freeOf={freeOf}
-      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onConflict={reload} outcomes={outcomes} reads={reads}
+      shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onConflict={reload} outcomes={packing && !cardOver ? covered(outcomes) : outcomes} reads={reads}
       stageOf={(id) => { const found = shipments.find((shipment) => shipment.id === id); return found && shipmentStageLabel(found); }}
       onDelivery={deliveryFor} deliveryItems={open.shipment ? undefined : itemAddressees[open.project]} onReload={reload}
       groups={open.shipment ? undefined : deliveryGroups((itemAddressees[open.project] ?? []).filter((item) => open.kbs.some((kb) => kb.item_index === item.item_index)))}
@@ -479,12 +485,12 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {beyondAsk && <BeyondOrderWindow info={beyondAsk.info} back={() => { beyondAsk.answer(false); setBeyondAsk(null); }}
       confirm={() => { beyondAsk.answer(true); setBeyondAsk(null); }} />}
     {leaveCardWindow}
-    {opened?.kind === "pack" && <PackWindow forShipment={opened.shipmentId} aimed={opened.aimed} onOpenShipment={openOverPack} project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
+    {opened?.kind === "pack" && <PackWindow outcomes={open && cardOver ? covered(outcomes) : outcomes} forShipment={opened.shipmentId} aimed={opened.aimed} onOpenShipment={openOverPack} project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
     {opened?.kind === "noupd" && <NoUpdWindow shipment={latestOf(opened.shipment)} onStale={reload} report={reportOf("noupd", opened.shipment)} close={() => setOpened(null)} />}
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={latestOf(opened.shipment)} gaps={latestOf(opened.shipment).missing_ship} onStale={reload} report={reportOf("bare", opened.shipment)} close={() => setOpened(null)} />}
     {header === "printer" && <PrintSetupWindow kind="intake" readOnly={!canAct(principal, "warehouse")} close={() => setHeader(null)} />}
     {header === "good" && <FinishedStockIntakeWindow onPrintLabel={printLabel} onSaved={reload} close={() => setHeader(null)} />}
-    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment) => { outcomes.begin(); outcomes.tell(`request:${shipment?.id ?? ""}`, shipment ? aboutOf(shipment) : undefined, { ...done, open: shipment?.id }); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
+    {header === "request" && <ShipmentRequestWindow reload={reload} close={() => setHeader(null)} onDone={(done, shipment, press) => { outcomes.begin(); outcomes.tell(`request:${shipment?.id ?? ""}`, shipment ? aboutOf(shipment) : undefined, { ...done, open: shipment?.id }, press); }} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} />}
     {permissionProject && <PackingPermissionWindow project={permissionProject.project} items={permissionProject.items} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}

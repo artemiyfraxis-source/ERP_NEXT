@@ -40,24 +40,28 @@ export function ColorPicker({ label = "Цвета", value, onChange, seriesColor
       {other === null
         ? <button type="button" className="secondary small" onClick={() => setOther("")}>+ другой</button>
         : <input aria-label="Другой цвет" autoFocus value={other} onChange={(event) => setOther(event.target.value)} onBlur={commit}
-          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commit(); } if (event.key === "Escape") setOther(null); }} />}
+          // Esc here drops this field only, not the window around it
+          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commit(); } if (event.key === "Escape") { event.stopPropagation(); setOther(null); } }} />}
       {series.length > 0 && <button type="button" className="secondary small" onClick={() => onChange(joinColors(series))}>Все цвета серии</button>}
     </div>
     <div className="chip-row">
-      {chosen.length === 0 && <span className="muted">—</span>}
+      {chosen.length === 0 && <span className="muted">{single ? "цвет не выбран" : "—"}</span>}
       {chosen.map((name) => <Chip key={name} label={name} dot={colorBackground(name)} onRemove={() => onChange(joinColors(chosen.filter((item) => item !== name)))} />)}
     </div>
   </div>;
 }
 
-export function MakersInput({ label = "Производители", value, onChange, suggestions }: {
+export function MakersInput({ label = "Производители", value, onChange, onDraft, suggestions }: {
   label?: string;
   value: string;
   onChange: (value: string) => void;
+  /** What is typed and not yet a chip — the window counts it as unsaved input. */
+  onDraft?: (draft: string) => void;
   suggestions: string[];
 }) {
   const names = parseMakers(value);
-  const [draft, setDraft] = useState("");
+  const [draft, setText] = useState("");
+  const setDraft = (text: string) => { setText(text); onDraft?.(text); };
   const listId = useId();
   const add = (text: string) => {
     const fresh = parseMakers(text);

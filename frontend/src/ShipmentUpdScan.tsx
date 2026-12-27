@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { nextPress } from "./actionOutcomes";
 import { ApiError, failureText, shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
 import { PageWindow } from "./PageWindow";
 import { useCanAct, useCanScan } from "./rights";
 import { ScanDeviceLine } from "./ScanAgent";
 import { ScanReadingLines, useScanReread } from "./scanReread";
 import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
+import type { Report } from "./ShipmentCard";
 import { shipmentTitle } from "./shipmentTitle";
 import { heldWords, laySeenAnswer, seenUpd, StaleShipment, type HeldValue } from "./updSheets";
 import { useConfirm } from "./useConfirm";
@@ -19,7 +21,7 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
   /** Отправку изменили на другом ПК: карточка перечитывает её сразу. */
   onStale: () => Promise<void> | void;
   /** Окно закрыли, пока УПД вносилась: чем кончилось, говорит карточка. */
-  onLate: (outcome: { error: string } | Result) => void;
+  onLate: Report;
 }) {
   const title = shipmentTitle(shipment);
   // Каждая страница кладёт документ заново — поверх версии из прошлого ответа.
@@ -47,6 +49,7 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
   const apply = async (answer: WarehouseReceiptScan) => {
     if (!live.current) return;  // окно закрыли, пока документ читался: отправку не трогаем
     setApplying(true); setError(""); setResult(NOTHING); setWaiting(null); setRefused(false);
+    const press = nextPress();
     try {
       const typed = latest.current.upd_number.trim();
       const saved = await laySeenAnswer(latest.current, answer, seen.current, ask, askHeld, () => live.current);
@@ -59,12 +62,12 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
       onApplied(saved.shipment);
       const done = { done: saved.remark ? "Скан УПД приложен, № и дата не внесены" : !saved.found ? "Скан УПД приложен, № в документе не найден — впишите его в карточке" : saved.kept ? `Скан УПД приложен, № оставлен прежний — ${typed || saved.shipment.upd_number}`
         : `УПД № ${saved.found} внесён${saved.invoice ? `, № счёта ${saved.invoice} — в проект` : ""}`, said: [...serverWords(saved), ...(saved.remark ? [saved.remark] : [])] };
-      if (live.current) setResult(done); else onLate(done);
+      if (live.current) setResult(done); else void onLate(done, press);
     } catch (reason) {
       const stale = reason instanceof StaleShipment || (reason instanceof ApiError && reason.status === 409);
       if (stale) await onStale();
       const words = stale ? new StaleShipment().message : failureText(reason, "Не удалось приложить УПД");
-      if (!live.current) { onLate({ error: `УПД со скана: ${words}` }); return; }
+      if (!live.current) { void onLate({ error: `УПД со скана: ${words}` }, press); return; }
       const byServer = !stale && reason instanceof ApiError && reason.status < 500;
       setError(byServer ? `${words}. Скан не внесён: следующая страница начнёт документ заново` : words);
       if (byServer) setRefused(true); else setWaiting(answer);

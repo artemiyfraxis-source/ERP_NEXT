@@ -157,7 +157,7 @@ it("the window does not close while the acceptance is on its way: the late answe
   expect(close).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog", { name: "Закрыть без сохранения?" })).toBeNull();
   answer(new Response(JSON.stringify({ replayed: false }), { status: 200, headers: { "Content-Type": "application/json" } }));
-  await waitFor(() => expect(onDone).toHaveBeenCalledWith(7));
+  await waitFor(() => expect(onDone).toHaveBeenCalledWith(7, expect.any(Number)));
 });
 
 it("INT-08: the rollback window asks about a typed reason — for Esc, × and «Отмена»", () => {
