@@ -147,10 +147,14 @@ def test_a_cable_moved_into_the_wires_meets_the_wire_of_its_mark(references_api)
     maps = references_api.get("/api/references/maps").json()
     for move in ways:
         refused = move(twin)
-        assert refused.status_code == 422 and refused.json()["detail"] == f"Провод «ДВОЙНОЙ 0,5» без цвета {THERE}"
+        assert refused.status_code == 422 and refused.json()["detail"] == (
+            "В «Монтажных проводах» уже есть «ДВОЙНОЙ 0,5» без цвета — перенести нельзя: у каждого цвета марки одна строка")
         assert refused.json()["existing"]["article"] == "ДВОЙНОЙ 0,5"
         shelved = move(archived)
-        assert shelved.status_code == 422 and "запись в архиве (причина: дубль)" in shelved.json()["detail"]
+        assert shelved.status_code == 422 and shelved.json()["detail"] == (
+            "В «Монтажных проводах» уже есть «СТАРЫЙ 1.0» без цвета, запись в архиве (причина: дубль) — перенести нельзя: "
+            "у каждого цвета марки одна строка")
+        assert shelved.json()["existing"]["archived"] is True
     left = references_api.get("/api/references/tech-operations", params={"tab": "cab_multi"}).json()["records"]
     assert {twin["id"], archived["id"], free["id"]} <= {item["id"] for item in left}
     assert references_api.get("/api/references/maps").json() == maps
@@ -161,3 +165,14 @@ def test_a_cable_moved_into_the_wires_meets_the_wire_of_its_mark(references_api)
                if item["fields"]["Марка"] == "НВ-4 0,20")
     assert references_api.put(f"/api/references/cables/{red['id']}/kind", json={"kind": "multi"}).status_code == 200
     assert references_api.put(f"/api/references/cables/{red['id']}/kind", json={"kind": "wire"}).status_code == 200
+
+
+def test_a_cable_of_several_colours_is_told_to_keep_one_before_the_move(references_api):
+    """«Цвет» is no column of the other lists, but a row that left «Монтажные» or came with a load may hold it."""
+    assert references_api.put("/api/references/tech-operations/snapshot", json={"schema_version": 14, "records": [
+        {"tab": "prov", "display_text": "LiYY 2x0,5", "source_sheet": "БД.ПРОВ",
+         "fields": {"Марка": "LiYY 2x0,5", "Тип провода": "многожильный", "Число жил": "2", "Цвет": "белый, синий"}}]}).status_code == 200
+    [cable] = references_api.get("/api/references/tech-operations", params={"tab": "cab_multi"}).json()["records"]
+    assert cable["fields"]["Цвет"] == "белый, синий"
+    refused = references_api.put(f"/api/references/cables/{cable['id']}/kind", json={"kind": "wire"})
+    assert refused.status_code == 422 and refused.json()["detail"] == "В «Цвет» несколько цветов — оставьте один и перенесите снова"

@@ -1365,7 +1365,9 @@ def test_a_load_and_a_screen_writer_of_one_mark_and_colour_give_one_row(sessions
     if load_first:
         result = _behind(sessions, lambda uow: _wire_load(sessions, row, uow=uow), write)
         assert isinstance(result, ExistingRecordError), result
-        assert str(result) == f"Провод «ПВАМ 3.33» {colour} уже есть — у каждого цвета марки одна строка"
+        assert str(result) == (
+            f"В «Монтажных проводах» уже есть «ПВАМ 3.33» {colour} — перенести нельзя: у каждого цвета марки одна строка" if "перенос" in writer
+            else f"Провод «ПВАМ 3.33» {colour} уже есть — у каждого цвета марки одна строка")
     else:
         result = _behind(sessions, write, lambda: _wire_load(sessions, row))
         assert not isinstance(result, Exception), result
@@ -1380,17 +1382,22 @@ def test_a_load_and_a_screen_writer_of_one_mark_and_colour_give_one_row(sessions
 
 
 def test_two_edits_to_one_colour_of_a_mark_leave_one_row(sessions):
+    """The mark in two spellings: the rows are held apart (`hold_group` keys them as written), only the mark's lock makes
+    the second edit wait."""
     from app.modules.references.domain import ExistingRecordError
-    red, blue = _wires(sessions, "красный", "синий")
+    [red] = _wires(sessions, "красный")
+    blue = create_record(CreateRecordCommand(tab=TechOperationTab.WIRE, fields={"Марка": "ПВАМ 3.33", "Цвет": "синий"}, actor=ACTOR, now=NOW),
+                         SqlAlchemyReferencesUnitOfWork(sessions))
     result = _behind(sessions, lambda uow: _edit(sessions, red.id, "Цвет", "красный", "белый", uow),
                      lambda: _edit(sessions, blue.id, "Цвет", "синий", "белый"))
     assert isinstance(result, ExistingRecordError)
     assert [row.id for row in _white_wires(sessions)] == [red.id]
 
 
-def test_a_wires_file_of_new_colours_and_a_load_of_the_same_marks_never_wait_for_each_other(sessions, monkeypatch):
-    """The file recolours the wires of the marks [B, A] and stops between the two rows; the load adds [A, B]: with the
-    marks locked row by row each would hold what the other waits for."""
+@pytest.mark.parametrize("case", ["новые цвета", "марка другим написанием"])
+def test_a_wires_file_and_a_load_of_the_same_marks_never_wait_for_each_other(sessions, case, monkeypatch):
+    """The file recolours the wires of the marks [B, A], or only respells the marks («1,5» → «1.5»), and stops between the
+    two rows; the load adds [A, B]: with the marks locked row by row each would hold what the other waits for."""
     import threading
     from app.modules.references import roundtrip
     from app.modules.references.roundtrip import import_file
@@ -1401,7 +1408,10 @@ def test_a_wires_file_of_new_colours_and_a_load_of_the_same_marks_never_wait_for
     def recoloured(data):
         data[1:] = sorted(data[1:], key=lambda row: row[data[0].index("Марка")], reverse=True)
         for row in data[1:]:
-            row[data[0].index("Цвет")] = "белый"
+            if case == "новые цвета":
+                row[data[0].index("Цвет")] = "белый"
+            else:
+                row[data[0].index("Марка")] = row[data[0].index("Марка")].replace(",", ".")
     from app.modules.references.roundtrip import export_file
     from tests.references.test_roundtrip import _edited
     content = _edited(export_file("prov", lambda: SqlAlchemyReferencesUnitOfWork(sessions), {}, NOW, kind="wire").content, recoloured)
@@ -1425,4 +1435,7 @@ def test_a_wires_file_of_new_colours_and_a_load_of_the_same_marks_never_wait_for
     behind.join(30)
     assert not isinstance(first[0], Exception) and not first[0].errors and len(first[0].updated) == 2, first
     assert not isinstance(second[0], Exception), second
-    assert not second[0].created and len(second[0].refused) == 2
+    if case == "новые цвета":
+        assert not second[0].created and len(second[0].refused) == 2
+    else:  # white is a new colour of the respelled marks
+        assert len(second[0].created) == 2 and not second[0].refused
