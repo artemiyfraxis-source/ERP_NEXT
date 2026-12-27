@@ -31,7 +31,7 @@ from app.shared.http_auth import Principal, references_edit_principal, reference
 from .api import references_uow_factory
 from .application import UnitOfWork
 from .domain import ReferenceValidationError
-from .infrastructure import BUSY_REASON, lock_busy
+from .infrastructure import BUSY_REASON, WireTwinError, lock_busy
 from .importers import IMPORT_TABLES, MAP_TABLES, import_hookups, import_rows, import_schema, unknown_table
 from .roundtrip import MAP_ROUNDTRIP_TABLES, ROUNDTRIP_TABLES, RoundtripError, export_file, import_file, table_fields
 from .xlsx_file import MAX_FILE_BYTES
@@ -97,6 +97,8 @@ def import_table(
         raise HTTPException(status_code=error.status_code, detail=str(error)) from error
     except ReferenceValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except WireTwinError as error:  # a wire of the load was written by somebody past the lock of its mark
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Справочник изменён конкурентно — повторите загрузку") from error
     except DBAPIError as error:  # a row of the load is held by another command (`hold`)
@@ -130,6 +132,8 @@ def _run_roundtrip(operation):
         return operation()
     except (RoundtripError, ReferenceValidationError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    except WireTwinError as error:  # a wire of the load was written by somebody past the lock of its mark
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except IntegrityError as error:
         raise HTTPException(status_code=409, detail="Справочник изменён конкурентно — загрузите файл ещё раз") from error
     except DBAPIError as error:  # a row of the load is held by another command (`hold`)

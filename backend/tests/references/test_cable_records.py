@@ -280,7 +280,7 @@ def test_the_migration_keeps_cable_rows_out_of_the_shared_table_on_postgresql():
     assert module.MOVED_ROWS == {"tech_operation_records": tuple(TABLES.values())}
     assert all(len(name) <= 63 for name in module.NOT_TAB.values())
     for model in ROWS.values():
-        assert set(module.COLUMNS) == {column.name for column in model.__table__.columns}
+        assert set(module.COLUMNS) == {column.name for column in model.__table__.columns} - {"mark_twin_key", "color_key"}  # the last two: 0284
     assert module.DESTRUCTIVE is False
     upgrade, downgrade = inspect.getsource(module.upgrade), inspect.getsource(module.downgrade)
     assert "ADD CONSTRAINT {NOT_TAB[tab]} CHECK (tab <> '{tab}')" in upgrade

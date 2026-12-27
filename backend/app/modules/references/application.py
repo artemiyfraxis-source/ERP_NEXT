@@ -33,7 +33,7 @@ from .domain import (
     SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, cable_fields, cable_list_own, cable_tab, custom_column_prefix, family_root, tab_family,
     ter_tab,
 )
-from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, split_colors, wire_color_rows, wire_identity
+from .domain import NO_MARK_REASON, WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, split_colors, wire_color_rows, wire_color_words, wire_identity, wire_taken_words
 from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, SnapshotSkips, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .domain import checked_values, shown_title
@@ -869,7 +869,7 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
         _check_unique(record.tab, updated.fields, uow, record.id, record.fields)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
         # the rows are held already; then the mark, as a new wire and a load take it: of two writers of one mark × colour
-        # the second waits, reads the row of the first and is refused (no index in the database says it)
+        # the second waits, reads the row of the first and is refused in words (past the lock — by the UNIQUE of 0284)
         _lock_identity(uow, record.tab, cable_twin_key(updated.fields.get(MARK_FIELD)))
         _check_wire_row(updated.fields, uow, record.id, record.fields)
     if record.tab in CABLE_TABS and MARK_FIELD in edited:
@@ -888,9 +888,6 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
 
 
 # --- «Монтажные провода»: one row per colour (owner 20.10.2026) ---
-
-NO_MARK_REASON = "Марка: заполните — кабель без марки не найти и не заказать"
-
 
 def _check_cable_mark(tab: TechOperationTab, fields: Mapping[str, str]) -> None:
     """REF-W09: a new cable of any base has a mark; the rows stored without one stay editable."""
@@ -1006,11 +1003,6 @@ def _wire_twin(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | None 
                  if row.id != self_id and row.cable_kind == CableKind.WIRE.value and key_of(row.fields, cable_mark(row)) == identity), None)
 
 
-def _wire_color_words(fields: Mapping[str, str]) -> str:
-    color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
-    return f"цвета «{color}»" if color else "без цвета"
-
-
 def _check_moved_wire(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID) -> None:
     """A cable moved into «Монтажные»: the rule of `_check_wire_row` in the words of a move — the cable stays where it is,
     nothing is being made anew, and an archived wire brought back would refuse it just the same."""
@@ -1021,7 +1013,7 @@ def _check_moved_wire(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID)
     reason = archived_record_reasons(uow).get(other.id)
     shelved = "" if reason is None else ", запись в архиве" + (f" (причина: {reason})" if reason else "")
     raise ExistingRecordError(
-        f"В «Монтажных проводах» уже есть «{cable_mark(other)}» {_wire_color_words(fields)}{shelved} — перенести нельзя: "
+        f"В «Монтажных проводах» уже есть «{cable_mark(other)}» {wire_color_words(fields)}{shelved} — перенести нельзя: "
         "у каждого цвета марки одна строка", existing_record(other, uow))
 
 
@@ -1035,13 +1027,11 @@ def _check_wire_row(fields: Mapping[str, str], uow: UnitOfWork, self_id: UUID | 
     check_wire_color(fields.get(WIRE_COLOR_FIELD))
     if (other := _wire_twin(fields, uow, self_id, before, known)) is None:
         return
-    which = _wire_color_words(fields)
     archived = archived_record_reasons(uow)
     if other.id in archived:
-        raise ExistingRecordError(f"Провод «{cable_mark(other)}» {which} {archived_message(archived[other.id])}",
+        raise ExistingRecordError(f"Провод «{cable_mark(other)}» {wire_color_words(fields)} {archived_message(archived[other.id])}",
                                   existing_record(other, uow))
-    raise ExistingRecordError(
-        f"Провод «{cable_mark(other)}» {which} уже есть — у каждого цвета марки одна строка", existing_record(other, uow))
+    raise ExistingRecordError(wire_taken_words(cable_mark(other), fields), existing_record(other, uow))
 
 
 def wire_siblings(record: TechOperationRecord, uow: UnitOfWork) -> list[TechOperationRecord]:

@@ -1316,7 +1316,7 @@ def test_a_load_and_a_new_record_of_two_spellings_give_one_row(sessions, table, 
     assert {name: row.fields[name] for name in written} == written
 
 
-# --- one row per mark × colour of a монтажный wire: no index says it, the lock of the mark does (27.12.2026) ---
+# --- one row per mark × colour of a монтажный wire: the lock of the mark says it in words, the UNIQUE of 0284 holds without it (27.12.2026) ---
 
 _WHITE = {"Марка": "ПВАМ 3.33", "Цвет": "белый", "Вид кабеля": "wire"}  # the mark of `_wires` in another spelling: a new row for a load
 
@@ -1392,6 +1392,46 @@ def test_two_edits_to_one_colour_of_a_mark_leave_one_row(sessions):
                      lambda: _edit(sessions, blue.id, "Цвет", "синий", "белый"))
     assert isinstance(result, ExistingRecordError)
     assert [row.id for row in _white_wires(sessions)] == [red.id]
+
+
+@pytest.mark.parametrize("second", ["новый", "правка", "загрузка", "перенос"])
+def test_without_the_lock_the_base_itself_refuses_the_second_writer(sessions, second, monkeypatch):
+    """The lock of the mark is taken away: the second writer reads the base before the first one's commit and finds no twin.
+    Its row waits at the UNIQUE and is refused as a lost race — an `IntegrityError`, so 409 at every route — in the usual words."""
+    from sqlalchemy.exc import IntegrityError
+    from app.modules.references.application import MoveRecordCommand, move_record
+    from app.modules.references.infrastructure import SqlAlchemyTechOperationRepository, WireTwinError
+    [red] = _wires(sessions, "красный")
+    cable = create_record(CreateRecordCommand(tab=TechOperationTab.CAB_MULTI, fields={"Марка": "ПВАМ 7.77"}, actor=ACTOR, now=NOW),
+                          SqlAlchemyReferencesUnitOfWork(sessions))
+    monkeypatch.setattr(SqlAlchemyTechOperationRepository, "lock_identities", lambda *_args: None)
+    new = lambda mark, color: lambda uow=None: create_record(  # noqa: E731
+        CreateRecordCommand(tab=TechOperationTab.WIRE, fields={"Марка": mark, "Цвет": color}, actor=ACTOR, now=NOW), uow or SqlAlchemyReferencesUnitOfWork(sessions))
+    first, write, said = {
+        "новый": (new("ПВАМ 3.33", "белый"), new("ПВАМ 3,33", "Белый"), "«ПВАМ 3,33» цвета «Белый»"),
+        "правка": (new("ПВАМ 3.33", "белый"), lambda: _edit(sessions, red.id, "Цвет", "красный", "белый"), "«ПВАМ 3,33» цвета «белый»"),
+        "загрузка": (new("ПВАМ 3,33", "белый"), lambda: _wire_load(sessions, {**_WHITE, "Цвет": "синий"}, _WHITE), "«ПВАМ 3.33» цвета «белый»"),
+        "перенос": (new("ПВАМ 7,77", ""), lambda: move_record(MoveRecordCommand(cable.id, TechOperationTab.WIRE, ACTOR, NOW), SqlAlchemyReferencesUnitOfWork(sessions)),
+                    "«ПВАМ 7.77» без цвета"),
+    }[second]
+    result = _behind(sessions, first, write)
+    assert isinstance(result, WireTwinError) and isinstance(result, IntegrityError), result
+    assert str(result) == f"Провод {said} уже есть — у каждого цвета марки одна строка. Ничего не записано — обновите список и повторите"
+    with SqlAlchemyReferencesUnitOfWork(sessions) as uow:  # nothing of the second one: neither the other row of its load nor the move
+        assert len(uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=100)) == 2
+        assert uow.tech_operations.get(cable.id).tab == TechOperationTab.CAB_MULTI
+
+
+def test_a_preview_of_new_wires_never_stands_in_the_way_of_a_real_load(sessions):
+    """The preview has written the wire and is not rolled back yet: a UNIQUE would make the real load wait for it."""
+    from app.modules.references.application import _create_in
+    with SqlAlchemyReferencesUnitOfWork(sessions) as preview:
+        preview.tech_operations.locking = False
+        _create_in(TechOperationTab.WIRE, {"Марка": "ПВАМ 3,33", "Цвет": "белый"}, preview)
+        report = _attempt(lambda: _wire_load(sessions, _WHITE))
+        assert not isinstance(report, Exception), report
+        assert len(report.created) == 1 and report.refused == []
+    assert len(_white_wires(sessions)) == 1
 
 
 @pytest.mark.parametrize("case", ["новые цвета", "марка другим написанием"])
