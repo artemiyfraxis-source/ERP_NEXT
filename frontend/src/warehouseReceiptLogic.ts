@@ -107,6 +107,8 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   ruleNote?: string;
   /** the storekeeper confirmed a second lot identical to an accepted row of this delivery («Принять ещё раз?») */
   confirm_duplicate?: boolean;
+  /** a row the УПД reading laid, as it laid it: while it still holds that, another reading may take its place */
+  asRead?: Record<string, string>;
 };
 
 /** The grid, left to right; the same order a headerless pasted block fills. «Паспорт» is the certificate. */
@@ -554,6 +556,43 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
     return text(scanned.check) ? inDoubt(result) : result;
   });
   return { header: nextHeader, lines: split, added: result.filled };
+}
+
+/** What a person can change in a row (the supplier confirmation is the whole delivery's, not the row's). */
+function held(line: ReceiptLine): Record<string, string> {
+  const rule = line.learning;
+  return {
+    ...Object.fromEntries(PASTE_ORDER.map((key) => [key, line[key]])), labels: line.labels, grn: line.grn_category ?? "",
+    rule: rule ? [rule.action, rule.pack_size, rule.quantity_basis, rule.convert_quantity].join("|") : "",
+  };
+}
+
+/** The rows `applyScan` just laid remember how they were laid. */
+export function markAsRead(before: ReceiptLine[], after: ReceiptLine[]): ReceiptLine[] {
+  return after.map((line, index) => (line === before[index] || line.accepted || isEmptyLine(line) ? line : { ...line, asRead: held(line) }));
+}
+
+/** Nobody typed in the row since the reading laid it: a cell the catalog filled by itself does not count; a place is
+ *  always a person's, so is a press of «Принять». */
+export function stillAsRead(line: ReceiptLine): boolean {
+  const read = line.asRead;
+  if (!read || line.accepted || line.unknown || line.stuck || line.error || line.confirm_expected || line.confirm_duplicate || line.place.trim()) return false;
+  return Object.entries(held(line)).every(([key, value]) => (line.auto as string[]).includes(key) || read[key] === value);
+}
+
+/** The rows of a reading the table does not hold yet: one row of the table answers for one row of the УПД — by the name
+ *  as printed, else by the article. */
+export function rowsNotThere(lines: ReceiptLine[], rows: WarehouseReceiptScan["lines"]): WarehouseReceiptScan["lines"] {
+  const same = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+  const left = [...rows];
+  const take = (wanted: string, of: (row: WarehouseReceiptScan["lines"][number]) => string) => {
+    const at = wanted ? left.findIndex((row) => same(of(row)) === wanted) : -1;
+    if (at >= 0) left.splice(at, 1);
+    return at >= 0;
+  };
+  const byArticle = lines.filter((line) => !isEmptyLine(line) && !take(same(line.upd_name || line.name), (row) => text(row.upd_name) || text(row.name)));
+  byArticle.forEach((line) => take(same(line.article), (row) => splitArticleMaker(text(row.article)).article));
+  return left;
 }
 
 /** The row with its quantity in doubt: the cell is empty, the number read waits beside. */

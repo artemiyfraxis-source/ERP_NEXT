@@ -1,0 +1,149 @@
+/* «Прочитать заново»: a stored УПД scan that was not read, or read badly, is read once more — nobody uploads the same
+   file again. Shared by «Склад → Поставка» and «Принять по УПД». */
+import { useEffect, useRef, useState } from "react";
+import { api, ApiError, failureText, type WarehouseReceiptScan, type WarehouseScanJob } from "./api";
+import { plural } from "./format";
+
+/** A reading with what the server may add to it; an older answer has none of the three. */
+export type ReadScan = WarehouseReceiptScan & {
+  /** the reading is not whole: what stopped it, in Russian */
+  failure?: { reason?: string; causes?: Array<{ reason?: string }> } | null;
+  /** the delivery of the scan is being accepted or is closed: the reading was not stored in it */
+  settled?: boolean;
+  /** «Прочитать заново»: which of the two readings stayed, and their row counts */
+  reread?: { shown: "old" | "new"; rows: number; rows_before: number } | null;
+};
+
+const POLL_MS = 1500;
+/** As the wait for a first reading: a model reads a page in 8–100 s, its fallback longer. */
+const WAIT_MS = 240_000;
+
+/** Jobs nobody has answered yet, by scan link: the server may be finishing one, and it is asked before a new paid
+ *  reading. Kept outside the windows, so a closed and reopened one still knows. */
+const unanswered = new Map<string, string>();
+export function keepUnanswered(job: Pick<WarehouseScanJob, "id" | "status" | "result" | "scan_file">) {
+  if (job.scan_file && !job.result && job.status !== "failed") unanswered.set(job.scan_file, job.id);
+}
+export const forgetUnanswered = () => unanswered.clear();
+
+const rowsWord = (count: number) => `${count} ${plural(count, ["строка", "строки", "строк"])}`;
+
+/** WHY a reading is not whole, for the storekeeper; "" — it is (or nothing says otherwise). */
+export function scanTrouble(answer: ReadScan): string {
+  if (answer.settled) return "";
+  const reason = answer.failure?.reason || [...new Set((answer.failure?.causes ?? []).map((cause) => cause.reason).filter(Boolean))].join("; ");
+  const rows = answer.lines?.length ?? 0;
+  if (!reason && rows) return "";
+  const note = (answer.note ?? "").trim().replace(/\.$/, "");
+  if (!note) return reason ? `${rows ? "Прочитано не всё" : "Скан не прочитан"}: ${reason}` : "";
+  return reason && !note.toLocaleLowerCase("ru").includes(reason.toLocaleLowerCase("ru")) ? `${note}. Причина: ${reason}` : note;
+}
+
+/** What came of «Прочитать заново»; `earlier` — the answer of the reading that was still unanswered. */
+export function rereadResult(answer: ReadScan, earlier: boolean): { text: string; tone: "ok" | "warn" } {
+  if (answer.settled) return { text: "Поставка уже принимается — чтение в неё не записано", tone: "warn" };
+  const read = answer.reread;
+  if (read?.shown === "old") return { text: `Новое чтение не лучше прежнего — оставлено прежнее: ${rowsWord(read.rows_before)}`, tone: "warn" };
+  if (read) return { text: `Прочитано заново: ${rowsWord(read.rows)} (было ${read.rows_before})`, tone: "ok" };
+  return { text: `${earlier ? "Дочитано прежнее чтение" : "Прочитано заново"}: ${rowsWord(answer.lines?.length ?? 0)}`, tone: "ok" };
+}
+
+/** Two answers with the same print fill a form the same way. */
+export const readingPrint = (answer: WarehouseReceiptScan) => JSON.stringify([
+  answer.recognised,
+  (answer.lines ?? []).map((line) => [line.upd_name || line.name, line.article, line.quantity, line.unit, line.check ?? ""]),
+]);
+
+export interface RereadNotice { file: string; text: string; tone: "ok" | "warn" | "bad" }
+
+/** One «Прочитать заново» at a time. `read` answers with the reading, or null: refused, timed out (the notice says
+ *  why), or no longer waited for — `stop`, a closed window: then nothing more is asked and nothing is applied. */
+export function useScanReread(scanJob: (id: string) => Promise<WarehouseScanJob>) {
+  const [running, setRunning] = useState<{ file: string; since: number } | null>(null);
+  const [notice, setNotice] = useState<RereadNotice | null>(null);
+  const run = useRef(0);
+  const busy = useRef(false);
+  useEffect(() => () => { run.current += 1; }, []);
+
+  function stop() {
+    run.current += 1;
+    busy.current = false;
+    setRunning(null);
+    setNotice(null);
+  }
+
+  async function read(file: string): Promise<{ answer: ReadScan; earlier: boolean } | null> {
+    if (busy.current) return null;
+    busy.current = true;
+    const mine = ++run.current;
+    const alive = () => run.current === mine;
+    setRunning({ file, since: Date.now() });
+    setNotice(null);
+    try {
+      let job: WarehouseScanJob | null = null;
+      const before = unanswered.get(file);
+      if (before) {
+        try {
+          job = await scanJob(before);
+        } catch (reason) {
+          if (!(reason instanceof ApiError && reason.status === 404)) throw reason; // 404 — gone or another person's
+        }
+        if (!alive()) return null;
+        if (!job || job.status === "failed") { unanswered.delete(file); job = null; }
+      }
+      const earlier = job !== null;
+      if (!job) {
+        job = await api<WarehouseScanJob>("/api/stock/receipts/scan-reread", { method: "POST", body: JSON.stringify({ file }) });
+        keepUnanswered({ ...job, scan_file: file });
+        if (!alive()) return null;
+      }
+      const deadline = Date.now() + WAIT_MS;
+      for (;;) {
+        if (job.result) { unanswered.delete(file); return { answer: job.result as ReadScan, earlier }; }
+        if (job.status === "failed") { unanswered.delete(file); throw new Error(job.error || "Не удалось прочитать скан заново"); }
+        if (Date.now() >= deadline) throw new Error("Ответа нет 4 минуты. «Прочитать заново» сначала проверит, не дочитал ли сервер");
+        await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
+        if (!alive()) return null;
+        job = await scanJob(job.id);
+        if (!alive()) return null;
+      }
+    } catch (reason) {
+      if (alive()) {
+        setNotice({ file, tone: "bad", text: reason instanceof ApiError && reason.status === 409
+          ? "Этот скан уже читается — подождите минуту и нажмите «Прочитать заново»"
+          : failureText(reason, "Не удалось прочитать скан заново") });
+      }
+      return null;
+    } finally {
+      if (alive()) { busy.current = false; setRunning(null); }
+    }
+  }
+
+  return { running, notice, say: setNotice, read, stop };
+}
+
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((now - since) / 1000));
+  return <span className="tabular" aria-hidden="true"> · прошло {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>;
+}
+
+/** Under the scan it belongs to: why it is not whole, the wait, what came of it. `others` — this person has no button:
+ *  who reads again. */
+export function ScanReadingLines({ reread, file, trouble, others }: {
+  reread: ReturnType<typeof useScanReread>; file: string; trouble: string; others: boolean;
+}) {
+  const { running, notice, stop } = reread;
+  const shown = notice && notice.file === file ? notice : null;
+  return <>
+    {running && <p className="wr-scan-status" role="status">Читаю… до 4 минут<Elapsed since={running.since} />{" "}
+      <button type="button" className="rg-link" onClick={stop}>Не ждать</button></p>}
+    {shown && <p className={shown.tone === "ok" ? "wr-scan-status" : shown.tone === "warn" ? "warning-inline wr-expected" : "wr-scan-status error"} role="status">{shown.text}</p>}
+    {!running && trouble && <p className="warning-inline wr-expected" role="status">{trouble}</p>}
+    {others && <p className="wr-scan-status">Повторное чтение запускает кладовщик</p>}
+  </>;
+}
