@@ -232,31 +232,34 @@ def _of_kind(customer: CustomerSummary, kind: str, values: Sequence[OldValue]) -
     others = {value.id: _Known(value.usage.value, value.usage.extra, value_id=value.id) for value in values if not is_pickup(value.usage.value)}
     known = list(records)  # записи и то, что уже предложено добавить
     found: dict[str, Proposal] = {}
+    asked: list[tuple[OldValue, str]] = []  # решает человек: (значение, отказ записи); подсказка — когда ясно, что добавят
     # Сначала то, чем пользуются чаще: оно и станет записью. У людей — сперва кто с телефоном, у равных — кто записан полнее.
     for value in sorted(values, key=lambda item: (kind == "contact" and not item.usage.extra, -item.usage.uses, -len(item.usage.value), -_latest(item), item.id)):
         text, phone = value.usage.value, value.usage.extra
         if is_pickup(text):
             found[value.id] = Proposal("hidden", "это способ доставки")
             continue
-        rest = [*records, *(item for key, item in others.items() if key != value.id)]
-        twin = _twin(value, known, rest)
+        twin = _twin(value, known, [*records, *(item for key, item in others.items() if key != value.id)])
         if twin is not None:
             found[value.id] = Proposal("same", "тот же адрес" if kind == "address" else "то же имя", twin.record_id, twin.value_id)
             continue
         refusal = _refusal(address_fields, {"text": text}) if kind == "address" else _refusal(contact_fields, {"person": text, "phone": phone})
-        similar = any(like(value, item) for item in known)
-        hint = _hint([like(value, item) for item in rest]) if similar or refusal else None  # и среди строк ниже: второй подходящий бывает там
         if refusal:
-            found[value.id] = replace(hint, why=refusal) if hint else Proposal(None, refusal)
+            asked.append((value, refusal))
         elif _key(kind, _Known(text, phone)) in gone:
             found[value.id] = Proposal(None, "такая запись убрана в архив")
-        elif hint is not None:
-            found[value.id] = hint
+        elif any(like(value, item) for item in known):
+            asked.append((value, ""))
         elif kind == "address" and not _numbers(_address_words(text)):
             found[value.id] = Proposal(None, "в адресе нет номера дома")
         else:
             found[value.id] = Proposal("added")
             known.append(others[value.id])
+    for value, refusal in asked:
+        # Называют то, что можно выбрать, — записи и строки, которые добавят, где бы они ни стояли, — и то же имя с другим телефоном: их двое.
+        namesakes = [item for item in others.values() if kind == "contact" and item.value_id != value.id and item not in known and equal_text(value.usage.value, item.text)]
+        hint = _hint([like(value, item) for item in (*known, *namesakes)])
+        found[value.id] = replace(hint, why=refusal) if hint and refusal else hint or Proposal(None, refusal)
     return found
 
 

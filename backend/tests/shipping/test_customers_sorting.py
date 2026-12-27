@@ -191,6 +191,14 @@ def test_initials_that_fit_two_name_both_of_them():
         assert OLEG in initials.why and "Берёзкин Остап" in initials.why, initials
 
 
+def test_a_row_that_is_not_decided_itself_is_not_offered_to_be_the_same():
+    """Похожа и запись, и соседняя строка, которую тоже решает человек: выбрать можно только запись — она одна и названа."""
+    home, short, long = proposed("address", (HOME, ""), (SAME_HOME, ""), (f"{HOME}, спросить на вахте", ""))
+    assert [(item.decision, item.value_id) for item in (home, short, long)] == [("added", None), (None, "v0"), (None, "v0")]
+    _, initials, anna = proposed("contact", (OLEG, PHONE), ("О. Берёзкин", PHONE), ("Лютикова Анна", PHONE))
+    assert [(item.decision, item.value_id) for item in (initials, anna)] == [(None, "v0"), (None, "v0")]
+
+
 def test_the_nearest_of_similar_addresses_is_named():
     rows = [(f"г. Тула, ул. Мира, д. {number}", "") for number in (5, 7, 9)]
     (found,) = proposed("address", ("г. Тула, ул. Мира, д. 7, вход со двора", ""), records=rows)
