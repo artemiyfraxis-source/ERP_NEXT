@@ -8,8 +8,17 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
 @media (max-width: 1599px) {
   .projects-table table th, .projects-table table td { padding-left: 6px !important; padding-right: 6px !important; }
 }
+@media (min-width: 1600px) and (max-width: 1899px) {
+  .projects-table table th, .projects-table table td { padding-left: 8px !important; padding-right: 8px !important; }
+}
+@media (max-width: 1399px) {
+  .projects-table table th, .projects-table table td { padding-left: 4px !important; padding-right: 4px !important; }
+}
 /* «Блокер» и «Дальше» переносятся на вторую строку, но не раздувают таблицу (общий `.grid td.text` держит 220 px). */
 .projects-table .grid td.text { min-width: 0; max-width: 140px; }
+/* «Дальше»: ширину задаёт ProjectsTable.tsx (`NEXT_WIDTH`), общие 140 / 200 px её не режут. */
+.projects-table .grid td.text:has(> .cell-wrap > .projects-next-cell) { max-width: none; }
+.projects-next-cell { font-weight: 500; }
 .projects-table .projects-next { padding: 0; min-height: 0; text-align: left; white-space: normal; font: inherit; font-weight: 500; }
 /* От 1500 px (владелец, 10.12.2026: на 27" таблица занимала левую половину, «Блокер» рвался на 3 строки): ширину текстовых колонок
    задаёт `grow` в ProjectsTable.tsx, здесь снимаем 140 px и две строки прежней раскладки под 1366. */

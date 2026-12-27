@@ -1,9 +1,12 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { DeliveryValues, ItemAddressee, Principal } from "./api";
 import { isPickup } from "./carriers";
+import { customersApi } from "./customersApi";
 import { formatDay, formatNumber, toNumber } from "./format";
-import { NextStep } from "./ProjectNextStep";
-import type { ProjectNow } from "./projectsApi";
+import { NextSteps } from "./ProjectNextStep";
+import { canSee } from "./navigation";
+import { nextSteps, type ProjectNow } from "./projectsApi";
+import { goToSection } from "./projectsShared";
 
 /* Строка фактов карточки проекта (UX-проход 09.12.2026, макет manager 02): заказчик, срок, сколько осталось, приход
    комплектующих, изготовлено / отгружено из тиража и доставка — всё, что менеджер раньше собирал по пяти разделам. */
@@ -21,8 +24,8 @@ function leftText(now: ProjectNow): string {
   return left < 0 ? `просрочен ${-left} раб. дн.` : `${left} раб. дн.`;
 }
 
-function Fact({ label, children, tone, wide }: { label: string; children: ReactNode; tone?: string; wide?: boolean }) {
-  return <div className={`pf-fact${wide ? " pf-wide" : ""}`}>
+function Fact({ label, children, tone, wide, wrap }: { label: string; children: ReactNode; tone?: string; wide?: boolean; wrap?: boolean }) {
+  return <div className={`pf-fact${wide ? " pf-wide" : ""}${wrap ? " pf-wrap" : ""}`}>
     <span className="pf-label">{label}</span>
     <span className={`pf-value${tone ? ` tone-${tone}` : ""}`}>{children}</span>
   </div>;
@@ -30,8 +33,25 @@ function Fact({ label, children, tone, wide }: { label: string; children: ReactN
 
 const dash = <span className="muted">—</span>;
 
-export function ProjectFactsStrip({ now, customer, delivery, principal, openGenerator, editDeadline, editDelivery }: {
-  now: ProjectNow | null; customer: string; delivery: ItemAddressee[] | null; principal: Principal;
+/** Карточка заказчика справочника, если название на проекте к ней ведёт и раздел «Заказчики» читателю открыт; иначе — текст. */
+function CustomerFact({ project, customer, principal }: { project: string; customer: string; principal: Principal }) {
+  const [found, setFound] = useState<{ key: string; id: string } | null>(null);
+  const allowed = canSee(principal, "shipping") || canSee(principal, "shipping_goods");  // право раздела «Заказчики»
+  const key = JSON.stringify([project, customer]);
+  useEffect(() => {
+    if (!allowed || !project || !customer) return;
+    let live = true;
+    customersApi.ofProject(project).then((owner) => { if (live) setFound(owner?.customer ? { key, id: owner.customer.id } : null); })
+      .catch(() => { if (live) setFound(null); });  // не ответили — название остаётся текстом
+    return () => { live = false; };
+  }, [allowed, project, customer, key]);
+  if (allowed && found?.key === key) return <button type="button" className="link-button pf-edit" title={`${customer} — открыть карточку заказчика`}
+    onClick={() => goToSection("customers", { customer: found.id })}>{customer}</button>;
+  return <span title={customer}>{customer}</span>;
+}
+
+export function ProjectFactsStrip({ project, now, customer, delivery, principal, openGenerator, editDeadline, editDelivery }: {
+  project: string; now: ProjectNow | null; customer: string; delivery: ItemAddressee[] | null; principal: Principal;
   /** «Дальше» = «Выпустить ТК»: генератор — вкладка этой же карточки. */
   openGenerator?: () => void;
   /** Есть — срок правится из строки фактов (окно «Дедлайн»). */
@@ -40,6 +60,7 @@ export function ProjectFactsStrip({ now, customer, delivery, principal, openGene
   editDelivery?: () => void;
 }) {
   const left = now?.work_days_left;
+  const over = toNumber(now?.over_shipped ?? "") ?? 0;
   // «Горит» — правило сервера (`burning`, общее со списком и главной); жёлтым — до 12 рабочих дней.
   const leftTone = left === null || left === undefined ? "" : now?.burning ? "danger" : left <= 12 ? "warn" : "";
   const of = (part: string | undefined, whole: string | undefined) => (toNumber(whole ?? "") ?? 0) > 0 ? `${formatNumber(part ?? "0")} из ${formatNumber(whole ?? "0")}` : "";
@@ -53,7 +74,7 @@ export function ProjectFactsStrip({ now, customer, delivery, principal, openGene
     .map(([label, text]) => `${label}: ${text === null ? "разные по КБ" : text || "—"}`).join("\n");
   const deliveryEmpty = !pickup && !differs && !deliveryParts.some((part) => part.text);
   return <div className="pf-strip" aria-label="Факты проекта">
-    <Fact label="Заказчик" wide>{customer ? <span title={customer}>{customer}</span> : dash}</Fact>
+    <Fact label="Заказчик" wide>{customer ? <CustomerFact project={project} customer={customer} principal={principal} /> : dash}</Fact>
     <Fact label="Дедлайн">
       {editDeadline
         ? <button type="button" className="link-button pf-edit" title="Изменить дедлайн" onClick={editDeadline}>{now?.deadline ? formatDay(now.deadline) : "задать"}</button>
@@ -62,10 +83,11 @@ export function ProjectFactsStrip({ now, customer, delivery, principal, openGene
     <Fact label="Осталось" tone={leftTone}>{now && leftText(now) ? leftText(now) : dash}</Fact>
     <Fact label="Приход комплектующих">{now?.kit_eta ? formatDay(now.kit_eta) : dash}</Fact>
     <Fact label="Изготовлено">{now && of(now.made, now.ordered) ? of(now.made, now.ordered) : dash}</Fact>
-    <Fact label="Отгружено">{now && of(now.shipped, now.ordered) ? of(now.shipped, now.ordered) : dash}</Fact>
+    <Fact label="Отгружено">{now && of(now.shipped, now.ordered) ? <>{of(now.shipped, now.ordered)}
+      {over > 0 && <span className="now-over" title={`Сверх тиража уехало ${formatNumber(over)} шт`}>+{formatNumber(over)}</span>}</> : dash}</Fact>
     {/* То же действие, что в строке списка: серверный шаг и место, то же правило доступа (`ProjectNextStep`). */}
-    <Fact label="Дальше">{now?.next_step
-      ? <NextStep project={now.project} step={now.next_step} place={now.next_place} principal={principal} className="pf-edit"
+    <Fact label="Дальше" wrap>{now?.next_step
+      ? <NextSteps project={now.project} steps={nextSteps(now)} principal={principal} className="pf-edit"
         here={openGenerator ? { tc: openGenerator } : undefined} />
       : dash}</Fact>
     {delivery !== null && <Fact label="Доставка" wide>
