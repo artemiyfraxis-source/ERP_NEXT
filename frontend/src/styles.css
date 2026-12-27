@@ -607,6 +607,7 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .wr-scan-status { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
 .wr-scan-status.error { color: var(--fg-red-6); }
 .wr-scan-status a { margin-left: 8px; }
+@media (pointer: coarse) { .wr-scan-status .rg-link, .upd-match-note button { min-height: 44px; } }
 /* «Сканер с любого ПК»: окно установки агента и выбор ПК. */
 .scan-agent h2 { margin: 0 0 8px; }
 .scan-agent-points { margin: 0 0 10px; padding-left: 18px; font-size: 14px; }

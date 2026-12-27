@@ -12,13 +12,16 @@ import { PageWindow } from "./PageWindow";
 import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDelivery";
 import { expectedBanner } from "./receivingByUpdLogic";
 import { ScanDeviceLine, useScanAgent } from "./ScanAgent";
-import { useCanScan } from "./rights";
+import { useCanAct, useCanScan } from "./rights";
+import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, readingPrint, rereadResult, rowsPrint, rowsWord, scanTrouble, useScanReread, type ReadScan } from "./scanReread";
+import { unglued, type LostScan } from "./useUpdScan";
+import { HandKey } from "./VnaHandKey";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 
 import {
   GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
-  listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
+  isEmptyLine, markAsRead, rereadRule, listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
   labelCount, lineFromLot as lotLine, lineTitle, ruleWords, takeOffer, loadUnresolved, mergeHeader, refreshDoubts, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
@@ -44,6 +47,7 @@ const DOC_KEYS = ["upd_number", "upd_date", "invoice_number", "invoice_date", "p
 const RECOGNISE_WAIT_MS = 240_000;
 /** Almost every delivery is bought production material (walk 09.12): the category every row takes unless it has its own. */
 const DEFAULT_GRN: GrnInput = { grn_category: "PPM", grn_context: {}, expiry_required: false };
+const NOTHING_LAID = { print: "", rows: rowsPrint([]) };
 const EXPECTED_409 = "Позиция ожидается в Приёмке:";
 const POSITIONS = ["позицию", "позиции", "позиций"] as const;
 const LABELS = ["этикетку", "этикетки", "этикеток"] as const;
@@ -60,6 +64,8 @@ function PrinterIcon() {
 /** The scan stopped before its answer: the storekeeper cancelled, or it did not come in time. */
 class ScanStopped extends Error {}
 
+/** What «Прочитать заново» brought and did not lay by itself. */
+type Fresh = { answer: ReadScan; text: string; tone: "ok" | "warn"; offer: boolean; ending?: string };
 /** An ERP confirmation; `tone` «primary» — a conscious repeat (print again, accept again), not a dangerous act. */
 type Ask = { title: string; text: string; yes: string; run: () => void; tone?: "primary" };
 
@@ -123,13 +129,41 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   // merged answer repeats the earlier ones (26.10: the second sheet came back as 7 doubles + 1 new line).
   const scanLinesRef = useRef(0);
   const scanJobId = useRef<string | null>(null);
-  const scanAborted = useRef(false);
+  /** One reading at a time: a new one, another delivery and the closed window make the answers of the earlier one nobody's
+   *  (taken at the START of a read, asked before every apply); «Отменить» stops the run but its file stays known. */
+  const scanRun = useRef(0);
+  const scanStopped = useRef(0);
+  const scanAlive = (run: number) => scanRun.current === run && scanStopped.current !== run;
+  const beginScan = () => { scanRun.current += 1; return scanRun.current; };
+  useEffect(() => () => { scanRun.current += 1; deliveryRun.current += 1; }, []);
   const scanAgent = useScanAgent(warehouseApi.startScanJob);
   const canScan = useCanScan();
+  // «Прочитать заново» is the warehouse's right, and its answer is polled by the scanning one: others read the reason
+  const canReread = useCanAct("warehouse") && canScan;
+  const reread = useScanReread(warehouseApi.scanJob);
+  // why the reading of the attached scan is not whole; a stored file whose reading did not arrive
+  const [trouble, setTrouble] = useState({ file: "", text: "" });
+  const [lost, setLost] = useState<LostScan | null>(null);
+  /** How many rows the readings of the attached document laid, and what they put in the header: `rereadRule`. */
+  const laidRef = useRef(0);
+  /** The reading that lies in the table (`readingPrint`), and its rows; null — the table holds no one reading: the stored
+   *  one may be another (it was read again and left beside, or read in «Приёмка»). */
+  const tableReading = useRef<{ print: string; rows: string } | null>(NOTHING_LAID);
+  const scanHeaderRef = useRef<Partial<ReceiptHeader>>({});
+  /** The last «Прочитать заново» that did not go into the table: shown beside it. `offer` — it may take the place of the
+   *  rows after a yes, for as long as nobody touches them. */
+  const [fresh, setFresh] = useState<Fresh | null>(null);
+  /** Bumped when the window goes to another delivery; the deliveries (and scans) of which something went to «Принять» in
+   *  «Приёмка» — remembered while the window lives: a new reading never lays them again. */
+  const deliveryRun = useRef(0);
+  const receivedRef = useRef(new Set<number | string>());
+  const expectedRun = useRef(0);
   const [checkingRules, setCheckingRules] = useState<Set<string>>(() => new Set());
   // The scanned УПД matches lines awaited in «Приёмка»: they are accepted there (ВК, ГРН, закрытие заказа), not here.
   const [expected, setExpected] = useState<{ delivery: UpdDelivery; text: string } | null>(null);
   const [inReceiving, setInReceiving] = useState<UpdDelivery | null>(null);
+  const inReceivingRef = useRef(inReceiving);
+  inReceivingRef.current = inReceiving;
   const root = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const pendingFocus = useRef<{ row: number; key: LineKey } | null>(null);
@@ -418,133 +452,292 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
 
   /** A sheet (or several) came: the first one is the scan itself, the next ones are glued to the earlier pages into
    *  ONE PDF by the server, and the merged document's answer is what fills the form. */
-  async function takePages(results: WarehouseReceiptScan[]) {
+  async function takePages(results: ReadScan[], run: number) {
     setScanEdo(false);
     const pages = [...scanPagesRef.current, ...results.map((result) => result.scan_file)];
     if (pages.length < 2) {
       setScanPages(pages);
       applyScanResult(results[0]);
       scanLinesRef.current = (results[0].lines ?? []).length;
-      checkExpected(results[0], pages.length, false);
+      if (!results[0].settled) checkExpected(results[0], pages.length, false);
       return;
     }
-    const merged = await answerOf(await warehouseApi.mergeScans(pages));
+    const merged = await glue(pages, results, run);
     setScanPages(pages);
     const all = merged.lines ?? [];
     const known = Math.min(scanLinesRef.current, all.length);
     linesRef.current = refreshDoubts(linesRef.current, all.slice(0, known));
-    applyScanResult({ ...merged, lines: all.slice(known) });
+    applyScanResult({ ...merged, lines: all.slice(known) }, merged);
     scanLinesRef.current = all.length;
+    if (merged.settled) return;
+    // an earlier reading stands beside the table: now it is the whole document's
+    setFresh((shown) => shown && { answer: merged, text: `Прочитаны все листы: ${rowsWord(all.length)}`, tone: "ok", offer: false,
+      ending: "В таблицу добавлены только строки нового листа — остальные сверьте с чтением" });
     checkExpected(merged, pages.length, false);
+  }
+
+  /** The sheets as one document, read. It failing, the last sheet stays known with its reading: «Прочитать заново» glues
+   *  it once more. */
+  async function glue(pages: string[], results: ReadScan[], run: number): Promise<ReadScan> {
+    try {
+      return await answerOf(await warehouseApi.mergeScans(pages), run, { before: [], pages });
+    } catch (reason) {
+      if (scanRun.current === run) setLost((known) => (known?.pages ? known : unglued(results)));
+      throw reason;
+    }
+  }
+
+  /** Something of this delivery is, or may be, on stock: accepted here, sent from «Приёмка», or it was started earlier
+   *  and what became of it there is not known. */
+  const delivered = () => Boolean(receiptRef.current || inReceivingRef.current)
+    || receivedRef.current.has(deliveryRun.current) || receivedRef.current.has(scanFileRef.current);
+  const ruleNow = () => rereadRule(linesRef.current, laidRef.current, delivered());
+
+  /** «Прочитать заново»: the lost file, else the attached scan. The new reading never changes the rows by itself: an
+   *  empty table takes it as a first reading, untouched rows are replaced whole after a yes, else it is shown beside. */
+  async function rereadScan() {
+    const target = lost;
+    const file = target?.file ?? scanFileRef.current;
+    const delivery = deliveryRun.current;
+    const scanAtPress = scanFileRef.current;
+    let whole: ReadScan | undefined = target?.read;
+    let earlier = false;
+    if (!whole) {
+      const done = await reread.read(file);
+      if (!done || deliveryRun.current !== delivery || scanFileRef.current !== scanAtPress) return;
+      whole = done.answer;
+      earlier = done.earlier;
+      if (whole.settled) { reread.say({ file, ...rereadResult(whole, earlier) }); return; }
+    }
+    setScanError("");
+    let pages = target?.pages ?? scanPagesRef.current;
+    if (target && !target.pages) {
+      const sheets = [...target.before, whole];
+      pages = [...pages, ...sheets.map((sheet) => sheet.scan_file)];
+      if (pages.length > 1) {
+        const run = beginScan();
+        setScanning(true);
+        try {
+          whole = await glue(pages, sheets, run);
+        } catch (reason) {
+          scanFailed(reason, "Не удалось разобрать УПД", run);
+          return;
+        } finally {
+          scanEnded(run);
+        }
+      }
+    }
+    const answer = whole;
+    setLost(null);
+    if (target) { setScanEdo(false); setScanPages(pages); }
+    scanFileRef.current = answer.scan_file;
+    setScanFile(answer.scan_file);
+    const said = rereadResult(answer, earlier, linesRef.current.filter((line) => !isEmptyLine(line)).length);
+    if (answer.settled) { reread.say({ file: answer.scan_file, ...said }); return; }
+    const rule = ruleNow();
+    const rows = (answer.lines ?? []).length;
+    setFresh(null);
+    if (rule === "lay") { layReading(answer); reread.say({ file: answer.scan_file, ...said }); return; }
+    setTrouble({ file: answer.scan_file, text: scanTrouble(answer) });
+    scanLinesRef.current = rows; // «+ Страница» adds the next sheet's rows only
+    // the stored reading stayed, and the untouched table is filled from that very one: there is nothing to show
+    if (rule === "ask" && answer.reread?.shown === "old" && readingPrint(answer) === tableReading.current?.print) reread.say({ file: answer.scan_file, ...said });
+    else setFresh({ answer, ...said, offer: rows > 0 });
+  }
+
+  /** The reading goes into a table without rows, exactly as a first one; what an earlier reading put in the header and
+   *  nobody changed gives way to it. */
+  function layReading(answer: ReadScan) {
+    const found = applyScan(emptyHeader(), [], { ...answer, lines: [] }).header;
+    const header = { ...headerRef.current };
+    for (const [key, value] of Object.entries(scanHeaderRef.current) as Array<[HeaderKey, string]>) {
+      // the ИНН belongs to the supplier: it goes with him
+      if (header[key] === value && (found[key].trim() || (key === "supplier_inn" && found.supplier.trim()))) header[key] = "";
+    }
+    headerRef.current = header;
+    applyScanResult(answer);
+    scanLinesRef.current = (answer.lines ?? []).length;
+    checkExpected(answer, Math.max(1, scanPagesRef.current.length), false);
+  }
+
+  /** «Заменить»: ALL rows go, the new reading is laid. A row touched since the question — nothing is replaced. */
+  function replaceRows({ answer, text, tone }: Fresh) {
+    if (ruleNow() !== "ask" || scanFileRef.current !== answer.scan_file) { setFresh((shown) => shown && { ...shown, offer: false }); return; }
+    timers.current.forEach((timer) => window.clearTimeout(timer));
+    timers.current.clear();
+    linesRef.current = [emptyLine()];
+    noneLaid();
+    setPlaceRow(null);
+    setFresh(null);
+    layReading(answer);
+    reread.say({ file: answer.scan_file, text, tone });
   }
 
   /** «Эти позиции ожидаются в Приёмке»: the whole document laid over the waiting list (a storekeeper without the
    *  «Приёмка» right gets 403 — no banner; the double-count guard of «Принять» still holds). */
   function checkExpected(answer: WarehouseReceiptScan, pages: number, edo: boolean) {
     setExpected(null);
+    expectedRun.current += 1;
+    const run = expectedRun.current;
     void receivingApi.updProposal(answer, { warehouse: headerRef.current.warehouse }).then((proposal) => {
       const text = expectedBanner(proposal);
-      if (text) setExpected({ delivery: { scan: answer, proposal, pages, edo }, text });
+      if (text && expectedRun.current === run) setExpected({ delivery: { scan: answer, proposal, pages, edo }, text });
     }).catch(() => undefined);
   }
 
-  /** Accepted in «Приёмка»: the grid rows of those УПД rows leave the form, so nothing is counted twice. */
-  function acceptedInReceiving(accepted: string[], delivery: UpdDelivery) {
-    const taken = new Set(accepted);
-    const names = new Set(delivery.proposal.rows.filter((row) => row.lines.some((id) => taken.has(id)))
-      .map((row) => norm(row.upd_name || row.name)).filter(Boolean));
-    // a row whose answer did not arrive may be on stock here already: it stays to be resent
-    setLines((current) => withTrailingBlank(current.filter((line) => line.accepted || line.unknown || !names.has(norm(line.upd_name || line.name)))));
-    setExpected(null);
-    setNote(`Принято в Приёмке: ${pluralLines(accepted.length)} — их строки убраны из таблицы`);
+  /** «Принять» of the «Приёмка» window went out: from now on something of this delivery may be on stock there. */
+  function sentInReceiving(delivery: UpdDelivery) {
+    for (const key of [deliveryRun.current, scanFileRef.current, delivery.scan.scan_file]) if (key !== "") receivedRef.current.add(key);
   }
 
-  /** The answer of a done job: the server reads the УПД after the scan is in, «Распознаю УПД…» meanwhile. */
-  async function answerOf(first: WarehouseScanJob): Promise<WarehouseReceiptScan> {
+  /** Accepted in «Приёмка»: the grid rows of those УПД rows leave the form, so nothing is counted twice. `current` — what
+   *  that window accepted by: it may have read the scan again since it was opened from `start`. */
+  function acceptedInReceiving(accepted: string[], start: UpdDelivery, current: UpdDelivery) {
+    const taken = new Set(accepted);
+    const names = new Set([start, current].flatMap((delivery) => delivery.proposal.rows).filter((row) => row.lines.some((id) => taken.has(id)))
+      .map((row) => norm(row.upd_name || row.name)).filter(Boolean));
+    // a row whose answer did not arrive may be on stock here already: it stays to be resent
+    const stays = (line: ReceiptLine) => Boolean(line.accepted || line.unknown) || !names.has(norm(line.upd_name || line.name));
+    const removed = linesRef.current.filter((line) => !stays(line)).length;
+    setLines((shown) => withTrailingBlank(shown.filter(stays)));
+    setExpected(null);
+    setNote(`Принято в Приёмке: ${pluralLines(accepted.length)} — ${removed >= accepted.length ? "их строки убраны из таблицы"
+      : `строк убрано из таблицы: ${removed}. Сверьте оставшиеся, чтобы не принять второй раз`}`);
+  }
+
+  /** The answer of a done job: the server reads the УПД after the scan is in, «Распознаю УПД…» meanwhile. A stored file
+   *  whose answer did not come is remembered — «Прочитать заново» reads it (`ahead` — what it was part of; null — an ЭДО file, no scan). */
+  async function answerOf(first: WarehouseScanJob, run: number, ahead: Omit<LostScan, "file"> | null = { before: [] }): Promise<WarehouseReceiptScan> {
     let current = first;
     const deadline = Date.now() + RECOGNISE_WAIT_MS;
-    for (;;) {
-      if (scanAborted.current) throw new ScanStopped("");
-      if (current.result) return current.result;
-      if (current.status === "failed") throw new Error(current.error || "Не удалось распознать УПД");
-      setScanStatus("recognising");
-      if (Date.now() >= deadline) {
-        if (current.scan_file) setScanFile(current.scan_file);
-        throw new ScanStopped("УПД не распознан за 4 мин — заполните вручную, скан прикреплён");
+    try {
+      for (;;) {
+        if (!scanAlive(run)) throw new ScanStopped("");
+        if (current.result) return current.result;
+        if (current.status === "failed") throw new Error(current.error || "Не удалось распознать УПД");
+        setScanStatus("recognising");
+        if (Date.now() >= deadline) {
+          if (current.scan_file) { setScanFile(current.scan_file); if (!ahead) setScanEdo(true); }
+          throw new ScanStopped("УПД не распознан за 4 мин — заполните вручную, скан прикреплён");
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, SCAN_POLL_MS));
+        if (!scanAlive(run)) throw new ScanStopped("");
+        current = await warehouseApi.scanJob(current.id);
       }
-      await new Promise((resolve) => window.setTimeout(resolve, SCAN_POLL_MS));
-      if (scanAborted.current) throw new ScanStopped("");
-      current = await warehouseApi.scanJob(current.id);
+    } catch (reason) {
+      if (ahead) keepUnanswered(current);
+      if (ahead && current.scan_file && scanRun.current === run) setLost({ file: current.scan_file, ...ahead });
+      throw reason;
     }
   }
 
-  function scanFailed(reason: unknown, fallback: string) {
-    if (scanAborted.current) return;
-    setScanError(reason instanceof Error && reason.message ? reason.message : fallback);
+  function scanFailed(reason: unknown, fallback: string, run: number) {
+    if (scanAlive(run)) setScanError(reason instanceof Error && reason.message ? reason.message : fallback);
+  }
+
+  function scanEnded(run: number) {
+    if (scanRun.current !== run) return;
+    setScanStatus("");
+    setScanning(false);
   }
 
   /** The answer comes seconds after the upload: it is laid over the table AS IT IS NOW (refs), never over the one of the
    *  upload's render — rows typed meanwhile stay, the recognised rows go into untouched rows and below (re-walk 10.12:
    *  rows typed in the first seconds were erased). */
-  function applyScanResult(result: WarehouseReceiptScan) {
+  function applyScanResult(result: ReadScan, whole: ReadScan = result) {
+    scanFileRef.current = result.scan_file;
+    setScanFile(result.scan_file);
+    // the delivery of this scan is being accepted or is closed: nothing of the reading goes into the form
+    if (whole.settled) { reread.say({ file: result.scan_file, ...rereadResult(whole, false) }); return; }
     const before = linesRef.current;
     const next = applyScan(headerRef.current, before, result);
+    for (const key of Object.keys(next.header) as HeaderKey[]) {
+      if (!headerRef.current[key].trim() && next.header[key].trim()) scanHeaderRef.current[key] = next.header[key];
+    }
     headerRef.current = next.header;
-    linesRef.current = withTrailingBlank(next.lines);
+    const marked = markAsRead(before, next.lines);
+    const laying = result.lines ?? [];
+    const earlier = (whole.lines ?? []).slice(0, (whole.lines ?? []).length - laying.length);
+    tableReading.current = marked.laid === laying.length && tableReading.current?.rows === rowsPrint(earlier)
+      ? { print: readingPrint(whole), rows: rowsPrint(whole.lines) } : null;
+    laidRef.current += marked.laid;
+    linesRef.current = withTrailingBlank(marked.lines);
     setHeader(next.header);
     setLines(linesRef.current);
-    setScanFile(result.scan_file);
-    setScanNote(result.note || `Распознано строк: ${next.added}`);
+    const why = scanTrouble(whole);
+    setTrouble({ file: result.scan_file, text: why });
+    setScanNote(why ? "" : result.note || `Распознано строк: ${next.added}`);
     setScanWarnings([result.missing, result.remark].flatMap((text) => text ? [text] : []));
     next.lines.forEach((line, index) => { if (line !== before[index] && line.article.trim()) lookup(index, line.article); });
   }
 
+  function noneLaid() {
+    laidRef.current = 0;
+    tableReading.current = NOTHING_LAID;
+  }
+
+  /** A new scan is taken: what was said of the earlier one leaves the screen. With no pages it starts another document:
+   *  rows of the earlier one are not its own, so a reading of it never takes their place. The next sheet of the same
+   *  document leaves the reading beside the table where it is — to compare with, no more to replace rows by. */
+  function forgetReading() {
+    const next = scanPagesRef.current.length > 0;
+    if (!next) noneLaid();
+    reread.stop();
+    setFresh((shown) => (next && shown ? { ...shown, offer: false } : null));
+    setLost(null);
+    setTrouble({ file: "", text: "" });
+  }
+
   async function scan(files: File[]) {
+    const run = beginScan();
+    forgetReading();
     setScanning(true);
     setError("");
     setScanError("");
-    scanAborted.current = false;
     try {
       if (files.some(isEdoFile)) {
         // ЭДО-файл (XML / ZIP из Диадока) — целый документ: он заменяет страницы скана, а не склеивается с ними.
         if (files.length > 1) throw new Error("Файл ЭДО — целый документ: выберите один файл");
-        const result = await answerOf(await warehouseApi.scanReceipt(files[0]));
+        const result = await answerOf(await warehouseApi.scanReceipt(files[0]), run, null);
         setScanPages([]);
+        noneLaid();
+        setFresh(null);
         setScanEdo(true);
         applyScanResult(result);
         checkExpected(result, 1, true);
         return;
       }
       const results: WarehouseReceiptScan[] = [];
-      for (const file of files) results.push(await answerOf(await warehouseApi.scanReceipt(file)));
-      await takePages(results);
+      for (const file of files) results.push(await answerOf(await warehouseApi.scanReceipt(file), run, { before: [...results] }));
+      await takePages(results, run);
     } catch (reason) {
-      scanFailed(reason, "Не удалось разобрать УПД");
+      scanFailed(reason, "Не удалось разобрать УПД", run);
     } finally {
-      setScanStatus("");
-      setScanning(false);
+      scanEnded(run);
       if (fileInput.current) fileInput.current.value = "";
     }
   }
 
   /** «Сканировать»: задание уходит на ПК склада, ответ опрашиваем каждые 1,5 с, не дольше 130 с. */
-  async function scanFromScanner(fresh = false) {
-    if (fresh) { setScanPages([]); setScanWarnings([]); setScanFile(""); setScanEdo(false); setExpected(null); }
+  async function scanFromScanner(again = false) {
+    const run = beginScan();
+    if (again) { setScanPages([]); setScanWarnings([]); setScanFile(""); setScanEdo(false); expectedRun.current += 1; setExpected(null); scanHeaderRef.current = {}; }
+    forgetReading();
     setScanning(true);
     setError("");
     setScanError("");
     setScanStatus("pending");
-    scanAborted.current = false;
     scanJobId.current = null;
     try {
       const job = await scanAgent.begin();
       if (!job) return; // нет агента / нужно выбрать ПК: открыто окно
+      if (!scanAlive(run)) { void warehouseApi.cancelScanJob(job.id).catch(() => undefined); return; }
       scanJobId.current = job.id;
       const deadline = Date.now() + SCAN_WAIT_MS;
       let current = job;
       for (;;) {
-        if (scanAborted.current) return;
-        if (current.status === "done") { await takePages([await answerOf(current)]); return; }
+        if (!scanAlive(run)) return;
+        if (current.status === "done") { await takePages([await answerOf(current, run)], run); return; }
         if (current.status === "failed") { setScanError(current.error || "Сканер не ответил"); return; }
         setScanStatus(current.status === "claimed" ? "claimed" : "pending");
         if (Date.now() >= deadline) {
@@ -553,24 +746,39 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           return;
         }
         await new Promise((resolve) => window.setTimeout(resolve, SCAN_POLL_MS));
-        if (scanAborted.current) return;
+        if (!scanAlive(run)) return;
         current = await warehouseApi.scanJob(job.id);
       }
     } catch (reason) {
-      scanFailed(reason, "Не удалось отсканировать УПД");
+      scanFailed(reason, "Не удалось отсканировать УПД", run);
     } finally {
-      scanJobId.current = null;
-      setScanStatus("");
-      setScanning(false);
+      if (scanRun.current === run) scanJobId.current = null;
+      scanEnded(run);
     }
   }
 
   function cancelScan() {
-    scanAborted.current = true;
+    scanStopped.current = scanRun.current;
     const id = scanJobId.current;
     if (id) void warehouseApi.cancelScanJob(id).catch(() => undefined);
     setScanStatus("");
     setScanning(false);
+  }
+
+  /** The window goes to another delivery: a scan or a reading on its way, and what they said, stay with the earlier one. */
+  function leaveScan() {
+    if (scanJobId.current) cancelScan();
+    scanRun.current += 1;
+    deliveryRun.current += 1;
+    expectedRun.current += 1;
+    forgetReading();
+    setFresh(null);
+    noneLaid();
+    scanHeaderRef.current = {};
+    setScanStatus("");
+    setScanning(false);
+    setScanError("");
+    setExpected(null);
   }
 
   function setReceiptDoc(doc: ReceiptDoc | null) {
@@ -587,8 +795,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       // rows of this delivery whose lot may be on stock come back locked, as they went, and are asked about at once
       const restored = loadUnresolved(id);
       epoch.current += 1;
+      leaveScan();
       setReceiptDoc(saved);
       setHeader(headerFromReceipt(saved));
+      scanFileRef.current = saved.scan_file ?? "";
       setScanFile(saved.scan_file ?? "");
       setScanNote(""); // of the scan taken before, not of this delivery
       setScanWarnings([]);
@@ -776,7 +986,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const joined = joinHeader(saved, headerRef.current, scanFileRef.current);
     headerRef.current = joined.header;
     setHeader(joined.header);
-    if (joined.scan !== scanFileRef.current) { scanFileRef.current = joined.scan; setScanFile(joined.scan); setScanPages([]); setScanEdo(false); }
+    if (joined.scan !== scanFileRef.current) { leaveScan(); scanFileRef.current = joined.scan; setScanFile(joined.scan); setScanPages([]); setScanEdo(false); }
     const restored = loadUnresolved(saved.id);
     const current = linesRef.current;
     const shown = new Set(current.flatMap((line) => (line.accepted ? [line.accepted.lotId] : [])));
@@ -953,8 +1163,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setGrn(DEFAULT_GRN);
     setLines([emptyLine()]);
     epoch.current += 1;
+    leaveScan();
     setReceiptDoc(null);
     earlierRef.current = [];
+    scanFileRef.current = "";
     setScanFile("");
     setScanPages([]);
     setScanEdo(false);
@@ -1198,6 +1410,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     </div>;
   }
   const pick = (code: string) => { if (placeRow !== null) patchLine(placeRow, (line) => editCell(line, "place", code)); };
+  const offering = fresh?.offer && rereadRule(lines, laidRef.current, delivered()) === "ask" ? fresh : null;
   const subtitle = [oldOnly ? "старые остатки, без документов" : scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
 
   return (
@@ -1253,15 +1466,18 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                   {scanFile
                     ? <span className="wr-scan-file">✓ {scanEdo ? "Файл ЭДО" : "Скан"}: {scanPages.length > 0 ? `${scanPages.length} стр. · ` : ""}<a href={scanFile} target="_blank" rel="noreferrer">открыть</a></span>
                     : <span className="wr-scan-none">не приложен</span>}
+                  {lost && lost.file !== scanFile && <span className="wr-scan-file">не прочитан: <a href={lost.file} target="_blank" rel="noreferrer">открыть</a></span>}
+                  {canReread && (lost || (scanFile && !scanEdo)) && <HandKey className="rg-link" disabled={scanning || docOff || busy || inFlight.size > 0 || Boolean(reread.running)}
+                    onPress={() => void rereadScan()}>Прочитать заново</HandKey>}
                   {canScan && (scanPages.length > 0 ? (
                     <>
-                      <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => void scanFromScanner()}>+ Страница</button>
-                      <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => void scanFromScanner(true)}>Сканировать заново</button>
+                      <button type="button" className="rg-link" disabled={scanning || docOff || Boolean(reread.running)} onClick={() => void scanFromScanner()}>+ Страница</button>
+                      <button type="button" className="rg-link" disabled={scanning || docOff || Boolean(reread.running)} onClick={() => void scanFromScanner(true)}>Сканировать заново</button>
                     </>
                   ) : (
-                    <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => void scanFromScanner()}>Сканировать</button>
+                    <button type="button" className="rg-link" disabled={scanning || docOff || Boolean(reread.running)} onClick={() => void scanFromScanner()}>Сканировать</button>
                   ))}
-                  <button type="button" className="rg-link" disabled={scanning || docOff} onClick={() => fileInput.current?.click()}>{scanning && !scanStatus ? "Разбираем УПД…" : "Файл…"}</button>
+                  <button type="button" className="rg-link" disabled={scanning || docOff || Boolean(reread.running)} onClick={() => fileInput.current?.click()}>{scanning && !scanStatus ? "Разбираем УПД…" : "Файл…"}</button>
                   <input ref={fileInput} type="file" hidden multiple disabled={docOff} aria-label="Файл УПД" accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" {...(phone ? { capture: "environment" as const } : {})}
                     onChange={(event) => { const files = Array.from(event.target.files ?? []); if (files.length) void scan(files); }} />
                 </div>
@@ -1303,6 +1519,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
               {scanStatus ? <> <a href="#" onClick={(event) => { event.preventDefault(); cancelScan(); }}>Отменить</a></> : null}
             </p>
           ) : null}
+          <ScanReadingLines reread={reread} file={lost?.file ?? scanFile} trouble={trouble.file === scanFile ? trouble.text : ""}
+            others={!canReread && !scanEdo && Boolean(lost || (scanFile && trouble.file === scanFile && trouble.text))} />
           {expected && (
             <p className="warning-inline wr-expected" role="status">
               {expected.text}{" "}
@@ -1310,6 +1528,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             </p>
           )}
           {scanWarnings.map((text) => <p key={text} className="warning-inline wr-expected" role="status">{text}</p>)}
+          {fresh && !offering && <NewReading answer={fresh.answer} text={fresh.text} ending={fresh.ending} />}
           <div className="wr-table-tools">
             <span className="rg-hint">Место — в первой строке (можно сканером), Enter копирует вниз · серым — по артикулу · Ctrl+V — блок из Excel</span>
             <span className="rg-spacer" />
@@ -1412,6 +1631,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           </div>
         </div>
       </PageWindow>}
+      {/* another question or window is open — this one waits for its turn */}
+      {offering && !ask && !closing && !inReceiving && <ReplaceQuestion count={laidRef.current} answer={offering.answer} text={offering.text}
+        also="Поля шапки, взятые из прежнего чтения, тоже обновятся." onKeep={() => setFresh({ ...offering, offer: false })} onReplace={() => replaceRows(offering)} />}
       {closing && <CloseDeliveryWindow id={closing.id} title={closing.title} warning={closing.warning} onClose={() => setClosing(null)}
         onDone={() => {
           const wasShown = closing.id === receipt?.id;
@@ -1421,7 +1643,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           setNote("Поставка закрыта");
         }} />}
       {inReceiving && <UpdDeliveryWindow start={inReceiving} onClose={() => setInReceiving(null)}
-        onDone={(done) => acceptedInReceiving(done.map((line) => line.id), inReceiving)} />}
+        taken={lines.some((line) => line.accepted) || receivedRef.current.has(deliveryRun.current)}
+        onSent={() => sentInReceiving(inReceiving)}
+        onDone={(done, current) => acceptedInReceiving(done.map((line) => line.id), inReceiving, current ?? inReceiving)} />}
     </PageWindow>
   );
 }

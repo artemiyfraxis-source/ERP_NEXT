@@ -153,8 +153,14 @@
   .wr-more-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .wr-window .wr-table { min-width: 1000px; }
 }
+@media (max-width: 640px) {
+  .wr-head { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .wr-head > .wr-supplier, .wr-head > .wr-scan-field, .wr-head > label:last-of-type, .wr-head > .wr-head-note { grid-column: 1 / -1; }
+}
 @media (pointer: coarse) {
-  .wr-head input, .wr-head select, .wr-more input, .wr-window .wr-table input, .wr-window .wr-table select, .wr-scan { min-height: 44px; height: 44px; }
+  .wr-head input, .wr-head select, .wr-more input, .wr-window .wr-table input, .wr-window .wr-table select { min-height: 44px; height: 44px; }
+  /* the scan's actions wrap: the box grows with them */
+  .wr-scan { min-height: 44px; }
   .wr-ro { line-height: 44px; }
   .wr-scan .rg-link, .wr-status .rg-link, .wr-window .wr-table-tools .rg-link, .wr-del { min-height: 44px; padding: 0 8px; }
   .wr-foot button { min-height: 44px; }
