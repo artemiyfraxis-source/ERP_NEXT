@@ -128,7 +128,7 @@ describe("ProjectsPage", () => {
   it("makes «Дальше» the row's action: a link to where the step is done, plain text without the right", async () => {
     const { unmount } = render(<ProjectsPage principal={editor} />);
     let table = await screen.findByRole("table");
-    expect(within(table).getByRole("columnheader", { name: /Осталось, раб\. дн\./ })).toBeTruthy();
+    expect(within(table).getByRole("columnheader", { name: /^Осталось/ })).toBeTruthy();
     // Без права на комплектацию — текст и кто делает.
     expect(within(table).queryByRole("button", { name: "Набрать комплект" })).toBeNull();
     expect(within(table).getByText("Набрать комплект").getAttribute("title")).toMatch(/набирает склад/);

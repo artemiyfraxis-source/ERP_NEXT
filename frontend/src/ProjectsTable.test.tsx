@@ -24,6 +24,23 @@ it("shows the manual «ТК готова» next to the real «нет» and keeps
 const list = { items: [row({ blocker: "ОЖИД КОМПЛ", blocker_text: "Ждем приезда запчастей", next_step: "Выпустить ТК" })], statuses: [], stages: ["Новый"], terminals: [], blockers: [] };
 const principal = { permissions: { projects: "view" } } as never;
 
+const KEY = "erp-table:projects-table";
+it("«Дальше» stands right after «Этап»; a person's own order and widths stay his", () => {
+  const seen = (saved?: object) => {
+    cleanup(); localStorage.clear();
+    if (saved) localStorage.setItem(KEY, JSON.stringify(saved));
+    return headers(1366).filter(Boolean);
+  };
+  // Таблицу открывали, но не переставляли: сохранены скрытые колонки, порядка нет — новый порядок виден и здесь.
+  const known = ["project", "customer", "status", "tc", "kit", "deadline", "left", "made", "shipped", "blocker", "blocker_text", "next", "updated"];
+  for (const saved of [undefined, { hidden: ["kit", "shipped", "blocker_text", "updated"], known, sort: null, preset: "Открытые" }]) {
+    expect(seen(saved)).toEqual(["Проект", "Заказчик", "Этап", "Дальше", "ТК", "Дедлайн", "Осталось", "Сделано, шт", "Блокер"].map((title) => expect.stringContaining(title)));
+  }
+  const own = seen({ hidden: ["kit", "shipped", "blocker_text", "updated"], known, order: known, widths: { next: 320 } });
+  expect(own.at(-1)).toContain("Дальше");
+  expect(JSON.parse(localStorage.getItem(KEY)!)).toMatchObject({ order: known, widths: { next: 320 } });
+});
+
 it("a shipped project stays in «Открытые» until closed, but nothing is asked of it: like on the home page", () => {
   const shipped = row({ status: "Готово", ordered: "70", shipped: "70", burning: false, deadline: null });
   for (const value of [{ ...shipped, work_over: true }, shipped, row({ status: "Отгружено" }), row({ terminal: true })]) expect(workOver(value as ProjectRow)).toBe(true);

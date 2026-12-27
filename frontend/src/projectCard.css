@@ -155,7 +155,6 @@ tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
   .now-kbs .now-roomy { display: none; }
   .now-kbs .kit-run-edit .now-pen { display: none; }
   .now-kbs .kit-run-edit { color: var(--primary); }
-  .now-kbs .now-tc .now-link { white-space: normal; }
   .now-kbs .kb-menu-button { min-width: 28px; padding: 0 6px; }
 }
 @media (max-width: 1399px) {
