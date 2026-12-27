@@ -1,0 +1,40 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Макет: доска «Комплектация»</title>
+<style>
+:root{--background:#f7fafa;--foreground:#001a18;--card:#fff;--primary:#00b09b;--accent:#f0f1f5;--muted-foreground:#5f6b85;--border:#e2e4ea;--tone-ok:#15803d;--tone-warn:#a16207;--tone-danger:#b91c1c;--seg-bg:#e9eeee;--seg-fg:#4b5a58}
+*{box-sizing:border-box}body{margin:0;background:var(--background);color:var(--foreground);font:13px/1.4 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.shell{display:grid;grid-template-columns:240px 1fr;min-height:100vh}.side{background:var(--card);border-right:1px solid var(--border);padding:20px;font-size:18px;font-weight:700}
+main{padding:30px 34px;min-width:0}h1{margin:0 0 12px;font-size:20px}.muted{color:var(--muted-foreground);font-weight:400}b{font-weight:600}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center}.search{flex:1 1 180px;max-width:520px;min-height:32px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--muted-foreground)}
+.chip{padding:5px 12px;border:1px solid var(--border);border-radius:16px;background:var(--card)}
+.cols{display:grid;gap:8px;align-items:start}.col{background:var(--accent);border-radius:8px;padding:0 8px 8px;min-width:0}.col h2{display:flex;justify-content:space-between;margin:0;padding:10px 4px 2px;font-size:14px;font-weight:600}
+.hint{padding:0 4px 6px;font-size:12px;color:var(--muted-foreground)}.grp{padding:8px 4px;font-weight:600}.grp.d{color:var(--tone-danger)}.grp.w{color:var(--tone-warn)}
+.strip{display:flex;align-items:center;gap:8px;writing-mode:vertical-rl;padding:12px 0;min-height:176px;font-weight:600;justify-content:flex-start;border-radius:8px;background:var(--accent);width:40px;color:var(--muted-foreground)}
+.card{display:grid;gap:4px;margin-bottom:8px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--card)}.hd{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600}.hd i{margin-left:auto;font-style:normal;color:var(--muted-foreground)}
+.due{padding:0 6px;border:1px solid var(--border);border-radius:4px;font-size:12px;color:var(--muted-foreground)}.due.l{color:var(--tone-danger);border-color:var(--tone-danger);background:#fdf1f1}.due.s{color:var(--tone-warn);border-color:var(--tone-warn);background:#fff8e1}
+.off{justify-self:start;padding:0 7px;border-radius:10px;font-size:12px;font-weight:600;line-height:20px;background:#fbe7e4;color:var(--tone-danger)}.bar{height:6px;border-radius:3px;background:linear-gradient(90deg,var(--tone-ok) var(--p),var(--border) var(--p))}
+.btn{justify-self:end;padding:6px 14px;border-radius:8px;background:var(--primary);color:#fff;font-weight:600;text-align:center}
+.tabs,.phonebar{display:none}
+@media (max-width:1280px){.shell{grid-template-columns:1fr}.side{border:0;border-bottom:1px solid var(--border);padding:12px 18px}.shell{grid-template-rows:auto 1fr}main{padding:20px 18px}}
+@media (max-width:1500px){.closed{display:none}}
+@media (max-width:640px){main{padding:16px 14px}.tools .chip{display:none}.tools .f{display:block}.search,.f{min-height:44px;padding:11px 12px}.f{border:1px solid var(--border);border-radius:8px;background:var(--card);font-weight:600}
+ .tabs{display:flex;gap:2px;padding:4px;margin-bottom:10px;border-radius:12px;background:var(--seg-bg)}.tabs span{flex:1 1 auto;padding:6px 4px;border-radius:9px;text-align:center;font-size:12px;line-height:1.2;font-weight:600;color:var(--seg-fg)}.tabs span b{display:block;font-size:16px}.tabs .on{background:var(--card);color:var(--primary)}
+ .cols{grid-template-columns:1fr!important}.col{background:none;padding:0}.col:not(.first),.strip,.col h2{display:none}.btn{justify-self:stretch;padding:12px}.card{padding:12px}.hd{font-size:16px}}
+@media (min-width:641px){.f{display:none}}
+</style><div class="shell"><div class="side">FRAXIS</div><main><h1>Комплектация и выдача</h1><div class="tools" id="tools"></div><div class="tabs" id="tabs"></div><div class="cols" id="cols"></div></main></div>
+<script>
+const waiting = new URLSearchParams(location.search).get("s") === "waiting";
+const card = (title, due, tone, body, btn, off) => `<div class="card"><div class="hd">${title}<span class="due ${tone}">срок ${due}</span><i>⋯</i></div>${off ? '<span class="off">проект отменён</span>' : ""}${body}<span class="btn">${btn}</span></div>`;
+const kb = (n, p) => `<div>${n} КБ · ${p} поз.</div><div class="muted">на складе найдено <b>${p} из ${p}</b> поз.</div>`;
+const col = (title, n, k, hint, body, cls = "") => `<section class="col ${cls}"><h2>${title}<span>${n} <span class="muted">· ${k} КБ</span></span></h2><div class="hint">${hint}</div>${body}</section>`;
+const grp = (text, tone = "") => `<div class="grp ${tone}">▾ ${text}</div>`;
+document.getElementById("tools").innerHTML = '<span class="search">Проект, КБ, артикул — или скан ГРН</span><span class="f">Отбор</span>' + ["Просрочено <b>1</b>", "Цех ждёт <b>0</b>", "Ждут поставки <b>1</b>", "Выдано частично <b>1</b>", "Довыдачи <b>0</b>", "Все заказчики ▾"].map((x) => `<span class="chip">${x}</span>`).join("");
+document.getElementById("tabs").innerHTML = [["Не начата", 7], ["Набирается", 2], ["Ждёт поставки", waiting ? 1 : 0], ["К выдаче", 2], ["Закрыто", 2]].map(([t, n], i) => `<span class="${i ? "" : "on"}"><b>${n}</b>${t}</span>`).join("");
+const first = grp("Просрочено · 1", "d") + card("901К.1 · КБ1", "26.12", "l", kb(1, 6), "Набрать…", true) + grp("Срок в ближайшие 2 дня · 2", "w") + card("Стенд 7", "27.12", "s", "<div>1 КБ · 2 поз.</div>", "Набрать…") + card("905К.2 · КБ1", "29.12", "s", kb(1, 9), "Набрать…")
+ + grp("Цех начинает в ближайшие 3 дня · 1") + card("912К.4 · КБ2", "08.01", "", kb(1, 8), "Набрать…") + grp("Позже · 1") + card("920К.1 · 6 КБ", "16.01", "", kb(6, 84), "Набрать…") + grp("Дата цеха не задана · 2") + card("931К.1 · КБ1", "12.01", "", kb(1, 5), "Набрать…");
+const picking = card("908К.1 · КБ1, КБ2", "28.12", "s", '<div class="muted">набрано <b>4</b> из 6 поз.</div><div class="bar" style="--p:66%"></div><div class="muted">КБ2 набран полностью</div>', "Продолжить набор…") + card("Стенд 5", "01.01", "", '<div class="muted">набрано <b>2</b> из 2 поз.</div><div class="bar" style="--p:100%"></div><div class="muted">набрано полностью</div>', "Передать к выдаче");
+const wait = waiting ? col("Ждёт поставки", 1, 1, "всё оставшееся отмечено «нет на складе»", card("925К.1 · КБ1", "04.01", "", '<div class="muted">набрано <b>1</b> из 3 поз.</div><div class="bar" style="--p:33%"></div><div style="color:var(--tone-danger)"><b>Не хватает</b></div><div>Разъём коаксиальный угловой · 40 шт</div>', "Проверить приход…")) : '<section class="strip"><span>Ждёт поставки</span><span>0</span></section>';
+const issue = grp("Срок в ближайшие 2 дня · 1", "w") + card("916К.1 · КБ1", "29.12", "s", "<div>2 позиции, 3 партии</div>", "Выдать в цех…") + grp("Цех начинает в ближайшие 3 дня · 1") + card("918К.2 · КБ1", "05.01", "", "<div>выдано <b>20</b> из 60, сдано <b>12</b></div>", "Выдать ещё…");
+const closed = innerWidth > 1500 ? col("Закрыто", 2, 2, "за 30 дней", '<div class="card"><b>✓ 890К.1 · КБ1</b><span>Петров И. · 24.12</span></div><div class="card"><b>✓ 892К.6 · КБ2</b><span>Сидорова А. · 19.12</span></div>') : "";
+const cols = document.getElementById("cols"); cols.innerHTML = col("Не начата", 7, 12, "сначала — просроченные и срочные", first, "first") + col("Набирается", 2, 3, "что-то набрано, что-то ещё нет", picking) + wait + col("К выдаче", 2, 2, "собрано или выдано частично", issue) + closed;
+cols.style.gridTemplateColumns = `1fr 1fr ${waiting ? "1fr" : "40px"} 1fr${closed ? " .8fr" : ""}`;
+</script></html>

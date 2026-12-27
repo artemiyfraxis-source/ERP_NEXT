@@ -239,7 +239,7 @@ it("«Ждёт поставки»: the first missing items and one line about th
 });
 
 it("laptop: «Закрыто» is a link that opens the column; a search that finds only a closed request shows it by itself", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.startsWith("(max-width"), media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 1500px)", media: query, addEventListener: () => {}, removeEventListener: () => {} }));
   serve([kit("1", "728К.1", "КБ1", "Новая", [line("a")]), kit("2", "614К.1", "КБ1", "КБ Выдана", [line("b", { issued: "4", lot })])]);
   open("/?section=kitting");
   const link = await screen.findByRole("button", { name: "Закрыто 1" });
