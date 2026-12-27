@@ -15,6 +15,7 @@ import "./equipmentPanel.css";
 import "./referenceCards.css";
 import { headerLabel, valueLabel } from "./referenceLabels";
 import { EquipmentUnlinked, ServesEditor } from "./EquipmentLinks";
+import { useLeaveAsk } from "./EditSection";
 import { countLabel, formatRecordedDay } from "./format";
 import { MarkingProfilesWindow } from "./MarkingProfilesWindow";
 
@@ -163,6 +164,9 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
     } catch { /* address is not writable */ }
   };
   useEffect(() => { if (focusId) select(focusId); }, [focusId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Leaving the card — Esc, ×, a click outside, another card, the record's editor — asks while «Обслуживает» holds an unsaved pick.
+  const [leave, askLeave] = useLeaveAsk();
+  const leaveCard = (proceed: () => void) => leave(proceed, "equipment-card");
   useEffect(() => {
     let live = true;
     referencesApi.crimpCodes().then((result) => { if (live) setCodes(result); }).catch(() => { if (live) setCodes(null); });
@@ -232,6 +236,19 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
     setBusy(true);
     try { await action(); onNotice(done); onChanged(); } catch (reason) { onError(failureText(reason, "Не записано")); } finally { setBusy(false); }
   }
+  // «Обслуживает» keeps its ticks and says a refusal itself, so it goes back to the list; the page's banner keeps it too,
+  // for a card closed before the answer.
+  async function saveServes(unit: TechOperationRecord, unitIds: string[]) {
+    setBusy(true);
+    try {
+      await referencesApi.setEquipmentServes(unit.id, unitIds);
+      onNotice(`${invOf(unit) || "Экземпляр"}: «Обслуживает» записано`);
+      onChanged();
+    } catch (reason) {
+      onError(failureText(reason, "Не записано"));
+      throw reason;
+    } finally { setBusy(false); }
+  }
 
   let panel: ReactNode = null;
   if (editor) {
@@ -268,14 +285,14 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
 
     // Коды терминалов есть только у обжимного инструмента, матриц и аппликаторов (owner 12.10, 29.10.2026).
     const withCodes = CRIMP_TYPES.includes(open.type);
-    panel = <PageWindow label="Карточка оборудования" size="l" dismissable close={() => select("")}>
-      <article className="panel eq-card">
+    panel = <PageWindow label="Карточка оборудования" size="l" dismissable close={() => leaveCard(() => select(""))}>
+      <article className="panel eq-card eq-model">
         <header className="eq-head">
           <div className="eq-title"><b>{open.name || "—"}</b>{subtitle && <span className="muted">{subtitle}</span>}</div>
           <div className="eq-head-act">
             {canEdit && open.type !== APPLICATOR_TYPE && invOf(last) && <button type="button" className="secondary small" disabled={busy}
               onClick={() => void guarded(async () => { const copy = await referencesApi.duplicateRecord(last.id); select(copy.id); }, "Добавлен ещё один экземпляр")}>Ещё такой же</button>}
-            <button type="button" className="eq-close" aria-label="Закрыть карточку" title="Закрыть (Esc)" onClick={() => select("")}>×</button>
+            <button type="button" className="eq-close" aria-label="Закрыть карточку" title="Закрыть (Esc)" onClick={() => leaveCard(() => select(""))}>×</button>
           </div>
         </header>
         {model.items.some((item) => item.tab === "ob_measuring") && <div className="tr-block"><h4>Реестр средств измерений</h4>{model.items.map((item) => <p key={item.id}><b className="tnum">{invOf(item)}</b> · {item.instrument_passport
@@ -314,8 +331,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
               model.items.length > 1 && `Группа действует на все ${model.items.length} ед. модели.`].filter(Boolean).join(" ")}</p>}
           {model.role === "supporting" && <p className="eq-hint">Обеспечивающее оборудование не бывает машиной операции — оно обслуживает машины.</p>}
         </div>
-        {model.role === "supporting" && <ServesEditor model={model} records={familyRecords} canEdit={canEdit} busy={busy}
-          save={(unit, ids) => guarded(() => referencesApi.setEquipmentServes(unit.id, ids), `${invOf(unit) || "Экземпляр"}: «Обслуживает» записано`)} />}
+        {model.role === "supporting" && <ServesEditor key={model.key} model={model} records={familyRecords} canEdit={canEdit} busy={busy} save={saveServes} />}
         {model.role === "operational" && model.items.some((item) => servedBy(item, familyRecords).length > 0) && <div className="tr-block"><h4>Обслуживают</h4>
           <div className="tr-chips">{[...new Map(model.items.flatMap((item) => servedBy(item, familyRecords)).map((unit) => [unit.id, unit])).values()].map((unit) =>
             <button key={unit.id} type="button" className="eq-op eq-chip-btn" onClick={() => select(unit.id)}><span className="tnum">{invOf(unit)}</span> {nameOf(unit)}</button>)}</div></div>}
@@ -356,14 +372,14 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
         </div>}
 
         {open.type !== MATRIX_TYPE && matricesOf(open).length > 0 && <div className="tr-block"><h4>Матрицы к этому инструменту <span>{matricesOf(open).length}</span></h4>
-          <div className="tr-chips">{matricesOf(open).map((matrix) => <button key={matrix.id} type="button" className="eq-op eq-chip-btn" onClick={() => select(matrix.id)}>
+          <div className="tr-chips">{matricesOf(open).map((matrix) => <button key={matrix.id} type="button" className="eq-op eq-chip-btn" onClick={() => leaveCard(() => select(matrix.id))}>
             <span className="tnum">{invOf(matrix)}</span> {nameOf(matrix)}</button>)}</div></div>}
 
-        {crimp && <CrimpLinks model={open} tool={crimp} siblings={familyRecords} canEdit={canEdit} onChanged={onChanged} onEditTool={onEdit} />}
+        {crimp && <CrimpLinks model={open} tool={crimp} siblings={familyRecords} canEdit={canEdit} onChanged={onChanged} onEditTool={(record) => leaveCard(() => onEdit(record))} />}
 
         {economy.length > 0 && <div className="tr-block"><h4>Экономика</h4><EconomyList items={economy} save={canEdit ? saveModel : undefined} /></div>}
         {rest.length > 0 && <details className="tr-block eq-rest"><summary>Прочее <span className="muted">({rest.length})</span></summary><FieldList items={rest} save={canEdit ? saveModel : undefined} /></details>}
-        {canEdit && <div className="form-actions"><button type="button" className="secondary small" onClick={() => onEdit(model.items.find((item) => item.id === openId) ?? last)}>Править запись</button></div>}
+        {canEdit && <div className="form-actions"><button type="button" className="secondary small" onClick={() => leaveCard(() => onEdit(model.items.find((item) => item.id === openId) ?? last))}>Править запись</button></div>}
       </article>
     </PageWindow>;
   }
@@ -470,6 +486,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
       />}
     </div>
     {panel}
+    {askLeave}
     {markingUnits.length > 0 && <MarkingProfilesWindow equipmentIds={markingUnits} canEdit={canEdit} close={() => setMarkingUnits([])} />}
     {removal.dialog}
     {deleteId && <PageWindow label="Удалить экземпляр" size="confirm" close={() => setDeleteId("")}>
