@@ -342,8 +342,8 @@ class _Reach:
         if not named and projects.isdisjoint(now):
             return False
         customer_id = self.uow.customers.record_by_id(KINDS[column], getattr(text, column)).customer_id
-        if _written(self.uow.customers, text.project, text.customer) == customer_id:
-            return False  # он и вписан в отправку: чей проект, ей не важно
+        if _written(self.uow.customers, text.project, text.customer) == customer_id or self.archive and self.written.get(text.shipment_id) == customer_id:
+            return False  # он и вписан в отправку — хотя бы и в архиве: чей проект, ей не важно
         if any(customer_id in self.owners[project] - now[project] for project in projects & now.keys()):
             return True
         return named and not self.archive and (self.written.get(text.shipment_id) == customer_id or customer_id in (

@@ -271,12 +271,12 @@ def _given(client, row):
 
 
 def _merged(client, row):
-    """Объединить с другим действующим — тем, что стоит следующим; уже объединённую или одинокую не с кем: отказ."""
-    others = [item for item in client.get(URL).json()["customers"] if item["id"] != row["id"] and item["name"] != ANOTHER]
-    other = others[0]["id"] if others else row["id"]
+    """Объединить с другим действующим; с «Пихтой», которая вписана в чужие отправки, — когда больше не с кем."""
+    others = [item for item in client.get(URL).json()["customers"] if item["id"] != row["id"]]
+    other = min(others, key=lambda item: item["name"] == ANOTHER, default=row)["id"]  # одна осталась — сама с собой: отказ
     asked = client.get(f"{URL}/{row['id']}/merge", params={"other": other})
     if asked.status_code != 200:
-        return client.post(f"{URL}/{row['id']}/restore", json={"version": row["version"]}) if asked.status_code == 422 else asked
+        return asked
     return client.post(f"{URL}/{row['id']}/merge", json={"other": other, "token": asked.json()["question"]["token"]})
 
 
@@ -450,7 +450,7 @@ def run(client, sessions, name, row, before, where):
     if answer.status_code != 200:  # отказ ничего не записал: положение то же, оно уже сверено
         if name in ("same_and_back", "not_customer_back"):  # первая половина могла пройти
             return check(client, sessions, where)
-        assert answer.status_code == 409 and name not in STORED and vars(Model(sessions)) == vars(before), (where, answer.text)
+        assert answer.status_code in (409, *((422,) if name == "merged" else ())) and name not in STORED and vars(Model(sessions)) == vars(before), (where, answer.text)
         return before
     after = check(client, sessions, where)
     if name == "merged":  # бумага — до знака прежняя; выбранное человеком — та же запись, но уже у остающейся: текст и версия прежние

@@ -82,8 +82,7 @@ def test_the_question_says_what_moves_and_writes_nothing(two):
     assert asked["addresses"] == {"moved": [YARD, NEAR], "same": [HOME]}
     assert asked["contacts"] == {"moved": ["Петров Пётр"], "same": [f"{PERSON}, +7 900 000-00-01"]}
     assert asked["carriers"] == {"moved": ["Деловые линии"], "same": []}
-    assert asked["unsorted"] == {"moved": ["Деловые линии", "Клевер Олег"], "same": ["г. Орёл, ул. Общая, д. 3"]} or sorted(asked["unsorted"]["moved"]) == [
-        "Деловые линии", "Клевер Олег"]
+    assert asked["unsorted"] == {"moved": ["Клевер Олег"], "same": ["г. Орёл, ул. Общая, д. 3"]}
     assert (asked["names"], asked["projects"], asked["shipments"], asked["paper"]) == ([CLOVE], [THEIRS], [], 0)
     assert asked["requisites"] == ["ИНН", "КПП", "ТК по умолчанию", "комментарий"] and asked["stays"] == []
 
@@ -323,6 +322,19 @@ def test_main_marks_and_archived_records(env, mine, theirs, live, gone):  # noqa
     birch, clove = _records(client, BIRCH, *mine), _records(client, CLOVE, *theirs)
     now = merged(client, birch, clove)["customer"]
     assert (texts(now), texts(now, live=False)) == (live, gone)
+
+
+def test_what_the_same_records_say_differently_stays_in_the_archive_and_is_named(env):  # noqa: F811
+    client, _sessions = env
+    birch = address(client, create(client, BIRCH), HOME, consignee="ООО «Склад»", comment="Въезд со двора")
+    clove = address(client, create(client, CLOVE), HOME, consignee="ООО «База»", comment="Въезд со двора")
+    clove = address(client, clove, YARD)
+    birch = contact(client, birch, address_id=birch["address_records"][0]["id"])
+    clove = contact(client, clove, address_id=clove["address_records"][1]["id"])
+    assert question(client, birch, clove)["stays"] == [f"грузополучатель адреса «{HOME}»: ООО «База»", f"адрес получателя «{PERSON}, +7 900 000-00-01»: {YARD}"]
+    now = merged(client, birch, clove)
+    assert (now["customer"]["address_records"][0]["consignee"], now["merged"]["address_records"][0]["consignee"]) == ("ООО «Склад»", "ООО «База»")
+    assert now["customer"]["contact_records"][0] == birch["contact_records"][0]  # своё не изменилось — и версия тоже
 
 
 @pytest.mark.parametrize("phones,count", [(("+7 900 000-00-01", "+7 900 000-00-01"), 1), (("+7 900 000-00-01", ""), 2), (("+7 900 000-00-01", "+7 900 000-00-02"), 2)])

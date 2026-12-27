@@ -34,12 +34,14 @@ from .customers_references import KINDS, TAKEN
 from .domain import MARKS, DeliveryTerms, ShippingValidationError
 
 FILLS = {ADDRESS: ("consignee", "comment"), CONTACT: ()}  # чего у совпавшей записи нет, берётся у второй
+OWN_WORDS = {"consignee": "грузополучатель адреса", "comment": "комментарий адреса", "address_id": "адрес получателя"}
 REQUISITES = {"inn": "ИНН", "kpp": "КПП", "default_terms": "способ доставки", "default_carrier": "ТК по умолчанию", "comment": "комментарий"}
 
 
 @dataclass(frozen=True)
 class MergeQuestion:
-    """Что перейдёт из второй карточки (`source_*`) в остающуюся; `same_*` — станет одной записью с имеющейся."""
+    """Что перейдёт из второй карточки (`source_*`) в остающуюся; `same_*` — станет одной записью с имеющейся. `carriers` — накопленные
+    ТК, разобранные и нет; `unsorted` — неразобранные адреса и получатели."""
 
     source_id: str
     source_name: str
@@ -135,8 +137,10 @@ def _merge(uow: UnitOfWork, target_id: UUID, source_id: UUID, by: By) -> MergeQu
     customers.gather(target, by.now)
     for row in customers.all_values(target.id):  # с проектами собралось и вписанное в них, чего не было ни у одной из двух
         if row.id not in known:
-            values.unsorted += (_value_text(row),)
-            values.carriers += (_value_text(row),) * (row.kind == CARRIER)
+            if row.kind == CARRIER:
+                values.carriers += (_value_text(row),)
+            else:
+                values.unsorted += (_value_text(row),)
     directory = customers.loaded()
     projects, shipments = _all_came(customers, directory, target, stood, seen)
     working = {text.shipment_id for text in uow.references.everywhere() if text.place == "shipment" and not text.on_paper}
@@ -145,7 +149,7 @@ def _merge(uow: UnitOfWork, target_id: UUID, source_id: UUID, by: By) -> MergeQu
         contacts=contacts.moved, same_contacts=contacts.same, carriers=values.carriers, same_carriers=values.same_carriers,
         unsorted=values.unsorted, same_unsorted=values.same_unsorted, names=tuple(names), projects=projects,
         shipments=tuple(item.number for item in shipments), paper=sum(item.id not in working for item in shipments),
-        requisites=tuple(REQUISITES[name] for name in REQUISITES if f"after_{name}" in changed), stays=stays,
+        requisites=tuple(REQUISITES[name] for name in REQUISITES if f"after_{name}" in changed), stays=(*stays, *addresses.stays, *contacts.stays),
         notice=_joined(_checked_notice({}, changed), told))
     _journal(uow, source, target, by, question, changed, {
         "from": str(source.id), "to": str(target.id), "addresses": _texts(addresses.ids), "contacts": _texts(contacts.ids), "values": _texts(values.ids),
@@ -185,6 +189,7 @@ class _Carried:
         self.restored: list[str] = []
         self.filled: list[dict] = []
         self.main: list[str] = []
+        self.stays: tuple[str, ...] = ()
 
 
 def _one(kind: str, mine: Any, theirs: Any) -> bool:
@@ -235,10 +240,16 @@ def _join_twin(uow: UnitOfWork, kind: str, row: Any, twin: Any, extra: dict, by:
         if kind == CONTACT and twin.address_id is not None and uow.customers.record(ADDRESS, twin.customer_id, twin.address_id).archived_at is not None:
             twin.address_id = None
     values = {name: getattr(row, name) for name in FILLS[kind]} | (extra if row.archived_at is None else {})
+    result.stays += tuple(f"{OWN_WORDS[name]} «{_label(kind, twin)}»: {_place(uow, value) if name == 'address_id' else value}" for name, value in values.items()
+                          if value and getattr(twin, name) and value != getattr(twin, name))
     filled = _apply(twin, {name: value for name, value in values.items() if value and not getattr(twin, name)})
     if filled:
         twin.version += 1
         result.filled.append({"id": str(twin.id), **filled})
+
+
+def _place(uow: UnitOfWork, address_id: UUID) -> str:
+    return uow.customers.record_by_id(ADDRESS, address_id).text
 
 
 # ------------------------------------------------------------------ накопленное
@@ -288,7 +299,7 @@ def _carry_values(uow: UnitOfWork, source: Any, target: Any, ids: dict[UUID, UUI
             result.carriers += (text,)
         elif carrier:
             result.same_carriers += (text,)
-        if waiting and twin is None:
+        elif waiting and twin is None:
             result.unsorted += (text,)
         elif waiting:
             result.same_unsorted += (text,)
@@ -372,7 +383,7 @@ def _all_came(customers: Any, directory: Any, target: Any, stood: dict[UUID, dic
 def _journal(uow: UnitOfWork, source: Any, target: Any, by: By, question: MergeQuestion, changed: dict, ids: dict) -> None:
     """Событие — у обеих карточек. У остающейся — номера всего перешедшего и что было до этого: по ним объединение разбирают руками."""
     counts: Sequence[tuple[str, Collection]] = (
-        ("адресов", question.addresses), ("получателей", question.contacts), ("ТК", question.carriers), ("не разобрано", question.unsorted),
+        ("адресов", question.addresses), ("получателей", question.contacts), ("перевозчиков", question.carriers), ("не разобрано", question.unsorted),
         ("названий", question.names), ("отправок", question.shipments),
         ("совпало записей", (*question.same_addresses, *question.same_contacts)))
     said = ", ".join(f"{word}: {len(rows)}" for word, rows in counts if rows)

@@ -43,6 +43,15 @@ export interface Customer {
   unsorted: CustomerValue[]; sorted: CustomerValue[];
   /** Видны у него, но записаны за архивным: вернут того — уйдут к нему. Отдать насовсем — `claimName` с этими проектами. */
   lent: LentProjects[];
+  /** С кем эту карточку объединили: она в архиве насовсем. Поля нет — прежний сервер объединять не умеет. */
+  merged_into?: NamedCustomer | null;
+}
+/** Что перейдёт во время объединения: `moved` — добавится, `same` — уже есть и станет одной записью. */
+export interface MovedTexts { moved: string[]; same: string[] }
+/** Вопрос «Объединить?»: считает сервер, ничего не записывая. `token` — его отпечаток, уходит с нажатием. */
+export interface MergeQuestion {
+  source: NamedCustomer; target: string; addresses: MovedTexts; contacts: MovedTexts; carriers: MovedTexts; unsorted: MovedTexts;
+  names: string[]; projects: string[]; shipments: string[]; paper: number; requisites: string[]; stays: string[]; notice: string | null; token: string;
 }
 export interface LentProjects { customer_id: string; name: string; source: string; projects: string[] }
 /** Чем отменить «это тот же, что…»: название целиком (`projects` — null) или только эти проекты. */
@@ -129,6 +138,15 @@ export const customersApi = {
   claimName: (customer: string, source: string, projects?: string[]) => command(`${at(customer)}/names`, { source, ...(projects ? { projects } : {}) }),
   /** Отмена «это тот же, что…»: проекты уходят туда, где были. */
   releaseName: (customer: string, undo: NameUndo) => command(`${at(customer)}/names/remove`, { source: undo.source, ...(undo.projects ? { projects: undo.projects } : {}) }),
+  mergeQuestion: async (customer: string, other: string) => {
+    const { question } = await api<{ question: MergeQuestion }>(`${at(customer)}/merge?${new URLSearchParams({ other })}`);
+    return { ...question, projects: inOrder(question.projects) };
+  },
+  /** Объединить: ответ — остающаяся, `merged` — вторая, уже в архиве. */
+  merge: async (customer: string, asked: MergeQuestion): Promise<CustomerAnswer & { merged: Customer }> => {
+    const answer = await api<{ customer: Customer; merged: Customer; notice?: string | null }>(`${at(customer)}/merge`, { method: "POST", body: JSON.stringify({ other: asked.source.id, token: asked.token }) });
+    return { customer: read(answer.customer), merged: read(answer.merged), notice: answer.notice || null };
+  },
   create: (fields: Fields) => command(URL, fields),
   edit: (customer: Customer, fields: Fields) => command(at(customer.id), { version: customer.version, ...fields }, "PUT"),
   archive: (customer: Customer, archived: boolean) => command(`${at(customer.id)}/${archived ? "archive" : "restore"}`, { version: customer.version }),
