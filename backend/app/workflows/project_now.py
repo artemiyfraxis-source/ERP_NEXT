@@ -14,11 +14,13 @@ from decimal import Decimal
 from typing import Any
 
 from app.modules.production.plan import (
-    SupplySummary, normalize_project_number, project_terminal, summarize_journal, work_days_left,
+    KbProgress, ProjectStage, SupplySummary, normalize_project_number, project_terminal, summarize_journal, work_days_left,
 )
-from app.modules.fulfillment.domain import item_index_key
+from app.modules.fulfillment.application import kit_requests_of
+from app.modules.fulfillment.domain import item_index_key, project_of
+from app.modules.procurement.domain import project_key
 from app.modules.production.qc_pieces import box_reject_counts
-from app.modules.techcards.kitsets import Kitset
+from app.modules.techcards.kitsets import Kitset, nothing_to_pick
 from app.workflows.production_plan import project_deadline
 from app.workflows.project_deadlines import burning
 
@@ -27,18 +29,36 @@ logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 
 # Где делается шаг «Дальше» (UX: действие строки живёт в строке): экран открывает это место, если читателю раздел открыт.
-STEP_PLACES = ("tc", "kit", "shop", "qc", "stock")
+# card — в самой карточке проекта: отправка на комплектацию и закрытие.
+STEP_PLACES = ("tc", "kit", "shop", "qc", "stock", "card")
+
+# Слова главной кнопки карточки и её «Дальше» — одни (обход 26.12.2026): на карточке один следующий шаг.
+SEND_TO_KITTING = "Отправить на комплектацию"
+CLOSE_PROJECT = "Закрыть проект"
+REMAINDER = "Остаток {}: доделать или закрыть"
 
 
 def next_action(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool, ordered: Decimal, made: Decimal,
-                shipped: Decimal) -> tuple[str, str]:
+                shipped: Decimal, by_hand: bool = False, to_send: bool = False) -> tuple[str, str]:
     """(«Дальше», где он делается) строки проекта — по лестнице этапов (`KIT_STAGES`, этап проекта = низший этап его
     КБ), а не по одной сумме: сделанное, но ещё не принятое на склад ГП, — шаг ОТК или приёмки, а не «Изготовить».
     Место: tc — техкарта проекта, kit — комплектация, shop — цех (ресурсное планирование), qc — ОТК, stock — склад ГП и
-    отгрузка; пустое — шага нет."""
+    отгрузка, card — карточка проекта; пустое — шага нет.
+
+    Отгружен весь тираж — остаётся закрыть проект, какой бы этап ни стоял (обход 26.12.2026). Сделанное всё уехало,
+    а тираж не добран: этап «Готово» и дальше, поставленный руками (``by_hand``), говорит, что цех закончил, — остаток
+    решает человек; сам этап при этом не меняется. ``to_send`` — есть КБ, которую ещё не отправили на комплектацию
+    (`unsent_kbs`): это же предлагает главная кнопка карточки."""
     if terminal or stage in ("Отменён", "Отгружено"):
         return "", ""
+    if ordered > 0 and shipped >= ordered:
+        return CLOSE_PROJECT, "card"
     left = max(made - shipped, ZERO)
+    finished_by_hand = by_hand and stage in ("Готово", "ОТК", "ОТК пройден")
+    if 0 < made < ordered and not left and (finished_by_hand or stage in ("Принято складом", "Упаковано")):
+        return REMAINDER.format(_number(ordered - made)), "card"
+    if to_send and not kit_picked and not 0 < ordered <= made:
+        return SEND_TO_KITTING, "card"
     to_ship = (f"Отгрузить {_number(left)} шт" if left > 0 else "Отгрузить", "stock")
     if stage == "Новый":
         if not tc_ready:
@@ -59,10 +79,38 @@ def next_action(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool,
 
 
 def next_step(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool, ordered: Decimal, made: Decimal,
-              shipped: Decimal) -> str:
+              shipped: Decimal, by_hand: bool = False, to_send: bool = False) -> str:
     """Текст «Дальше» (`next_action` без места)."""
     return next_action(stage, terminal=terminal, tc_ready=tc_ready, kit_picked=kit_picked,
-                       ordered=ordered, made=made, shipped=shipped)[0]
+                       ordered=ordered, made=made, shipped=shipped, by_hand=by_hand, to_send=to_send)[0]
+
+
+def held_by_hand(stage: ProjectStage) -> bool:
+    """Этап проекта — низший этап его КБ. Все КБ, которые его держат, поставлены на него руками: фактов под ним нет."""
+    holding = [kit for kit in stage.kits if kit.status == stage.status]
+    return all(kit.manual for kit in holding) if holding else stage.manual
+
+
+def requests_by_project(requests: Iterable) -> dict[str, list]:
+    """Заявки по ключу проекта: список проектов не перебирает все заявки ERP на каждую строку."""
+    result: dict[str, list] = {}
+    for request in requests:
+        result.setdefault(project_key(project_of(request.purpose)), []).append(request)
+    return result
+
+
+def unsent_kbs(kitset: Kitset, stage: ProjectStage, requests: Mapping[str, list] | None) -> tuple[str, ...]:
+    """КБ, которые ждут «Отправить на комплектацию», — правило главной кнопки карточки: живой заявки нет, набирать есть что,
+    по лестнице этапов КБ не набрана. ``requests`` — `requests_by_project`; None — комплектации в ERP нет, отправлять некуда."""
+    if requests is None:
+        return ()
+    waiting = kit_requests_of(requests.get(project_key(kitset.project), ()), kitset.project)
+    picked = {_kb_key(kit.item_index) for kit in stage.kits if kit.kit}
+    return tuple(
+        assembly.index for assembly in kitset.live_assemblies
+        if _kb_key(assembly.index) not in picked and _kb_key(assembly.index) not in waiting
+        and assembly.components and not nothing_to_pick(assembly)
+    )
 
 
 @dataclass(frozen=True)
@@ -77,6 +125,12 @@ class ProjectFacts:
     blocker_text: str
     kit_eta: date | None
     terminal: bool
+    # Уехало сверх тиража (по КБ набора): «Отгружено 70 из 70» само не скажет, что отправили 300.
+    over_shipped: Decimal = ZERO
+
+    @property
+    def all_shipped(self) -> bool:
+        return self.ordered > 0 and self.shipped >= self.ordered
 
     @property
     def burning(self) -> bool:
@@ -89,15 +143,13 @@ class ProjectFacts:
             "ordered": _number(self.ordered), "made": _number(self.made), "shipped": _number(self.shipped),
             "blocker_text": self.blocker_text,
             "kit_eta": self.kit_eta.isoformat() if self.kit_eta else None,
-            "terminal": self.terminal,
+            "terminal": self.terminal, "over_shipped": _number(self.over_shipped),
         }
 
-    def next_step(self, stage: str, *, tc_ready: bool, kit_picked: bool) -> str:
-        return self.next_action(stage, tc_ready=tc_ready, kit_picked=kit_picked)[0]
-
-    def next_action(self, stage: str, *, tc_ready: bool, kit_picked: bool) -> tuple[str, str]:
-        return next_action(stage, terminal=self.terminal, tc_ready=tc_ready, kit_picked=kit_picked,
-                           ordered=self.ordered, made=self.made, shipped=self.shipped)
+    def next_action(self, stage: ProjectStage, *, tc_ready: bool, kit_picked: bool, to_send: bool = False) -> tuple[str, str]:
+        return next_action(stage.status, terminal=self.terminal, tc_ready=tc_ready, kit_picked=kit_picked,
+                           ordered=self.ordered, made=self.made, shipped=self.shipped,
+                           by_hand=held_by_hand(stage), to_send=to_send)
 
 
 def _number(value: Decimal) -> str:
@@ -135,6 +187,22 @@ def made_and_shipped(kitset: Kitset, goods: Iterable) -> tuple[Decimal, Decimal,
     return ordered, made, shipped
 
 
+def all_shipped(kitset: Kitset, goods: Iterable) -> bool:
+    """Весь тираж проекта уехал заказчику: срок ему больше не горит (список «Проекты», главная)."""
+    ordered, _made, shipped = made_and_shipped(kitset, goods)
+    return ordered > 0 and shipped >= ordered
+
+
+def shipped_above_run(kitset: Kitset, goods: Iterable) -> Decimal:
+    """Сколько штук КБ набора уехало сверх их тиража."""
+    sent: dict[str, Decimal] = {}
+    for good in goods:
+        key = _kb_key(good.item_index)
+        sent[key] = sent.get(key, ZERO) + good.sent
+    return sum((max(sent.get(_kb_key(assembly.index), ZERO) - assembly.run, ZERO)
+                for assembly in kitset.live_assemblies if assembly.run > 0), ZERO)
+
+
 def project_facts(
     kitsets: Iterable[Kitset], *, events, snapshots, cards, goods, today: date,
     holidays=frozenset(), weekdays=(0, 1, 2, 3, 4), supply: Mapping[str, SupplySummary] | None = None,
@@ -159,14 +227,18 @@ def project_facts(
         terminal = bool(project_terminal(snapshot, entry)) or bool(
             (entry is None or entry.status is None) and snapshot is not None and snapshot.terminal
         )
-        ordered, made, shipped = made_and_shipped(kitset, goods_by_project.get(canon, []))
+        own_goods = goods_by_project.get(canon, [])
+        ordered, made, shipped = made_and_shipped(kitset, own_goods)
+        # Весь тираж уехал — срок выполнен: «осталось» считать нечему, как у закрытого.
+        done = terminal or 0 < ordered <= shipped
         result[kitset.project] = ProjectFacts(
             deadline=deadline,
-            work_days_left=None if terminal else work_days_left(deadline, today, holidays, weekdays),
+            work_days_left=None if done else work_days_left(deadline, today, holidays, weekdays),
             ordered=ordered, made=made, shipped=shipped,
             blocker_text=entry.blocker.text if entry is not None and entry.blocker is not None else "",
             kit_eta=_eta(supply.get(canon)),
             terminal=terminal,
+            over_shipped=shipped_above_run(kitset, own_goods),
         )
     return result
 
@@ -269,15 +341,17 @@ def kb_rows(
     kitset: Kitset, *, rights: NowRights, tasks: Iterable = (), delivered: Mapping[str, Any] | None = None,
     defects: Mapping[str, int] | None = None, goods: Iterable = (), kit_requests: Mapping[str, Any] | None = None,
     kit_picked: Mapping[str, bool] | None = None, kit_manual: bool = False,
+    progress: Mapping[str, KbProgress] | None = None,
 ) -> list[KbNow]:
-    """Строка на каждую КБ набора. «В работе» — запущено в цех и ещё не принято на склад ГП (в цеху, в ОТК, ждёт
-    приёмки); «Сдано на ГП» — принято на склад; из него «Ждёт упаковки» / «Упаковано» / «Отгружено» (уехало).
+    """Строка на каждую КБ набора. «В работе» — запущено в цех или отмечено «Начато» (``progress`` — количества, внесённые
+    вручную; из двух чисел большее, не больше тиража) и ещё не принято на склад ГП (в цеху, в ОТК, ждёт приёмки); «Сдано на ГП» — принято на склад; из него «Ждёт упаковки» / «Упаковано» / «Отгружено» (уехало).
     Без права на раздел число не считается (None): карточка не раскрывает того, что человек не откроет сам.
     ``kit_picked`` — набрана ли КБ по лестнице этапов (ключ `_kb_key`): то же слово, что у чипа «КБ набрана» шапки."""
     kit_picked = kit_picked or {}
     delivered = delivered or {}
     defects = defects or {}
     kit_requests = kit_requests or {}
+    progress = progress or {}
     live_by_kb: dict[str, list] = {}
     for task in tasks:
         if getattr(task.status, "value", task.status) == "Отменено":
@@ -297,12 +371,13 @@ def kb_rows(
         launched = next((item.run for item in delivered.values() if _kb_key(item.item_index) == key), ZERO)
         running = [task for task in live if getattr(task.status, "value", task.status) == "Запущено"]
         request = kit_requests.get(key)
+        started = min(Decimal((progress[key].started if key in progress else 0) or 0), assembly.run)
         rows.append(KbNow(
             index=assembly.index, name=assembly.name, run=assembly.run,
             kit=kit_word(request, picked=bool(kit_picked.get(key)), manual=kit_manual) if rights.kitting else "",
             kit_note=KIT_REMAINDER_NOTE if rights.kitting and getattr(request, "remainder_closed", None) is not None else "",
             kit_request=str(getattr(request, "number", "") or "") if rights.kitting and request is not None else "",
-            in_work=max(launched - accepted, ZERO) if rights.work else None,
+            in_work=max(max(launched, started) - accepted, ZERO) if rights.work else None,
             task_id=str((running or live)[0].id) if rights.work and (running or live) else "",
             tasks=len(live) if rights.work else 0,
             defects=defects.get(key, 0) if rights.quality else None,

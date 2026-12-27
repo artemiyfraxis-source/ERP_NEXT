@@ -50,7 +50,7 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import shop_day, shop_now
 from app.shared.http_auth import Principal, authenticated_principal, section_allowed
 from app.shared.project_number import normalize_project_number
-from app.workflows import project_kitset
+from app.workflows import project_kitset, project_now
 from app.workflows.procurement_today import settings_of, today_facts
 from app.workflows.production_plan import plan_project_closed, project_deadline
 from app.workflows.production_today_api import PICKED, _fulfillment, shop_today
@@ -430,8 +430,8 @@ _CLOSED_STAGES = frozenset({"Отгружено", *PROJECT_TERMINALS})
 
 class _Project:
     """Проект списка «Проекты» (карточка набора) с теми же фактами, что у списка и плана: срок — журнал → реестр →
-    техкарты (`project_deadline`), закрыт — запись журнала сильнее реестра (`plan_project_closed`) или этап
-    «Отгружено» / «Отменён» по лестнице (`kitset_stages`)."""
+    техкарты (`project_deadline`), закрыт — запись журнала сильнее реестра (`plan_project_closed`), этап
+    «Отгружено» / «Отменён» по лестнице (`kitset_stages`) или весь тираж уехал (`project_now.all_shipped`, как «Горят»)."""
 
     __slots__ = ("project", "deadline", "days_left", "closed", "has_card", "kbs", "since")
 
@@ -463,6 +463,9 @@ def _plan_projects(request: Request, facts: project_kitset.KitsetFacts | None, t
     cards: dict[str, list] = {}
     for card in facts.cards:
         cards.setdefault(normalize_project_number(card.project), []).append(card)
+    goods: dict[str, list] = {}
+    for good in facts.goods:
+        goods.setdefault(normalize_project_number(good.project), []).append(good)
     holidays, weekdays = shop_calendar(production)
     projects = []
     for kitset in kitsets:
@@ -472,7 +475,8 @@ def _plan_projects(request: Request, facts: project_kitset.KitsetFacts | None, t
         stage = stages[kitset.project][0]
         projects.append(_Project(
             kitset.project, deadline, work_days_left(deadline, today, holidays, weekdays),
-            plan_project_closed(snapshot, entry) or stage.status in _CLOSED_STAGES, canon in cards,
+            plan_project_closed(snapshot, entry) or stage.status in _CLOSED_STAGES
+            or project_now.all_shipped(kitset, goods.get(canon, ())), canon in cards,
             len(kitset.live_assemblies), _day(kitset.created_at),
         ))
     projects.sort(key=lambda item: (item.deadline or date.max, item.project))

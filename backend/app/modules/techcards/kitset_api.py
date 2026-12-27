@@ -197,10 +197,18 @@ def _next(action: tuple[str, str]) -> dict[str, str]:
     return {"next_step": action[0], "next_place": action[1]}
 
 
+def _kit_requests(request: Request, facts: flow.KitsetFacts, principal: Principal) -> dict[str, list] | None:
+    """Заявки на комплектацию по проектам для «Дальше: Отправить на комплектацию»; None — шаг не показывается: комплектация
+    не подключена или человек не правит проекты и главной кнопки отправки у него нет."""
+    if fulfillment_factory(request) is None or not section_allowed(principal, ("projects",), "edit"):
+        return None
+    return now_flow.requests_by_project(facts.fulfillment)
+
+
 @router.get("")
 def kitsets(
     request: Request,
-    _principal: Annotated[Principal, Depends(kitset_tiles_principal)],
+    principal: Annotated[Principal, Depends(kitset_tiles_principal)],
     today: Annotated[date, Depends(shop_today)],
     sort: Annotated[str, Query(max_length=16)] = "upd",
 ) -> dict:
@@ -218,6 +226,7 @@ def kitsets(
         items, events=facts.events, snapshots=facts.projects, cards=facts.cards, goods=facts.goods, today=today,
         holidays=holidays, weekdays=weekdays,
     )
+    requests = _kit_requests(request, facts, principal)
     rows = []
     for kitset in items:
         stage, blocker = stages[kitset.project]
@@ -231,7 +240,10 @@ def kitsets(
             "status": stage.status, "kb_stages": [_kb_stage(item) for item in stage.kits], "blocker": blocker,
             **markers.payload(),
             **extra[kitset.project].payload(),
-            **_next(extra[kitset.project].next_action(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked)),
+            **_next(extra[kitset.project].next_action(
+                stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
+                to_send=bool(now_flow.unsent_kbs(kitset, stage, requests)),
+            )),
         })
     rows = sort_kitsets(rows, sort, statuses)
     for row in rows:
@@ -826,11 +838,15 @@ def project_now(
         },
         # Ручная отметка «КБ набрана» побеждает и в строке (как в чипе шапки), закрытый остаток — в подсказке.
         kit_manual=markers.kit_manual == "да",
+        progress={item_index_key(item.item_index): item.progress for item in stage.kits if item.progress is not None},
     )
     return {
         "project": kitset.project, "customer": kitset.customer, **header.payload(),
         # Тот же «Дальше», что в строке списка: одна функция по лестнице этапов.
-        **_next(header.next_action(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked)),
+        **_next(header.next_action(
+            stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
+            to_send=bool(now_flow.unsent_kbs(kitset, stage, _kit_requests(request, facts, principal))),
+        )),
         "rights": {"work": rights.work, "quality": rights.quality, "shipping": rights.shipping, "kitting": rights.kitting},
         "kbs": [row.payload() for row in rows],
     }

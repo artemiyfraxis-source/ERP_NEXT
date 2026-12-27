@@ -1636,6 +1636,87 @@ def test_where_now_shows_only_numbers_of_sections_the_reader_can_open(kitset_api
     assert client.get("/api/techcards/kitsets/708К.4/now").status_code == 403
 
 
+def _next_everywhere(client, project="708К.4"):
+    """«Дальше» списка и карточки — один шаг и одно место; вернуть его."""
+    now = client.get(f"/api/techcards/kitsets/{project}/now").json()
+    tile = _list_tile(client, project)
+    assert (tile["next_step"], tile["next_place"]) == (now["next_step"], now["next_place"])
+    return now["next_step"]
+
+
+def test_the_next_step_names_the_send_button_only_to_who_has_it(kitset_api):
+    """Обход 26.12.2026: главная кнопка «Отправить на комплектацию», а «Дальше» звало выпускать ТК. Шаг держится, пока есть
+    неотправленная КБ; без правки проектов кнопки нет — и шаг прежний."""
+    client, _lot = kitset_api
+    _load(client)
+    issue = "/api/techcards/kitsets/708К.4/issue"
+
+    def sendable():  # правило экрана `canSendKb` над тем же ответом, что читает окно отправки
+        return [row["index"] for row in client.get(issue).json()["assemblies"]
+                if not row["request"] and row["has_items"] and not row["nothing_to_pick"]]
+
+    assert sendable() == ["КБ1", "КБ2"] and _next_everywhere(client) == "Отправить на комплектацию"
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view"})
+    assert _next_everywhere(client) == "Выпустить ТК"
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
+    assert client.post(issue, json={"deadline": "2026-10-10", "indexes": ["КБ1"]}).status_code == 200
+    assert sendable() == ["КБ2"] and _next_everywhere(client) == "Отправить на комплектацию"
+    assert client.post(issue, json={"deadline": "2026-10-10", "indexes": ["КБ2"]}).status_code == 200
+    assert sendable() == [] and _next_everywhere(client) == "Выпустить ТК"
+
+
+def test_a_shipped_project_marked_done_by_hand_asks_to_close_it_on_every_screen(kitset_api):
+    """PRJ-15: тираж уехал (строка ГП ждала больше тиража, поэтому этап «Отгружено» сам не встал), «Готово» поставлено
+    руками. Список, карточка, «Сроки проектов» и главная: закрыть, не горит; сам этап никто не меняет."""
+    from app.modules.shipping.domain import MoveContext
+
+    client, _lot = kitset_api
+    _load(client)
+    everything = {name: "edit" for name in ("projects", "production", "shipping", "fulfillment")}
+    app.dependency_overrides[authenticated_principal] = _principal(everything)
+    client.post("/api/techcards/kitsets/708К.4/journal", json={"kind": "deadline", "text": "", "deadline": "2026-09-30"})
+    runs = {assembly["index"]: Decimal(assembly["run"]) for assembly in client.get("/api/techcards/kitsets/708К.4").json()["assemblies"]}
+
+    def hot():
+        found = {row["key"]: row for row in client.get("/api/today/projects").json()["rows"]}
+        return found["deadlines_hot"]["count"]
+
+    assert _list_tile(client)["burning"] is True and hot() == 1
+
+    def ship(index, sent):
+        with app.state.shipping_uow_factory() as uow:
+            good = next(item for item in uow.goods.by_project("708К.4") if item.item_index == index)
+            uow.goods.add(replace(good, ordered=runs[index] * 20, accepted=sent, shipped=sent, sent=sent, before_erp=sent,
+                                  version=good.version + 1),
+                          MoveContext(actor="Перенос", occurred_at=datetime(2026, 9, 29, 9, 0)))
+            uow.commit()
+
+    def done_by_hand():
+        for index in runs:
+            marked = client.post("/api/techcards/kitsets/708К.4/marks", json={"kb": index, "kind": "stage", "value": "Готово"})
+            assert marked.status_code == 200, marked.text
+
+    done_by_hand()
+    ship("КБ1", runs["КБ1"])
+    rest = runs["КБ2"]
+    assert _next_everywhere(client) == f"Остаток {rest.normalize():f}: доделать или закрыть"
+    assert _list_tile(client)["burning"] is True and hot() == 1  # остаток заказчику ещё должны
+
+    ship("КБ2", runs["КБ2"] + 7)
+    assert _next_everywhere(client) == "Закрыть проект"
+    tile, now = _list_tile(client), client.get("/api/techcards/kitsets/708К.4/now").json()
+    assert (tile["status"], tile["burning"], tile["work_days_left"], tile["over_shipped"]) == ("Готово", False, None, "7")
+    assert (now["shipped"], now["ordered"], now["over_shipped"]) == (tile["ordered"], tile["ordered"], "7")
+    assert now["kbs"][1]["sent"] == str((runs["КБ2"] + 7).normalize())
+    assert hot() == 0
+    row = next(item for item in client.get("/api/production/deadlines").json()["rows"] if item["project"] == "708К.4")
+    assert row["burning"] is False and (row["step"], row["owner"]) == ("Закрыть проект", "менеджер")
+    # «Закрыть проект» — этап «Отгружено» всему проекту: шаг дальше не нужен нигде.
+    closed = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Отгружено"})
+    assert closed.status_code == 200, closed.text
+    assert _list_tile(client)["status"] == "Отгружено" and _next_everywhere(client) == ""
+
+
 def test_where_now_and_the_card_read_one_project_with_a_fixed_number_of_statements(kitset_api):
     """Карточка проекта читает ОДИН проект (было: факты всей базы на каждое открытие, ≈1,2 с на проде): число запросов
     «Где сейчас» и карточки ограничено и не растёт, когда в базе прибавляются проекты, их заявки и задания."""

@@ -74,12 +74,14 @@ class Step:
 
 def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_operations: int, no_etk: bool,
                   unassigned: int) -> Step | None:
-    """Шаг, который держит проект, по порядку: блокер журнала → нормы времени → ЭТК → нераспределённые операции
-    запущенных заданий → следующий шаг лестницы этапов (`project_now.next_step`)."""
+    """Шаг, который держит проект, по порядку: блокер журнала → закрытие отгруженного → нормы времени → ЭТК →
+    нераспределённые операции запущенных заданий → следующий шаг лестницы этапов (`project_now.next_step`)."""
     if blocker:
         text = f"Проект на {blocker}" + (f": {blocker_text}" if blocker_text else "")
         owner = BLOCKER_OWNERS.get(blocker, MANAGER)
         return Step(text, owner, PLACE_SUPPLY if owner == SUPPLY else PLACE_PROJECT)
+    if next_step == project_now.CLOSE_PROJECT or next_step.startswith("Остаток"):
+        return Step(next_step, MANAGER, PLACE_PROJECT)  # всё сделанное уехало: ни норм, ни ЭТК ему уже не надо
     if unknown_operations:
         return Step(f"Задать нормы времени: {unknown_operations} оп.", TECHNOLOGIST, PLACE_TECHCARDS)
     if no_etk or next_step == "Выпустить ТК":
@@ -96,7 +98,7 @@ def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_op
         return Step(next_step, QC, PLACE_QC)
     if next_step == "Принять на склад ГП":
         return Step(next_step, WAREHOUSE, PLACE_INTAKE)
-    if next_step.startswith("Отгрузить"):
+    if next_step.startswith("Отгрузить") or next_step == project_now.SEND_TO_KITTING:
         return Step(next_step, MANAGER, PLACE_PROJECT)
     return None
 
@@ -279,6 +281,9 @@ def deadlines(
     journal = summarize_journal(facts.events)
     in_plan = plan_projects(facts.projects, kitsets, facts.cards, journal)
     kitset_of = {normalize_project_number(kitset.project): kitset for kitset in kitsets}
+    # «Отправить на комплектацию» — тому, кто это делает (правка «Проектов»), как в карточке и списке.
+    sends = fulfillment_factory is not None and section_allowed(principal, ("projects",), "edit")
+    requests = project_now.requests_by_project(facts.fulfillment) if sends else None
     # Этапы — по карточкам проектов и по проектам плана без карточки (только КБ их техкарт), как у плана.
     stages = project_stages([
         *((kitset.project, [assembly.index for assembly in kitset.live_assemblies]) for kitset in kitsets),
@@ -336,6 +341,8 @@ def deadlines(
             stage_name, terminal=False, tc_ready=bool(markers and markers.tc_ready),
             kit_picked=bool(markers and markers.kit_picked), ordered=made.ordered if made else ZERO,
             made=made.made if made else ZERO, shipped=made.shipped if made else ZERO,
+            by_hand=project_now.held_by_hand(stage),
+            to_send=bool(kitset and project_now.unsent_kbs(kitset, stage, requests)),
         ) if stage is not None else ""
         state, ready, why = forecast_of(work, no_etk=project in no_etk, stage=stage_name, zero=zero.get(project, 0))
         due = project_deadline(entry, snapshot, cards_of.get(project, []))
