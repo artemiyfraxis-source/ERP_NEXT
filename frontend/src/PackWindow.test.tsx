@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { mergeTargets, PackWindow } from "./PackWindow";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); document.querySelector(".pack-toast")?.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const row = { project: "П", item_index: "КБ1", name: "Сборка", needed: "20", unit: "шт", accepted: "20", packed: "4", good_id: "g1", good_version: 2, pack_permission_remaining: "6", pack_decided: true } as IntakeRow;
 const rights = { canEdit: true, canManage: false, canWarehouse: true, canUnship: false };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -45,8 +46,7 @@ it("shows the four steps and no «Отгрузить до», «№ УПД» or �
   expect(screen.queryByText("Отгрузить до")).not.toBeInTheDocument();
   expect(screen.queryByLabelText(/№ УПД/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Обновить доставку КБ" })).not.toBeInTheDocument();
-  for (const name of ["КБ", "Наименование", "ГРН", "Заказано", "Уже упаковано", "На складе", "Упаковать", "Статус"]) expect(screen.getByRole("columnheader", { name })).toBeInTheDocument();
-  expect(screen.getByText("можно упаковать")).toBeInTheDocument();
+  for (const name of ["КБ", "Наименование", "ГРН", "Заказано", "Упаковано", "На складе", "Разрешено", "Упаковать"]) expect(screen.getByRole("columnheader", { name })).toBeInTheDocument();
 });
 
 it("caps the quantity by permission and blocks the pack button until every КБ is laid out", async () => {
@@ -54,7 +54,10 @@ it("caps the quantity by permission and blocks the pack button until every КБ 
   show();
   const qty = screen.getByLabelText("Сколько упаковать КБ1");
   expect(qty).toHaveAttribute("placeholder", "до 6");
-  expect(screen.getByRole("button", { name: "Упаковать 0 шт" })).toBeDisabled();
+  // Открыли упаковать разрешённое — оно уже стоит; стёрли — паковать нечего.
+  expect(qty).toHaveValue("6");
+  fireEvent.change(qty, { target: { value: "" } });
+  expect(screen.getByRole("button", { name: "Упаковать" })).toBeDisabled();
   fireEvent.change(qty, { target: { value: "7" } });
   expect(qty).toHaveAttribute("aria-invalid", "true");
   expect(screen.getByText("Можно не больше 6")).toBeInTheDocument();
@@ -206,7 +209,7 @@ it("упаковка в существующую: «перепечатайте P
   stub(options);
   show([row], [target]);
   fireEvent.change(await screen.findByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
-  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "40х30х20" } });
+  fireEvent.change(screen.getByLabelText("Габариты, место 2"), { target: { value: "40х30х20" } });
   const add = await screen.findByRole("button", { name: "Добавить в PLП-1 · 5 шт" });
   await waitFor(() => expect(add).toBeEnabled());
   fireEvent.click(add);
@@ -241,7 +244,7 @@ it("sends the target's earlier places plus the typed ones when the layout was ed
   stub({ items: [{ item_index: "КБ1", effective: delivery }], shipResult: { shipment: result, shipped: false, closed: false, why: "", replayed: false, added: true, reissued: true } });
   show([row], [target]);
   fireEvent.change(await screen.findByLabelText("Сколько упаковать КБ1"), { target: { value: "5" } });
-  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "40х30х20" } });
+  fireEvent.change(screen.getByLabelText("Габариты, место 2"), { target: { value: "40х30х20" } });
   const add = await screen.findByRole("button", { name: "Добавить в PLП-1 · 5 шт" });
   await waitFor(() => expect(add).toBeEnabled());
   fireEvent.click(add);
@@ -457,4 +460,199 @@ it("брутто меньше нетто: слова сервера о коро�
   fireEvent.click(screen.getByRole("button", { name: /^Упаковать 5 шт/ }));
   await screen.findByText(/^Упаковано: П/);
   expect(warnings()).toContain(word);
+});
+
+const permittedRow = (index: string, more = {}) => ({ ...row, item_index: index, good_id: `g-${index}`, ...more }) as IntakeRow;
+
+it("INT-20: окно открывается с отмеченной КБ и разрешённым количеством — упаковать одним нажатием; закрыть можно без вопроса", async () => {
+  stub();
+  const close = vi.fn();
+  show([row], [], { close });
+  expect(screen.getByRole("checkbox", { name: "Упаковать КБ1" })).toBeChecked();
+  expect(screen.getByLabelText("Сколько упаковать КБ1")).toHaveValue("6");
+  const button = await screen.findByRole("button", { name: "Упаковать 6 шт · 1 место" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+  expect(close).toHaveBeenCalledTimes(1);
+  fireEvent.click(button);
+  await screen.findByText("Упаковано: П · PLП-1");
+  expect(calls.find((call) => call.url.includes("project-ship"))!.body.lines).toEqual([{ good_id: "g1", version: 2, quantity: "6" }]);
+});
+
+it("INT-20: отметка ставит разрешённое в пустое поле, набранное не трогает; снятая КБ не уходит", async () => {
+  stub();
+  show([row, permittedRow("КБ2")]);
+  const tick = screen.getByRole("checkbox", { name: "Упаковать КБ1" }), qty = screen.getByLabelText("Сколько упаковать КБ1");
+  fireEvent.change(qty, { target: { value: "" } });
+  expect(tick).not.toBeChecked();
+  fireEvent.click(tick);
+  expect(qty).toHaveValue("6");
+  fireEvent.change(qty, { target: { value: "3" } });
+  fireEvent.click(tick);
+  expect(tick).not.toBeChecked();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Упаковать 6 шт · 1 место" })).toBeEnabled());
+  fireEvent.click(tick);
+  expect(qty).toHaveValue("3");
+  expect(screen.getByRole("button", { name: "Упаковать 9 шт · 1 место" })).toBeEnabled();
+});
+
+it("после упаковки ничего не отмечено, фокус ушёл с кнопки: Enter сканера и второе нажатие вторую отправку не заводят", async () => {
+  stub();
+  show([row, permittedRow("КБ2")]);
+  const button = await screen.findByRole("button", { name: "Упаковать 12 шт · 1 место" });
+  await waitFor(() => expect(button).toBeEnabled());
+  button.focus();
+  fireEvent.click(button); fireEvent.click(button);
+  expect(button).not.toHaveFocus();
+  await screen.findByText("Упаковано: П · PLП-1");
+  for (const index of ["КБ1", "КБ2"]) expect(screen.getByRole("checkbox", { name: `Упаковать ${index}` })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Упаковать" })).toBeDisabled();
+  expect(calls.filter((call) => call.url.includes("project-ship"))).toHaveLength(1);
+});
+
+it("скан, пришедший на кнопку: ни Enter после кода, ни Enter следом за Tab её не нажимают; Enter рукой — нажимает", async () => {
+  stub();
+  show();
+  const button = await screen.findByRole("button", { name: /^Упаковать 6 шт/ });
+  const scan = (target: Element) => { for (const key of "FRX26") fireEvent.keyDown(target, { key }); };
+  scan(button);
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(false);
+  const seal = screen.getByLabelText("Пломба, место 1");
+  scan(seal);
+  expect(fireEvent.keyDown(seal, { key: "Tab" })).toBe(true);
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(false);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+});
+
+it("разная доставка: сразу отмечена одна группа, а не КБ, которые вместе не упаковать", async () => {
+  stub({ items: ["КБ1", "КБ2"].map((item_index, index) => ({ item_index, effective: { ...delivery, shipping_point: index ? "Тула" : "Москва" } })) });
+  show([row, permittedRow("КБ2")]);
+  await screen.findByText("Доставка 2 · КБ2");
+  expect(screen.getByRole("checkbox", { name: "Упаковать КБ1" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Упаковать КБ2" })).not.toBeChecked();
+});
+
+it("INT-03: полштуки и «abc» в месте — отказ под полем и в строке действий; метры делятся", async () => {
+  stub();
+  show([row, permittedRow("КБ2", { unit: "м" })]);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Упаковать 6 шт + 6 м · 1 место" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "+ Короб" }));
+  const set = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  set("КБ1 в месте 1", "3,5"); set("КБ1 в месте 2", "2,5"); set("КБ2 в месте 1", "3,5"); set("КБ2 в месте 2", "2,5");
+  expect(screen.getAllByText("штуки — только целым числом")).toHaveLength(2);
+  expect(screen.getByText("Исправьте: КБ1 в месте 1, КБ1 в месте 2")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Упаковать 6 шт/ })).toBeDisabled();
+  set("КБ1 в месте 1", "abc"); set("КБ1 в месте 2", "6");
+  expect(screen.getByText("введите число, например 12 или 12,5")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Упаковать 6 шт/ })).toBeDisabled();
+  set("КБ1 в месте 1", "0");
+  expect(screen.getByRole("button", { name: /^Упаковать 6 шт/ })).toBeEnabled();
+});
+
+it("дробный остаток старой записи упаковывается целиком — так же решает сервер", async () => {
+  stub();
+  show([{ ...row, accepted: "6.5", pack_permission_remaining: "2.5" } as IntakeRow]);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Упаковать 2,5 шт · 1 место" })).toBeEnabled());
+  fireEvent.change(screen.getByLabelText("Сколько упаковать КБ1"), { target: { value: "1,5" } });
+  expect(screen.getByText("штуки — только целым числом")).toBeInTheDocument();
+});
+
+it("габариты вписали, потом сменили количество: одно место идёт за ним", async () => {
+  stub();
+  show();
+  fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "30х30х30" } });
+  await pick("4");
+  expect(screen.getByLabelText("КБ1 в месте 1")).toHaveValue("4");
+  fireEvent.click(screen.getByRole("button", { name: "Упаковать 4 шт · 1 место" }));
+  await screen.findByText("Упаковано: П · PLП-1");
+  expect(calls.find((call) => call.url.endsWith("/boxes"))!.body.boxes).toEqual([{ kind: "Короб", dims: "30х30х30", net: "", gross: "", seal: "", items: [{ item_index: "КБ1", quantity: "4" }] }]);
+});
+
+it("вес одного места из двух не выдаётся за брутто отправки; брутто меньше нетто — вопрос, упаковать можно", async () => {
+  stub();
+  show();
+  await pick("5");
+  fireEvent.change(screen.getByLabelText("КБ1 в месте 1"), { target: { value: "3" } });
+  fireEvent.click(screen.getByRole("button", { name: "+ Короб" }));
+  expect(screen.getByLabelText("КБ1 в месте 2")).toHaveValue("2");
+  fireEvent.change(screen.getByLabelText("Брутто, место 1"), { target: { value: "4" } });
+  expect(screen.getByText("брутто не внесён: место 2")).toBeInTheDocument();
+  expect(screen.queryByText(/брутто 4 кг/)).toBeNull();
+  fireEvent.change(screen.getByLabelText("Брутто, место 2"), { target: { value: "1,5" } });
+  fireEvent.change(screen.getByLabelText("Нетто, место 1"), { target: { value: "5" } });
+  expect(screen.getByText(/· брутто 5,5 кг/)).toBeInTheDocument();
+  expect(screen.getByText("меньше нетто — проверьте")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Упаковать 5 шт · 2 места" })).toBeEnabled();
+});
+
+it("слова сервера о весе мест («брутто меньше нетто») видны жёлтой плашкой после упаковки", async () => {
+  const fetcher = stub();
+  const base = fetcher.getMockImplementation()!;
+  const word = "Место 1: брутто 4 кг меньше нетто 5 кг — проверьте вес";
+  fetcher.mockImplementation(async (input, init) => {
+    const answer = await base(input, init);
+    return String(input).endsWith("/boxes") ? json({ ...await answer.json(), warnings: [word] }) : answer;
+  });
+  show();
+  await pick();
+  fireEvent.click(screen.getByRole("button", { name: "Упаковать 5 шт · 1 место" }));
+  await screen.findByText("Упаковано: П · PLП-1");
+  expect(warnings()).toEqual([word]);
+});
+
+it("«Не повторять» снимает отметки: упакованное не остаётся готовым к упаковке ещё раз", async () => {
+  stub({ failAt: "/boxes" });
+  show();
+  await pick();
+  fireEvent.click(screen.getByRole("button", { name: "Упаковать 5 шт · 1 место" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Не повторять" }));
+  expect(screen.getByRole("checkbox", { name: "Упаковать КБ1" })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Упаковать" })).toBeDisabled();
+});
+
+it("разрешили упаковку отсюда же: окно разрешений закрывается, форма открывается с отмеченной КБ", async () => {
+  const fetcher = stub();
+  const base = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => String(input).includes("project-pack-permissions")
+    ? json({ permissions: [{ item_index: "КБ1", name: "Сборка", unit: "шт", quantity: "4", consumed: "4", remaining: "0", physical_remaining: "16", version: 0 }] })
+    : base(input, init));
+  const blocked = { ...row, pack_permission_remaining: "0", pack_decided: false } as IntakeRow;
+  function Host() {
+    const [rows, setRows] = useState([blocked]);
+    return <PackWindow project="П" rows={rows} shipments={[]} rights={rights} reload={async () => setRows([{ ...row, pack_permission_remaining: "16" } as IntakeRow])} close={vi.fn()} />;
+  }
+  render(<Host />);
+  fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Разрешить 16 шт · КБ1" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Упаковать 16 шт · 1 место" })).toBeEnabled());
+  expect(screen.queryByRole("dialog", { name: /^Разрешения упаковки/ })).toBeNull();
+  expect(screen.getByText("Разрешено упаковать: 16 шт · КБ1")).toHaveClass("pack-toast");
+});
+
+it("перевыпуск из шага 4 — своим окном: несохранённая раскладка спрашивает, дробь — отказ под полем", async () => {
+  stub();
+  show([row], [openPl("p1", "PLП-1", "2026-12-01T10:00:00")]);
+  fireEvent.click(screen.getByRole("button", { name: "Перевыпустить PL/DN" }));
+  const dialog = within(await screen.findByRole("dialog", { name: /^Документы / }));
+  fireEvent.change(dialog.getByLabelText("КБ2 в месте 1"), { target: { value: "3,5" } });
+  expect(dialog.getByText("штуки — только целым числом")).toBeInTheDocument();
+  expect(dialog.getByRole("button", { name: "Перевыпустить" })).toBeDisabled();
+  fireEvent.click(dialog.getByRole("button", { name: "Закрыть окно" }));
+  expect(await screen.findByRole("dialog", { name: "Закрыть без сохранения?" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Остаться" }));
+  expect(dialog.getByLabelText("КБ2 в месте 1")).toHaveValue("3,5");
+});
+
+it("PL в шаге 4 открывает карточку отправки у страницы; без неё — прежнее окно данных отправки", async () => {
+  stub();
+  const shipment = openPl("p1", "PLП-1", "2026-12-01T10:00:00"), onOpenShipment = vi.fn();
+  const view = show([row], [shipment], { onOpenShipment });
+  fireEvent.click(screen.getByRole("button", { name: /^Данные отправки / }));
+  expect(onOpenShipment).toHaveBeenCalledWith(shipment);
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  view.unmount();
+  show([row], [shipment]);
+  fireEvent.click(screen.getByRole("button", { name: /^Данные отправки / }));
+  expect(await screen.findAllByRole("dialog")).toHaveLength(2);
 });

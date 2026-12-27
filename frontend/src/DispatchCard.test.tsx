@@ -266,7 +266,7 @@ describe("Данные отправки", () => {
     expect(permissions.getByRole("button", { name: "Разрешить" })).toBeDisabled();
     fireEvent.change(permissions.getByLabelText("Разрешить ещё КБ1"), { target: { value: "6" } });
     fireEvent.click(permissions.getByRole("button", { name: /^(Разрешить|Сохранить разрешения) / }));
-    await permissions.findByText("Разрешения упаковки сохранены");
+    await screen.findByText(/^Разрешено упаковать: /);
     expect(calls.find((call) => call.url === "/api/shipping/project-pack-permissions" && call.method === "POST")?.body).toEqual({ project: "591К.3", lines: [{ item_index: "КБ1", quantity: "6", version: 4 }] });
     expect(calls.some((call) => call.url.endsWith("/project-pack-decision"))).toBe(false);
   });

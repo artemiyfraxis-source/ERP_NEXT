@@ -1,0 +1,94 @@
+/* Окна «Упаковка», «Разрешить упаковку» и перевыпуск PL/DN: шапка и строка действий стоят на месте, прокручивается тело
+   (обход 26.12.2026, INT-19). На телефоне строка таблицы — карточка с подписями. Макет — docs/design/ship-pack-1227. */
+.page-window > .panel.pack-window { display: flex; flex-direction: column; max-height: var(--pw-max-h); padding: 0; overflow: hidden; }
+.pack-window > .page-head { flex: none; flex-flow: row nowrap; align-items: center; gap: 12px; margin: 0; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.pack-window > .page-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; }
+.pack-window > .page-head .win-x { flex: none; }
+.pack-window > :is(.error-banner, .server-said) { flex: none; max-height: 30vh; margin: 12px 18px 0; overflow: auto; }
+.pack-body { flex: 1 1 auto; min-height: 0; padding: 12px 18px 18px; overflow: auto; overscroll-behavior: contain; }
+.pack-body > .item-delivery-groups { margin-bottom: 12px; }
+.pack-foot { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--card); }
+.pack-foot .primary { min-height: 40px; padding: 8px 20px; }
+.pack-sum { flex: 1 1 280px; display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.pack-sum > strong { font-size: 14px; font-weight: 600; }
+.pack-into { display: inline-flex; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 13px; }
+.pack-into .pack-input { width: 300px; color: var(--foreground); }
+
+.intake-window .pack-step { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 16px 0 8px; color: var(--foreground); font-size: 15px; font-weight: 600; }
+.pack-body > .pack-step:first-child, .pack-editor > .pack-step { margin-top: 0; }
+.pack-step-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.pack-hint { color: var(--muted-foreground); font-size: 13px; font-weight: 400; }
+
+.pack-scroll { border: 1px solid var(--border); border-radius: 8px; }
+.pack-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pack-table th { padding: 8px; background: var(--accent); color: var(--muted-foreground); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
+.pack-table td { padding: 4px 8px; border-top: 1px solid var(--border); line-height: 32px; vertical-align: top; white-space: nowrap; }
+.pack-table :is(th, td).num { text-align: right; }
+.pack-table td.pack-name { width: 40%; min-width: 160px; padding-block: 10px; line-height: 20px; white-space: normal; overflow-wrap: break-word; }
+.pack-table td.pack-grns { padding-block: 10px; line-height: 20px; white-space: normal; }
+.pack-table .pack-off td { color: var(--muted-foreground); }
+.pack-table td.pack-tick { width: 1%; }
+.pack-tick input { width: 18px; height: 18px; margin: 7px 0; vertical-align: top; }
+.pack-table td.pack-need { background: color-mix(in srgb, var(--tone-warn) 10%, var(--card)); }
+.pack-table td.pack-gaps { width: 40%; white-space: normal; }
+.pack-table td.pack-remove { width: 1%; }
+.pack-acts { display: inline-flex; align-items: center; gap: 8px; }
+.pack-input { box-sizing: border-box; height: 32px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); font: inherit; line-height: 1.4; }
+.pack-table .pack-input { width: 128px; }
+.pack-table .pack-number { width: 96px; text-align: right; }
+.pack-input.invalid { border-color: var(--tone-danger); box-shadow: 0 0 0 1px var(--tone-danger); }
+.pack-input.doubt { border-color: var(--warn-border); }
+.pack-note { display: block; min-width: 96px; font-size: 12px; line-height: 16px; white-space: normal; }
+.pack-laid { margin: 8px 0 0; font-size: 13px; }
+
+.pack-tk { display: grid; gap: 4px; margin-top: 12px; color: var(--muted-foreground); font-size: 13px; }
+.pack-foot-inline { position: sticky; bottom: -18px; margin: 12px -18px -18px; }
+
+.pack-toast { position: fixed; bottom: 24px; left: 50%; z-index: 99; max-width: min(720px, calc(100vw - 32px)); padding: 12px 16px; transform: translateX(-50%); border-radius: 8px; background: var(--foreground); color: var(--card); font-size: 14px; }
+
+@media (pointer: coarse) {
+  .pack-input, .pack-foot button, .pack-step-acts button, .pack-table button { min-height: 44px; }
+  .pack-table td { line-height: 44px; }
+  .pack-table td:is(.pack-name, .pack-grns) { padding-block: 16px; }
+  .pack-tick input { width: 22px; height: 22px; margin: 11px 0; }
+  .pack-note { line-height: 16px; }
+}
+
+@media (max-width: 640px) {
+  .page-window > .panel.pack-window { height: var(--pw-full-h); }
+  .pack-window > .page-head { padding: 8px 12px; }
+  .pack-window > :is(.error-banner, .server-said) { margin: 8px 12px 0; }
+  .pack-body { padding: 8px 12px 16px; }
+  .pack-foot { padding: 8px 12px; }
+  .pack-foot > button, .pack-into { flex: 1 1 100%; }
+  .pack-sum { flex-basis: 100%; }
+  .pack-sum:empty { display: none; }
+  .pack-into .pack-input { flex: 1; width: 0; }
+  .pack-foot-inline { position: static; margin: 12px 0 0; padding-inline: 0; }
+  .pack-step-acts { width: 100%; }
+  .pack-step-acts button { flex: 1 1 auto; }
+  .pack-scroll { border: 0; overflow: visible; }
+  .pack-table, .pack-table tbody { display: block; }
+  .pack-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .pack-table tr { display: grid; gap: 8px 12px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+  .pack-table td, .pack-table td.num, .pack-table td:is(.pack-name, .pack-gaps, .pack-grns) { width: auto; min-width: 0; padding: 0; border: 0; line-height: 1.4; text-align: left; white-space: normal; }
+  .pack-table td[data-label]::before { content: attr(data-label); display: block; color: var(--muted-foreground); font-size: 12px; }
+  .pack-table td .pack-input { width: 100%; font-size: 16px; text-align: left; }
+  /* КБ: отметка, номер и количество — первой строкой; числа — под названием. */
+  .pack-kbs tr { grid-template-columns: 24px repeat(4, minmax(0, 1fr)); }
+  .pack-kbs .pack-tick { grid-area: 1 / 1; }
+  .pack-kbs .pack-kb { grid-area: 1 / 2 / 2 / 4; align-self: center; font-size: 15px; }
+  .pack-kbs td.pack-qty { grid-area: 1 / 4 / 2 / 6; }
+  .pack-kbs .pack-name { grid-area: 2 / 2 / 3 / 6; }
+  .pack-kbs .pack-grns { grid-area: 3 / 2 / 4 / 6; }
+  .pack-kbs .pack-grns::before { display: inline; margin-right: 8px; }
+  .pack-kbs .pack-grns ~ .num:nth-child(5), .pack-permits .num:nth-child(4) { grid-column: 2; }
+  .pack-boxes tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pack-boxes .pack-place { grid-area: 1 / 1; align-self: center; font-size: 15px; }
+  .pack-boxes .pack-remove { grid-area: 1 / 2; justify-self: end; }
+  .pack-packed tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pack-packed .pack-gaps { grid-column: 1 / -1; background: none; }
+  .pack-packed .pack-print { grid-column: 1 / -1; }
+  .pack-packed .pack-ship { grid-column: 1 / -1; }
+  .pack-acts { flex-wrap: wrap; }
+}
