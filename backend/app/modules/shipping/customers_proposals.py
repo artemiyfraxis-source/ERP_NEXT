@@ -1,7 +1,11 @@
 """ПРЕДЛОЖЕНИЕ о накопленном значении: что с ним, скорее всего, сделает человек — добавить, отнести к записи, убрать — и почему.
-Только подсказка карточке: ничего не пишет, решение принимает сохранение разбора (`customers_application.sort_values`). Где очевидного
-нет, решения нет — есть слова, что проверить, и, если похоже, на какую запись. Считается на сервере, один расчёт на экран и на
-подсчёт."""
+Только подсказка карточке: ничего не пишет, решение принимает сохранение разбора (`customers_application.sort_values`). Считается на
+сервере, один расчёт на экран и на подсчёт.
+
+«ТО ЖЕ, ЧТО» ПРЕДЛАГАЕТСЯ ТОЛЬКО ДЛЯ ТОГО ЖЕ ТЕКСТА (`equal_text`): адрес — тот же, получатель — то же имя, а телефон тот же или записан
+лишь у одного из двух; у одного имени два телефона — уже решает человек (`_twin`). Всё, что лишь похоже, решает человек: похожая запись названа, и одно
+нажатие её выбирает. Лишняя подсказка ничего не стоит, а неверное решение записало бы ссылку. Сравнение ниже только подсказывает — решать
+по нему нельзя, каким бы точным оно ни казалось."""
 
 from __future__ import annotations
 
@@ -25,7 +29,8 @@ class Proposal:
     why: str = ""
     record_id: str | None = None
     value_id: str | None = None
-    far: int = 0  # насколько похоже: из нескольких похожих называют ближайшую
+    far: int = 0  # насколько похоже: 0 — ближе всего, 2 — только место или имя; называют ближайшую
+    label: str = ""  # похожая запись словами
 
 
 @dataclass(frozen=True)
@@ -37,16 +42,34 @@ class _Known:
     record_id: str | None = None
     value_id: str | None = None
 
-    def same(self, why: str) -> Proposal:
-        return Proposal("same", why, self.record_id, self.value_id)
+    @property
+    def label(self) -> str:
+        return ", ".join(filter(None, (self.text, self.phone)))
 
-    def ask(self, why: str, far: int = 1) -> Proposal:
-        return Proposal(None, why, self.record_id, self.value_id, far)
+    def hint(self, why: str, far: int) -> Proposal:
+        return Proposal(None, why, self.record_id, self.value_id, far, self.label)
 
 
-# ------------------------------------------------------------------ адреса
+# ------------------------------------------------------------------ тот же текст
 
-# «То же, что» само встаёт только у адреса, где различается ОДНО написание: слова и номера по порядку те же. Остальное — человеку.
+_QUOTES = re.compile(r"[«»„“”\"'`]")
+_MARK = re.compile(r"\s*([^\w\s])\s*")
+
+
+def equal_text(one: str, other: str) -> bool:
+    """Один и тот же текст: разница только в регистре, ё и е, пробелах, кавычках и знаках по краям; «;» — то же, что «,». Прочие знаки должны
+    совпасть: «д. 5, г. Тула» и «д. 5 г, Тула» отличаются одной запятой, а это разные дома."""
+    return _folded(one) == _folded(other)
+
+
+@lru_cache(maxsize=4096)  # каждое значение сравнивают со всеми прежними
+def _folded(text: str) -> str:
+    text = _QUOTES.sub(" ", text.casefold().replace("ё", "е").replace(";", ","))
+    return " ".join(_MARK.sub(r" \1 ", text).split()).strip(" .,")
+
+
+# ------------------------------------------------------------------ похожий адрес
+
 _HYPHENS = ((re.compile(r"\bпр-?к?т\b"), "проспект"), (re.compile(r"\bпр-д\b"), "проезд"), (re.compile(r"\bб-р\b"), "бульвар"), (re.compile(r"\bр-н\b"), "район"))
 _FULL = {"просп": "проспект", "пер": "переулок", "бул": "бульвар", "наб": "набережная", "пл": "площадь", "ш": "шоссе", "обл": "область",
          "респ": "республика", "строение": "стр", "корпус": "корп", "квартира": "кв", "оф": "офис", "помещение": "пом", "литера": "лит", "пос": "поселок"}
@@ -113,45 +136,23 @@ def _place(words: Sequence[str]) -> Counter[str]:
 
 def _like_address(value: str, known: _Known) -> Proposal | None:
     mine, theirs = _address_words(value), _address_words(known.text)
-    if mine == theirs:
-        return known.same("тот же адрес, записан иначе")
     one, other = _place(mine), _place(theirs)
     if not one or not other:
         return None
     extra, missing = one - other, other - one
     if extra and missing and not (extra.total() == missing.total() and all(any(_near(word, item) is not None for item in missing) for word in extra)):
         return None  # другой город или улица
-    if _numbers(mine) != _numbers(theirs):
-        return known.ask("похожий адрес, номера другие", 2)
-    return known.ask("похожий адрес, " + ("буквы разные" if extra and missing else "слова не все те же" if extra or missing else "область или порядок слов другие"))
+    return known.hint("похожий адрес уже есть", 0 if mine == theirs else 1 if _numbers(mine) == _numbers(theirs) else 2)
 
 
-# ------------------------------------------------------------------ получатели
-
-# Сокращённое имя узнают только при фамилии: «Берёзкин О.» — он, «Олег Б.» — кто угодно. Чего здесь не узнали, решает человек.
-_SURNAME = re.compile(r"(?:[оеи]в|[иы]н|ск(?:ий|ой)|цкий|[оеи]ва|[иы]на|ская|цкая|енко|ко|ук|юк|ян|[иы]х|ич)$")
-_GIVEN = frozenset((  # имена с таким же окончанием
-    "константин валентин мартин августин севастьян лев яков ян юлиан демьян марьян касьян лукьян герасим марина ирина екатерина валентина полина алина карина "
-    "кристина нина галина регина ангелина антонина арина дина инна жанна зина злата ева владислава станислава мирослава ярослава ростислава вячеслава марьяна").split())
-
+# ------------------------------------------------------------------ похожий получатель
 
 def _name_words(person: str) -> list[str]:
     return re.findall(r"[^\W\d_]+", person.casefold().replace("ё", "е"))
 
 
-def _initials_of(short: Sequence[str], full: Sequence[str]) -> bool:
-    """«Берёзкин О. И.» (или «О. Берёзкин») — это «Берёзкин Олег Иванович»: фамилия та же, инициалы — первые буквы имени и отчества."""
-    surname = [word for word in short if len(word) > 1]
-    initials = [word for word in short if len(word) == 1]
-    if len(surname) != 1 or not initials or any(len(word) < 2 for word in full) or not 2 <= len(full) <= 3 \
-            or not _SURNAME.search(surname[0]) or surname[0] in _GIVEN:
-        return False
-    given = full[1:] if full[0] == surname[0] else full[:-1] if full[-1] == surname[0] else []
-    return len(initials) <= len(given) and all(name[0] == letter for letter, name in zip(initials, given))
-
-
 def _alike(one: Sequence[str], other: Sequence[str]) -> bool:
-    """Похоже на одного человека — повод спросить: у каждого слова короткого имени есть пара, та же, с начала или с одной-двумя буквами разницы."""
+    """У каждого слова короткого имени есть пара в другом: та же, с начала («О.» — «Олег», «Остап») или с одной-двумя буквами разницы."""
     left, right = sorted((list(one), list(other)), key=len)
     whole = False
     for word in left:
@@ -164,17 +165,15 @@ def _alike(one: Sequence[str], other: Sequence[str]) -> bool:
     return whole
 
 
-def _like_contact(value: OldValue, known: _Known) -> Proposal | None:
-    mine, theirs = _name_words(value.usage.value), _name_words(known.text)
-    phone, other = phone_key(value.usage.extra), phone_key(known.phone)
-    he = mine == theirs or _initials_of(mine, theirs) or _initials_of(theirs, mine)
-    if phone and phone == other:
-        return known.same("тот же телефон и имя") if he else known.ask("телефон тот же, имя другое")
-    if he and not phone:
-        return known.same("то же имя")
-    if he:
-        return known.ask("имя то же, телефон другой" if other else "имя то же, у записи нет телефона")
-    return known.ask("похожее имя уже есть", 2) if _alike(mine, theirs) else None
+def _like_contact(person: str, phone: str, known: _Known) -> Proposal | None:
+    mine, theirs = _name_words(person), _name_words(known.text)
+    number, other = phone_key(phone), phone_key(known.phone)
+    alike = _alike(mine, theirs)
+    if number and number == other:
+        return known.hint("похожее имя, телефон тот же", 0) if alike else known.hint("телефон тот же, имя другое", 1)
+    if not alike:
+        return None
+    return known.hint("похожее имя, телефон другой", 1 if mine == theirs else 2) if number and other else known.hint("похожее имя", 0 if mine == theirs else 1)
 
 
 # ------------------------------------------------------------------ всё вместе
@@ -192,12 +191,16 @@ def _refusal(check, *values) -> str:
     return ""
 
 
-def _nearest(found: Sequence[Proposal | None]) -> Proposal | None:
-    """Точное совпадение важнее похожего; среди равных — запись справочника (они первыми). Точно подходят двое — выбирает человек."""
-    same = [item for item in found if item and item.decision]
-    if len(same) > 1:
-        return replace(same[0], decision=None, why="подходит нескольким записям", far=1)
-    return min((item for item in found if item), key=lambda item: item.far, default=None)
+def _hint(found: Sequence[Proposal | None]) -> Proposal | None:
+    """Ближайшая из похожих; первыми идут записи справочника. Одинаково близких несколько — названы они, а выбирает человек из списка."""
+    best = min((item for item in found if item), key=lambda item: item.far, default=None)
+    if best is None or best.far > 1:
+        return best
+    alike = list({item.label: item for item in found if item and item.far == best.far}.values())
+    if len(alike) == 1:
+        return best
+    rest = f" и ещё {len(alike) - 2}" if len(alike) > 2 else ""
+    return Proposal(None, f"{best.why} — {alike[0].label}; {alike[1].label}{rest}", far=best.far)
 
 
 def _records(customer: CustomerSummary, kind: str, archived: bool) -> list[_Known]:
@@ -210,8 +213,24 @@ def _key(kind: str, known: _Known) -> str:
     return address_key(known.text) if kind == "address" else contact_key(known.text, known.phone)
 
 
+def _twin(value: OldValue, known: Sequence[_Known], everyone: Sequence[_Known]) -> _Known | None:
+    """Та же запись — единственное, что предлагается без человека. `everyone` — и строки, которые ещё не решены: второй телефон у того же
+    имени бывает и ниже."""
+    same = [item for item in known if equal_text(value.usage.value, item.text)]
+    exact = next((item for item in same if equal_text(value.usage.extra, item.phone)), None)
+    if exact is not None or not same:
+        return exact
+    phones = {_folded(phone) for phone in (value.usage.extra, *(item.phone for item in everyone if equal_text(value.usage.value, item.text)))} - {""}
+    return same[0] if len(phones) < 2 else None
+
+
 def _of_kind(customer: CustomerSummary, kind: str, values: Sequence[OldValue]) -> dict[str, Proposal]:
-    known, gone = _records(customer, kind, False), {_key(kind, item) for item in _records(customer, kind, True)}
+    def like(value: OldValue, item: _Known) -> Proposal | None:
+        return _like_address(value.usage.value, item) if kind == "address" else _like_contact(value.usage.value, value.usage.extra, item)
+
+    records, gone = _records(customer, kind, False), {_key(kind, item) for item in _records(customer, kind, True)}
+    others = {value.id: _Known(value.usage.value, value.usage.extra, value_id=value.id) for value in values if not is_pickup(value.usage.value)}
+    known = list(records)  # записи и то, что уже предложено добавить
     found: dict[str, Proposal] = {}
     # Сначала то, чем пользуются чаще: оно и станет записью. У людей — сперва кто с телефоном, у равных — кто записан полнее.
     for value in sorted(values, key=lambda item: (kind == "contact" and not item.usage.extra, -item.usage.uses, -len(item.usage.value), -_latest(item), item.id)):
@@ -219,21 +238,25 @@ def _of_kind(customer: CustomerSummary, kind: str, values: Sequence[OldValue]) -
         if is_pickup(text):
             found[value.id] = Proposal("hidden", "это способ доставки")
             continue
+        rest = [*records, *(item for key, item in others.items() if key != value.id)]
+        twin = _twin(value, known, rest)
+        if twin is not None:
+            found[value.id] = Proposal("same", "тот же адрес" if kind == "address" else "то же имя", twin.record_id, twin.value_id)
+            continue
         refusal = _refusal(address_fields, {"text": text}) if kind == "address" else _refusal(contact_fields, {"person": text, "phone": phone})
-        like = _nearest([_like_address(text, item) if kind == "address" else _like_contact(value, item) for item in known])
-        if like is not None and like.decision:
-            found[value.id] = like
-        elif refusal:
-            found[value.id] = Proposal(None, refusal, like.record_id if like else None, like.value_id if like else None)
+        similar = any(like(value, item) for item in known)
+        hint = _hint([like(value, item) for item in rest]) if similar or refusal else None  # и среди строк ниже: второй подходящий бывает там
+        if refusal:
+            found[value.id] = replace(hint, why=refusal) if hint else Proposal(None, refusal)
         elif _key(kind, _Known(text, phone)) in gone:
             found[value.id] = Proposal(None, "такая запись убрана в архив")
-        elif like is not None:
-            found[value.id] = like
+        elif hint is not None:
+            found[value.id] = hint
         elif kind == "address" and not _numbers(_address_words(text)):
             found[value.id] = Proposal(None, "в адресе нет номера дома")
         else:
             found[value.id] = Proposal("added")
-            known.append(_Known(text, phone, value_id=value.id))
+            known.append(others[value.id])
     return found
 
 

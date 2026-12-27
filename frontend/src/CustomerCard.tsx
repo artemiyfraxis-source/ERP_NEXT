@@ -229,13 +229,14 @@ function OneCustomer({ id, title, canEdit, canOpenProjects, notice: given = null
     setRefused((now) => now?.id === value.id ? null : now); setSay(null);
     setChoices((now) => withChoice(owner, now, value, choice));
   }
-  /** Решение в строке. То же ещё раз — снять: значение останется неразобранным. «То же, что» без похожей записи — сперва выбрать её. */
+  /** Решение в строке. То же ещё раз — снять: значение останется неразобранным. «То же, что» с одной похожей записью — сразу к ней,
+   *  без похожей или с двумя — выбор из списка. */
   function decide(owner: Customer, row: Row, decision: ValueDecision) {
     if (row.decision === decision) { choose(owner, row.value, { decision: null }); return; }
     const targets = targetsOf(owner, rows, row.value);
     const like = [row.value.proposal?.record_id, row.value.proposal?.value_id].find((item) => item && targets.some((found) => found.id === item));
-    if (decision === "same" && !like && targets.length > 1) setForm({ kind: "same", value: row.value });
-    else choose(owner, row.value, decision === "same" ? { decision, target: like ?? targets[0].id } : { decision });
+    if (decision === "same" && !like) setForm({ kind: "same", value: row.value });
+    else choose(owner, row.value, decision === "same" ? { decision, target: like! } : { decision });
   }
 
   function putBack(owner: Customer, value: CustomerValue) {

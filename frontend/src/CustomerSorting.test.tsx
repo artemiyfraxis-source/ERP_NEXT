@@ -131,6 +131,24 @@ describe("предложения и одно сохранение", () => {
     await waitFor(() => expect(writes()[0]?.body).toEqual({ decisions: [{ value_id: "u1", version: 1, decision: "same", record_id: "r1" }, { value_id: "u2", version: 1, decision: "same", record_id: "r3" }] }));
   });
 
+  it("похожая запись одна — одно нажатие «То же, что» берёт её; подходят двое — названы оба, и выбирает человек", async () => {
+    const two = "похожее имя — Берёзкин Олег; Берёзкин Остап";
+    cards.r = { ...DAISY, contact_records: [contact("o1", "Берёзкин Олег", { main: true }), contact("o2", "Берёзкин Остап")], unsorted: [
+      value("u1", "contact", "Берёзкин О.", offer(null, two)), value("u2", "contact", "Олег Берёзкин", offer(null, "похожее имя", { record_id: "o1" }))] } as unknown as Customer;
+    const card = await open("r");
+    expect(rowOf(card, "Берёзкин О.")).toHaveTextContent(`Решите сами: ${two}`);
+    decide(card, "Олег Берёзкин", "То же, что");
+    expect(chosen(card, "Олег Берёзкин")).toBe("То же, что");
+    decide(card, "Берёзкин О.", "То же, что");
+    const pick = await screen.findByRole("dialog", { name: "Это то же, что…" });
+    expect(within(pick).getAllByRole("radio").filter((item) => (item as HTMLInputElement).checked)).toEqual([]);
+    fireEvent.click(within(pick).getByRole("radio", { name: "Берёзкин Остап" }));
+    fireEvent.click(within(pick).getByRole("button", { name: "Отнести к записи" }));
+    await waitFor(() => expect(button(card, "Сохранить разбор · 2")).toBeEnabled());
+    fireEvent.click(button(card, "Сохранить разбор · 2"));
+    await waitFor(() => expect(writes()[0]?.body).toEqual({ decisions: [{ value_id: "u1", version: 1, decision: "same", record_id: "o2" }, { value_id: "u2", version: 1, decision: "same", record_id: "o1" }] }));
+  });
+
   it("опечатку исправляют до сохранения: уходит вместе со всеми", async () => {
     const card = await open("b");
     fireEvent.click(button(card, "Исправить и добавить: Клевер Пётр"));
