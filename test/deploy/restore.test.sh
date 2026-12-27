@@ -37,6 +37,7 @@ run_restore() {  # [dump]
   PATH="$rstubs:$stubs:$work/bin:$PATH" bash "$home/app/deploy/restore.sh" "${1:-$dump}" > "$home/out.log" 2>&1
   rc=$?
 }
+not() { ! "$@"; }
 check() {
   local what=$1; shift
   if "$@"; then passed=$((passed + 1)); else
@@ -54,8 +55,7 @@ db_rev() { cat "$home/stub/dbs/$1/rev"; }
 dbs() { ls -1 "$home/stub/dbs" | tr '\n' ' '; }
 only_erp() { [ "$(dbs)" = "erp " ]; }
 api_is() { [ "$(cat "$home/stub/api")" = "$1" ]; }
-source_intact() { [ "$(sha256sum < "$dump" | cut -d' ' -f1)" = "$dump_hash" ] \
-  && (cd "$(dirname "$dump")" && sha256sum -c --status "$(basename "$dump").sha256"); }
+source_intact() { [ "$(sha256sum < "$dump" | cut -d' ' -f1)" = "$dump_hash" ] && (cd "$(dirname "$dump")" && sha256sum -c --status "$(basename "$dump").sha256"); }
 result_has() { grep -q -F -- "$1" "$home/status/restore-result.json"; }
 untouched() {  # production as before: old revision, api running, no other database, never stopped
   [ "$(db_rev erp)" = 0088_x ] && only_erp && api_is running && hasnt "stop api worker"
@@ -131,15 +131,19 @@ setup safety
 export STUB_SAFETY_FAIL=1
 run_restore
 check "exit 1" [ "$rc" = 1 ]
-check "old database still erp, nothing renamed" [ "$(db_rev erp)" = 0088_x ] && only_erp && hasnt "RENAME TO"
-check "api started again" before "stop api worker" "start api worker" && api_is running
+check "old database still erp, nothing renamed" [ "$(db_rev erp)" = 0088_x ]
+check "old database still erp, nothing renamed (2)" only_erp
+check "old database still erp, nothing renamed (3)" hasnt "RENAME TO"
+check "api started again" before "stop api worker" "start api worker"
+check "api started again (2)" api_is running
 
 case_name="rename fails"
 setup rename
 export STUB_RENAME_FAIL=1
 run_restore
 check "exit 1" [ "$rc" = 1 ]
-check "old database still erp, temporary dropped" [ "$(db_rev erp)" = 0088_x ] && only_erp
+check "old database still erp, temporary dropped" [ "$(db_rev erp)" = 0088_x ]
+check "old database still erp, temporary dropped (2)" only_erp
 check "api started again" api_is running
 
 case_name="older dump than the code (0087 into 0088)"
@@ -147,7 +151,8 @@ setup older
 export STUB_HEAD=0088_x
 run_restore
 check "exit 3" [ "$rc" = 3 ]
-check "erp holds exactly the dump" [ "$(db_rev erp)" = 0087_w ] && ! grep -q api_tokens "$home/stub/dbs/erp/counts"
+check "erp holds exactly the dump" [ "$(db_rev erp)" = 0087_w ]
+check "erp holds exactly the dump (2)" not grep -q api_tokens "$home/stub/dbs/erp/counts"
 check "api and worker stay stopped" api_is stopped
 check "previous database kept" bash -c "ls '$home/stub/dbs' | grep -q '^erp_prev_'"
 check "says what to do" grep -q 'push.ps1 -Ref' "$home/out.log"
