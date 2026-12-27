@@ -690,7 +690,7 @@ const CUSTOMER_LABELS: Record<string, string> = {
   default_carrier: "ТК по умолчанию", verified_by: "проверил", text: "адрес", consignee: "грузополучатель", person: "получатель",
   phone: "телефон", kind: "вид", value: "значение", record: "запись справочника", decision: "было решено", main: "основной",
   was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
-  carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект", moved_from: "от кого", moved_to: "к кому",
+  carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект", moved_from: "от кого", moved_to: "к кому", main_moved: "основным стал",
   linked: "поставлено в карточках и отправках", released: "снято в карточках и отправках", followed: "изменено карточек и отправок",
 };
 const CUSTOMER_WORDS: Record<string, string> = {

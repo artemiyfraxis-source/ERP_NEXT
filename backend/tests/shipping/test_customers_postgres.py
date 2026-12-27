@@ -25,8 +25,8 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
 from app.modules.shipping.application import (
-    QueueProjectCommand, SetProjectAddresseeCommand, SetTkNoteCommand, ShipmentCommand, UpdateDocumentsCommand, pack_shipment,
-    queue_project, set_project_addressee, set_tk_note, update_documents,
+    EditHeadCommand, QueueProjectCommand, SetProjectAddresseeCommand, SetTkNoteCommand, ShipmentCommand, UpdateDocumentsCommand,
+    edit_shipment_head, pack_shipment, queue_project, set_project_addressee, set_tk_note, update_documents,
 )
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
@@ -615,6 +615,56 @@ def test_a_card_retyped_while_its_value_is_sorted(sessions, card_first):
         assert card.shipping_point == "г. Тула, ул. Другая, д. 4" or isinstance(card.address_id, UUID)
         if "Другая" in card.shipping_point:
             assert (card.address_id, card.address_value_id) == (None, None)
+
+
+@pytest.mark.parametrize("head_first", [True, False])
+@pytest.mark.parametrize("way", ["rename", "inn", "archive", "twin", "claim"])
+def test_a_shipment_takes_an_address_while_its_customer_changes(sessions, way, head_first):
+    """В отправке выбирают адрес заказчика, а его в это время переименовывают, меняют ему ИНН, убирают в архив, заводят тёзку или
+    относят его название к другому. Ни взаимной блокировки, ни половины правки: ссылка стоит с текстом записи и с её заказчиком, а
+    проект — у кого-то одного."""
+    def alone(command, *args, **kwargs):
+        return command(*args, BY, SqlAlchemyShippingUnitOfWork(sessions), **kwargs)
+
+    made = alone(create_customer, {"name": "ООО «Клевер»", "inn": INN})
+    owner = UUID(made.id)
+    place = UUID(alone(add_record, ADDRESS, owner, {"text": "г. Тула, ул. Мира, д. 1"}).address_records[0].id)
+    _project(sessions, "Клевер")
+    _saved()(SqlAlchemyShippingUnitOfWork(sessions))
+    other = alone(create_customer, {"name": "ООО «Клевер»", "inn": "7700000023"}) if way == "claim" else None
+    if other is not None:
+        alone(edit_customer, owner, 1, {"name": "ООО «Лютик»"})
+    shipment_id = uuid4()
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        session.add(ShipmentRow(**{**SHIPMENT, "id": shipment_id, "number": "ОТГ-1", "customer": "Клевер", "receiver": "Склад", "tk_note": "",
+                                   "inherited_fields": "", "delivery_snapshot_at": NOW}))
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=shipment_id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=0, unit="шт"))
+        session.commit()
+
+    def head(uow):
+        return edit_shipment_head(EditHeadCommand(shipment_id, 1, BY.actor, NOW, {"address_id": place, "contact": "Петров Пётр"}), uow)
+
+    def change(uow):
+        return {"rename": lambda: edit_customer(owner, 1, {"name": "ООО «Лютик»"}, BY, uow),
+                "inn": lambda: edit_customer(owner, 1, {"inn": "500000000100"}, BY, uow),
+                "archive": lambda: archive_customer(owner, 1, True, BY, uow),
+                "twin": lambda: create_customer({"name": "Клевер", "inn": "7700000023"}, BY, uow),
+                "claim": lambda: claim_customer_name(UUID(other.id), "Клевер", BY, uow)}[way]()
+
+    results = race(sessions, *((head, change) if head_first else (change, head)))
+    assert not isinstance(results[0], HTTPException), results
+    assert not isinstance(results[1], HTTPException) or results[1].status_code in (409, 422), results[1].detail
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        taken = not isinstance(results[0 if head_first else 1], HTTPException)
+        assert (row.address_id, row.customer_id, row.shipping_point) == (
+            (place, owner, "г. Тула, ул. Мира, д. 1") if taken else (None, None, ""))
+        assert taken or way in ("archive", "claim") or sessions.kw["bind"].dialect.name == "sqlite"  # чужой адрес — отказ, свой — нет
+    at, loose = _stands(sessions)
+    assert len(at) + len(loose) == 1
 
 
 @pytest.mark.parametrize("snapshot", [True, False])

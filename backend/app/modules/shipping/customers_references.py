@@ -23,14 +23,10 @@ def project_customer_name(uow: Any, project: str) -> str:
 
 
 def project_customer(uow: Any, project: str, name: str = ""):
-    """Действующий заказчик справочника: чьё это название; ничьё — тот, к кому проект привязан, если названия нет или так
-    зовут его самого. Связь с тем, кого на проекте уже не пишут, не в счёт — тем же правилом её снимает сохранение."""
-    text = str(name or "").strip()
-    owner = uow.customers.find(text) if text else None
-    if owner is None:
-        linked = uow.customers.for_project(project)
-        owner = linked if linked is not None and (not text or uow.customers.own_name(linked, text)) else None
-    return owner if owner is not None and owner.archived_at is None else None
+    """Действующий заказчик справочника — правилом чтения (`holder`): к кому проект привязан, если так зовут или звали его
+    самого, иначе — чьё это название. Связь с тем, кого на проекте уже не пишут, не в счёт — тем же правилом её снимает
+    сохранение."""
+    return uow.customers.holder(project, name)
 
 
 def _refuse(uow: Any, kind: str, record_id: UUID, owner: Any, name: str) -> None:

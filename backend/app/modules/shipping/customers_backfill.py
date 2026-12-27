@@ -77,12 +77,15 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
     existing_before = {row.id for row in session.scalars(select(CustomerRow))}
     spellings: dict = {}
 
-    def ensure(name):
-        row = directory.ensure(name, now) if create else directory.find(name)
-        if only is not None and row is not only:
+    def ensure(name, project):
+        """Чьё накопленное: к кому проект привязан, если так зовут его самого, — иначе чьё это название. Привязанный в архиве —
+        ничьё: действующему тёзке адреса его проектов не достаются."""
+        row = directory.for_project(project)
+        if row is None or not directory.own_name(row, name):
+            row = directory.ensure(name, now) if create else directory.find(name)
+        if row is None or row.archived_at is not None or only is not None and row is not only:
             return None
-        if row is not None:
-            spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None
+        spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None
         return row
 
     project_customer: dict[str, str] = {}
@@ -126,7 +129,7 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
     for card in session.scalars(select(ProjectAddresseeRow).order_by(ProjectAddresseeRow.project)):
         summary.cards_read += 1
         customer = project_customer.get(normalize_project_number(card.project), "")
-        row = ensure(customer) if customer else None
+        row = ensure(customer, card.project) if customer else None
         if row is None:
             summary.cards_without_customer += 1
             continue
@@ -143,7 +146,7 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
         summary.shipments_read += 1
         project = first_project.get(shipment.id, "")
         customer = (shipment.customer or "").strip() or project_customer.get(normalize_project_number(project), "")
-        row = ensure(customer) if customer else None
+        row = ensure(customer, project) if customer else None
         if row is None:
             summary.shipments_without_customer += 1
             continue
@@ -155,7 +158,7 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
 
     # Заказчики из ГП без карточек и отправок тоже попадают в справочник со своими проектами.
     for key, customer in project_customer.items():
-        row = ensure(customer)
+        row = ensure(customer, key)
         if row is not None and key not in linked:
             linked[key] = (row, key)
 

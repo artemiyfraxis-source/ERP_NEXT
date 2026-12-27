@@ -217,7 +217,7 @@ def test_a_click_never_writes_an_inn(env):
     detail = refused(same_as(client, bare, "Клевер, ИНН 7700000016"), 409)
     assert detail == f"В названии стоит ИНН {INN}, у заказчика «{NAME}» он не записан — впишите ИНН в карточке заказчика, если это он"
     detail = refused(same_as(client, other, "Клевер, ИНН 7700000016"), 409)
-    assert detail == f"В названии стоит ИНН {INN}, у заказчика «АО «Василёк»» записан другой — впишите ИНН в карточке заказчика, если это он"
+    assert detail == f"В названии стоит ИНН {INN}, а у заказчика «АО «Василёк»» записан ИНН {INN_2}: изменить его можно только в его карточке"
     refused(same_as(client, bare, "ООО Ромашка, ИНН 7700000016"), 409, "он не записан")
     assert rows(sessions, CustomerRow, CustomerProjectRow, AuditEventRow) == before
     now = ok(client.get(f"{URL}/{bare['id']}"))
@@ -409,7 +409,10 @@ def test_giving_an_inn_leaves_the_bare_name_projects_where_they_were(env):
     # А проект, где вписан прежний ИНН, больше не его — об этом сказано, и он в списке.
     good(client, OTHER, "ИП Клеверов, ИНН 7700000016")
     answer = edit(client, ok(answer), inn=INN_2)
-    assert notice(answer) == f"Больше не у этого заказчика — в «Названиях без заказчика»: {OTHER}"
+    assert notice(answer) == f"ИНН заменён, прежний — {INN}. Больше не у этого заказчика — в «Названиях без заказчика»: {OTHER}"
+    assert ok(answer)["projects"] == [PROJECT] and set(links(sessions)) == {PROJECT}  # в списке — значит, уже не в карточке
+    history = client.get(f"{URL}/{bare['id']}/history").json()["events"]
+    assert [row["details"]["project"] for row in history if row["event_type"] == "shipping.customer_project_unlinked"] == [OTHER]
     assert loose(client)["ИП Клеверов, ИНН 7700000016"]["reason"] == "another_inn"
 
 
@@ -421,7 +424,8 @@ def test_a_namesake_without_the_inn_of_the_text_is_another_reason(env, source, t
     good(client, PROJECT, source)
     (row,) = loose(client).values()
     assert (row["reason"], row["candidates"]) == ("another_inn" if theirs else "other_inn", [{"id": namesake["id"], "name": namesake["name"]}])
-    refused(same_as(client, namesake, source), 409, "впишите ИНН в карточке заказчика")
+    words = ("записан ИНН", "изменить его можно только в его карточке") if theirs else ("впишите ИНН в карточке заказчика",)
+    assert ("впишите" in refused(same_as(client, namesake, source), 409, *words)) is not bool(theirs)
     if theirs:
         assert ok(from_name(client, source))["inn"] == INN_2  # другая организация с тем же названием
     else:
@@ -551,15 +555,16 @@ def test_no_way_loses_a_project(env, way, beside):
     if beside == "archived":
         gone = create(client, "ООО «Клевер»", inn=INN_IP)
         ok(client.post(f"{URL}/{gone['id']}/archive", json={"version": 1}))
+    if beside == "twins":  # два заказчика, которых так звали раньше: название ничьё, пока так не назовут третьего
+        for inn, name in ((INN_IP, "АО «Тёзка раз»"), (INN_2, "АО «Тёзка два»")):
+            ok(edit(client, create(client, "ООО «Клевер»", inn=inn), name=name))
     text = SPELLED if way in ("inn", "from_name") else "Клевер"
     stock = good(client, PROJECT, text)
     save_card(client, PROJECT, shipping_point=PLACE, contact=PERSON, carrier="СДЭК")
     ship(client, stock, customer=text)
     good(client, OTHER, "Кто-то ещё")
-    if beside == "twins":  # два заказчика, которых так звали раньше: название ничьё, пока так не назовут третьего
-        for inn, name in ((INN_IP, "АО «Тёзка раз»"), (INN_2, "АО «Тёзка два»")):
-            ok(edit(client, create(client, "ООО «Клевер»", inn=inn), name=name))
-        assert way in ("inn", "from_name") or loose(client).get("Клевер", {}).get("reason") in ("ambiguous", None)
+    if beside == "twins" and way not in ("inn", "from_name"):
+        assert loose(client)["Клевер"]["reason"] == "ambiguous"
     before = loose(client)
     answer = prepared() if prepared else WAYS[way](client)
     if way == "create" and beside == "archived":  # отказ — и ничего не пропало
@@ -573,7 +578,7 @@ def test_no_way_loses_a_project(env, way, beside):
     assert {(item["kind"], item["value"], item["uses"]) for item in made["unsorted"]} == {
         ("address", PLACE, 2), ("contact", PERSON, 2), ("carrier", "СДЭК", 2)}  # карточка и отправка
     assert ok(client.get(f"{URL}/{made['id']}")) == made
-    assert "По названию или ИНН отнесено" in notice(answer) or beside == "twins"
+    assert "По названию или ИНН отнесено" in notice(answer)
     event = events(sessions, "shipping.customer_created", "shipping.customer_edited", "shipping.customer_restored")[-1]
     assert event[1]["projects"] == (2 if way == "from_name" else 1)
 
@@ -607,9 +612,9 @@ def test_many_projects_are_counted_not_listed(env):
     client, _ = env
     for number in range(8):
         good(client, f"9{number}0К.1", "Клевер")
-    ok(edit(client, create(client, "ООО «Клевер»"), name="ООО «Большой Клевер»"))
-    answer = client.post(URL, json={"name": "Клевер"})
-    assert notice(answer).endswith("проектов: 8. Раньше были у заказчика «ООО «Большой Клевер»»: 900К.1, 910К.1, 920К.1, 930К.1, 940К.1 и ещё 3")
+    old = ok(edit(client, create(client, "ООО «Клевер»"), name="ООО «Большой Клевер»"))
+    answer = same_as(client, create(client, "ООО «Клевер»"), "Клевер")
+    assert notice(answer) == ("Раньше были у заказчика «ООО «Большой Клевер»»: 900К.1, 910К.1, 920К.1, 930К.1, 940К.1 и ещё 3")
 
 
 def test_a_shipment_alone_stands_at_its_customer_too(env):
@@ -626,48 +631,124 @@ def test_a_shipment_alone_stands_at_its_customer_too(env):
     assert (mine["projects"], mine["shipments_count"]) == ([PROJECT], 1)  # отправка его проекта — видна у обоих
 
 
-def test_a_name_taken_and_given_back_moves_the_projects_in_the_open(env):
-    """C назван так, как раньше звали E: проекты переходят к C, уйдёт C в архив — вернутся к E. Говорят об этом и ответ, и
-    история обоих."""
+def test_a_new_holder_of_a_former_name_takes_nothing(env):
+    """C назван так, как раньше звали E: проекты E остаются у E — и в карточке, и для адресов, и после сохранения доставки. К C
+    они перейдут, только если человек скажет «это тот же, что…»; об этом — ответ и история обоих."""
     client, sessions = env
     good(client, PROJECT, "Клевер")
     old = ok(edit(client, create(client, "ООО «Клевер»"), name="ООО «Большой Клевер»"))
-    assert links(sessions) == {PROJECT: old["id"]}
     answer = client.post(URL, json={"name": "Клевер"})
     fresh = ok(answer)
-    assert links(sessions) == {PROJECT: fresh["id"]}
-    assert notice(answer) == ("Так раньше назывался заказчик «ООО «Большой Клевер»»: проверьте, что это не он. По названию или ИНН отнесено "
-                              f"проектов: 1. Раньше были у заказчика «ООО «Большой Клевер»»: {PROJECT}")
-    answer = client.post(f"{URL}/{fresh['id']}/archive", json={"version": 1})
-    assert links(sessions) == {PROJECT: old["id"]} and notice(answer) == f"К заказчику «ООО «Большой Клевер»» перешли проекты: {PROJECT}"
+    assert notice(answer) == "Так раньше назывался заказчик «ООО «Большой Клевер»»: проверьте, что это не он"
+    save_card(client, contact=PERSON)
+    assert links(sessions) == {PROJECT: old["id"]} and loose(client) == {}
+    old, fresh = (ok(client.get(f"{URL}/{row['id']}")) for row in (old, fresh))
+    assert (old["projects"], [item["value"] for item in old["contacts"]]) == ([PROJECT], [PERSON])
+    assert (fresh["projects"], fresh["unsorted"]) == ([], [])
+    offered = client.get(f"{URL}/of-project", params={"project": PROJECT}).json()
+    assert offered["customer"]["id"] == old["id"]
+    answer = same_as(client, fresh, "Клевер")
+    assert links(sessions) == {PROJECT: fresh["id"]} and notice(answer) == f"Раньше были у заказчика «ООО «Большой Клевер»»: {PROJECT}"
     for customer in (old, fresh):
         moved = [row["details"] for row in client.get(f"{URL}/{customer['id']}/history").json()["events"]
                  if row["event_type"] == "shipping.customer_projects_moved"]
-        assert sorted((row["moved_from"], row["moved_to"], row["project"]) for row in moved) == [
-            ("Клевер", "ООО «Большой Клевер»", PROJECT), ("ООО «Большой Клевер»", "Клевер", PROJECT)]
+        assert moved == [{"project": PROJECT, "moved_from": "ООО «Большой Клевер»", "moved_to": "Клевер"}]
 
 
-def test_an_edit_that_changes_no_owner_moves_nobody(env):
-    """Переименованный A держит свой проект; правка ИНН тёзки B — не повод его забрать: название и до неё было за B."""
-    client, sessions = env
-    good(client, PROJECT, "Клевер")
-    first, twin = create(client, "ООО «Клевер»", inn=INN), create(client, "ООО «Клевер»", inn=INN_2)
-    first = ok(edit(client, first, name="ООО «Большой Клевер»"))
-    assert links(sessions) == {PROJECT: first["id"]}
-    assert notice(edit(client, twin, inn=INN_IP)) is None and links(sessions) == {PROJECT: first["id"]}
-    # Человек сам сказал, чьё это название, — тогда да.
-    assert ok(same_as(client, twin, "Клевер"))["projects"] == [PROJECT] and links(sessions) == {PROJECT: twin["id"]}
-
-
-def test_a_name_left_to_one_twin_takes_the_unowned_project_along(env):
-    """«Подходит нескольким»: второго убрали в архив — название за первым, и проект из списка встаёт к нему, а не в никуда."""
+def test_a_name_left_to_one_twin_shows_him_the_unowned_project(env):
+    """«Подходит нескольким»: второго убрали в архив — проект стоит у первого, вернули — снова в списке. Связей архив не пишет."""
     client, sessions = env
     twins = [create(client, "ООО «Клевер»", inn=INN), create(client, "ООО «Клевер»", inn=INN_2)]
     good(client, PROJECT, "Клевер")
     assert loose(client)["Клевер"]["reason"] == "ambiguous" and links(sessions) == {}
     answer = client.post(f"{URL}/{twins[1]['id']}/archive", json={"version": 1})
-    assert notice(answer) == f"К заказчику «ООО «Клевер»» перешли проекты: {PROJECT}"
-    assert loose(client) == {} and links(sessions) == {PROJECT: twins[0]["id"]}
+    assert notice(answer) == f"Пока он в архиве, у заказчика «ООО «Клевер»» стоят проекты: {PROJECT}"
+    assert loose(client) == {} and links(sessions) == {}
+    assert ok(client.get(f"{URL}/{twins[0]['id']}"))["projects"] == [PROJECT]
+
+
+def test_archiving_the_holder_lends_the_projects_and_restoring_returns_them(env):
+    """A держит проекты, B — его тёзка с другим ИНН. A в архиве — проекты и отправки видны у B, но связь, адреса и получатели A
+    остаются за A: ни подсказка, ни накопленное B их не получают. Вернули — всё как было."""
+    client, sessions = env
+    first = create(client, "ООО «Клевер»", inn=INN)
+    stock = good(client, PROJECT, "Клевер")
+    save_card(client, shipping_point=PLACE, contact=PERSON, carrier="СДЭК")
+    ship(client, stock, customer="Клевер")
+    twin = create(client, "ООО «Клевер»", inn=INN_2)
+    good(client, OTHER, "Клевер, ИНН 7700000023")
+
+    def card(customer):
+        row = ok(client.get(f"{URL}/{customer['id']}"))
+        return {key: row[key] for key in ("projects", "shipments", "shipments_count", "unsorted", "address_records", "contact_records")}
+
+    first = ok(client.get(f"{URL}/{first['id']}"))
+    before = card(first), card(twin), links(sessions), suggested(client, OTHER)
+    assert before[0]["projects"] == [PROJECT] and before[0]["shipments_count"] == 1 and before[3] == []
+    answer = client.post(f"{URL}/{first['id']}/archive", json={"version": first["version"]})
+    assert notice(answer) == f"Пока он в архиве, у заказчика «ООО «Клевер»» стоят проекты: {PROJECT}"
+    lent = card(twin)
+    assert (lent["projects"], lent["shipments_count"], loose(client)) == ([PROJECT, OTHER], 1, {})
+    good(client, THIRD, "Клевер завод")
+    ok(same_as(client, twin, "Клевер завод"))  # команда, которая собирает накопленное B
+    with sessions() as session:
+        backfill(session, NOW)
+        session.commit()
+    assert card(twin)["unsorted"] == [] and suggested(client, OTHER) == [] and links(sessions)[PROJECT] == first["id"]
+    answer = client.post(f"{URL}/{first['id']}/restore", json={"version": first["version"] + 1})
+    assert notice(answer) == f"По названию или ИНН отнесено проектов: 1. Раньше были у заказчика «ООО «Клевер»»: {PROJECT}"
+    assert {**card(first), "unsorted": None} == {**before[0], "unsorted": None} and card(twin)["projects"] == [OTHER, THIRD]
+    assert {(item["kind"], item["value"]) for item in card(first)["unsorted"]} == {(item["kind"], item["value"]) for item in before[0]["unsorted"]}
+    assert {key: value for key, value in links(sessions).items() if key != THIRD} == before[2] and loose(client) == {}
+
+
+def test_the_suggestion_follows_the_customer_the_project_stands_with(env):
+    """A переименован, тёзка B остался с прежним названием: проекту A предлагают карточки и записи A, а не B. Проект без связи —
+    как раньше: чьё название."""
+    client, sessions = env
+    first = create(client, "ООО «Клевер»", inn=INN)
+    for project, person in ((PROJECT, PERSON), (OTHER, "Петров Пётр")):
+        good(client, project, "Клевер")
+        save_card(client, project, contact=person, shipping_point=PLACE)
+    twin = create(client, "ООО «Клевер»", inn=INN_2)
+    good(client, THIRD, "Клевер, ИНН 7700000023")
+    save_card(client, THIRD, contact="Сидоров Сидор", shipping_point="г. Клин, Опытный пр-д, д. 14")
+    ok(edit(client, first, name="ООО «Большой Клевер»"))
+
+    def persons(project):
+        found = client.get(f"/api/shipping/projects/{project}/addressee-suggestions", params={"customer": "Клевер"}).json()["suggestions"]
+        return {row["customer"] for row in found}, {row["project"] for row in found if row["source"] == "project"}
+
+    assert persons(PROJECT) == ({"ООО «Большой Клевер»"}, {OTHER})
+    assert persons("999К.1") == ({"ООО «Клевер»"}, {THIRD})
+    assert client.get(f"{URL}/of-project", params={"project": PROJECT, "name": "Клевер"}).json()["customer"]["id"] == first["id"]
+    save_card(client, note="первое сохранение")  # карточка A к B не уводит
+    assert links(sessions) == {PROJECT: first["id"], OTHER: first["id"], THIRD: twin["id"]}
+
+
+def test_a_customer_that_receives_projects_gets_what_is_written_on_them(env):
+    """Проект отвязан от A (сменился его ИНН) и встал к B, чей это ИНН: собрано у B."""
+    client, sessions = env
+    first = create(client, "ООО «Клевер»", inn=INN)
+    good(client, PROJECT, "Клевер, ИНН 7700000016")
+    save_card(client, contact=PERSON)
+    first = ok(edit(client, first, inn=INN_IP))
+    assert loose(client)["Клевер, ИНН 7700000016"]["projects"] == [PROJECT] and links(sessions) == {}
+    answer = edit(client, create(client, "АО «Василёк»"), inn=INN)
+    assert ok(answer)["projects"] == [PROJECT] and [item["value"] for item in ok(answer)["unsorted"]] == [PERSON]
+
+
+def test_a_namesake_that_receives_a_project_gets_what_is_written_on_it_too(env):
+    """Проект был «подходит нескольким»; первого тёзку переименовали — проект встал ко второму, и собрано у второго."""
+    client, sessions = env
+    first, twin = create(client, "ООО «Клевер»", inn=INN), create(client, "ООО «Клевер»", inn=INN_2)
+    good(client, PROJECT, "Клевер")
+    save_card(client, contact=PERSON)
+    assert loose(client)["Клевер"]["projects"] == [PROJECT]
+    answer = edit(client, first, name="ООО «Лютик»")
+    assert notice(answer) == f"К заказчику «ООО «Клевер»» перешли проекты: {PROJECT}" and ok(answer)["unsorted"] == []
+    twin = ok(client.get(f"{URL}/{twin['id']}"))
+    assert (twin["projects"], [item["value"] for item in twin["unsorted"]]) == ([PROJECT], [PERSON]) and links(sessions) == {PROJECT: twin["id"]}
 
 
 def test_the_backfill_of_one_customer_run_twice_gives_the_same(env):
@@ -716,9 +797,9 @@ def test_the_backfill_leaves_a_project_with_its_own_customer(env):
 
 @pytest.mark.parametrize("fields,said", [
     ({"name": "ООО «Лютик»"}, "Отметка «проверен» снята, проверьте снова: изменилось название"),
-    ({"inn": INN_2}, "КПП 770001001 стёрт: он был у прежнего ИНН. Отметка «проверен» снята, проверьте снова: изменились ИНН, КПП"),
+    ({"inn": INN_2}, "ИНН заменён, прежний — 7700000016. КПП 770001001 стёрт: он был у прежнего ИНН. Отметка «проверен» снята, проверьте снова: изменились ИНН, КПП"),
     ({"kpp": "770001002"}, "Отметка «проверен» снята, проверьте снова: изменился КПП"),
-    ({"inn": INN_2, "kpp": "770001002"}, "Отметка «проверен» снята, проверьте снова: изменились ИНН, КПП"),
+    ({"inn": INN_2, "kpp": "770001002"}, "ИНН заменён, прежний — 7700000016. Отметка «проверен» снята, проверьте снова: изменились ИНН, КПП"),
     ({"comment": "Звонить заранее", "default_carrier": "СДЭК"}, None),
     ({"name": NAME, "inn": INN, "kpp": "770001001", "comment": "x"}, None),  # прислано всё, изменён один комментарий
 ])
@@ -728,6 +809,7 @@ def test_the_checked_mark_covers_only_what_was_checked(env, fields, said):
     answer = edit(client, made, **fields)
     after = ok(answer)
     assert notice(answer) == said
+    said = said and "Отметка" in said
     assert (after["verified_at"], after["verified_by"]) == ((None, "") if said else (made["verified_at"], made["verified_by"]))
     assert after["kpp"] == fields.get("kpp", None if "inn" in fields else "770001001")
     (_, details), = events(sessions, "shipping.customer_edited")
