@@ -216,8 +216,8 @@
 .qcr-what-sub, .qcr-fact { margin: 0; font-size: 13px; }
 .qcr-fact { color: var(--muted-foreground); }
 .qcr-fact b { color: var(--foreground); }
-.qcr-overrun { margin: 0; overflow-wrap: anywhere; }
-.qcr-overrun:focus { outline: none; }
+.qcr-window .qcr-overrun { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.qcr-window .qcr-overrun:focus { outline: none; }
 .qcr-state { font-weight: 600; }
 .qcr-window > .manual-stock-head { gap: 8px 12px; }
 .qcr-window > .manual-stock-head .qc-window-head { margin-left: auto; text-align: right; }
