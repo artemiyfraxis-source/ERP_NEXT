@@ -1,12 +1,15 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { failureText } from "./api";
 import { CARRIERS } from "./carriers";
-import { nameWithoutInn, valueText, type Customer, type CustomerAddress, type CustomerContact, type CustomerValue, type Fields } from "./customersApi";
+import { customersApi, valueText, type Customer, type CustomerAddress, type CustomerContact, type CustomerValue, type Fields, type NamedCustomer } from "./customersApi";
 import { changedValues, useUnsavedGuard } from "./EditSection";
-import { matchesSearch, searchKey } from "./searchText";
+import { matchesSearch } from "./searchText";
 import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
+import { useConfirm } from "./useConfirm";
+import { HandKey } from "./VnaHandKey";
 import { useHandTyped } from "./vnaScan";
+import "./customersNames.css";
 
 /* Окна правки справочника заказчиков: только поля и «Сохранить». Отказ сервера встаёт под своё поле. Запись поменяли, пока шла
    правка, — окно берёт новое в нетронутые поля, оставляет введённое и говорит, что изменилось. */
@@ -32,15 +35,17 @@ const Said = ({ error, alert, scan }: { error: string; alert: boolean; scan: boo
 interface FormProps { title: string; action: string; size: "s" | "m"; fields: (values: Values) => Field[]; values: Values; creating?: boolean; error?: string;
   /** Поле тянет за собой другое: при самовывозе ТК снимается. */
   adjust?: (values: Values, changed: string) => Values;
+  /** Уже вписанное за человека (ИНН с проекта): это правка, а не сохранённое. */
+  typed?: Values; note?: ReactNode;
   save: (changed: Values) => Promise<void>; close: () => void; replace?: boolean }
 
-export function CustomerForm({ title, action, size, fields: fieldsOf, values: current, creating = false, error = "", adjust, save, close, replace }: FormProps) {
+export function CustomerForm({ title, action, size, fields: fieldsOf, values: current, creating = false, error = "", adjust, typed: suggested, note: above, save, close, replace }: FormProps) {
   const id = useId();
   const [base, setBase] = useState(current);
-  const [values, setValues] = useState(current);
+  const [values, setValues] = useState(() => ({ ...current, ...suggested }));
   const fields = fieldsOf(values);
   // Чужая правка — отказ всей записи, а не поля.
-  const place = (text: string) => /после загрузки|повторите действие|уже отнесено/.test(text) ? "" : fields.find((field) => field.refusal.test(text))?.key ?? "";
+  const place = (text: string) => /после загрузки|повторите действие|уже отнесено|^Заказчик возвращён/.test(text) ? "" : fields.find((field) => field.refusal.test(text))?.key ?? "";
   const refusalOf = (text: string): Record<string, string> => (text ? { [place(text)]: text } : {});
   const [errors, setErrors] = useState<Record<string, string>>(() => refusalOf(error));
   const [behind, setBehind] = useState<string[]>([]);
@@ -112,6 +117,7 @@ export function CustomerForm({ title, action, size, fields: fieldsOf, values: cu
       <header><h2>{title}</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
       {behind.length > 0 && <div className="warning-inline cust-behind" role="status"><b>Пока вы правили, запись изменили:</b>
         <ul>{behind.map((line) => <li key={line}>{line}</li>)}</ul>Проверьте и сохраните ещё раз.</div>}
+      {above}
       <div className={size === "m" ? "cust-fields two" : "cust-fields"}>{fields.map((field, index) => {
         const inputId = `${id}-${field.key}`;
         const error = errors[field.key];
@@ -144,27 +150,71 @@ type Rest = Pick<FormProps, "title" | "action" | "save" | "close" | "replace" | 
 export const nullable = (changed: Values, ...keys: string[]): Fields =>
   Object.fromEntries(Object.entries(changed).map(([key, value]) => [key, keys.includes(key) ? value || null : value]));
 
-export function RequisitesForm({ customer, source, ...rest }: { customer?: Customer;
+/** Реквизиты заказчика одной строкой — чтобы узнать, он ли это. */
+export const factsOf = (row: Customer | undefined) => row ? [row.inn ? `ИНН\u00a0${row.inn}` : "без\u00a0ИНН", countLabel(row.projects.length, ["проект", "проекта", "проектов"])].join(" · ") : "";
+
+/** Похожий уже есть — что с ним сделать прямо из формы: «Это он» у названия с проектов, «Открыть карточку» у нового. */
+export interface NearAct { caption: string; can: (id: string) => boolean; run: (id: string) => void }
+
+/** Похожие в справочнике: названы до того, как заведут второго. Для названия с проектов — сразу при открытии, для вписанного
+ *  руками — первым нажатием «Завести»: второе — уже решение человека. */
+function useNear(creating: boolean, name: string) {
+  const [near, setNear] = useState<{ rows: NamedCustomer[]; asked: boolean }>({ rows: [], asked: false });
+  const seen = useRef<string | null>(null);
+  const turn = useRef(0);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  async function look(text: string, asked: boolean): Promise<boolean> {
+    const own = ++turn.current;
+    const rows = await customersApi.similar(text);
+    if (!live.current || own !== turn.current) return false;  // спросили уже о другом названии или окно закрыто
+    seen.current = text; setNear({ rows, asked });
+    return rows.length === 0;
+  }
+  useEffect(() => { if (creating && name) void look(name, false); }, []); // eslint-disable-line react-hooks/exhaustive-deps -- только при открытии
+  /** true — заводить: похожих нет или человек их уже видел. */
+  const passed = async (text: string) => seen.current === text || look(text, true);
+  return { near, passed };
+}
+
+export function RequisitesForm({ customer, source, inn, near: act, customers = [], save, ...rest }: { customer?: Customer;
   /** Название с проекта: из него — название и ИНН; ИНН из текста сервер за заказчиком и оставит, другой указать нельзя. */
-  source?: { name: string; inn: string } } & Rest) {
+  source?: { name: string; inn: string };
+  /** ИНН с проекта для имеющегося заказчика: вписан в поле, сохраняет его человек. */
+  inn?: string; near?: NearAct; customers?: Customer[] } & Rest) {
+  const [confirm, confirmWindow] = useConfirm();
+  const { near, passed } = useNear(Boolean(rest.creating), source?.name ?? "");
+  /** Записанный ИНН молча не меняется: другой ИНН — обычно другая организация. */
+  async function ask(changed: Values) {
+    if (rest.creating && !await passed((changed.name ?? "").trim())) return;
+    if (customer?.inn && "inn" in changed && changed.inn !== customer.inn && !await confirm(changed.inn
+      ? { title: "Заменить ИНН?", action: "Заменить ИНН", danger: true, text: <p>У заказчика {customer.name} записан ИНН {customer.inn}, а в форме — {changed.inn}. Другой ИНН — обычно другая организация: её заводят отдельным заказчиком.</p> }
+      : { title: "Стереть ИНН?", action: "Стереть ИНН", danger: true, text: <p>У заказчика {customer.name} записан ИНН {customer.inn}. Без него проекты, где написан этот ИНН, могут уйти в «Названия без заказчика».</p> })) return;
+    await save(changed);
+  }
   // ТК не из списка (накопилась раньше) остаётся в выборе как есть.
   const names = [...new Set([...CARRIERS, ...(customer?.default_carrier ? [customer.default_carrier] : [])])];
   const carriers: Array<[string, string]> = [["", "не задана"], ...names.map((name): [string, string] => [name, name])];
-  return <CustomerForm {...rest} size="m"
+  return <><CustomerForm {...rest} size="m" save={ask} typed={inn ? { inn } : undefined}
+    note={near.rows.length > 0 && <div className="warning-inline cust-near" role={near.asked ? "alert" : "status"}>
+      <b>{near.asked ? "Ещё не заведён: похожие уже есть в справочнике" : "Похожие уже есть в справочнике"}</b>
+      {near.rows.map((row) => <div key={row.id} className="cust-cand"><span><b>{row.name}</b> {factsOf(customers.find((item) => item.id === row.id))}</span>
+        {act?.can(row.id) && <HandKey className="secondary small" disabled={false} onPress={() => act.run(row.id)}>{act.caption}</HandKey>}</div>)}
+      {near.asked && <span>Это другая организация — нажмите «{rest.action}» ещё раз.</span>}</div>}
     values={{ name: customer?.name ?? source?.name ?? "", inn: customer?.inn ?? source?.inn ?? "", kpp: customer?.kpp ?? "", default_terms: customer?.default_terms ?? "",
       default_carrier: customer?.default_carrier ?? "", comment: customer?.comment ?? "" }}
     adjust={(values, key) => key === "default_terms" && values.default_terms === "САМОВЫВОЗ" ? { ...values, default_carrier: "" } : values}
     fields={(values) => [
       { key: "name", label: "Название", wide: true, max: 512, required: "Укажите название заказчика", refusal: /назван|в своём поле|как заказчика/i },
       { key: "inn", label: "ИНН", keyboard: "numeric", max: 40, clean: (value) => value.replace(/\D/g, ""),
-        check: (value) => /^(\d{10}|\d{12})$/.test(value) ? undefined : "ИНН — 10 цифр у организации или 12 у предпринимателя", disabled: Boolean(source?.inn), hint: source?.inn ? "Из названия на проекте" : "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
+        check: (value) => /^(\d{10}|\d{12})$/.test(value) ? undefined : "ИНН — 10 цифр у организации или 12 у предпринимателя", disabled: Boolean(source?.inn), hint: source?.inn || inn ? "Из названия на проекте" : "10 цифр у организации, 12 у предпринимателя", refusal: /^ИНН|наш собственный/ },
       { key: "kpp", label: "КПП", max: 40, clean: (value) => value.toUpperCase().replace(/[^0-9A-Z]/g, ""),
         check: (value) => /^\d{4}[0-9A-Z]{2}\d{3}$/.test(value) ? undefined : "КПП — 9 знаков, например 770101001", refusal: /^КПП/ },
       { key: "default_terms", label: "Способ доставки по умолчанию", options: [["", "не задан"], ["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]], refusal: /^Способ доставки/ },
       { key: "default_carrier", label: "ТК по умолчанию", options: carriers, disabled: values.default_terms === "САМОВЫВОЗ",
         hint: values.default_terms === "САМОВЫВОЗ" ? "При самовывозе ТК не указывают" : undefined, refusal: /ТК/ },
       { key: "comment", label: "Комментарий", wide: true, area: true, max: 5000, refusal: /^Комментарий/ },
-    ]} />;
+    ]} />{confirmWindow}</>;
 }
 
 export function AddressForm({ address, ...rest }: { address?: Pick<CustomerAddress, "text"> & Partial<CustomerAddress> } & Rest) {
@@ -216,12 +266,11 @@ export function SameWindow({ value, records, save, close }: {
   </form></PageWindow>;
 }
 
-const nameWords = (name: string) => name.split(/[^\p{L}\d]+/u).map(searchKey).filter((word) => word.length >= 4);
-
-/** «Это тот же, что…»: чьё это название с проектов. Похожие (общее слово в названии) — первыми, остальных находят поиском.
- *  `inn` — в названии стоит ИНН, которого у заказчика нет: окно ничего не пишет, а открывает его карточку, где ИНН вписывают. */
-export function PickCustomerWindow({ source, inn = "", customers, save, close }: {
-  source: string; inn?: string; customers: Customer[]; save: (customer: Customer) => Promise<void> | void; close: () => void;
+/** «Это тот же, что…»: чьё это название с проектов. Похожие — те же, что в списке (`similar`, считает сервер), первыми; остальных
+ *  находят поиском. `inn` — в названии стоит ИНН: в `customers` только те, у кого он не записан; окно ничего не пишет, а ведёт
+ *  в форму, где ИНН уже вписан. */
+export function PickCustomerWindow({ source, inn = "", similar = [], customers, save, close }: {
+  source: string; inn?: string; similar?: string[]; customers: Customer[]; save: (customer: Customer) => Promise<void> | void; close: () => void;
 }) {
   const title = inn ? "Вписать ИНН заказчику" : "Это тот же, что…";
   const [state, setState] = useState({ query: "", picked: "" });
@@ -233,8 +282,8 @@ export function PickCustomerWindow({ source, inn = "", customers, save, close }:
   const typed = useHandTyped(JSON.stringify(state), (before) => setState(JSON.parse(before) as typeof state));
   const change = (patch: Partial<typeof state>) => { typed.answered(); setState((now) => ({ ...now, ...patch })); setError(""); };
   const found = customers.filter((row) => matchesSearch([row.inn, row.name, ...row.names, ...row.projects], state.query));
-  const words = new Set(nameWords(nameWithoutInn(source)));
-  const alike = (row: Customer) => [row.name, ...row.names].some((name) => nameWords(name).some((word) => words.has(word)));
+  const alike = (row: Customer) => similar.includes(row.id);
+  const near = found.filter(alike).sort((a, b) => similar.indexOf(a.id) - similar.indexOf(b.id));
   const picked = found.find((row) => row.id === state.picked);  // выбранного поиск спрятал — выбирают заново
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -248,23 +297,72 @@ export function PickCustomerWindow({ source, inn = "", customers, save, close }:
     <h3>{title}</h3>
     <div className="cust-pick">{rows.map((row) => <label key={row.id}>
       <input type="radio" name="customer" checked={state.picked === row.id} onChange={() => change({ picked: row.id })} />
-      <span>{row.name}<small>{[row.inn ? `ИНН ${row.inn}` : "без ИНН", countLabel(row.projects.length, ["проект", "проекта", "проектов"])].join(" · ")}</small></span></label>)}</div>
+      <span>{row.name}<small>{factsOf(row)}</small></span></label>)}</div>
   </>;
   return <PageWindow label={title} size="s" close={close} initialFocus="input" scanRefusal={SCAN_REFUSED}>
-    {/* Решение не отменить, поэтому Enter в поиске и на выбранной строке ничего не отправляет — только кнопка. */}
+    {/* Решает человек, а не сканер: Enter в поиске и на выбранной строке ничего не отправляет — только кнопка. */}
     <form className="panel cust-form" onSubmit={(event) => void submit(event)}
       onKeyDown={(event) => { if (!typed.fromScanner(event) && event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) event.preventDefault(); }}>
       <header><h2>{title}</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
-      <p>На проекте написано: <b>{source}</b>. {inn ? "Если это имеющийся заказчик, впишите ИНН в его карточку:" : "Это заказчик:"}</p>
+      <p>На проекте написано: <b>{source}</b>. {inn ? "Если это заказчик, у которого ИНН ещё не записан, выберите его:" : "Это заказчик:"}</p>
       <input type="search" name="customer_search" autoComplete="off" spellCheck={false} aria-label="Найти заказчика" placeholder="Название, ИНН или № проекта" value={state.query} onChange={(event) => change({ query: event.target.value })} />
       <div className="cust-pick-list" role="radiogroup" aria-label="Заказчик">
-        {group("Похожие", found.filter(alike))}
-        {group(found.some(alike) ? "Остальные" : "Заказчики", found.filter((row) => !alike(row)))}
-        {!found.length && <p className="cust-none">Не найдено: измените поиск или заведите заказчика</p>}
+        {group("Похожие", near)}
+        {group(near.length ? "Остальные" : "Заказчики", found.filter((row) => !alike(row)))}
+        {!found.length && <p className="cust-none">{customers.length ? "Не найдено: измените поиск или заведите заказчика" : inn ? "Заказчиков без ИНН нет: заведите нового" : "Заказчиков ещё нет: заведите нового"}</p>}
       </div>
       <div className="form-actions"><Said error={error} alert={Boolean(error)} scan={typed.refused} />
         <button type="button" className="secondary" onClick={close}>Отмена</button>
-        <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : inn ? "Открыть карточку заказчика" : "Отнести к заказчику"}</button></div>
+        <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : inn ? "Вписать ИНН…" : "Отнести к заказчику"}</button></div>
     </form>
   </PageWindow>;
+}
+
+/** Название подходит нескольким, а проектов с ним больше одного: какие из них — этого заказчика. Ничего не отмечено заранее. */
+export function TakeProjectsWindow({ source, projects, customer, save, close }: {
+  source: string; projects: string[]; customer: Customer; save: (projects: string[]) => Promise<void>; close: () => void;
+}) {
+  const [picked, setPicked] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const typed = useHandTyped(JSON.stringify(picked), (before) => setPicked(JSON.parse(before) as string[]));
+  const mine = projects.filter((project) => picked.includes(project));
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (running.current) return;
+    typed.answered();
+    if (!mine.length) { setError("Отметьте проекты"); return; }
+    running.current = true; setBusy(true); setError("");
+    try { await save(mine); } catch (reason) { if (live.current) setError(failureText(reason, "Не сохранено")); } finally { running.current = false; if (live.current) setBusy(false); }
+  }
+  return <PageWindow label="Чьи это проекты" size="s" close={close} initialFocus="input" scanRefusal={SCAN_REFUSED}>
+    <form className="panel cust-form" onSubmit={(event) => void submit(event)}
+      onKeyDown={(event) => { if (!typed.fromScanner(event) && event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) event.preventDefault(); }}>
+      <header><h2>Чьи это проекты</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+      <p>На проектах написано: <b>{source}</b>. Так называются несколько заказчиков. Отметьте проекты заказчика <b>{customer.name}</b>, {factsOf(customer)}:</p>
+      <div className="cust-pick-list"><div className="cust-pick" role="group" aria-label="Проекты">{projects.map((project) => <label key={project}>
+        <input type="checkbox" name="customer_projects" checked={picked.includes(project)} onChange={() => { typed.answered(); setError("");
+          setPicked((now) => now.includes(project) ? now.filter((item) => item !== project) : [...now, project]); }} /><span>{project}</span></label>)}</div></div>
+      <div className="form-actions"><Said error={error} alert={Boolean(error)} scan={typed.refused} />
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="submit" className="primary" disabled={busy} aria-busy={busy || undefined}>{busy ? "Сохраняем…" : mine.length ? `Отнести ${countLabel(mine.length, ["проект", "проекта", "проектов"])}` : "Отнести проекты"}</button></div>
+    </form>
+  </PageWindow>;
+}
+
+/** Проекты видны у заказчика, но записаны за архивным: дубль убрали в архив, а проекты за ним остались. */
+export function LentWindow({ customer, busy, error, take, close }: {
+  customer: Customer; busy: boolean; error: string; take: (index: number) => void; close: () => void;
+}) {
+  return <PageWindow label="Проекты записаны за архивным" size="s" close={close} scanRefusal={SCAN_REFUSED}><section className="panel cust-form">
+    <header><h2>Проекты записаны за архивным</h2><button type="button" className="cust-x td-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+    <p>Они видны у заказчика <b>{customer.name}</b>, пока тот, за кем записаны, в архиве. Вернут его — уйдут к нему.</p>
+    <div className="cust-pick">{customer.lent.map((item, index) => <div key={`${item.customer_id}:${item.source}`} className="cust-cand cust-lent-row">
+      <span><b>{item.name}</b> <span className="cust-mark">в архиве</span><small>{item.projects.join(", ")}</small></span>
+      <HandKey className="secondary small" disabled={busy} onPress={() => take(index)}>Это тот же</HandKey></div>)}</div>
+    {error && <p className="tone-danger" role="alert">{error}</p>}
+  </section></PageWindow>;
 }

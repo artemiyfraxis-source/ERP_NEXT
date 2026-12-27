@@ -25,7 +25,8 @@ from app.shared.persistence import AuditEventRow, Base, lost_race
 from app.shared.project_number import normalize_project_number
 
 from .customers import (
-    AddressRecord, ContactRecord, CustomerShipment, CustomerSummary, OldValue, Usage, address_key, bounded_key, clean_name, contact_key, customer_key, is_generic_name, is_pickup, matching_inn,
+    AddressRecord, ContactRecord, CustomerShipment, CustomerSummary, LentProjects, Likeness, OldValue, Usage, address_key, bounded_key, clean_name,
+    contact_key, customer_key, is_generic_name, is_pickup, matching_inn, spelling,
 )
 from .domain import ShipmentStatus
 from .normalize_rules import normalize_address
@@ -33,7 +34,7 @@ from .normalize_rules import normalize_address
 USE_KINDS = ("address", "contact", "carrier")
 
 
-# Литералы — те же, что в миграции 0279. Выражения NULL-безопасны: CHECK с неизвестным результатом база пропускает.
+# Литералы — те же, что в миграциях 0279 и 0282. Выражения NULL-безопасны: CHECK с неизвестным результатом база пропускает.
 CUSTOMER_CHECKS = {
     "ck_shipping_customers_inn": "inn IS NULL OR length(inn) IN (10, 12)",
     "ck_shipping_customers_name": "name_key <> '' AND name <> ''",
@@ -49,6 +50,15 @@ CUSTOMER_CHECKS = {
     "ck_shipping_customers_version": "version >= 1",
 }
 NAME_CHECKS = {"ck_shipping_customer_names_name": "name_key <> '' AND name <> ''"}
+LINK_CHECKS = {
+    "ck_shipping_customer_projects_key": "project_key <> ''",
+    "ck_shipping_customer_projects_moved_from": "moved_from_id IS NULL OR moved_from_id <> customer_id",
+}
+DISMISSED_CHECKS = {
+    "ck_shipping_dismissed_names_name": "trim(name) <> '' AND name_key <> ''",
+    "ck_shipping_dismissed_names_inn": "inn = '' OR (length(inn) IN (10, 12) AND trim(inn, '0123456789') = '')",
+    "ck_shipping_dismissed_names_decided": "decided_by <> ''",
+}
 ADDRESS_CHECKS = {
     "ck_shipping_customer_addresses_text": "trim(text) <> '' AND key <> ''",
     "ck_shipping_customer_addresses_main": "NOT (is_main AND archived_at IS NOT NULL)",
@@ -217,12 +227,32 @@ class CustomerUseRow(Base):
 
 
 class CustomerProjectRow(Base):
+    """К кому проект привязан. `moved_from_id` — от кого его забрал человек словами «это тот же, что …»: отмена вернёт туда же
+    (0282). Связь поменялась иначе — отметки нет."""
+
     __tablename__ = "shipping_customer_projects"
-    __table_args__ = (CheckConstraint("project_key <> ''", name="ck_shipping_customer_projects_key"),)
+    __table_args__ = _checks(LINK_CHECKS)
     project_key: Mapped[str] = mapped_column(String(255), primary_key=True)
     customer_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("shipping_customers.id", ondelete="CASCADE"), nullable=False, index=True)
     project: Mapped[str] = mapped_column(String(255), nullable=False)
     linked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    moved_from_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customer_projects_moved_from", ondelete="SET NULL"), nullable=True, index=True)
+
+
+class DismissedNameRow(Base):
+    """«Не заказчик» (0282): так написано на проектах или отправках, но это не организация — «звонок с сайта», «обучение». Одно
+    решение на написание (ключ и ИНН); вернули название в список — строки нет, кто и когда — в журнале. Название, у которого
+    заказчик всё-таки есть, читается у него: решение места проекта не меняет."""
+
+    __tablename__ = "shipping_dismissed_names"
+    __table_args__ = (UniqueConstraint("name_key", "inn", name="uq_shipping_dismissed_names_spelling"), *_checks(DISMISSED_CHECKS))
+    id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
+    name_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    inn: Mapped[str] = mapped_column(String(12), nullable=False, default="", server_default="")
+    name: Mapped[str] = mapped_column(Text(), nullable=False)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    decided_by: Mapped[str] = mapped_column(String(255), nullable=False)
 
 
 RECORDS = {"address": CustomerAddressRow, "contact": CustomerContactRow}
@@ -403,15 +433,105 @@ class SqlAlchemyCustomerDirectory:
             self.claim_name(row, now)
         return row
 
-    def link_project(self, project: str, customer: CustomerRow, now: datetime) -> None:
+    def link_project(self, project: str, customer: CustomerRow, now: datetime, moved_from: CustomerRow | None = None) -> None:
+        """`moved_from` — у кого проект забрал человек; связь меняется иначе — прежней отметки нет."""
         key = normalize_project_number(project)
         if not key:
             return
         link = self.session.get(CustomerProjectRow, key)
+        former = moved_from.id if moved_from is not None else None
         if link is None:
-            self.session.add(CustomerProjectRow(project_key=key, customer_id=customer.id, project=project.strip(), linked_at=now))
+            self.session.add(CustomerProjectRow(project_key=key, customer_id=customer.id, project=project.strip(), linked_at=now, moved_from_id=former))
         elif link.customer_id != customer.id:
-            link.customer_id, link.project, link.linked_at = customer.id, project.strip(), now
+            link.customer_id, link.project, link.linked_at, link.moved_from_id = customer.id, project.strip(), now, former
+        self.session.flush()
+
+    def moved_from(self, project: str) -> CustomerRow | None:
+        link = self.session.get(CustomerProjectRow, normalize_project_number(project))
+        return self.session.get(CustomerRow, link.moved_from_id) if link is not None and link.moved_from_id is not None else None
+
+    def drop_name(self, customer: CustomerRow, key: str) -> bool:
+        """Снять написание с заказчика; False — оно и так не за ним."""
+        row = self.session.get(CustomerNameRow, (customer.id, key), populate_existing=True)
+        if row is None:
+            return False
+        self.session.delete(row)
+        self.session.flush()
+        return True
+
+    def values_known(self, customer_id: UUID) -> dict[str, list]:
+        """Накопленное заказчика сейчас: номер → [раз, последний проект, когда]. Пишется в журнал решения о названии."""
+        return {str(use.id): [use.uses, use.last_project, use.last_used_at.isoformat()] for use in self.session.scalars(
+            select(CustomerUseRow).where(CustomerUseRow.customer_id == customer_id).order_by(CustomerUseRow.id))}
+
+    def _known_before(self, customer_id: UUID, name: str) -> Callable[[str], dict[str, list] | None]:
+        """Проект → что у заказчика было накоплено до решения, которое отдало ему этот проект; None — решение принято до 0282 и
+        этого не записало."""
+        key = customer_key(name)
+        told = [row.details for row in self.session.scalars(select(AuditEventRow).where(
+            AuditEventRow.aggregate_id == customer_id,
+            AuditEventRow.event_type.in_(("shipping.customer_name_added", "shipping.customer_projects_given")),
+        ).order_by(AuditEventRow.occurred_at.desc())) if customer_key(row.details.get("source")) == key]
+
+        def known(project: str) -> dict[str, list] | None:
+            for details in told:
+                given = details.get("project")  # названы — решение только о них; иначе — обо всём названии
+                if given is None or project in {normalize_project_number(item) for item in given.split(", ")}:
+                    return details.get("known_values")
+            return None
+
+        return known
+
+    def forget_projects(self, customer: CustomerRow, projects: Iterable[str], name: str, now: datetime) -> list[str]:
+        """Проекты с названием `name` от заказчика ушли — уходит и накопленное только из них. Значение, которое было у него и до этого
+        решения, остаётся с прежним счётом: его источник другой, хотя бы в карточках его давно не было. Не известно, было ли, —
+        остаётся: убрать лишнее может человек, вернуть потерянное — никто. Что уже добавлено в справочник, остаётся — ответ
+        называет."""
+        from .infrastructure import ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow
+
+        gone, added = {normalize_project_number(project) for project in projects}, []
+        # На значение может ссылаться отправка на бумаге: возврат решения её не трогал — и значение остаётся.
+        marked = {found for table in (ProjectAddresseeRow, ItemAddresseeRow, ShipmentRow) for mark in (table.address_value_id, table.contact_value_id)
+                  for found in self.session.scalars(select(mark).where(mark.is_not(None)))}
+        known_before = self._known_before(customer.id, name)
+        for use in self.session.scalars(select(CustomerUseRow).where(CustomerUseRow.customer_id == customer.id).order_by(CustomerUseRow.id)):
+            project = normalize_project_number(use.last_project)
+            if project not in gone:
+                continue
+            known = known_before(project)
+            had = known.get(str(use.id)) if known is not None else None
+            if had is not None:
+                use.uses, use.last_project, use.last_used_at = had[0], had[1], datetime.fromisoformat(had[2])
+            elif use.decision is None and use.id not in marked and known is not None:
+                self.session.delete(use)
+            elif use.decision == "added":
+                added.append(", ".join(filter(None, (use.value, use.extra))))
+        if normalize_project_number(customer.last_project) in gone:
+            customer.last_project, customer.upd_type = "", None
+        self.session.flush()
+        self.gather(customer, now)
+        return added
+
+    # ----- «не заказчик»
+    def dismissed(self) -> list[DismissedNameRow]:
+        return list(self.session.scalars(select(DismissedNameRow).order_by(DismissedNameRow.decided_at.desc(), DismissedNameRow.id)))
+
+    def dismissed_name(self, decision_id: UUID) -> DismissedNameRow | None:
+        return self.session.get(DismissedNameRow, decision_id, populate_existing=True)
+
+    def dismissed_like(self, keys: Iterable[str], inns: Iterable[str] = ()) -> list[DismissedNameRow]:
+        return list(self.session.scalars(select(DismissedNameRow).where(or_(
+            DismissedNameRow.name_key.in_(list(keys)), DismissedNameRow.inn.in_([number for number in inns if number])))))
+
+    def dismiss_name(self, name: str, now: datetime, by: str) -> DismissedNameRow:
+        key, number = spelling(name)
+        row = DismissedNameRow(id=uuid4(), name_key=key, inn=number, name=name, decided_at=now, decided_by=by)
+        self.session.add(row)
+        self.session.flush()
+        return row
+
+    def reopen_name(self, row: DismissedNameRow) -> None:
+        self.session.delete(row)
         self.session.flush()
 
     def unlink_project(self, project: str) -> None:
@@ -667,6 +787,7 @@ class SqlAlchemyCustomerDirectory:
                     record_id=str(use.address_id or use.contact_id) if use.address_id or use.contact_id else None,
                     decided_at=use.decided_at, decided_by=use.decided_by, version=use.version) for use in mine),
                 shipments_count=len(sent), last_shipped_at=max((item.shipped_at for item in sent if item.shipped_at), default=None),
+                lent=directory.lent(row.id),
                 shipments=None if customer_id is None else tuple(
                     CustomerShipment(str(item.id), item.number, item.status, item.shipped_at, item.created_at) for item in reversed(sent)),
             ))
@@ -687,9 +808,11 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
             called.setdefault(row.name_key, {})[row.id] = row
             if row.inn:
                 self._by_inn.setdefault(row.inn, []).append(row)
-        for claim in session.scalars(select(CustomerNameRow)):
+        self._spelled = {row.id: [row.name] for row in rows.values()}
+        for claim in session.scalars(select(CustomerNameRow).order_by(CustomerNameRow.name_key)):
             if claim.customer_id in rows:
                 called.setdefault(claim.name_key, {})[claim.customer_id] = rows[claim.customer_id]
+                self._spelled[claim.customer_id].append(claim.name)
         self._claimants = {key: list(holders.values()) for key, holders in called.items()}
 
     def by_inn(self, inn: str) -> list[CustomerRow]:
@@ -706,10 +829,37 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
         return self._rows.get(link.customer_id) if link is not None else None
 
     @cached_property
+    def likeness(self) -> Likeness:
+        """Похожие — среди действующих, по всем их написаниям."""
+        return Likeness({who: names for who, names in self._spelled.items() if self._rows[who].archived_at is None})
+
+    def similar(self, name: object) -> list[CustomerRow]:
+        return [self._rows[who] for who in self.likeness.to(name)]
+
+    @cached_property
+    def _texts(self) -> dict[str, tuple[str, str]]:
+        return self.project_names()
+
+    @cached_property
+    def _lent(self) -> dict[UUID, dict[tuple, list]]:
+        names, found = self._texts, {}
+        for customer_id, projects in self.standing.items():
+            for key, project in projects.items():
+                held, name = self.for_project(key), names.get(key, ("", ""))[1]
+                if name and held is not None and held.archived_at is not None and held.id != customer_id:
+                    found.setdefault(customer_id, {}).setdefault((held.id, *spelling(name)), []).append((project, name))
+        return found
+
+    def lent(self, customer_id: UUID) -> tuple[LentProjects, ...]:
+        """Что у действующего стоит, но записано за архивным, — по строке на архивного и написание."""
+        return tuple(LentProjects(str(held), self._rows[held].name, " ".join(items[0][1].split()), tuple(sorted(project for project, _ in items)))
+                     for (held, *_), items in self._lent.get(customer_id, {}).items())
+
+    @cached_property
     def standing(self) -> dict[UUID, dict[str, str]]:
         """Заказчик → проекты, которые у него стоят (ключ → проект). Действующий — по правилу чтения (`holder`), поэтому проект из
         расчёта у него с первого дня, хотя связь запишет только сохранение данных доставки. Архивный — свои привязанные."""
-        names, found = self.project_names(), {}
+        names, found = self._texts, {}
         for key in {**self._links, **names}:
             held, (project, name) = self.for_project(key), names.get(key, ("", ""))
             if held is not None and held.archived_at is not None and (not name or self.own_name(held, name)):
