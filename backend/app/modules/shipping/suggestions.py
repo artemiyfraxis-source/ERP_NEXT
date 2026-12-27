@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from app.shared.project_number import normalize_project_number
 
 from .customers import CustomerSummary, is_generic_name
+from .customers_references import project_customer
 from .domain import DeliveryTerms, ProjectAddressee, UpdType, without_pickup_delivery
 
 if TYPE_CHECKING:
@@ -35,9 +36,9 @@ class AddresseeSuggestion:
 
 
 def find_customer(project: str, customer: str, uow: UnitOfWork):
-    """Заказчик: по названию, которое знает экран, затем по связи проекта, затем по ГП проекта."""
+    """Заказчик: по названию, которое знает экран, — правилом чтения (`project_customer`), затем по связи проекта, затем по его ГП."""
     directory = uow.customers
-    row = directory.find(customer) if customer.strip() else None
+    row = project_customer(uow, project, customer)
     row = row or directory.for_project(project)
     if row is None:
         name = next((good.customer for good in uow.goods.for_project(project) if good.customer), "")

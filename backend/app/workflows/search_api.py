@@ -30,6 +30,7 @@ from app.modules.production.infrastructure import ProductionTaskRow
 from app.modules.references.infrastructure import _record_union
 from app.modules.references.domain import TechOperationTab
 from app.modules.references.infrastructure import CoaxCableRow, EquipmentModelRow, HookupWireRow, ReferenceEntryRow, TechOperationRecordRow, EquipmentRecordRow, WireGaugeRow
+from app.modules.shipping.customers_infrastructure import CustomerContactRow, CustomerNameRow, CustomerRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, ShipmentLineRow, ShipmentRow
 from app.modules.techcards.infrastructure import OperationCardTemplateRow, ProjectTechcardRow
 from app.modules.techcards.connector_series import connector_series
@@ -64,6 +65,7 @@ G_SUPPLIERS, G_STOCK, G_RFQ = "Поставщики", "Склад", "Запро�
 G_DB, G_SHIPMENTS, G_GOODS = "База данных", "Отгрузки", "Готовая продукция"
 G_TECHCARDS, G_TASKS, G_UPD, G_INVOICES, G_STAFF = "Техкарты", "Задания цеха", "Реестр УПД", "Счета", "Сотрудники"
 G_EQUIPMENT = "Оборудование"
+G_CUSTOMERS = "Заказчики"
 G_KITS = "Комплектация и выдача"
 # The stages of the two screens of one request (FulfillmentPage MODES): picking, then handing out; closed — archive.
 _PICK_STAGES = frozenset({"Новая", "Недоукомплектован", "Укомплектован", "Готов к выдаче"})
@@ -509,6 +511,28 @@ def _equipment(session: Session, words: list[str]) -> list[dict]:
             for unit_id, tab, text, fields, name, article, maker in session.execute(statement)]
 
 
+def _customers(session: Session, words: list[str]) -> list[dict]:
+    """«Справочники → Заказчики»: by name, former names, ИНН and live recipients; opens the customer's card. Archived last."""
+    row, name, person = CustomerRow, CustomerNameRow, CustomerContactRow
+    matches = [or_(_contains([row.name, row.inn], [word], session),
+                   select(name.customer_id).where(name.customer_id == row.id, _contains([name.name], [word], session)).exists(),
+                   select(person.id).where(person.customer_id == row.id, person.archived_at.is_(None),
+                                           _contains([person.person], [word], session)).exists()) for word in words]
+    rows = session.execute(select(row.id, row.name, row.inn, row.archived_at).where(*matches)
+                           .order_by(row.archived_at.is_not(None), row.name, row.id).limit(PER_GROUP)).all()
+    ids = [found.id for found in rows]
+    why: dict[Any, list[str]] = {}  # found by something the title does not show — the row says by what
+    for column, label, table in ((name.name, "раньше", name), (person.person, "получатель", person)):
+        live = [person.archived_at.is_(None)] if table is person else []
+        for owner, text in session.execute(select(table.customer_id, column).where(table.customer_id.in_(ids), *live).order_by(column)):
+            title = next(found.name for found in rows if found.id == owner)
+            if any(word in _text(text) and word not in _text(title) for word in words):
+                why.setdefault(owner, []).append(f"{label}: {text}")
+    return [_result(G_CUSTOMERS, title, _dot("Справочники → Заказчики", f"ИНН {inn}" if inn else "", *why.get(owner, ())[:2],
+                                             "в архиве" if archived else ""), "customers", customer=str(owner))
+            for owner, title, inn, archived in rows]
+
+
 def _shipments(session: Session, words: list[str], patterns: list[str]) -> list[dict]:
     row, line = ShipmentRow, ShipmentLineRow
     own = [row.number, row.customer, row.receiver, row.track_number, row.upd_number, row.pl_number, row.dn_number]
@@ -749,6 +773,7 @@ def _groups(request: Request, principal: Principal, q: str) -> list[tuple[str, C
     if "erpref" in keys:
         groups.append((G_EQUIPMENT, lambda s: _equipment(s, words)))
     if _may(principal, "shipping", "shipping_goods"):
+        groups.append((G_CUSTOMERS, lambda s: _customers(s, words)))
         groups.append((G_SHIPMENTS, lambda s: _shipments(s, words, patterns)))
         groups.append((G_GOODS, lambda s: _goods(s, words, patterns, _may(principal, "warehouse"))))
     pick, give = _may(principal, "fulfillment"), _may(principal, "handout")

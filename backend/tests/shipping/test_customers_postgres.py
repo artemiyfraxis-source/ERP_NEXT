@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import threading
 from datetime import date, datetime
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
@@ -24,17 +25,18 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.shipping.api import _run
 from app.modules.shipping.application import (
-    SetProjectAddresseeCommand, SetTkNoteCommand, ShipmentCommand, UpdateDocumentsCommand, pack_shipment, set_project_addressee, set_tk_note,
-    update_documents,
+    EditHeadCommand, QueueProjectCommand, SetProjectAddresseeCommand, SetTkNoteCommand, ShipmentCommand, UpdateDocumentsCommand,
+    edit_shipment_head, pack_shipment, queue_project, set_project_addressee, set_tk_note, update_documents,
 )
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
-    ADDRESS, CONTACT, By, add_record, archive_customer, claim_customer_name, create_customer, create_from_name, edit_customer,
-    edit_record, return_value, set_main_record, sort_value,
+    ADDRESS, CONTACT, By, add_record, archive_customer, archive_record, claim_customer_name, create_customer, create_from_name, edit_customer,
+    edit_record, names_without_customer, return_value, set_main_record, sort_value,
 )
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory,
 )
+from app.modules.shipping.domain import ProjectAssembly
 from app.modules.shipping.infrastructure import (
     FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentBoxRow, ShipmentLineLotRow, ShipmentLineRow, ShipmentRow,
     ShippingSequenceRow, SqlAlchemyShippingUnitOfWork,
@@ -463,6 +465,106 @@ def test_a_name_typed_by_hand_meets_the_same_name_from_a_project(sessions):
         assert session.scalar(select(func.count()).select_from(CustomerRow)) == 1
 
 
+def _stands(sessions, project="901К.1"):
+    """Где проект виден в справочнике: у кого в карточке, и есть ли его название в «Названиях без заказчика»."""
+    with SqlAlchemyShippingUnitOfWork(sessions) as uow:
+        return [row.name for row in uow.customers.summaries() if project in row.projects and row.archived_at is None], [
+            item.name for item in names_without_customer(uow) if project in item.projects]
+
+
+def _saved(contact="Иванов Иван", version=0):
+    return lambda uow: set_project_addressee(SetProjectAddresseeCommand("901К.1", {"contact": contact}, version, BY.actor, NOW), uow)
+
+
+def _queued(uow):
+    return queue_project(QueueProjectCommand("901К.1", "Клевер", (ProjectAssembly("КБ1", "Жгут", Decimal(5), "A-1"),), BY.actor, NOW), uow)
+
+
+@pytest.mark.parametrize("project_first", [True, False])
+@pytest.mark.parametrize("known", [True, False])  # проект уже есть, его карточку сохраняют; проекта ещё нет, его заводит расчёт
+@pytest.mark.parametrize("way", ["create", "rename", "inn", "restore", "from_name"])
+def test_a_project_written_while_its_customer_appears_is_not_lost(sessions, way, known, project_first):
+    """Проект и его заказчик появляются сразу: кто бы ни был первым, проект стоит у заказчика или в списке, но не «нигде»."""
+    def alone(command, *args):
+        return command(*args, BY, SqlAlchemyShippingUnitOfWork(sessions))
+
+    if way in ("create", "from_name"):
+        def appear(uow):
+            return create_customer({"name": "ООО «Клевер»"}, BY, uow) if way == "create" else create_from_name("Клевер", {}, BY, uow)
+    else:
+        made = alone(create_customer, {"name": "АО «Василёк»" if way == "rename" else "ООО «Клевер»", **({"inn": INN} if way == "inn" else {})})
+        if way == "restore":
+            alone(archive_customer, UUID(made.id), 1, True)
+
+        def appear(uow):
+            return archive_customer(UUID(made.id), 2, False, BY, uow) if way == "restore" else edit_customer(
+                UUID(made.id), 1, {"name": "ООО «Клевер»"} if way == "rename" else {"inn": "7700000023"}, BY, uow)
+    if known:
+        _project(sessions, "Клевер, ИНН 7700000023" if way == "inn" else "Клевер")
+    write = _saved() if known else _queued
+    results = race(sessions, *((write, appear) if project_first else (appear, write)))
+    assert not isinstance(results[0], HTTPException), results
+    if isinstance(results[1], HTTPException):  # проигравшему — «повторите»; повтор и проходит
+        assert results[1].status_code == 409, results[1].detail
+        (appear if project_first else write)(SqlAlchemyShippingUnitOfWork(sessions))
+    at, loose = _stands(sessions)
+    assert (len(at), len(loose)) == (1, 0) and "Клевер" in at[0]
+    if known:
+        with sessions() as session:
+            assert [str(row.customer_id) for row in session.scalars(select(CustomerProjectRow))] == [
+                str(row.id) for row in session.scalars(select(CustomerRow))]
+            assert session.scalar(select(CustomerUseRow.uses).where(CustomerUseRow.kind == "contact")) == 1  # не дважды
+
+
+@pytest.mark.parametrize("save_first", [True, False])
+def test_counters_are_set_while_a_card_adds_to_them(sessions, save_first):
+    """Команда задаёт счётчики, карточка того же заказчика к ним прибавляет: ни взаимной блокировки, ни потерянного значения."""
+    _project(sessions, "Клевер")
+    _project(sessions, "Клевер завод", "902К.1")
+    made = create_from_name("Клевер", {}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    _saved()(SqlAlchemyShippingUnitOfWork(sessions))
+    set_project_addressee(SetProjectAddresseeCommand("902К.1", {"contact": "Сидоров Сидор"}, 0, BY.actor, NOW), SqlAlchemyShippingUnitOfWork(sessions))
+
+    def claim(uow):
+        return claim_customer_name(UUID(made.id), "Клевер завод", BY, uow)
+
+    results = race(sessions, *((_saved("Петров Пётр", 1), claim) if save_first else (claim, _saved("Петров Пётр", 1))))
+    assert not any(isinstance(result, HTTPException) for result in results), results
+    with sessions() as session:
+        assert {row.value for row in session.scalars(select(CustomerUseRow))} == {"Иванов Иван", "Петров Пётр", "Сидоров Сидор"}
+        assert session.scalar(select(func.count()).select_from(CustomerProjectRow)) == 2
+
+
+def test_two_names_become_one_customers_only_once(sessions):
+    """Один переименовывает своего в «Клевер», другой в то же время возвращает «Клевер» из архива: действующий останется один."""
+    _project(sessions, "Клевер")
+    gone = create_customer({"name": "ООО «Клевер»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    archive_customer(UUID(gone.id), 1, True, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    mine = create_customer({"name": "АО «Василёк»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    results = race(sessions, lambda uow: edit_customer(UUID(mine.id), 1, {"name": "Клевер"}, BY, uow),
+                   lambda uow: archive_customer(UUID(gone.id), 2, False, BY, uow))
+    assert results[1].status_code == 409 and "уже есть" in results[1].detail
+    assert _stands(sessions) == (["Клевер"], [])
+
+
+@pytest.mark.parametrize("kind", [ADDRESS, CONTACT])
+def test_the_heir_of_the_main_record_is_archived_meanwhile(sessions, kind):
+    """Основную убирают в архив, а вторую, которая ею станет, — тоже: основной в архиве не бывает, двух — тем более."""
+    made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    owner = UUID(made.id)
+    for number in (1, 2):
+        text = {"text": f"г. Тула, ул. Мира, д. {number}"} if kind == ADDRESS else {"person": f"Иванов {'И' * number}"}
+        made = add_record(kind, owner, {**text, "main": number == 1}, BY, SqlAlchemyShippingUnitOfWork(sessions))
+    one, two = (UUID(record.id) for record in sorted(made.address_records if kind == ADDRESS else made.contact_records,
+                                                      key=lambda record: not record.is_main))
+    first, second = race(sessions, lambda uow: archive_record(kind, owner, one, 1, True, BY, uow),
+                         lambda uow: archive_record(kind, owner, two, 1, True, BY, uow))
+    assert not isinstance(first, HTTPException) and isinstance(second, HTTPException) and second.status_code == 409
+    row_class = CustomerAddressRow if kind == ADDRESS else CustomerContactRow
+    with sessions() as session:
+        assert [row.id for row in session.scalars(select(row_class).where(row_class.is_main))] == [two]
+
+
 def _owned_place(sessions):
     """Заказчик с адресом и карточка его проекта, где тот же адрес вписан руками и накоплен."""
     made = create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions))
@@ -513,6 +615,56 @@ def test_a_card_retyped_while_its_value_is_sorted(sessions, card_first):
         assert card.shipping_point == "г. Тула, ул. Другая, д. 4" or isinstance(card.address_id, UUID)
         if "Другая" in card.shipping_point:
             assert (card.address_id, card.address_value_id) == (None, None)
+
+
+@pytest.mark.parametrize("head_first", [True, False])
+@pytest.mark.parametrize("way", ["rename", "inn", "archive", "twin", "claim"])
+def test_a_shipment_takes_an_address_while_its_customer_changes(sessions, way, head_first):
+    """В отправке выбирают адрес заказчика, а его в это время переименовывают, меняют ему ИНН, убирают в архив, заводят тёзку или
+    относят его название к другому. Ни взаимной блокировки, ни половины правки: ссылка стоит с текстом записи и с её заказчиком, а
+    проект — у кого-то одного."""
+    def alone(command, *args, **kwargs):
+        return command(*args, BY, SqlAlchemyShippingUnitOfWork(sessions), **kwargs)
+
+    made = alone(create_customer, {"name": "ООО «Клевер»", "inn": INN})
+    owner = UUID(made.id)
+    place = UUID(alone(add_record, ADDRESS, owner, {"text": "г. Тула, ул. Мира, д. 1"}).address_records[0].id)
+    _project(sessions, "Клевер")
+    _saved()(SqlAlchemyShippingUnitOfWork(sessions))
+    other = alone(create_customer, {"name": "ООО «Клевер»", "inn": "7700000023"}) if way == "claim" else None
+    if other is not None:
+        alone(edit_customer, owner, 1, {"name": "ООО «Лютик»"})
+    shipment_id = uuid4()
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        session.add(ShipmentRow(**{**SHIPMENT, "id": shipment_id, "number": "ОТГ-1", "customer": "Клевер", "receiver": "Склад", "tk_note": "",
+                                   "inherited_fields": "", "delivery_snapshot_at": NOW}))
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=shipment_id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=0, unit="шт"))
+        session.commit()
+
+    def head(uow):
+        return edit_shipment_head(EditHeadCommand(shipment_id, 1, BY.actor, NOW, {"address_id": place, "contact": "Петров Пётр"}), uow)
+
+    def change(uow):
+        return {"rename": lambda: edit_customer(owner, 1, {"name": "ООО «Лютик»"}, BY, uow),
+                "inn": lambda: edit_customer(owner, 1, {"inn": "500000000100"}, BY, uow),
+                "archive": lambda: archive_customer(owner, 1, True, BY, uow),
+                "twin": lambda: create_customer({"name": "Клевер", "inn": "7700000023"}, BY, uow),
+                "claim": lambda: claim_customer_name(UUID(other.id), "Клевер", BY, uow)}[way]()
+
+    results = race(sessions, *((head, change) if head_first else (change, head)))
+    assert not isinstance(results[0], HTTPException), results
+    assert not isinstance(results[1], HTTPException) or results[1].status_code in (409, 422), results[1].detail
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        taken = not isinstance(results[0 if head_first else 1], HTTPException)
+        assert (row.address_id, row.customer_id, row.shipping_point) == (
+            (place, owner, "г. Тула, ул. Мира, д. 1") if taken else (None, None, ""))
+        assert taken or way in ("archive", "claim") or sessions.kw["bind"].dialect.name == "sqlite"  # чужой адрес — отказ, свой — нет
+    at, loose = _stands(sessions)
+    assert len(at) + len(loose) == 1
 
 
 @pytest.mark.parametrize("snapshot", [True, False])

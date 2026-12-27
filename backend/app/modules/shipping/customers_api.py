@@ -27,7 +27,7 @@ HISTORY_LIMIT = 200
 # Все события, которые пишет справочник (`customers_application`): чужое событие на тот же ключ в историю не попадает.
 HISTORY_EVENTS = (
     "shipping.customer_created", "shipping.customer_edited", "shipping.customer_archived", "shipping.customer_restored",
-    "shipping.customer_name_added", "shipping.customer_project_unlinked", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
+    "shipping.customer_name_added", "shipping.customer_project_unlinked", "shipping.customer_projects_moved", "shipping.customer_value_returned", *VALUE_EVENTS.values(), *(name for events in RECORD_EVENTS.values() for name in events.values()),
 )
 
 
@@ -192,7 +192,7 @@ def add_customer_routes(router: APIRouter, *, editor: Callable, uow_factory: Cal
         name: Annotated[str, Query(max_length=512)] = "",
     ) -> dict:
         """Заказчик справочника для карточки проекта или отправки — чьи адреса и получателей предлагать. Нет его — `name`,
-        как написано на проекте, и `reason` (`unknown` / `ambiguous` / `archived`)."""
+        как написано на проекте, и `reason` — как у «Названий без заказчика» (`LooseName.reason`)."""
         with uow() as opened: row, shown, reason = run(lambda: customer_of_project(opened, project, name))
         return {"customer": customer_result(row) if row is not None else None, "name": shown, "reason": reason or None}
 

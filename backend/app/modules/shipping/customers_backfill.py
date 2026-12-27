@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.shared.clock import shop_now
 from app.shared.project_number import normalize_project_number
 
-from .customers import address_key, bounded_key, contact_key
+from .customers import address_key, bounded_key, contact_key, is_pickup
 from .customers_infrastructure import CustomerProjectRow, CustomerRow, CustomerUseRow, SqlAlchemyCustomerDirectory
 from .infrastructure import FinishedGoodRow, ProjectAddresseeRow, ShipmentLineRow, ShipmentRow
 from .domain import DeliveryTerms
@@ -65,18 +65,27 @@ def _naive(value: datetime | None) -> datetime:
     return value.replace(tzinfo=None) if value is not None and value.tzinfo else (value or EPOCH)
 
 
-def backfill(session: Session, now: datetime | None = None, *, create: bool = False) -> Summary:
-    """Пересчитывает справочник из данных в `session`; фиксацию (или откат) решает вызывающий."""
+def backfill(session: Session, now: datetime | None = None, *, create: bool = False, only: CustomerRow | None = None) -> Summary:
+    """Пересчитывает справочник из данных в `session`; фиксацию (или откат) решает вызывающий. `only` — одному заказчику:
+    тем же расчётом, но только его значения; связи проектов пишет команда, которая его к ним и отнесла."""
     now = now or shop_now()
     directory = SqlAlchemyCustomerDirectory(session)
+    if only is not None:
+        session.flush()
+        directory = directory.loaded()
     summary = Summary()
     existing_before = {row.id for row in session.scalars(select(CustomerRow))}
     spellings: dict = {}
 
-    def ensure(name):
-        row = directory.ensure(name, now) if create else directory.find(name)
-        if row is not None:
-            spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None
+    def ensure(name, project):
+        """Чьё накопленное: к кому проект привязан, если так зовут его самого, — иначе чьё это название. Привязанный в архиве —
+        ничьё: действующему тёзке адреса его проектов не достаются."""
+        row = directory.for_project(project)
+        if row is None or not directory.own_name(row, name):
+            row = directory.ensure(name, now) if create else directory.find(name)
+        if row is None or row.archived_at is not None or only is not None and row is not only:
+            return None
+        spellings.setdefault(row.id, {})[" ".join(str(name).split())] = None
         return row
 
     project_customer: dict[str, str] = {}
@@ -93,15 +102,15 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
     linked: dict[str, tuple] = {}  # project_key -> (customer, project name)
 
     def add(customer_row: CustomerRow, project: str, at: datetime, *, address="", contact="", phone="", carrier="", upd_type=None):
+        """Как `remember`: самовывоз — не адрес, не получатель и не ТК, длинное обрезано по колонке."""
         stamp = _naive(at)
-        if project:
-            linked[normalize_project_number(project)] = (customer_row, project)
+        address, contact, carrier = ("" if is_pickup(value) else value for value in (address, contact, carrier))
         uses = []
         address = normalize_address(address).text if address.strip() else ""
         if address:
             uses.append(("address", address_key(address), address, ""))
         if contact.strip():
-            uses.append(("contact", contact_key(contact, phone), contact.strip(), phone.strip()))
+            uses.append(("contact", contact_key(contact, phone), contact.strip()[:255], phone.strip()[:128]))
         carrier = " ".join(carrier.split())
         if carrier:
             uses.append(("carrier", bounded_key(carrier.casefold()), carrier[:255], ""))
@@ -120,13 +129,15 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
     for card in session.scalars(select(ProjectAddresseeRow).order_by(ProjectAddresseeRow.project)):
         summary.cards_read += 1
         customer = project_customer.get(normalize_project_number(card.project), "")
-        row = ensure(customer) if customer else None
+        row = ensure(customer, card.project) if customer else None
         if row is None:
             summary.cards_without_customer += 1
             continue
+        linked[normalize_project_number(card.project)] = (row, card.project)
         pickup = card.terms == DeliveryTerms.PICKUP.value  # самовывоз: ни ТК, ни адреса в справочник не идёт
-        add(row, card.project, card.updated_at or now, address="" if pickup else card.shipping_point or "", contact=card.contact or "",
-            phone=card.phone or "", carrier="" if pickup else card.carrier or "", upd_type=card.upd_type)
+        # Текст, взятый из самого справочника (`address_id`, `contact_id`), не копится — как у `_remember_delivery`.
+        add(row, card.project, card.updated_at or now, address="" if pickup or card.address_id else card.shipping_point or "",
+            contact="" if card.contact_id else card.contact or "", phone=card.phone or "", carrier="" if pickup else card.carrier or "", upd_type=card.upd_type)
 
     first_project: dict = {}
     for shipment_id, project in session.execute(select(ShipmentLineRow.shipment_id, ShipmentLineRow.project).order_by(ShipmentLineRow.position)):
@@ -135,21 +146,23 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
         summary.shipments_read += 1
         project = first_project.get(shipment.id, "")
         customer = (shipment.customer or "").strip() or project_customer.get(normalize_project_number(project), "")
-        row = ensure(customer) if customer else None
+        row = ensure(customer, project) if customer else None
         if row is None:
             summary.shipments_without_customer += 1
             continue
+        if project and normalize_project_number(project) not in project_customer:
+            linked[normalize_project_number(project)] = (row, project)  # заказчик, вписанный в отправку, чужого проекта не уводит
         pickup = shipment.terms == DeliveryTerms.PICKUP.value
-        add(row, project, shipment.created_at, address="" if pickup else shipment.shipping_point or "", contact=shipment.contact or "",
-            phone=shipment.phone or "", carrier="" if pickup else shipment.carrier or "", upd_type=shipment.upd_type)
+        add(row, project, shipment.created_at, address="" if pickup or shipment.address_id else shipment.shipping_point or "",
+            contact="" if shipment.contact_id else shipment.contact or "", phone=shipment.phone or "", carrier="" if pickup else shipment.carrier or "", upd_type=shipment.upd_type)
 
     # Заказчики из ГП без карточек и отправок тоже попадают в справочник со своими проектами.
     for key, customer in project_customer.items():
-        row = ensure(customer)
+        row = ensure(customer, key)
         if row is not None and key not in linked:
             linked[key] = (row, key)
 
-    for key, (row, project) in linked.items():
+    for key, (row, project) in linked.items() if only is None else ():
         link = session.get(CustomerProjectRow, key)
         if link is None:
             session.add(CustomerProjectRow(project_key=key, customer_id=row.id, project=project, linked_at=now))
@@ -167,10 +180,13 @@ def backfill(session: Session, now: datetime | None = None, *, create: bool = Fa
     for customer_id, (at, project) in last.items():
         row = session.get(CustomerRow, customer_id)
         row.last_project = project
-        row.updated_at = max(_naive(row.updated_at), at)
+        if at > _naive(row.updated_at):
+            row.updated_at = at
     for customer_id, (_at, value) in upd.items():
         session.get(CustomerRow, customer_id).upd_type = value
     session.flush()
+    if only is not None:
+        return summary
 
     for customer_id, names in spellings.items():
         if len(names) > 1:
