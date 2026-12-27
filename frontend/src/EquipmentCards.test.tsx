@@ -275,3 +275,62 @@ it("never shows 0 for the chip while unlinked cells wait", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /^Требуют разбора · 0\s+моделей · 1\s+ячейка$/ }));
   expect(screen.getByRole("heading", { name: /Ячейки операций без модели/ })).toBeInTheDocument();
 });
+
+/* REF-W04 (27.12.2026): the «Обслуживает» pick is the one input of the card that is not written at once. */
+function supporting() {
+  vi.spyOn(referencesApi, "crimpCodes").mockResolvedValue({ owners: {}, missing: [] });
+  vi.spyOn(referencesApi, "equipmentModels").mockResolvedValue({ models: [] });
+  vi.spyOn(referencesApi, "equipmentLinksReport").mockRejectedValue(new Error("unavailable"));
+  const unit = (id: string, inventory: string, name: string, role: string) => ({ id, tab: role === "supporting" ? "ob_support" : "ob", display_text: name,
+    source_sheet: "", equipment_model_id: `m-${id}`, equipment_role: role, serves_unit_ids: [], fields: { Тип: "Оборудование", "Инв. номер": inventory, Наменование: name } });
+  const records = [unit("press", "ОБ.010", "Пресс", "operational"), unit("air", "ОБ.200", "Компрессор", "supporting")] as unknown as TechOperationRecord[];
+  const edit = vi.fn();
+  render(<EquipmentCards records={[records[1]]} familyRecords={records} operations={[]} tab="ob_support" canEdit focusId="air" onEdit={edit} onCreate={vi.fn()}
+    onChanged={vi.fn()} onNotice={vi.fn()} onError={vi.fn()} />);
+  return { edit };
+}
+const cardWindow = () => screen.queryByRole("dialog", { name: "Карточка оборудования" });
+const question = () => screen.queryByRole("dialog", { name: "Несохранённые правки" });
+const pickMachine = () => {
+  fireEvent.click(screen.getByRole("button", { name: "Выбрать машины" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Пресс/ }));
+};
+const stay = () => fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
+
+it.each([
+  ["Esc", () => fireEvent.keyDown(cardWindow()!, { key: "Escape" })],
+  ["×", () => fireEvent.click(screen.getByRole("button", { name: "Закрыть карточку" }))],
+  ["a click outside", () => fireEvent.mouseDown(cardWindow()!.parentElement!)],
+] as const)("leaving the card by %s with machines picked asks; staying keeps the pick", async (_name, leave) => {
+  supporting();
+  pickMachine();
+  leave();
+  expect(question()).toBeInTheDocument();
+  stay();
+  expect(screen.getByRole("checkbox", { name: /Пресс/ })).toBeChecked();
+  leave();
+  fireEvent.click(screen.getByRole("button", { name: "Уйти без сохранения" }));
+  expect(cardWindow()).toBeNull();
+  await waitFor(() => expect(referencesApi.crimpCodes).toHaveBeenCalled());
+});
+
+it("«Править запись» asks too: the editor would drop the pick", async () => {
+  const { edit } = supporting();
+  pickMachine();
+  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
+  expect(edit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Уйти без сохранения" }));
+  expect(edit).toHaveBeenCalled();
+});
+
+it.each([
+  ["nothing picked", () => fireEvent.click(screen.getByRole("button", { name: "Выбрать машины" }))],
+  ["picked and unpicked", () => { pickMachine(); fireEvent.click(screen.getByRole("checkbox", { name: /Пресс/ })); }],
+  ["picked and «Отмена»", () => { pickMachine(); fireEvent.click(screen.getByRole("button", { name: "Отмена" })); }],
+] as const)("%s: the card closes at once", (_name, act) => {
+  supporting();
+  act();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть карточку" }));
+  expect(question()).toBeNull();
+  expect(cardWindow()).toBeNull();
+});

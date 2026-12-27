@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useUnsavedGuard } from "./EditSection";
 import type { EquipmentLinksReport, EquipmentModelInfo, TechOperationRecord } from "./api";
 import { ROLE_LABELS, inventoryOrder, invOf, nameOf, servedUnits } from "./equipmentModel";
 import type { EquipmentModel } from "./equipmentModel";
@@ -23,6 +24,8 @@ export function ServesEditor({ model, records, canEdit, busy, save }: {
     .sort((a, b) => inventoryOrder(invOf(a), invOf(b)));
   const needle = query.trim().toLocaleLowerCase("ru-RU");
   const found = machines.filter((record) => unitLabel(record).toLocaleLowerCase("ru-RU").includes(needle));
+  const saved = model.items.find((unit) => unit.id === editing)?.serves_unit_ids ?? [];
+  useUnsavedGuard(editing !== null && (picked.size !== saved.length || saved.some((id) => !picked.has(id))), "Обслуживаемые машины", "equipment-card");
   const start = (unit: TechOperationRecord) => { setEditing(unit.id); setPicked(new Set(unit.serves_unit_ids ?? [])); setQuery(""); };
   const toggle = (id: string) => setPicked((current) => { const next = new Set(current); if (!next.delete(id)) next.add(id); return next; });
   return <div className="tr-block"><h4>Обслуживает</h4>
