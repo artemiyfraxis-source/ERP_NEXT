@@ -1,7 +1,7 @@
 """«Трек проекта» (ARCH-TRACK-3, C1): всё, что по проекту создано в модулях, по времени — только чтение через порты."""
 
 from dataclasses import replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -392,13 +392,17 @@ def test_undated_entries_go_last_and_equal_times_keep_the_section_order():
 
 
 def test_naive_and_aware_times_sort_together():
-    naive = datetime(2026, 9, 21, 10, 0)
-    aware = datetime(2026, 9, 21, 10, 30, tzinfo=timezone.utc)
-    earlier_aware = datetime(2026, 9, 21, 9, 0, tzinfo=timezone.utc)
+    """Без пояса — часы цеха, а не UTC: 10:30 цеха стоит между 10:00 и 11:00 с поясом, зимой (+01:00) и летом (+02:00)."""
+    def order(*moments):
+        values = [datetime.fromisoformat(moment) for moment in moments]
+        return [item.at.isoformat() for item in _order([TrackEntry(value, "М", "К", "N", "С") for value in values])]
 
-    ordered = _order([TrackEntry(value, "М", "К", "N", "С") for value in (aware, naive, earlier_aware)])
-
-    assert [item.at for item in ordered] == [earlier_aware, naive, aware]
+    for day, offset in (("2026-12-01", "+01:00"), ("2026-07-01", "+02:00")):
+        ten, half, eleven = f"{day}T10:00:00{offset}", f"{day}T10:30:00", f"{day}T11:00:00{offset}"
+        assert order(eleven, half, ten) == [ten, half, eleven]
+        assert order(*(moment[:19] for moment in (eleven, half, ten))) == [moment[:19] for moment in (ten, half, eleven)]  # SQLite
+    # Перевод часов осенью: 02:10 второго прохода позже 02:50 первого.
+    assert order("2026-10-25T02:10:00+01:00", "2026-10-25T02:50:00+02:00") == ["2026-10-25T02:50:00+02:00", "2026-10-25T02:10:00+01:00"]
 
 
 # ── API ──────────────────────────────────────────────────────────────────

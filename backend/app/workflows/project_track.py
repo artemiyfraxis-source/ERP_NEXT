@@ -18,7 +18,7 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time
 from decimal import Decimal
 from typing import Any, Iterable
 
@@ -42,6 +42,7 @@ from app.modules.production.plan import (
 )
 from app.modules.techcards.kitsets import item_id, project_key
 from app.modules.techcards.project_cards import TechcardStatus
+from app.shared.clock import shop_moment
 from app.shared.persistence import AuditEventRow
 from app.workflows.kb_exclusion import EXCLUDED_FIELD, RESTORED_FIELD
 from app.workflows.kitset_refresh import BACK_FIELD, MISSING_FIELD
@@ -100,8 +101,7 @@ class HistoryRow:
 @dataclass(frozen=True)
 class TrackEntry:
     """Одна запись трека. `at` — момент события; None — события ещё нет или его дата не записана (такие идут в конце).
-    `shown` — время выданного документа, как оно на нём стоит (`issued_local`): показывается вместо момента, порядок — по
-    моменту."""
+    `shown` — время выданного документа, как оно на нём стоит (`issued_local`); порядок — по моменту."""
 
     at: datetime | None
     module: str
@@ -136,9 +136,8 @@ def _kb(*purposes: object) -> str:
 
 
 def _stamp(value: datetime) -> float:
-    """Сравнимое время: SQLite отдаёт naive, PostgreSQL — aware; naive считаем UTC, как план производства."""
-    aware = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-    return aware.astimezone(timezone.utc).timestamp()
+    """Сравнимое время: PostgreSQL отдаёт момент с поясом; без пояса (SQLite, известен только день) — часы цеха."""
+    return shop_moment(value).timestamp()
 
 
 def _read(factory: Callable[[], Any] | None, reader: Callable[[Any], list[TrackEntry]]) -> list[TrackEntry]:

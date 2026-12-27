@@ -3,6 +3,7 @@ import { failureText, kitsetsApi, type KitsetJournalEvent, type ProjectTrackEntr
 import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import { EMPTY, formatDate, plural } from "./format";
 import { ProjectWindow } from "./ProjectWindow";
+import { parseServerTime, serverDay } from "./serverTime";
 import "./projectHistory.css";
 
 /* «История» карточки проекта: один список — когда, что, КБ, было → стало, кто; новое сверху (обход 26.12.2026). Строки
@@ -50,9 +51,14 @@ export function trackWhen(at: string | null): string {
  *  известен только день (приёмка, выпуск ГП, отгрузка пишут день), — полночь не ставит их раньше событий того же дня;
  *  без даты — в конце. Равные — в порядке сервера. */
 export function trackOrder<T extends { at: string | null }>(entries: T[]): T[] {
-  const key = (at: string | null) => (at ? `${at.slice(0, 10)}|${DAY_ONLY.test(at) ? "1" : `0${at.slice(10)}`}` : "~");
-  return entries.map((entry, n) => ({ entry, n, key: key(entry.at) }))
-    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.n - b.n))
+  // Сравниваются моменты, а не строки: осенью 02:10 второго прохода (+01:00) позже 02:50 первого (+02:00).
+  const place = (at: string | null) => {
+    const moment = at && parseServerTime(at);
+    if (!moment) return { day: "~", dayOnly: 0, time: 0 };
+    return { day: serverDay(moment), dayOnly: DAY_ONLY.test(at!) ? 1 : 0, time: moment.getTime() };
+  };
+  return entries.map((entry, n) => ({ entry, n, ...place(entry.at) }))
+    .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.dayOnly - b.dayOnly || a.time - b.time || a.n - b.n))
     .map((item) => item.entry);
 }
 
@@ -113,12 +119,16 @@ export function historyLines(entries: NamedEntry[]): HistoryLine[] {
   const open = new Map<string, (typeof lines)[number]>();
   for (const entry of trackOrder(entries)) {
     const { history } = entry;
-    const shown = trackWhen(entry.at_local ?? entry.at);
-    const key = JSON.stringify([shown, history.what, history.was, history.now, history.note, history.who]);
+    // «Когда» — часы цеха у всех строк, по ним же порядок. Время на листе ТК, выпущенной до перехода цеха на Берлин, другое — оно
+    // стоит в самой записи: в «Когда» такая строка оказалась бы не на своём месте.
+    const shown = trackWhen(entry.at);
+    const stamp = entry.at_local && entry.at ? trackWhen(entry.at_local) : shown;
+    const note = [history.note, stamp !== shown ? `время на листе ${stamp}` : ""].filter(Boolean).join(" · ");
+    const key = JSON.stringify([shown, history.what, history.was, history.now, note, history.who]);
     const id = `${entry.item_index}|${history.number ?? ""}`;
     let line = history.lines?.length ? undefined : open.get(key);
     if (!line || line.seen.has(id)) {
-      line = { ...history, n: 0, at: entry.at_local ?? entry.at, shown, kbs: [], numbers: [], list: [...(history.lines ?? [])], seen: new Set(), tails: [] };
+      line = { ...history, note, n: 0, at: entry.at, shown, kbs: [], numbers: [], list: [...(history.lines ?? [])], seen: new Set(), tails: [] };
       lines.push(line);
       if (!history.lines?.length) open.set(key, line);
     }
@@ -186,7 +196,7 @@ export function ProjectTrack({ project, journal, version = "" }: {
   const presets = useMemo<DataPreset<HistoryLine>[]>(() => GROUPS.filter(([group]) => rows.some((row) => row.group === group))
     .map(([group, label]) => ({ label, test: (row) => row.group === group })), [rows]);
   const columns = useMemo<DataColumn<HistoryLine>[]>(() => [
-    // Порядок — по моменту (`n`), а не по показанному времени: время с документа (`at_local`) может отличаться на пояс.
+    // Порядок — по моменту (`n`): в ячейке минуты, а у записи известен бывает только день.
     { key: "at", title: "Когда", width: 132, value: (row) => (row.at ? row.shown : ""), sortValue: (row) => (row.at ? row.n : null), render: (row) => row.shown },
     { key: "what", title: "Что", width: 176, wrap: true, maxWidth: 200, filter: true, value: (row) => row.what, render: (row) => <strong className="ph-what">{row.what}</strong> },
     { key: "kb", title: "КБ", width: 88, wrap: true, maxWidth: 150, value: (row) => ranges(row.kbs).join(", "),
