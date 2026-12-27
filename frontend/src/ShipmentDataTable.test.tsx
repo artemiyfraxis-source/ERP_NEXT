@@ -60,6 +60,26 @@ it("INT-13: until ERP takes the track it is nobody's gap: the storekeeper has no
   expect(heads().slice(3, 5)).toEqual(["№ УПД", "Файл"]);
 });
 
+it("INT-13: the empty track cell does not open while the track must wait and says why; it opens once ERP takes the track", () => {
+  const early = (over: Partial<DispatchShipment>) => ship({ ready_for_track: false, ...over } as Partial<DispatchShipment>);
+  const cell = () => document.querySelector<HTMLElement>('td[data-key="track_number"]')!;
+  const both = { canManage: true, canWarehouse: true };
+  for (const [shipment, why] of [[early({}), "после УПД"], [early({ upd_number: "У-1", upd_url: "/f", missing_ship: ["адрес доставки", "трек-номер"] }), "после данных отправки"],
+    [early({ status: "Собрана" }), "после упаковки"]] as const) {
+    const view = render(<ShipmentDataTable shipments={[shipment]} rights={both} reload={vi.fn()} />);
+    expect(cell()).toHaveTextContent(new RegExp(`^${why}$`));
+    fireEvent.click(cell());
+    expect(cell().querySelector("button, input")).toBeNull();
+    view.unmount();
+  }
+  const view = render(<ShipmentDataTable shipments={[onlyTrack()]} rights={both} reload={vi.fn()} />);
+  expect(within(cell()).getByRole("button", { name: /^внести: Трек-номер/ })).toBeInTheDocument();
+  view.unmount();
+  // Записанный трек виден как есть, даже если остальное ещё не внесено.
+  render(<ShipmentDataTable shipments={[early({ track_number: "1048237716" })]} rights={both} reload={vi.fn()} />);
+  expect(cell()).toHaveTextContent("1048237716");
+});
+
 it("the columns a person has to fill come first: the storekeeper's «Трек», nothing moved for a viewer without rights", () => {
   render(<ShipmentDataTable shipments={[onlyTrack()]} rights={{ canManage: false, canWarehouse: true }} reload={vi.fn()} />);
   expect(heads().slice(0, 4)).toEqual(["Проект", "PL", "Этап", "Трек"]);
