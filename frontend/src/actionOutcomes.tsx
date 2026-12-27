@@ -23,6 +23,12 @@ export interface Line extends Result { key: string; about?: About; error: string
   /** Чьи документы перепечатать, если не той отправки, о которой строка (объединили в другую). */ docs?: About; /** Когда сказано — в счёте нажатий. */ at: number }
 type Told = Partial<Result> & { error?: string; open?: string; docs?: About };
 
+/** Делается один раз: «Отгружено» верно и прочитанным, поэтому любой новый отказ встаёт рядом с ним. Остальное повторяют (короба,
+ *  набор, упаковка): прочитанная удача прошлого раза о новом отказе ничего не говорит. */
+const ONCE = ["ship", "bare", "cancel", "merge"];
+/** Удача действия отменяет удачу других той же отправки: откатили — «Отгружено» больше не так. */
+const UNDOES: Record<string, string[]> = { unship: ["ship", "bare"] };
+
 let presses = 0;
 /** Номер нажатия: берут, когда запрос уходит, и отдают вместе с его ответом. Счёт один на все окна: одно действие жмут из разных. */
 export const nextPress = () => (presses += 1);
@@ -68,6 +74,18 @@ export function useOutcomes(): Outcomes {
     /** На что у каждого действия уже ответили: последнее удавшееся и последнее отказанное нажатие; слова удачи и когда их сказали. */
     const book = new Map<string, { ok: number; refused: number; done: string; at: number }>();
     const bookOf = (key: string) => book.get(key) ?? { ok: 0, refused: 0, done: "", at: 0 };
+    /** Нажатие, которым действие отменили: удача нажатого раньше него уже не так, даже если ответ ещё в пути. */
+    const undone = new Map<string, number>();
+    const undo = (key: string, press: number) => {
+      const [action, ...id] = key.split(":");
+      for (const other of UNDOES[action] ?? []) {
+        const gone = [other, ...id].join(":"), was = bookOf(gone);
+        undone.set(gone, Math.max(undone.get(gone) ?? 0, press));
+        if (was.ok > press) continue;
+        book.set(gone, { ...was, done: "" });
+        change(gone, (line) => line.error ? [{ ...line, done: "", open: undefined }] : asks({ ...line, done: "" }));
+      }
+    };
     /** Что от строки остаётся, когда её итог прочитан: просьба перепечатать; нет её — и строки нет. */
     const asks = (line: Line): Line[] => { const said = line.said.filter(isReprint); return said.length ? [{ ...line, done: "", error: "", open: undefined, said }] : []; };
     /** Отказа больше нет; удача, стоявшая рядом, остаётся. */
@@ -78,6 +96,7 @@ export function useOutcomes(): Outcomes {
       const was = bookOf(key), at = nextPress();
       book.set(key, { ...was, ...(press >= was.ok ? { ok: press, done, at } : {}) });
       if (press >= was.refused) change(key, pardon);
+      undo(key, press);
     };
     const hush = (key: string) => change(key, (line) => line.done || line.error ? [{ ...line, said: [] }] : []);
     const printing: Printing = (id) => {
@@ -89,6 +108,8 @@ export function useOutcomes(): Outcomes {
       }));
     };
     const tell: Outcomes["tell"] = (key, about, { done = "", said = [], error = "", open, docs }, press) => {
+      if (done && press !== null && press < (undone.get(key) ?? 0)) done = "";  // пока ответ шёл, это уже откатили
+      if (!done && !error && !said.length) return;
       const was = bookOf(key), at = nextPress();
       const good = !error || Boolean(done);  // удалось, хотя бы частью
       const newest = press === null || press >= was.ok;
@@ -96,11 +117,13 @@ export function useOutcomes(): Outcomes {
       if (stale && !good && !said.some(isReprint)) return;
       if (press !== null) book.set(key, { ok: good ? Math.max(was.ok, press) : was.ok, refused: error ? Math.max(was.refused, press) : was.refused,
         done: good && newest ? done : was.done, at: good && newest ? at : was.at });
+      if (good && press !== null) undo(key, press);
+      const again = ONCE.includes(key.split(":")[0]) || (press !== null && press < was.at);
       setLines((current) => {
         const now = current.find((line) => line.key === key);
         const stood = now?.done ?? "";
-        // Удача стоит, пока её не прочли. Отказ нажатого раньше, чем она пришла, возвращает её и прочитанную: одного его мало — дело сделано.
-        const shown = good ? (newest ? done || stood : stood || done) : stood || (press !== null && press < was.at ? was.done : "");
+        // Удача стоит, пока её не прочли. Отказ возвращает и прочитанную, если дело делается один раз или нажали до её прихода.
+        const shown = good ? (newest ? done || stood : stood || done) : stood || (again ? was.done : "");
         const kept = (now?.said ?? []).filter((text) => (isReprint(text) || stale || (stood !== "" && shown === stood)) && !said.includes(text));
         const next: Line = { key, about: about ?? now?.about, done: shown, said: [...kept, ...said], at,
           error: (stale ? "" : error) || (now?.error && press !== null && press < was.refused ? now.error : ""),
@@ -108,7 +131,7 @@ export function useOutcomes(): Outcomes {
         return [...current.filter((line) => line.key !== key), next];
       });
     };
-    const begin = () => setLines((current) => current.flatMap((line) => !line.seen ? [line] : line.error ? [{ ...line, done: "", said: line.said.filter(isReprint), open: undefined }] : asks(line)));
+    const begin = () => setLines((current) => current.flatMap((line) => !line.seen ? [line] : line.error ? [{ ...line, said: line.said.filter(isReprint) }] : asks(line)));
     const read = (keys: string[]) => setLines((current) => current.map((line) => !line.seen && keys.includes(line.key) ? { ...line, seen: true } : line));
     const run: Outcomes["run"] = async (key, about, operation, message, reload) => {
       begin();
