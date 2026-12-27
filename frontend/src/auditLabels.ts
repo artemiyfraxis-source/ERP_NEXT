@@ -438,6 +438,7 @@ const EVENT_NAMES: Record<string, string> = {
   "shipping.head_followed_record": "Отправка изменена вслед за справочником",
   "shipping.head_frozen": "Отправка: зафиксирована прежняя доставка",
   "shipping.customer_project_unlinked": "Проект отвязан от заказчика: на нём другое название",
+  "shipping.customer_projects_moved": "Проекты перешли к заказчику, чьё это название",
   "techcards.assembly_draft_created": "Черновик сборки создан",
   "techcards.assembly_draft_finalised": "Черновик сборки оформлен",
   "techcards.assembly_draft_lesson": "Урок по черновику сборки записан",
@@ -689,7 +690,7 @@ const CUSTOMER_LABELS: Record<string, string> = {
   default_carrier: "ТК по умолчанию", verified_by: "проверил", text: "адрес", consignee: "грузополучатель", person: "получатель",
   phone: "телефон", kind: "вид", value: "значение", record: "запись справочника", decision: "было решено", main: "основной",
   was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
-  carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект",
+  carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект", moved_from: "от кого", moved_to: "к кому",
   linked: "поставлено в карточках и отправках", released: "снято в карточках и отправках", followed: "изменено карточек и отправок",
 };
 const CUSTOMER_WORDS: Record<string, string> = {

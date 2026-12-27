@@ -7,8 +7,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import date, datetime
+from functools import cached_property
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -246,6 +248,18 @@ def _shipment_owners():
     ).subquery()
 
 
+@dataclass(frozen=True)
+class ShipmentText:
+    """Отправка, на которой написан заказчик; `customer_id` — записанный из справочника, `projects` — ключи её проектов."""
+
+    id: UUID
+    customer: str
+    customer_id: UUID | None
+    created_at: datetime
+    cancelled: bool
+    projects: tuple[str, ...]
+
+
 class SqlAlchemyCustomerDirectory:
     def __init__(self, session: Session):
         self.session = session
@@ -310,16 +324,49 @@ class SqlAlchemyCustomerDirectory:
     def project_keys(self, customer_id: UUID) -> list[str]:
         return list(self.session.scalars(select(CustomerProjectRow.project_key).where(CustomerProjectRow.customer_id == customer_id)))
 
-    def loaded(self) -> SqlAlchemyCustomerDirectory:
+    def loaded(self) -> _LoadedDirectory:
         """Тот же справочник, прочитанный целиком: поиск по сотне названий — без запроса на каждое. Только для чтения."""
         return _LoadedDirectory(self.session)
 
+    def known_as(self, customer_id: UUID) -> tuple[set[str], str | None]:
+        """Ключи всех названий заказчика и его ИНН — без замка и мимо прочитанных строк: чтобы узнать, что запирать."""
+        found = self.session.execute(select(CustomerRow.name_key, CustomerRow.inn).where(CustomerRow.id == customer_id)).one_or_none()
+        if found is None:
+            return set(), None
+        return {found.name_key, *self.session.scalars(select(CustomerNameRow.name_key).where(CustomerNameRow.customer_id == customer_id))}, found.inn
+
+    def project_names(self) -> dict[str, tuple[str, str]]:
+        """Ключ проекта → (проект, чей он) — правилом `project_customer_name`, одним запросом на все."""
+        from .infrastructure import SqlAlchemyFinishedGoodsRepository
+
+        found: dict[str, tuple[str, str]] = {}
+        for project, name in SqlAlchemyFinishedGoodsRepository(self.session).project_customers():
+            found.setdefault(normalize_project_number(project), (project, name))
+        return found
+
+    def shipment_texts(self) -> list[ShipmentText]:
+        """Отправки, где заказчик написан, по порядку заведения."""
+        from .infrastructure import ShipmentLineRow, ShipmentRow
+
+        written = func.trim(ShipmentRow.customer) != ""
+        projects: dict[UUID, list[str]] = {}
+        for shipment_id, key in self.session.execute(
+                select(ShipmentLineRow.shipment_id, ShipmentLineRow.project_key).join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+                .where(written).order_by(ShipmentLineRow.position)):
+            projects.setdefault(shipment_id, []).append(key)
+        rows = self.session.execute(select(ShipmentRow.id, ShipmentRow.customer, ShipmentRow.customer_id, ShipmentRow.created_at, ShipmentRow.status)
+                                    .where(written).order_by(ShipmentRow.created_at, ShipmentRow.id))
+        return [ShipmentText(row.id, row.customer, row.customer_id, row.created_at, row.status == ShipmentStatus.CANCELLED.value,
+                             tuple(key for key in dict.fromkeys(projects.get(row.id, ())) if key)) for row in rows]
+
     # ----- запись
-    def lock_name(self, name: object) -> None:
-        """Чьё это написание, решает одна команда за раз: вторая ждёт и видит решение первой. Раньше замка заказчика."""
+    def lock_names(self, keys: Iterable[str]) -> None:
+        """Чьи это написания (ключи), решает одна команда за раз: вторая ждёт и видит решение первой. Раньше замка заказчика;
+        несколько — по порядку, чтобы две команды не ждали друг друга по кругу."""
         connection = self.session.connection()
         if connection.dialect.name == "postgresql":
-            self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key("shipping-customer-name", customer_key(name))})
+            for number in sorted(lock_key("shipping-customer-name", key) for key in set(keys)):
+                self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": number})
         elif not connection.connection.driver_connection.in_transaction:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
 
@@ -473,6 +520,17 @@ class SqlAlchemyCustomerDirectory:
             self.carriers(customer_id, lock=True)
         return self._locked(CustomerUseRow, *mine)
 
+    def lock_values(self, customer_id: UUID) -> None:
+        """Всё накопленное заказчика под замком — раньше самого заказчика, как у накопления: команда будет писать счётчики."""
+        self.session.execute(select(CustomerUseRow.id).where(CustomerUseRow.customer_id == customer_id).order_by(CustomerUseRow.id)
+                             .with_for_update(key_share=True))
+
+    def gather(self, customer: CustomerRow, now: datetime) -> None:
+        """Адреса, получатели и ТК карточек и отправок, где назван этот заказчик, — в его накопленное, расчётом дозаполнения."""
+        from .customers_backfill import backfill
+
+        backfill(self.session, now, only=customer)
+
     def carriers(self, customer_id: UUID, *, lock: bool = False) -> list[CustomerUseRow]:
         query = select(CustomerUseRow).where(CustomerUseRow.customer_id == customer_id, CustomerUseRow.kind == "carrier").order_by(CustomerUseRow.id)
         if lock:
@@ -525,23 +583,43 @@ class SqlAlchemyCustomerDirectory:
             or_(CustomerUseRow.address_id == record_id, CustomerUseRow.contact_id == record_id))))
 
     # ----- чтение
-    def _shipment_totals(self) -> dict[UUID, tuple[int, date | None]]:
-        """Число отправок и последний день отгрузки у всех заказчиков — одним запросом."""
-        from .infrastructure import ShipmentRow
+    def _shipments_by_customer(self, directory: _LoadedDirectory, customer_id: UUID | None) -> dict[UUID, set[UUID]]:
+        """Заказчик → его отправки: `_shipment_owners`, а где заказчик не записан — ещё и чьё на отправке название и чьи её
+        проекты без связи (`unlinked`): название, у которого есть заказчик, в «Названиях без заказчика» уже не стоит."""
+        from .infrastructure import ShipmentLineRow, ShipmentRow
 
         owners = _shipment_owners()
-        return {customer_id: (count, last) for customer_id, count, last in self.session.execute(
-            select(owners.c.customer_id, func.count(), func.max(ShipmentRow.shipped_at))
-            .join(ShipmentRow, ShipmentRow.id == owners.c.shipment_id).group_by(owners.c.customer_id))}
+        query = select(owners.c.customer_id, owners.c.shipment_id)
+        found: dict[UUID, set[UUID]] = {}
+        for owner_id, shipment_id in self.session.execute(query if customer_id is None else query.where(owners.c.customer_id == customer_id)):
+            found.setdefault(owner_id, set()).add(shipment_id)
+        for item in self.shipment_texts():
+            owner = None if item.customer_id is not None or item.cancelled else directory.find(item.customer)
+            if owner is not None and customer_id in (None, owner.id):
+                found.setdefault(owner.id, set()).add(item.id)
+        unlinked = {key: owner_id for owner_id, projects in directory.unlinked.items() if customer_id in (None, owner_id) for key in projects}
+        for key, shipment_id in self.session.execute(
+                select(ShipmentLineRow.project_key, ShipmentLineRow.shipment_id).join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+                .where(ShipmentLineRow.project_key.in_(list(unlinked)), ShipmentRow.customer_id.is_(None),
+                       ShipmentRow.status != ShipmentStatus.CANCELLED.value)):
+            found.setdefault(unlinked[key], set()).add(shipment_id)
+        return found
 
-    def _shipments_of(self, customer_id: UUID) -> tuple[CustomerShipment, ...]:
+    def _shipment_totals(self, directory: _LoadedDirectory) -> dict[UUID, tuple[int, date | None]]:
+        """Число отправок и последний день отгрузки у всех заказчиков — без запроса на каждого."""
         from .infrastructure import ShipmentRow
 
-        owners = _shipment_owners()
+        shipped = dict(self.session.execute(select(ShipmentRow.id, ShipmentRow.shipped_at)).tuples().all())
+        return {owner_id: (len(ids), max((day for number in ids if (day := shipped.get(number))), default=None))
+                for owner_id, ids in self._shipments_by_customer(directory, None).items()}
+
+    def _shipments_of(self, directory: _LoadedDirectory, customer_id: UUID) -> tuple[CustomerShipment, ...]:
+        from .infrastructure import ShipmentRow
+
+        ids = self._shipments_by_customer(directory, customer_id).get(customer_id, set())
         return tuple(CustomerShipment(str(row.id), row.number, row.status, row.shipped_at, row.created_at) for row in self.session.execute(
             select(ShipmentRow.id, ShipmentRow.number, ShipmentRow.status, ShipmentRow.shipped_at, ShipmentRow.created_at)
-            .join(owners, owners.c.shipment_id == ShipmentRow.id).where(owners.c.customer_id == customer_id)
-            .order_by(ShipmentRow.created_at.desc(), ShipmentRow.id.desc())))
+            .where(ShipmentRow.id.in_(list(ids))).order_by(ShipmentRow.created_at.desc(), ShipmentRow.id.desc())))
 
     def history(self, customer_id: UUID, events: tuple[str, ...], limit: int) -> tuple[list[AuditEventRow], bool] | None:
         """События `events` об этом заказчике, новые первыми, не больше `limit`, и остались ли более ранние. Нет заказчика — None."""
@@ -557,7 +635,8 @@ class SqlAlchemyCustomerDirectory:
 
     def summaries(self, customer_id: UUID | None = None) -> list[CustomerSummary]:
         """Все заказчики, архивные тоже (`archived_at`). `addresses` / `contacts` / `carriers` — накопленное, самое частое
-        первым, без убранного человеком. Отправки: у списка — число и последняя, у одного заказчика — ещё и сами отправки."""
+        первым, без убранного человеком. Отправки: у списка — число и последняя, у одного заказчика — ещё и сами отправки.
+        Проекты — привязанные и ещё не привязанные, чьё название за этим заказчиком (`unlinked`)."""
         def grouped(row_class, *order) -> dict[UUID, list]:
             query = select(row_class).order_by(*order)
             found: dict[UUID, list] = {}
@@ -571,8 +650,10 @@ class SqlAlchemyCustomerDirectory:
         addresses = grouped(CustomerAddressRow, CustomerAddressRow.created_at, CustomerAddressRow.id)
         contacts = grouped(CustomerContactRow, CustomerContactRow.created_at, CustomerContactRow.id)
 
-        shipments = self._shipments_of(customer_id) if customer_id is not None else None
-        totals = self._shipment_totals() if shipments is None else {
+        directory = self.loaded()
+        unlinked = directory.unlinked
+        shipments = self._shipments_of(directory, customer_id) if customer_id is not None else None
+        totals = self._shipment_totals(directory) if shipments is None else {
             customer_id: (len(shipments), max((item.shipped_at for item in shipments if item.shipped_at), default=None))}
 
         def usage(row: CustomerUseRow) -> Usage:
@@ -586,10 +667,13 @@ class SqlAlchemyCustomerDirectory:
         for row in self.session.scalars(query if customer_id is None else query.where(CustomerRow.id == customer_id)):
             mine = sorted(uses.get(row.id, ()), key=often)
             shipped, last_shipped = totals.get(row.id, (0, None))
+            mine_projects = tuple(link.project for link in projects.get(row.id, ()))
+            if row.id in unlinked:
+                mine_projects = tuple(sorted((*mine_projects, *unlinked[row.id].values())))
             shown = {kind: tuple(usage(use) for use in mine if use.kind == kind and use.decision != "hidden") for kind in USE_KINDS}
             result.append(CustomerSummary(
                 id=str(row.id), name=row.name, inn=row.inn, last_project=row.last_project, upd_type=row.upd_type,
-                updated_at=row.updated_at, projects=tuple(link.project for link in projects.get(row.id, ())),
+                updated_at=row.updated_at, projects=mine_projects,
                 addresses=shown["address"], contacts=shown["contact"], carriers=shown["carrier"],
                 kpp=row.kpp, comment=row.comment, default_terms=row.default_terms, default_carrier=row.default_carrier,
                 verified_at=row.verified_at, verified_by=row.verified_by, archived_at=row.archived_at, version=row.version,
@@ -610,11 +694,12 @@ class SqlAlchemyCustomerDirectory:
 
 
 class _LoadedDirectory(SqlAlchemyCustomerDirectory):
-    """Все заказчики и их написания в памяти; правила поиска — те же."""
+    """Все заказчики, их написания и связи с проектами в памяти; правила поиска — те же."""
 
     def __init__(self, session: Session):
         super().__init__(session)
-        rows = {row.id: row for row in session.scalars(select(CustomerRow).order_by(CustomerRow.updated_at.desc()))}
+        self._rows = rows = {row.id: row for row in session.scalars(select(CustomerRow).order_by(CustomerRow.updated_at.desc()))}
+        self._links = dict(session.execute(select(CustomerProjectRow.project_key, CustomerProjectRow.customer_id)).tuples().all())
         self._by_inn: dict[str, list[CustomerRow]] = {}
         called: dict[str, dict[UUID, CustomerRow]] = {}
         for row in rows.values():
@@ -631,3 +716,20 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
 
     def claimants(self, key: str) -> list[CustomerRow]:
         return self._claimants.get(key, [])
+
+    def customer(self, customer_id: UUID) -> CustomerRow | None:
+        return self._rows.get(customer_id)
+
+    def for_project(self, project: str) -> CustomerRow | None:
+        return self._rows.get(self._links.get(normalize_project_number(project)))
+
+    @cached_property
+    def unlinked(self) -> dict[UUID, dict[str, str]]:
+        """Заказчик → его проекты, ещё не привязанные (ключ → проект): название уже за ним, а связь запишет сохранение данных
+        доставки. Проект из расчёта так и стоит у заказчика с первого дня, а не «нигде»."""
+        found: dict[UUID, dict[str, str]] = {}
+        for key, (project, name) in self.project_names().items():
+            owner = self.find(name) if key and key not in self._links else None
+            if owner is not None:
+                found.setdefault(owner.id, {})[key] = project
+        return found

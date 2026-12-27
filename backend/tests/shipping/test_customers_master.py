@@ -144,9 +144,12 @@ def test_bad_customer_fields_are_refused_in_russian_and_write_nothing(env, field
 def test_requisites_depend_on_each_other_on_edit_too(env):
     client, _ = env
     made = create(client, inn=INN, kpp=KPP)
-    refused(edit(client, made, inn=None), 422, "КПП")  # КПП остался бы без ИНН организации
-    refused(edit(client, made, inn=INN_IP), 422, "КПП")
-    assert ok(edit(client, made, inn=None, kpp=""))["kpp"] is None
+    refused(edit(client, made, inn=None, kpp=KPP), 422, "КПП")  # КПП остался бы без ИНН организации
+    refused(edit(client, made, inn=INN_IP, kpp=KPP), 422, "КПП")
+    for inn in (None, INN_IP, INN_2):  # другой ИНН — другая организация: её КПП прежним не был
+        answer = edit(client, made, inn=inn)
+        assert ok(answer)["kpp"] is None and answer.json()["notice"] == f"КПП {KPP} стёрт: он был у прежнего ИНН"
+        made = ok(edit(client, ok(answer), inn=INN, kpp=KPP))
     carrier = create(client, "АО «Василёк»", default_carrier="СДЭК")
     refused(edit(client, carrier, default_terms="САМОВЫВОЗ"), 422, "самовывозе")
 
@@ -320,14 +323,17 @@ def test_saving_a_card_does_not_undo_the_archive(env):
     card = _card(client, shipping_point="г. Тула, ул. Мира, д. 1", contact="Иванов Иван")
     assert card["shipping_point"] == "г. Тула, ул. Мира, д. 1"
     assert gathered_rows(sessions) == before and links(sessions) == {}
-    restored = ok(client.post(f"{URL}/{made['id']}/restore", json={"version": 2}))
-    assert restored["unsorted"] == []
+    answer = client.post(f"{URL}/{made['id']}/restore", json={"version": 2})
+    restored = ok(answer)  # вернули — проект стоит у него сразу, и то, что вписали без него, ждёт разбора
+    assert (restored["projects"], links(sessions)) == ([card["project"]], {card["project"]: made["id"]})
+    assert {item["value"] for item in restored["unsorted"]} == {"г. Тула, ул. Мира, д. 1", "Иванов Иван", "Курьер (наш)"}
+    assert answer.json()["notice"] == "По названию или ИНН отнесено проектов: 1"
     saved = client.put("/api/shipping/project-addressee", json={
         "project": card["project"], "version": card["version"], "contact": "Петров Пётр"})
     assert saved.status_code == 200, saved.text
     (row,) = client.get(URL).json()["customers"]
     assert (row["id"], row["projects"]) == (made["id"], [card["project"]])
-    assert [item["value"] for item in row["contacts"]] == ["Петров Пётр"]
+    assert [item["value"] for item in row["contacts"]] == ["Петров Пётр", "Иванов Иван"]
 
 
 @pytest.mark.parametrize("fields,text", [
@@ -468,6 +474,39 @@ def test_an_archived_record_leaves_its_key_and_main_free(env):
     second = made["address_records"][1]
     ok(client.post(f"{base}/{second['id']}/archive", json={"version": 1}))
     assert ok(client.post(f"{base}/{first['id']}/restore", json={"version": 2}))["address_records"][0]["archived_at"] is None
+
+
+@pytest.mark.parametrize("path,group,fields,word", [
+    ("addresses", "address_records", [{"text": f"г. Тула, ул. Мира, д. {number}"} for number in (1, 2, 3)], "адрес"),
+    ("contacts", "contact_records", [{"person": person} for person in ("Иванов Иван", "Петров Пётр", "Сидоров Сидор")], "получатель")])
+def test_the_main_record_leaves_an_heir_or_says_there_is_none(env, path, group, fields, word):
+    client, sessions = env
+    customer, base = create(client), None
+    for number, sent in enumerate(fields):
+        customer = ok(client.post(f"{URL}/{customer['id']}/{path}", json={**sent, "main": number == 0}))
+    base = f"{URL}/{customer['id']}/{path}"
+
+    def step(index, action):
+        nonlocal customer
+        record = customer[group][index]
+        answer = client.post(f"{base}/{record['id']}/{action}", json={"version": record["version"]})
+        customer = ok(answer)
+        return answer.json()["notice"], [row["main"] for row in customer[group]]
+
+    other, more = ("другой", "других адресов нет") if word == "адрес" else ("другого", "других получателей нет")
+    said, mains = step(0, "archive")  # осталось двое: основного выбирает человек
+    assert mains == [False] * 3 and said.startswith(f"Основной {word} убран в архив: отметьте основным {other}")
+    assert step(0, "restore") == (f"Основной {word} не отмечен", [False] * 3)
+    step(0, "main")
+    assert step(2, "archive") == (None, [True, False, False])  # не основной — говорить не о чем
+    said, mains = step(0, "archive")  # остался один: он и основной
+    label = fields[1].get("text") or fields[1]["person"]
+    assert mains == [False, True, False] and said == f"Основной {word} убран в архив, основным стал «{label}»"
+    assert events(sessions, f"shipping.customer_{'address' if word == 'адрес' else 'contact'}_archived")[-1][1]["main"] == label
+    assert step(0, "restore") == (None, [False, True, False])  # основной есть
+    step(0, "archive")
+    said, mains = step(1, "archive")
+    assert mains == [False] * 3 and said == f"Основной {word} убран в архив, {more}"
 
 
 def test_a_recipient_returns_only_after_its_address(env):
@@ -833,8 +872,8 @@ def test_the_list_costs_the_same_queries_for_any_number_of_customers(env):
         for index in range(12):
             remember(sessions, f"ООО «Заказчик номер {index}»", project=f"91{index}К.1", contact="Иванов Иван")
             ship(sessions, f"ОТГ-1{index}", f"91{index}К.1")
-        assert queries(URL) == one == 7  # заказчики, накопленное, проекты, названия, адреса, получатели и отправки
-        assert queries(f"{URL}/{client.get(URL).json()['customers'][0]['id']}") == 7
+        assert queries(URL) == one == 15  # сколько бы заказчиков, проектов и отправок ни было
+        assert queries(f"{URL}/{client.get(URL).json()['customers'][0]['id']}") == 15
     finally:
         event.remove(engine, "before_cursor_execute", listener)
 
