@@ -14,7 +14,37 @@ PLACEHOLDER = "‹температура усадки материала›"
 MISSING = "не задано — проверить"
 LEGACY_STEP = "Включить термофен, дождаться выхода на заданный температурный режим."
 THERMAL_REVIEW = "Ручной температурный режим: согласовать с требованием материала до работы."
+# In a requirement: the archived rows its card was built without — `ids` and `text`, what was taken instead, in words for the
+# list of changes. Only when there are such.
+LEFT_OUT = "archived_left_out"
 MODE_NOTE = " Программу термофена, температуру воздуха, поток и время выдержки согласовать до работы."
+
+
+def left_out_ids(requirement: Mapping[str, Any]) -> frozenset[str]:
+    return frozenset((requirement.get(LEFT_OUT) or {}).get("ids") or ())
+
+
+def left_out_change(old: object, new: object) -> tuple[str, str, bool] | None:
+    """(before, after, whether that is the whole difference) in words when a rebuild leaves out an archived tube of the SAME material,
+    or no longer does; None — nothing of the kind, the ordinary line says it (another tube in the operation among it). That a
+    tube came back is never said: the document does not know what is in the archive now, only what the card read."""
+    def by_material(value: object) -> dict[tuple[str, str], Mapping[str, Any]]:
+        return {(_text((item.get("material") or {}).get("article")), _text((item.get("material") or {}).get("name"))): item for item in _items(value)}
+
+    def said(item: Mapping[str, Any]) -> str:
+        return _text((item.get(LEFT_OUT) or {}).get("text"))
+    was, now = by_material(old), by_material(new)
+    before, after = [], []
+    named = {material for material in now if material in was and said(now[material]) != said(was[material])}
+    named |= {material for material in now if material not in was and said(now[material])}
+    for material in (material for material in now if material in named):
+        text = said(now[material])
+        before += [said(was[material])] if material in was and said(was[material]) else []
+        after.append(f"{text or 'подбор трубки по справочнику теперь другой'}; температура усадки: {requirement_summary(now[material])}")
+    if not named:
+        return None
+    rest = [{material: item for material, item in side.items() if material not in named} for side in (was, now)]
+    return "; ".join(dict.fromkeys(before)), "; ".join(dict.fromkeys(after)), rest[0] == rest[1]
 
 
 def _text(value: object) -> str:
@@ -141,7 +171,9 @@ _COLOUR = re.compile(
 )
 
 
-def _key(value: object) -> str:
+def material_key(value: object) -> str:
+    """A material's name or article as the build compares it: case, ё / е, dashes and spaces aside. «Где используется» compares
+    by the same key (`reference_usage.canonical_key`): a record the build finds is never «нигде не используется»."""
     return " ".join(_text(value).casefold().replace("ё", "е").replace("–", "-").replace("—", "-").split())
 
 
@@ -179,9 +211,9 @@ def _generic(text: str) -> bool:
 
 def kvt_passport_series(row: Mapping[str, Any]) -> str:
     """Only the owner's approved default series, with their actual shrink ratio."""
-    if not _KVT.search(_key(row.get("Производитель"))):
+    if not _KVT.search(material_key(row.get("Производитель"))):
         return ""
-    series = _series_key(_CATALOG_NUMBER.sub("", _key(row.get("Серия"))))
+    series = _series_key(_CATALOG_NUMBER.sub("", material_key(row.get("Серия"))))
     label, ratio = {"тутнгls": ("ТУТнг-LS", 2), "тутhf": ("ТУТ(HF)", 2),
                     "ттк31": ("ТТК(3:1)", 3), "ттк41": ("ТТК(4:1)", 4)}.get(series, ("", 0))
     sizes = _sizes(f"{row.get('Размер до, мм', '')}/{row.get('Размер после, мм', '')}")
@@ -203,11 +235,11 @@ def match_shrink_material(
         return sorted(found, key=lambda row: tuple(sorted((str(k), str(v)) for k, v in row.items())))
 
     # Preserve the old article precedence, including articles that contain a full catalog name.
-    article, name = (_key(material.get(field)) for field in ("article", "name"))
-    found = [row for row in rows if article and article == _key(row.get("Артикул"))]
+    article, name = (material_key(material.get(field)) for field in ("article", "name"))
+    found = [row for row in rows if article and article == material_key(row.get("Артикул"))]
     if not found:
-        found = [row for row in rows if (article and article == _key(row.get("Наименование")))
-                 or (name and name == _key(row.get("Наименование")) and (not article or not row.get("Артикул")))]
+        found = [row for row in rows if (article and article == material_key(row.get("Наименование")))
+                 or (name and name == material_key(row.get("Наименование")) and (not article or not row.get("Артикул")))]
     if found:
         return "exact", stable(found)
 
@@ -219,22 +251,22 @@ def match_shrink_material(
     family = _family(text)
     if family == "conflict":
         return "", []
-    kvt = [row for row in rows if _KVT.search(_key(row.get("Производитель")))]
+    kvt = [row for row in rows if _KVT.search(material_key(row.get("Производитель")))]
     # An explicit other catalog maker forbids replacement, even if a KVT number also occurs.
-    other_makers = {_key(row.get("Производитель")).split()[0] for row in rows
-                    if _key(row.get("Производитель")) and not _KVT.search(_key(row.get("Производитель")))}
+    other_makers = {material_key(row.get("Производитель")).split()[0] for row in rows
+                    if material_key(row.get("Производитель")) and not _KVT.search(material_key(row.get("Производитель")))}
     if any(re.search(r"(?<!\w)" + re.escape(maker) + r"(?!\w)", text) for maker in other_makers):
         return "", []
 
     def compatible(row: Mapping[str, Any]) -> bool:
         row_size = _sizes(f"{row.get('Размер до, мм', '')}/{row.get('Размер после, мм', '')}")
-        row_colour = _colours(_key(row.get("Цвет") or row.get("Наименование")))
-        row_series = _series_key(_CATALOG_NUMBER.sub("", _key(row.get("Серия"))))
+        row_colour = _colours(material_key(row.get("Цвет") or row.get("Наименование")))
+        row_series = _series_key(_CATALOG_NUMBER.sub("", material_key(row.get("Серия"))))
         return (not sizes or sizes == row_size) and (not colours or colours == row_colour) and (
             not series or row_series in series) and (not family or family == _text(row.get("Группа")))
 
     def colour_unambiguous(found: list[Mapping[str, Any]]) -> bool:
-        available = {frozenset(_colours(_key(row.get("Цвет")))) for row in found}
+        available = {frozenset(_colours(material_key(row.get("Цвет")))) for row in found}
         return bool(colours) or (len(available) == 1 and len(next(iter(available))) == 1)
 
     numbers = set(_CATALOG_NUMBER.findall(text))
@@ -257,7 +289,7 @@ def match_shrink_material(
                       "ТУТ(HF)" if colours == {"прозр"} else "ТУТнг-LS")
     found = [row for row in kvt if compatible(row) and
              kvt_passport_series(row) == default_series and
-             _key(row.get("Клеевой слой")) == ("да" if family == "ТТК" else "нет")]
+             material_key(row.get("Клеевой слой")) == ("да" if family == "ТТК" else "нет")]
     return "default", stable(found) if colour_unambiguous(found) else []
 
 

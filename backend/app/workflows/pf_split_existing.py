@@ -173,7 +173,7 @@ def run(
 
 # ── --regenerate: выданные ЭТК генератора — на текущее правило ПФ и новые тексты (владелец 14.10) ──
 
-Prepare = Callable[[dict[str, Any]], tuple[dict[str, Any], dict[str, Any] | None]]
+Prepare = Callable[[dict[str, Any], Mapping[str, Any]], tuple[dict[str, Any], dict[str, Any] | None]]
 
 
 @dataclass(frozen=True)
@@ -260,7 +260,7 @@ def plan_regen(
     if config is None:
         return Regen(card, SKIP, why)
     stamp = (document.get("source") or {}).get("technology_snapshot") if isinstance(document.get("source"), Mapping) else None
-    config, technology_source = prepare(config) if prepare else (config, stamp)
+    config, technology_source = prepare(config, document) if prepare else (config, stamp)
     try:
         built = build_etk(config, library, technology_source=technology_source)
         planned = card.rebuild(built, now).document
@@ -385,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             actor = Actor(id=uuid.uuid4(), name="перестройка ЭТК по новому правилу ПФ", department="")
             text, code = run_regenerate(
                 state.techcards_uow_factory, running, actor, shop_now(), apply=args.apply, project=args.project,
-                card_id=args.card, prepare=lambda config: with_technology(config, references),
+                card_id=args.card, prepare=lambda config, document: with_technology(config, references, stored=document),
             )
         else:
             actor = Actor(id=uuid.uuid4(), name="перенос ЭТК на ПФ", department="")

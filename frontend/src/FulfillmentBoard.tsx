@@ -56,7 +56,7 @@ export const shortName = (name: string) => {
   return first ? `${family} ${first[0]}.` : family ?? "";
 };
 
-export interface OpenOptions { tab?: string; issue?: boolean }
+export interface OpenOptions { tab?: string }
 export interface BoardActions {
   open: (card: BoardCard, options?: OpenOptions) => void;
   complete: (card: BoardCard, requests: FulfillmentRequest[]) => void;

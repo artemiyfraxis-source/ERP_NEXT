@@ -871,7 +871,8 @@ class Shop:
 
     def command(self, card: ProjectTechcard, recipe: Mapping[str, Any],
                 restored: Sequence[Mapping[str, Any]] = ()) -> AutoBuildProjectTechcardCommand:
-        config, source = with_technology(recipe, refs=self.refs)
+        # the card is there: its tubes are read as when it was built, whatever is in the archive now — a rebuild carries only its own change
+        config, source = with_technology(recipe, refs=self.refs, stored=card.document or {})
         return AutoBuildProjectTechcardCommand(
             card_id=card.id, expected_version=card.version, actor=self.actor, now=self.now, config=config, inputs=dict(recipe),
             technology_source=source, restored_warnings=tuple(restored) or None)
@@ -1079,7 +1080,7 @@ def plan_patch(shop: Shop, card: ProjectTechcard, name: str) -> Plan | None:
     recipe = card.inputs if isinstance(card.inputs, dict) and card.inputs else _recipe(card)
     if recipe.get("mode") == MANUAL_MODE:
         return None
-    patched = PATCHES[name](PatchInput(recipe, with_technology(recipe, refs=shop.refs)[0], shop.library, shop.assembly(card)[1]))
+    patched = PATCHES[name](PatchInput(recipe, with_technology(recipe, refs=shop.refs, stored=card.document or {})[0], shop.library, shop.assembly(card)[1]))
     if not patched.changes and not patched.holds:
         return None
     before, edited = sheet(card.document or {}), _edited(card)

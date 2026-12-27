@@ -7,11 +7,18 @@ accepted; a revision of an issued card needs the issue right; a save over an old
 from __future__ import annotations
 
 from copy import deepcopy
+from datetime import datetime
 import json
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
+
+import pytest
 
 from app.main import app
+from app.modules.references.application import RecordArchiveCommand, set_record_archived
+from app.modules.references.domain import TechOperationRecord, TechOperationTab
+from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
+from app.modules.references.shrink_temperature import DOCUMENT, KIND, LOWER, UPPER
 from app.modules.techcards.etk_derive import (
     PINOUT_FIELD, comparable_document, issued_document_changes, open_warnings,
 )
@@ -21,6 +28,7 @@ from tests.techcards.test_assembly_drafts_api import _card, _csrf, drafts_api  #
 from tests.techcards.test_build_preview import _accept_all, _build, _build_accepted, _counts, _preview
 from tests.techcards.test_scheme_corrections import CORRECTED, GENERATOR
 
+NOW = datetime(2026, 12, 27, 12, 0)
 LINKS = [{"wire": "W1", "from": {"end": "X1", "pin": 1}, "to": {"end": "X2", "pin": 1}}]
 RESTORE_FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "tcN01RestoreRelease.json")
                              .read_text(encoding="utf-8"))
@@ -546,3 +554,52 @@ def test_issue_with_braids_without_a_method_is_refused_even_accepted(drafts_api,
     assert refused.status_code == 422
     assert "способ присоединения оплёток" in refused.json()["detail"]
     assert admin.get(f"/api/techcards/projects/{card['id']}").json()["status"] != "Выдана"
+
+
+@pytest.mark.parametrize("left", ["живая с тем же именем", "ни одной"])
+def test_the_preview_says_that_a_tube_of_the_issued_card_is_in_the_archive_and_what_is_taken_instead(drafts_api, left):  # noqa: F811
+    """REF-W15: «Выпустить ревизию N» is a new build — an archived tube goes out of it, but never in silence: the list before the
+    confirmation, and the journal after it, name the tube and what the card takes."""
+    sessions, _clock, admin = drafts_api
+    tube = "ТТК 12/4 чёрная" if left == "ни одной" else "ТУТ 4/2 проверка"
+    app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)
+    try:
+        ids = []
+        with app.state.references_uow_factory() as uow:
+            for low, article in (("115", "Т-1"), ("120", "Т-2")):
+                record = TechOperationRecord(
+                    id=uuid4(), tab=TechOperationTab.HEAT_SHRINK, display_text=tube, normalized_search=tube.casefold(), source_sheet="БД.МАТ",
+                    sort_key=low, fields={"Наименование": tube, "Группа": "ТТК", "Производитель": "КВТ", "Серия": "ТТК(3:1)", "Артикул": article,
+                                          "Цвет": "черный", "Клеевой слой": "да", "Размер до, мм": "12", "Размер после, мм": "4",
+                                          LOWER: low, UPPER: "140", KIND: "оптимальная", DOCUMENT: "Паспорт"})
+                ids.append(record.id)
+                if left != "ни одной" or low == "115":
+                    uow.tech_operations.save(record)
+            uow.commit()
+        # the second card names no record: the shop's default series finds the tube
+        name = tube if left != "ни одной" else "ТТК 12/4мм, черная"
+        heat = {"type": "heatTut", "opKey": "heatHs", "opNum": "HEAT_TYT", "label": "Усадка", "shrinkMaterials": [{"art": "", "name": name}], "tutCount": 1}
+        config = {**deepcopy(GENERATOR), "ops": [*deepcopy(GENERATOR["ops"]), heat]}
+        issued, accepted = _issued(admin, config)
+
+        def preview() -> list[dict]:
+            answer = admin.post(f"/api/techcards/projects/{issued['id']}/build/preview", headers=_csrf(admin), json={
+                "version": issued["version"], "config": deepcopy(config), "accepted_warnings": accepted})
+            assert answer.status_code == 200, answer.text
+            return [item for item in answer.json()["changes"] if item["field"] == "Трубка в архиве"]
+
+        assert preview() == []
+        set_record_archived(RecordArchiveCommand(record_id=ids[0], reason="дубль", actor=Actor(uuid4(), "Т", ""), now=NOW, archive=True),
+                            app.state.references_uow_factory())
+        [line] = preview()
+        gone = f"трубка «{tube}» (КВТ, арт. Т-1) в архиве — "
+        assert line["new"].startswith(gone + ("другой подходящей в базе нет; температура усадки: не задано — проверить" if left == "ни одной"
+                                              else f"взята «{tube}» (КВТ, арт. Т-2); температура усадки: 120…140 °C"))
+        again = _rebuild(admin, issued, config, accepted)
+        assert again.status_code == 200, again.text
+        assert again.json()["revision"] == 2
+        assert line["new"] in {item["new"] for item in _latest(admin, issued)["diff"]["changes"]}
+        issued = again.json()
+        assert preview() == []  # said once: the revision is built without it
+    finally:
+        del app.state.references_uow_factory
