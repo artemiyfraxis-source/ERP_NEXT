@@ -16,7 +16,7 @@ from tests.migrations.seed_any_revision import seed
 from tests.migrations.test_0279_customers_directory import _rows as delivery_rows
 from tests.shipping.test_pack_decision_migration import _config
 
-BEFORE, HEAD = "0278_vna_port_cables", "0280_delivery_record_marks"
+BEFORE, HEAD = "0281_scan_job_reread", "0280_delivery_record_marks"
 TABLES = (ProjectAddresseeRow, ItemAddresseeRow, ShipmentRow)
 MARKS = ("address_value_id", "contact_value_id")
 
