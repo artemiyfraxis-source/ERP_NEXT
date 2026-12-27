@@ -1,6 +1,8 @@
-import { shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
+import { api, shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
+import { formatDate } from "./format";
+import { formatServerMoment } from "./serverTime";
 import { applyUpdAnswer, attachUpdFile, readUpdFile, type AttachedUpd } from "./ShipmentData";
-import { isEdoFile } from "./useUpdScan";
+import { isEdoFile, sheetsRefusal } from "./useUpdScan";
 
 /* УПД отправки из нескольких листов и общая запись прочитанного: карточка («Загрузить») и «Сканировать УПД…». */
 
@@ -14,18 +16,51 @@ export class StaleShipment extends Error {
 }
 
 /** Прочитанное → отправка. Другой уже внесённый № меняется только с ответа человека (`ask`), и когда его вписали, пока документ
- *  читался, тоже. `null` — `alive` сказал, что ответа уже не ждут: ничего не записано. */
-export async function layUpdAnswer(shipment: Shipment, answer: WarehouseReceiptScan, ask: AskNumber, edo = false, alive: () => boolean = () => true) {
+ *  читался, тоже. */
+export async function layUpdAnswer(shipment: Shipment, answer: WarehouseReceiptScan, ask: AskNumber, edo = false) {
   const found = (answer.recognised.upd_number ?? "").trim(), typed = shipment.upd_number.trim();
   let number: "replace" | "keep" = found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
-  if (!alive()) return null;
   let saved = await applyUpdAnswer(shipment, answer, number, edo);
   if (saved.status === "conflict") {
     number = await ask(saved.current, saved.found) ? "replace" : "keep";
-    if (!alive()) return null;
     saved = await applyUpdAnswer(shipment, answer, number, edo);
   }
   if (saved.status === "conflict") throw new StaleShipment();
+  return { shipment: saved.shipment, invoice: saved.invoice, found, kept: number === "keep" };
+}
+
+/** №, дата и файл УПД, какими они были в отправке, когда начали сканировать. */
+export type SeenUpd = Pick<Shipment, "upd_number" | "upd_date" | "upd_url">;
+export const seenUpd = ({ upd_number, upd_date, upd_url }: Shipment): SeenUpd => ({ upd_number, upd_date, upd_url });
+/** Что документ заменил бы: было → станет; `changed` — это изменили, пока сканировали, `by` / `at` — кто и когда правил последним. */
+export interface HeldValue { field: "number" | "date" | "file"; before: string; after: string | null; changed: boolean; by: string; at: string | null }
+const FIELD = { number: "№", date: "Дата", file: "Файл" } as const;
+export function heldWords({ field, before, after, changed, by, at }: HeldValue): string {
+  const was = field === "file" ? (before ? "приложенный" : "нет файла") : (field === "date" ? formatDate(before) : before) || "пусто";
+  const next = field === "file" ? "этот скан" : (field === "date" ? formatDate(after) : after) || "пусто";
+  return `${FIELD[field]}: ${was} → ${next}${changed && by ? ` · изменено, последняя правка — ${by}${at ? `, ${formatServerMoment(at)}` : ""}` : changed ? " · изменено" : ""}`;
+}
+
+/** То же с карточки, открытой на сканировании: `seen` — с чем начали. Что с тех пор изменили на другом ПК, сервер без ответа
+ *  человека не заменяет (`held`). `null` — человек оставил как есть или ответа уже не ждут (`alive`): ничего не записано. */
+export async function laySeenAnswer(shipment: Shipment, answer: WarehouseReceiptScan, seen: SeenUpd, ask: AskNumber,
+  askHeld: (changes: HeldValue[]) => boolean | Promise<boolean>, alive: () => boolean) {
+  const found = (answer.recognised.upd_number ?? "").trim(), typed = shipment.upd_number.trim();
+  const touched = typed !== seen.upd_number.trim() || (shipment.upd_date ?? "") !== (seen.upd_date ?? "") || shipment.upd_url !== seen.upd_url;
+  // № изменили, пока сканировали, — о нём спросит общий вопрос, а не отдельный
+  const number: "replace" | "keep" = !touched && found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";
+  if (!alive()) return null;
+  const send = (agreed: boolean) => api<{ status: "applied"; shipment: Shipment; invoice: string } | { status: "held"; changes: HeldValue[] }>(
+    `/api/shipping/shipments/${encodeURIComponent(shipment.id)}/upd-scan/apply`, { method: "POST", body: JSON.stringify({
+      version: shipment.version, scan_file: answer.scan_file, upd_number: found, upd_date: answer.recognised.upd_date || null,
+      invoice_number: (answer.recognised.invoice_number ?? "").trim(), number, seen, ...(agreed ? { agreed } : {}),
+    }) });
+  let saved = await send(false);
+  if (saved.status === "held") {
+    if (!await askHeld(saved.changes) || !alive()) return null;
+    saved = await send(true);
+  }
+  if (saved.status !== "applied") throw new StaleShipment();
   return { shipment: saved.shipment, invoice: saved.invoice, found, kept: number === "keep" };
 }
 
@@ -34,6 +69,8 @@ export async function layUpdAnswer(shipment: Shipment, answer: WarehouseReceiptS
 export async function attachUpdSheets(shipment: Shipment, files: File[], ask: AskNumber, onSheet: (index: number) => void = () => undefined): Promise<AttachedUpd> {
   if (files.length === 1) return attachUpdFile(shipment, files[0], ask);
   if (files.some(isEdoFile)) throw new Error("Файл ЭДО — целый документ: выберите один файл");
+  const refusal = sheetsRefusal(0, files.length);
+  if (refusal) throw new Error(refusal);
   const sheets: string[] = [];
   for (const [index, file] of files.entries()) {
     onSheet(index + 1);
@@ -50,7 +87,7 @@ export async function attachUpdSheets(shipment: Shipment, files: File[], ask: As
     job = await api.scanJob(job.id);
   }
   const answer = job.result;
-  const laid = (await layUpdAnswer(shipment, answer, ask, shipment.upd_type === "ЭДО"))!;
+  const laid = await layUpdAnswer(shipment, answer, ask, shipment.upd_type === "ЭДО");
   const fresh = !laid.kept && Boolean(laid.found);
   return { shipment: laid.shipment, recognised: true, number: fresh ? laid.found : "", date: fresh ? answer.recognised.upd_date ?? "" : "", fresh };
 }

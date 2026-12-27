@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from decimal import Decimal
 from uuid import UUID
 
@@ -248,6 +248,14 @@ class SqlAlchemyWarehouseReceipts:
     def file(self, file_id: UUID) -> tuple[str, bytes] | None:
         row = self.session.get(WarehouseReceiptFileRow, file_id)
         return (row.file_name, row.content) if row is not None else None
+
+    def file_labels(self, file_ids: Sequence[UUID]) -> dict[UUID, tuple[str, str]]:
+        """The files' names and content types, without their content."""
+        rows = self.session.execute(
+            select(WarehouseReceiptFileRow.id, WarehouseReceiptFileRow.file_name, WarehouseReceiptFileRow.content_type)
+            .where(WarehouseReceiptFileRow.id.in_(list(file_ids)))
+        )
+        return {file_id: (name, kind) for file_id, name, kind in rows}
 
     def recognition(self, file_id: UUID) -> str:
         """The kept reading of the file ('' — none, or no such file)."""

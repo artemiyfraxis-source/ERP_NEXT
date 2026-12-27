@@ -10,6 +10,7 @@ import { forgetUnanswered, rereadResult, scanTrouble, type ReadScan } from "./sc
 
 const FILE = "/api/stock/receipts/files/f-1";
 const REREAD = "/api/stock/receipts/scan-reread";
+const BY_UPD = "/api/receiving/upd/scan-reread";
 
 function reading(lines: Array<[string, string]>, extra: Partial<ReadScan> = {}, recognised: Partial<ReadScan["recognised"]> = {}): ReadScan {
   return {
@@ -59,7 +60,8 @@ function mockApi(handlers: Handlers = {}) {
     const path = String(input);
     const call: Call = { path, method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : null };
     calls.push(call);
-    const custom = handlers[`${call.method} ${path.split("?")[0]}`]?.(call);
+    // «Принять по УПД» reads again under its own right, by the same answer
+    const custom = (handlers[`${call.method} ${path.split("?")[0]}`] ?? (path === BY_UPD ? handlers[`POST ${REREAD}`] : undefined))?.(call);
     if (custom) return custom;
     if (path.includes("/acceptances/")) return json({ detail: "нет" }, 404);
     if (path === "/api/auth/ui-settings") return json({ views: {} });
@@ -76,7 +78,7 @@ function mockApi(handlers: Handlers = {}) {
   });
   return calls;
 }
-const posted = (calls: Call[]) => calls.filter((call) => call.path === REREAD);
+const posted = (calls: Call[]) => calls.filter((call) => call.path === REREAD || call.path === BY_UPD);
 const upload = (name = "upd.pdf") => fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], name, { type: "application/pdf" })] } });
 const key = () => screen.getByRole("button", { name: "Прочитать заново" });
 const cell = (label: string, row = 1) => screen.getByLabelText(`${label}, строка ${row}`) as HTMLInputElement;
@@ -708,17 +710,8 @@ it("two files at once, the second not read in time: its sheet stays attached, as
   expect(key()).toBeEnabled();
 }, 30000);
 
-it("without the scanning right there is no button: the reason and who reads again", async () => {
-  who({ warehouse: "edit", scan: "view" });
-  await openSupply(uploaded(NOT_READ));
-  upload();
-  expect(await screen.findByText(/Модель распознавания не ответила/)).toBeInTheDocument();
-  expect(screen.getByText("Повторное чтение запускает кладовщик")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Прочитать заново" })).toBeNull();
-});
-
-it("a storekeeper with both rights has the button", async () => {
-  who({ warehouse: "edit", scan: "edit" });
+it.each([["edit"], ["view"]])("whoever enters the delivery by hand has the button (scanning — %s)", async (scan) => {
+  who({ warehouse: "edit", scan });
   await openSupply(uploaded(NOT_READ));
   upload();
   await screen.findByText(/Модель распознавания не ответила/);
@@ -821,10 +814,82 @@ it("«Принять по УПД»: a reading that did not arrive is read again 
   expect(posted(calls)).toHaveLength(0);
 });
 
-it("«Принять по УПД» with the receiving right only: the reason and the line, no button", async () => {
-  who({ receiving: "edit", scan: "edit" });
-  await openByUpd(reading([["XH-2P", "1"]], { failure: { reason: "не прочитаны стр. 2 из 2" } }));
+it("«Принять по УПД» with the receiving right only: the button reads under that right", async () => {
+  who({ receiving: "edit" });
+  const calls = await openByUpd(reading([["XH-2P", "1"]], { failure: { reason: "не прочитаны стр. 2 из 2" } }), { [`POST ${BY_UPD}`]: () => json(again([["XH-2P", "10"]], "new", 1, 1)) });
   expect(await screen.findByText("Прочитано не всё: не прочитаны стр. 2 из 2")).toBeInTheDocument();
-  expect(screen.getByText("Повторное чтение запускает кладовщик")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Прочитать заново" })).toBeNull();
+  expect(screen.queryByText("Повторное чтение запускает кладовщик")).toBeNull();
+  fireEvent.click(key());
+  expect(await screen.findByRole("dialog", { name: "Заменить строки?" })).toBeInTheDocument();
+  expect(calls.filter((call) => call.method === "POST" && call.path.endsWith("/scan-reread")).map((call) => call.path)).toEqual([BY_UPD]);
+});
+
+// sheets
+
+const pdfs = (count: number) => Array.from({ length: count }, (_, index) => new File(["x"], `${index + 1}.pdf`, { type: "application/pdf" }));
+
+it("more sheets than one document takes: refused at once with the count and the limit, nothing is sent", async () => {
+  const calls = await openSupply(uploaded(reading([["XH-2P", "10"]])));
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: pdfs(21) } });
+  expect(await screen.findByText("Выбрано листов: 21, а в одном документе — не больше 20. Ничего не загружено: выберите меньше файлов или склейте листы в один PDF")).toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/scan"))).toHaveLength(0);
+  // the sheets already read count too, and stay
+  upload();
+  await waitFor(() => expect(rows()).toEqual(["XH-2P|10|"]));
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: pdfs(20) } });
+  expect(await screen.findByText(/^Листов уже 1, с новыми — 21, а в одном документе — не больше 20/)).toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/scan"))).toHaveLength(1);
+  expect(rows()).toEqual(["XH-2P|10|"]);
+  expect(key()).toBeEnabled();
+});
+
+it("«Принять по УПД» refuses 21 sheets the same way", async () => {
+  const calls = mockApi();
+  render(<ReceivingPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Принять по УПД" }));
+  fireEvent.change(await screen.findByLabelText("Файл УПД"), { target: { files: pdfs(21) } });
+  expect(await screen.findByText(/^Выбрано листов: 21, а в одном документе — не больше 20/)).toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/scan"))).toHaveLength(0);
+});
+
+it("a sheet that is no УПД is named above the table; its row waits for a quantity", async () => {
+  const remark = "Лист 2 «счёт.pdf» — не УПД: шапка с него не взята, строк с него 1 — подтвердите количество каждой или уберите её";
+  const merged = reading([["XH-2P", "10"], ["ZZ-9", "4"]], { remark, scan_file: "/api/stock/receipts/files/f-12" });
+  merged.lines[1].check = "лист 2 — не УПД";
+  let uploads = 0;
+  await openSupply({
+    "POST /api/stock/receipts/scan": () => { uploads += 1; return json(job(reading(uploads === 1 ? [["XH-2P", "10"]] : [["ZZ-9", "4"]], { scan_file: `/api/stock/receipts/files/f-${uploads}` }), `s${uploads}`)); },
+    "POST /api/stock/receipts/scan-merge": () => json(job(merged, "m1")),
+  });
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: pdfs(2) } });
+  expect(await screen.findByText(remark)).toBeInTheDocument();
+  expect(rows()).toEqual(["XH-2P|10|", "ZZ-9||"]);
+  expect(cell("Кол-во", 2)).toHaveAttribute("placeholder", "4?");
+});
+
+it("a continued delivery whose document is an ЭДО file has no «Прочитать заново»; an older server says nothing — it has", async () => {
+  for (const [edo, buttons] of [[true, 0], [undefined, 1]] as const) {
+    const receipt = { ...continuedWithScan, ...(edo === undefined ? {} : { scan_edo: edo }) };
+    await openSupply({ ...CONTINUED, "GET /api/stock/receipts/r9": () => json({ receipt, lots: [] }) });
+    await goToOther();
+    expect(screen.getByText(edo ? /Файл ЭДО:/ : /Скан:/)).toBeInTheDocument();
+    expect(screen.queryAllByRole("button", { name: "Прочитать заново" })).toHaveLength(buttons);
+    cleanup();
+  }
+});
+
+it("a list longer than its box says how many rows are below, until it is scrolled to the end", async () => {
+  const sizes = { clientHeight: 100, scrollHeight: 180, offsetHeight: 30 };
+  for (const [name, value] of Object.entries(sizes)) vi.spyOn(HTMLElement.prototype, name as "clientHeight", "get").mockReturnValue(value);
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) { return this instanceof HTMLTableRowElement ? 30 * this.rowIndex : 0; });
+  const long: Array<[string, string]> = Array.from({ length: 5 }, (_, index) => [`A-${index}`, "1"]);
+  await openSupply({ ...uploaded(reading([["A-0", "1"]])), [`POST ${REREAD}`]: () => json(again(long, "new", 5, 1)) });
+  upload();
+  await waitFor(() => expect(rows()).toEqual(["A-0|1|"]));
+  fireEvent.change(cell("Кол-во", 1), { target: { value: "2" } });
+  fireEvent.click(key());
+  expect(await screen.findByText("Ниже ещё 3 строки — прокрутите список")).toBeInTheDocument();
+  beside()!.scrollTop = 80;
+  fireEvent.scroll(beside()!);
+  expect(screen.getByText("Показаны последние строки")).toBeInTheDocument();
 });

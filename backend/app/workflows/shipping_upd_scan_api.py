@@ -11,7 +11,10 @@ right — the manager (`pm`) has no warehouse right. Every route is scoped to a 
   document's own № and date are set (shipment version checked: 409 when stale), and the invoice № of «Основание»
   goes to the project card's «№ счёта» when it is empty. A different № already on the shipment is never overwritten
   silently: the answer is `{status: "conflict", current, found}` and nothing changed — repeat with `number:
-  "replace"` (the document's №) or `"keep"` (the file and type only). Answer `{status: "applied", shipment, invoice}`."""
+  "replace"` (the document's №) or `"keep"` (the file and type only). Answer `{status: "applied", shipment, invoice}`.
+  `seen` `{upd_number, upd_date, upd_url}` — what the shipment had when the scan was started: a №, date or file somebody
+  changed since and this document would replace is held — `{status: "held", changes: [{field, before, after, changed, by,
+  at}]}`, nothing written; `agreed: true` — the person saw the list (the version still holds what he saw)."""
 
 from __future__ import annotations
 
@@ -22,10 +25,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
 
 from app.modules.shipping import api as shipping
 from app.modules.shipping.application import (
+    UPD_FILE_URL_PREFIX,
     AttachUpdCommand,
     SetProjectAddresseeCommand,
     UpdateDocumentsCommand,
@@ -34,12 +39,14 @@ from app.modules.shipping.application import (
     set_project_addressee,
     update_documents,
 )
-from app.modules.shipping.domain import UpdType
+from app.modules.shipping.domain import Shipment, UpdType
+from app.modules.shipping.infrastructure import ShippingFileRow
 from app.modules.warehouse import scan_jobs_api
 from app.modules.warehouse.api import warehouse_uow_factory
 from app.modules.warehouse.receipts_application import scan_file, scan_file_id
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal
+from app.shared.persistence import AuditEventRow
 from app.workflows.edo_receipt import is_edo_upload
 
 router = APIRouter(prefix="/api/shipping/shipments/{shipment_id}/upd-scan", tags=["shipping"])
@@ -91,6 +98,12 @@ async def merge_scans(shipment_id: UUID, payload: scan_jobs_api.ScanMergeInput, 
     return await scan_jobs_api.merge_receipt_scans(payload, request, background, principal, now, uow_factory)
 
 
+class SeenUpd(BaseModel):
+    upd_number: str = Field(default="", max_length=255)
+    upd_date: date | None = None
+    upd_url: str = Field(default="", max_length=2048)
+
+
 class ApplyInput(BaseModel):
     version: int = Field(ge=1)
     scan_file: str = Field(min_length=1, max_length=1024)
@@ -101,6 +114,49 @@ class ApplyInput(BaseModel):
     # PDF, выгруженный из ЭДО (Ульяна 29.10.2026: подписанные УПД из ЭДО у неё в PDF): тип выбран «ЭДО» — файл
     # остаётся ЭДО, хотя по байтам это скан.
     edo: bool = False
+    seen: SeenUpd | None = None
+    agreed: bool = False
+
+
+# Who the journal names as the last to edit the documents: the event does not say which of the fields it changed.
+_DOCUMENT_EVENTS = ("shipping.documents_updated", "shipping.history_corrected")
+
+
+def _held(shipment: Shipment, payload: ApplyInput, uow_factory: Callable) -> list[dict]:
+    """What this document would replace, when some of it was changed by somebody since the scan was started; [] — nobody
+    touched what it replaces, or the value is the same."""
+    seen = payload.seen
+    if seen is None or payload.agreed:
+        return []
+    found = payload.upd_number.strip()
+    take = payload.number != "keep" and bool(found)
+    number, day, url = shipment.upd_number.strip(), shipment.upd_date, shipment.upd_url.strip()
+    after_day = (payload.upd_date or day) if take else day
+    replaced = [
+        ("number", number, found if take else number, number != seen.upd_number.strip()),
+        ("date", day.isoformat() if day else "", after_day.isoformat() if after_day else "", day != seen.upd_date),
+        ("file", url, None, url != seen.upd_url.strip()),
+    ]
+    replaced = [row for row in replaced if row[1] != row[2]]
+    if not any(changed for *_values, changed in replaced):
+        return []
+    with uow_factory() as uow:
+        def last(field: str) -> dict:
+            row = None
+            if field == "file" and url.startswith(UPD_FILE_URL_PREFIX):  # the file itself knows who brought it
+                row = next((found[1:] for found in uow.session.execute(
+                    select(ShippingFileRow.id, ShippingFileRow.uploaded_by, ShippingFileRow.uploaded_at)
+                    .where(ShippingFileRow.shipment_id == shipment.id)) if str(found[0]) == url[len(UPD_FILE_URL_PREFIX):]), None)
+            row = row or uow.session.execute(
+                select(AuditEventRow.actor_name, AuditEventRow.occurred_at)
+                .where(AuditEventRow.aggregate_id == shipment.id, AuditEventRow.event_type.in_(_DOCUMENT_EVENTS))
+                .order_by(AuditEventRow.occurred_at.desc()).limit(1)
+            ).first()
+            return {"by": row[0], "at": row[1].isoformat()} if row else {"by": "", "at": None}
+
+        return [{"field": field, "before": before, "after": after, "changed": changed,
+                 **(last(field) if changed else {"by": "", "at": None})}
+                for field, before, after, changed in replaced]
 
 
 def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: datetime, warehouse: Callable,
@@ -116,6 +172,8 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
         raise HTTPException(status_code=404, detail="Отправка не найдена")
     if shipment.version != payload.version:
         raise HTTPException(status_code=409, detail="Отгрузка изменилась после загрузки формы")
+    if changes := _held(shipment, payload, uow_factory):
+        return {"status": "held", "changes": changes}
     found = payload.upd_number.strip()
     current = shipment.upd_number.strip()
     if payload.number is None and found and current and found != current:

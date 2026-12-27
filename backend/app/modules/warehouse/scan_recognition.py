@@ -55,8 +55,10 @@ from .infrastructure import StockLotRow, WarehouseReceiptFileRow, WarehouseRecei
 from .receipt_scan import NO_TEXT, RECOGNISED_KINDS, RecognisedUpd, parse_upd_text
 from .reference_fields import item_types
 from .receipts_application import (
+    EDO_KINDS,
     moment,
     scan_file,
+    scan_labels,
     scan_recognition,
     upd_llm_settings,
 )
@@ -71,7 +73,7 @@ from .scan_reading import (
     ScanReading,
     better_reading,
     failure,
-    merge_readings,
+    merge_sheets,
     read_scan,
     reading_from_json,
     reading_json,
@@ -83,6 +85,7 @@ OCR_LINES = "Строки прочитаны со скана ({count}) — св�
 FAILED = "УПД не удалось распознать — заполните вручную"
 SETTLED = "Поставка уже принимается или закрыта — прочитанное в ней не сохранено"
 NOT_A_SCAN = "Заново читается только скан УПД (PDF, JPG, PNG) — загрузите его через «Файл…»"
+EDO_EXACT = "Это файл ЭДО: он прочитан точно, заново читать нечего. Строки правьте в таблице, другой документ — через «Файл…»"
 NO_FILE = "Скан не найден — загрузите его заново"
 BEING_READ = "Этот скан сейчас читается — подождите ответа"
 BROKEN_OFF = "прежние попытки чтения оборвались"  # for the server's log
@@ -185,7 +188,7 @@ def scan_answer(sources: ScanSources, link: str, reading: ScanReading) -> dict:
     for remark in reading.checks if own else ():
         note = f"{note}. {remark}" if note else remark
     # Above the table, in both windows; not of a reading the purchasing registry stands in for.
-    remark = undecoded_text(reading.undecoded) if document is None else ""
+    remark = ". ".join(filter(None, (undecoded_text(reading.undecoded) if document is None else "", reading.strangers)))
     return _learning_answer(sources, {"scan_file": link, "recognised": recognised_dict(found), "lines": lines,
                                       "source_supplier": source_supplier, "note": note,
                                       **({"missing": reading.missing} if reading.missing and own else {}),
@@ -348,6 +351,8 @@ def reread(uow: UnitOfWork, file_id: UUID, actor: Actor, now: datetime) -> ScanJ
         ).where(ScanJobRow.file_id == file_id).order_by(ScanJobRow.created_at, ScanJobRow.id)).all()
         known = jobs or kept or session.scalar(select(WarehouseReceiptRow.id).where(
             WarehouseReceiptRow.scan_file == f"{RECEIPT_SCAN_PATH}{file_id}").limit(1))
+        if kind in EDO_KINDS:
+            raise WarehouseValidationError(EDO_EXACT)
         if kind not in RECOGNISED_KINDS or not known or any(job.purpose != "upd" for job in jobs):
             raise WarehouseValidationError(NOT_A_SCAN)
         waiting = [job for job in jobs if job.waits]
@@ -444,7 +449,9 @@ def recognise_job(uow_factory: Callable[[], UnitOfWork], sources: ScanSources, j
                 raise RuntimeError(BROKEN_OFF)
             elif pages:
                 readings = [sheet_reading(uow_factory, page, config) for page in pages]
-                kept = keep_reading(uow_factory(), job.file_id, merge_readings(readings, item_types(uow_factory())), in_time)
+                labels = scan_labels(uow_factory(), pages)
+                merged = merge_sheets(readings, [labels.get(page, ("", ""))[0] for page in pages], item_types(uow_factory()))
+                kept = keep_reading(uow_factory(), job.file_id, merged, in_time)
             else:
                 kept = file_reading(uow_factory, job.file_id, config, in_time)
             answer = scan_answer(sources, link, kept.reading)

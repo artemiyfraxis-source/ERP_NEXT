@@ -3,6 +3,7 @@ right, scoped to a shipment, and the answer landing in the shipment (УПД file
 
 from __future__ import annotations
 
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.warehouse import scan_agents
 from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
 from app.modules.warehouse.scan_jobs import ScanJobRow
+from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.factories import Actor
 from tests.shipping.test_documents_api import _shipment, _stocked
@@ -23,9 +25,9 @@ EDO = (Path(__file__).parents[1] / "purchasing" / "fixtures" / "edo" / "upd-503.
 PDF = b"%PDF-1.4\n% scan of a paper UPD\n"
 
 
-def _as(role: str = "pm", **permissions: str) -> None:
+def _as(role: str = "pm", name: str = "Ульяна", **permissions: str) -> None:
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
-        actor=Actor(name="Ульяна", department="Менеджмент"), email="pm@example.test", roles=frozenset({role}),
+        actor=Actor(name=name, department="Менеджмент"), email="pm@example.test", roles=frozenset({role}),
         permissions=permissions,
     )
 
@@ -58,6 +60,14 @@ def _paper_scan(sessions) -> str:
 
 def _url(shipment, tail: str) -> str:
     return f"/api/shipping/shipments/{shipment['id']}/upd-scan/{tail}"
+
+
+def _documents(client, shipment, **changed) -> dict:
+    """The УПД fields saved in the card, as the card does it."""
+    fields = {key: shipment[key] for key in ("upd_type", "upd_number", "upd_date", "upd_url", "track_number")} | changed
+    response = client.put(f"/api/shipping/shipments/{shipment['id']}/documents", json={"version": shipment["version"], **fields})
+    assert response.status_code == 200, response.text
+    return response.json()["shipment"]
 
 
 def _get(client, shipment):
@@ -195,6 +205,60 @@ def test_a_different_number_already_on_the_shipment_is_never_overwritten_silentl
 
     replaced = client.post(_url(shipment, "apply"), json={**ask, "version": kept["version"], "number": "replace"}).json()["shipment"]
     assert (replaced["upd_number"], replaced["upd_date"]) == ("771", "2026-10-20")
+
+
+MINE, THEIRS = ("771", "2026-10-20"), ("ПД-9", "2026-11-05")
+STATES = ("unchanged", "changed", "filled", "same")  # by a colleague since the scan was started; «filled» — was empty before
+
+
+@pytest.mark.parametrize("field", ["number", "date", "file"])
+@pytest.mark.parametrize("state", STATES)
+def test_a_value_changed_since_the_scan_was_started_is_never_replaced_without_a_word(desk, field, state):
+    """«Внести ещё раз» goes with the fresh version: what a colleague entered meanwhile is named with who and when, nothing
+    is written until the person agrees; an untouched or an equal value asks nothing."""
+    client, sessions = desk
+    if field == "file" and state == "same":
+        pytest.skip("a new scan is never the same file")
+    shipment = _new_shipment(client, upd_number="771", upd_date="2026-01-01" if field == "date" and state != "filled" else None)
+    if field == "file" and state != "filled":
+        shipment = client.post(_url(shipment, "apply"), json={"version": shipment["version"], "scan_file": _paper_scan(sessions)}).json()["shipment"]
+    if field == "number" and state == "filled":
+        shipment = _documents(client, shipment, upd_number="")
+    seen = {key: shipment[key] for key in ("upd_number", "upd_date", "upd_url")}
+    _as(name="Ольга", shipping="edit", scan="edit")
+    app.dependency_overrides[shop_now] = lambda: NOW + timedelta(minutes=5)
+    if state != "unchanged":
+        if field == "file":
+            shipment = client.post(_url(shipment, "apply"), json={"version": shipment["version"], "scan_file": _paper_scan(sessions), "number": "keep"}).json()["shipment"]
+        else:
+            value = (MINE if state == "same" else THEIRS)[field == "date"]
+            shipment = _documents(client, shipment, **{f"upd_{field}": value})
+    _as(shipping="edit", scan="edit")
+    body = {"version": shipment["version"], "scan_file": _paper_scan(sessions), "upd_number": MINE[0], "upd_date": MINE[1], "seen": seen}
+    first = client.post(_url(shipment, "apply"), json=body).json()
+    if state in ("unchanged", "same"):
+        assert first["status"] == "applied"
+        return
+    assert first["status"] == "held" and _get(client, shipment) == shipment, "nothing is written"
+    [held] = [change for change in first["changes"] if change["changed"]]
+    assert held["field"] == field and held["by"] == "Ольга" and held["at"], held
+    assert held["before"] == shipment[{"number": "upd_number", "date": "upd_date", "file": "upd_url"}[field]] != ""
+    assert held["after"] == {"number": MINE[0], "date": MINE[1], "file": None}[field]
+    done = client.post(_url(shipment, "apply"), json={**body, "agreed": True, "number": "replace"}).json()["shipment"]
+    assert (done["upd_number"], done["upd_date"]) == MINE and done["upd_url"] != shipment["upd_url"]
+    assert client.post(_url(shipment, "apply"), json={**body, "agreed": True}).status_code == 409, "agreed to what was shown, not to what came after"
+
+
+def test_a_kept_number_asks_about_the_file_only_and_a_removed_file_is_a_change_too(desk):
+    client, sessions = desk
+    shipment = _new_shipment(client, upd_number="771")
+    first = client.post(_url(shipment, "apply"), json={"version": shipment["version"], "scan_file": _paper_scan(sessions), "number": "keep"}).json()["shipment"]
+    seen = {key: first[key] for key in ("upd_number", "upd_date", "upd_url")}
+    removed = _documents(client, first, upd_number="ПД-9", upd_url="")
+    body = {"version": removed["version"], "scan_file": _paper_scan(sessions), "upd_number": "771", "upd_date": "2026-10-20", "seen": seen, "number": "keep"}
+    held = client.post(_url(shipment, "apply"), json=body).json()
+    assert [(change["field"], change["before"], change["changed"]) for change in held["changes"]] == [("file", "", True)]
+    assert client.post(_url(shipment, "apply"), json={**body, "agreed": True}).json()["shipment"]["upd_number"] == "ПД-9"
 
 
 def test_the_same_number_is_not_a_conflict(desk):

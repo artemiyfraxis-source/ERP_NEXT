@@ -1,7 +1,7 @@
 /* «Прочитать заново»: a stored УПД scan that was not read, or read badly, is read once more — nobody uploads the same
    file again. Shared by «Склад → Поставка» and «Принять по УПД». */
 import "./scanReread.css";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, failureText, type WarehouseReceiptScan, type WarehouseScanJob } from "./api";
 import { formatDate, plural } from "./format";
 import { PageWindow } from "./PageWindow";
@@ -75,14 +75,30 @@ export function ReplaceQuestion({ count, answer, text, also, onKeep, onReplace }
  *  the rows, when it is not «Строки не изменены». */
 export function NewReading({ answer, text, ending }: { answer: ReadScan; text: string; ending?: string }) {
   const rows = answer.lines ?? [];
+  // the box shows only the first rows of a long reading: how many are below is said in words
+  const box = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState({ needed: false, below: 0 });
+  function measure() {
+    const list = box.current;
+    if (!list) return;
+    const bottom = list.scrollTop + list.clientHeight;
+    const below = [...list.querySelectorAll<HTMLElement>("tbody tr")].filter((row) => row.offsetTop + row.offsetHeight / 2 > bottom).length;
+    setScroll({ needed: list.scrollHeight > list.clientHeight + 1, below });
+  }
+  useLayoutEffect(() => {
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [answer]);
   const { supplier, upd_number, upd_date, invoice_number, invoice_date } = answer.recognised ?? {};
   const dated = (what: string, number?: string, date?: string) => (number ? `${what} № ${number}${date ? ` от ${formatDate(date)}` : ""}` : "");
   const head = [supplier, dated("УПД", upd_number, upd_date), dated("счёт", invoice_number, invoice_date)].filter(Boolean).join(" · ");
   return <div className="wr-reading">
     <p className="wr-scan-status" role="status">{text}. {ending ?? `Строки не изменены${rows.length ? ` — сверьте с ${kept(answer) ? "сохранённым" : "новым"} чтением` : ""}`}</p>
-    {rows.length > 0 && <details open>
+    {answer.remark && <p className="warning-inline wr-expected">{answer.remark}</p>}
+    {rows.length > 0 && <details open onToggle={measure}>
       <summary>{kept(answer) ? "Сохранённое чтение" : "Новое чтение"} · {rowsWord(rows.length)}{head && <span className="wr-reading-head"> · {head}</span>}</summary>
-      <div className="wr-reading-scroll" role="region" aria-label="Новое чтение" tabIndex={0}>
+      <div ref={box} className="wr-reading-scroll" role="region" aria-label="Новое чтение" tabIndex={0} onScroll={measure}>
         <table>
           <thead><tr><th>Наименование</th><th>Артикул</th><th className="num">Кол-во</th><th>Ед.</th></tr></thead>
           <tbody>{rows.map((row, index) => <tr key={index}>
@@ -93,6 +109,7 @@ export function NewReading({ answer, text, ending }: { answer: ReadScan; text: s
           </tr>)}</tbody>
         </table>
       </div>
+      {scroll.needed && <p className="wr-scan-status wr-reading-more">{scroll.below ? `Ниже ещё ${rowsWord(scroll.below)} — прокрутите список` : "Показаны последние строки"}</p>}
     </details>}
   </div>;
 }
@@ -106,8 +123,9 @@ export const readingPrint = (answer: WarehouseReceiptScan) => JSON.stringify([an
 export interface RereadNotice { file: string; text: string; tone: "ok" | "warn" | "bad" }
 
 /** One «Прочитать заново» at a time. `read` answers with the reading, or null: refused, timed out (the notice says
- *  why), or no longer waited for — `stop`, a closed window: then nothing more is asked and nothing is applied. */
-export function useScanReread(scanJob: (id: string) => Promise<WarehouseScanJob>) {
+ *  why), or no longer waited for — `stop`, a closed window: then nothing more is asked and nothing is applied. `route` —
+ *  under the right the person enters the delivery with. */
+export function useScanReread(scanJob: (id: string) => Promise<WarehouseScanJob>, route = "/api/stock/receipts/scan-reread") {
   const [running, setRunning] = useState<{ file: string; since: number } | null>(null);
   const [notice, setNotice] = useState<RereadNotice | null>(null);
   const run = useRef(0);
@@ -142,7 +160,7 @@ export function useScanReread(scanJob: (id: string) => Promise<WarehouseScanJob>
       }
       const earlier = job !== null;
       if (!job) {
-        job = await api<WarehouseScanJob>("/api/stock/receipts/scan-reread", { method: "POST", body: JSON.stringify({ file }) });
+        job = await api<WarehouseScanJob>(route, { method: "POST", body: JSON.stringify({ file }) });
         keepUnanswered({ ...job, scan_file: file });
         if (!alive()) return null;
       }

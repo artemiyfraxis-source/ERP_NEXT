@@ -827,6 +827,16 @@ def test_scan_merge_refuses_a_foreign_link_and_a_wrong_count(stand):
         response = client.post("/api/stock/receipts/scan-merge", json={"files": links})
         assert response.status_code == 422, links
         assert any("а" <= ch.lower() <= "я" for ch in response.json()["detail"])
+    assert response.json()["detail"] == "Листов 21, а склеить можно от 2 до 20"
+
+
+def test_the_screens_refuse_as_many_sheets_as_the_server():
+    from pathlib import Path
+
+    from app.modules.warehouse.receipts_application import SCAN_PAGES_MAX
+
+    screen = (Path(__file__).parents[3] / "frontend" / "src" / "useUpdScan.ts").read_text(encoding="utf-8")
+    assert f"export const SHEETS_MAX = {SCAN_PAGES_MAX};" in screen
 
 
 def _blank_pdf(pages: int) -> bytes:

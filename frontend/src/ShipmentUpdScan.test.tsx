@@ -62,13 +62,62 @@ it("другой уже внесённый № без ответа челове�
   expect(applied[0]).toMatchObject({ number: "keep" });
 });
 
-it("№ вписали с другого ПК, пока документ читался: сервер отвечает конфликтом — вопрос, а не замена", async () => {
-  show();
-  reply = () => applied.length === 1 ? json({ status: "conflict", current: "12", found: "77" }) : json({ status: "applied", invoice: "", shipment: shipment({ version: 7, upd_number: "77" }) });
+const HELD = { status: "held", changes: [
+  { field: "number", before: "12", after: "77", changed: true, by: "Ольга", at: "2026-12-26T14:30:00" },
+  { field: "date", before: "2026-12-01", after: "2026-12-26", changed: false, by: "", at: null },
+  { field: "file", before: "/f-olga", after: null, changed: true, by: "Пётр", at: "2026-12-26T14:35:00" },
+] };
+
+it("«Внести ещё раз» после чужой правки: один вопрос называет каждое значение, кто и когда; «Отмена» ничего не пишет", async () => {
+  const { update } = show(shipment({ upd_date: "2026-12-01" }));
+  reply = () => json({ detail: "Отгрузка изменилась после загрузки формы" }, 409);
   await arrives(read());
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Заменить № УПД на «77»?" })).getByRole("button", { name: "Заменить на «77»" }));
+  await screen.findByText("Отгрузка изменилась — данные обновлены, повторите");
+  update(shipment({ version: 9, upd_number: "12", upd_date: "2026-12-01", upd_url: "/f-olga" }));
+  reply = () => json(HELD);
+  fireEvent.click(screen.getByRole("button", { name: "Внести ещё раз" }));
+  const question = await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока вы сканировали?" });
+  expect(screen.queryByRole("dialog", { name: /Заменить № УПД/ })).toBeNull();
+  expect(question).toHaveTextContent("№: 12 → 77 · изменено, последняя правка — Ольга, 26.12 14:30");
+  expect(question).toHaveTextContent("Дата: 01.12.2026 → 26.12.2026Файл"); // эту дату никто не трогал — без имени
+  expect(question).toHaveTextContent("Файл: приложенный → этот скан · изменено, последняя правка — Пётр, 26.12 14:35");
+  // сервер сверяет с тем, что было, когда начали сканировать
+  expect(applied[1]).toMatchObject({ version: 9, seen: { upd_number: "", upd_date: "2026-12-01", upd_url: "" } });
+  expect(applied[1]).not.toHaveProperty("agreed");
+  fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
+  expect(await screen.findByText("Скан не внесён: в отправке остались нынешние №, дата и файл")).toBeInTheDocument();
+  expect(applied).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Внести ещё раз" }));
+  reply = () => applied.length === 4 ? json({ status: "applied", invoice: "", shipment: shipment({ version: 10, upd_number: "77" }) }) : json(HELD);
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока вы сканировали?" })).getByRole("button", { name: "Заменить" }));
+  expect(await screen.findByText("УПД № 77 внесён")).toBeInTheDocument();
+  expect(applied[3]).toMatchObject({ version: 9, agreed: true, number: "replace" });
+});
+
+it("вопрос о чужих правках открыт, а окно закрыли: ничего не вносится", async () => {
+  const { close } = show();
+  reply = () => json(HELD);
+  await arrives(read());
+  await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока вы сканировали?" });
+  cleanup();
+  await act(async () => { await Promise.resolve(); });
+  expect(applied).toHaveLength(1);
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("следующая страница: сверяется с тем, что внесла прошлая, а не с пустой отправкой", async () => {
+  show();
+  await arrives(read());
+  await screen.findByText("УПД № 77 внесён");
+  await arrives(read("77", "f12.pdf"));
   await waitFor(() => expect(applied).toHaveLength(2));
-  expect(applied[1]).toMatchObject({ number: "replace" });
+  expect(applied[1]).toMatchObject({ seen: { upd_number: "77", upd_url: "/f" } });
+});
+
+it("лист не от УПД назван под итогом", async () => {
+  show();
+  await arrives({ ...read(), remark: "Лист 2 «счёт.pdf» — не УПД: шапка с него не взята" });
+  expect((await screen.findByText("Лист 2 «счёт.pdf» — не УПД: шапка с него не взята")).closest(".warning-inline")).toBeInTheDocument();
 });
 
 it("окно закрыли, пока документ читался: сканирование остановлено, поздний ответ отправку не трогает", async () => {
