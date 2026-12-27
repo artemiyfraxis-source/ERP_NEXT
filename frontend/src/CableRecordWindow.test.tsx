@@ -51,7 +51,7 @@ function Host({ kind, reload, sizes, canEdit = true }: { kind: CableKind; reload
   const [gauges, setGauges] = useState(GAUGES);
   const [said, setSaid] = useState("");
   const data = { columns: COLUMNS, counts: { coax: 1, wire: 1, multi: 1, lan: 1 }, rows, gauges,
-    columns_by_kind: { coax: COLUMNS, multi: [...COLUMNS, "Цвета жил"], lan: [...COLUMNS, "Категория"], wire: ["Марка", "Цвет", "Тип провода", "Производители"] },
+    columns_by_kind: { coax: [...COLUMNS, "Темп. от, °C"], multi: [...COLUMNS, "Цвета жил"], lan: [...COLUMNS, "Категория"], wire: ["Марка", "Цвет", "Тип провода", "Производители"] },
   } as unknown as CablesResult;
   const onSaved = async (message: string) => { if (message) setSaid(message); if (reload) setRows(reload); if (sizes) setGauges(sizes); };
   return <><p data-testid="said">{said}</p>{kind === "wire"
@@ -458,9 +458,29 @@ describe("text in a numeric field is marked before anything is sent", () => {
     expect(calls).toEqual([]);
   });
 
+  it.each([["−55", "U+2212"], ["–55", "en dash"]])("a minus of a datasheet «%s» (%s) goes as a plain one, in a wire and in a cable", async (typed) => {
+    render(<Host kind="wire" />);
+    openRow("ПРОБА 0,5"); type("Темп. от, °C", typed); press(/^Сохранить 1/);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body.hookup).toMatchObject({ temp_min_c: "-55", old: { temp_min_c: "-40" } });
+    cleanup(); calls.length = 0;
+    render(<Host kind="coax" />);
+    add();
+    type(/^Марка/, "НОВЫЙ 2"); type("Темп. от, °C", typed); press("Сохранить запись");
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body.fields["Темп. от, °C"]).toBe("-55");
+    cleanup(); calls.length = 0;
+    render(<Host kind="coax" />);
+    openRow("ТЕСТ-316"); press("Править"); type("Темп. от, °C", typed); press(/^Сохранить 1/);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body.edits).toEqual([{ field: "Темп. от, °C", old: "", value: "-55" }]);
+  });
+
   it("takes what the base really holds: a flat cable, a voltage with its condition, «8 (4 пары)», 1/0", () => {
     const of = (field: string, ...values: string[]) => values.flatMap((value) => numberProblems([{ field, value }]));
     expect(of("Наружный диаметр, мм", "4,8×2,34", "6×4 (овал)", "3,9 x 6,2", "2.45", "")).toEqual([]);
+    expect(of("Наружный диаметр, мм", "4,8±0,2", "4,8 ± 0,2", "4,8×2,3 ±0,1", "4,8±0,2 (овал)")).toEqual([]);
+    expect(of("Наружный диаметр, мм", "±0,2", "4,8±", "4,8±x")).toHaveLength(3);
     expect(of("Напряжение, В", "48 (ном.) / 1000 (испыт.)", "300/500", "250")).toEqual([]);
     expect(of("Число жил", "8 (4 пары)", "3 (вкл. PE)", "5 коакс. + 4 доп.")).toEqual([]);
     expect([...of("AWG", "22", "1/0"), ...of("Темп. от, °C", "-60", "+5"), ...of("D1", "0"), ...of("Волновое сопротивление, Ом", "100 ±15")]).toEqual([]);

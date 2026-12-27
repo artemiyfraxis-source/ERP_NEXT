@@ -7,7 +7,7 @@ import {
   CABLE_KIND_LABELS, DIAMETERS, DIA_TITLES, MARK, cableGroups, cableLabel, categoryChoices, formLabel, markChangeSaid, useCableForm, useOpenRow,
   type Diameter,
 } from "./cableRecordForm";
-import { numberProblems, refuseIn } from "./cableNumbers";
+import { numberProblems, refuseIn, withPlainMinus } from "./cableNumbers";
 import { cableRecordsApi, type DiametersPart, type MarkChange } from "./cableRecordsApi";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
 import { ServerSaid } from "./ServerSaid";
@@ -505,7 +505,8 @@ function CableRecordWindow({ row, kind, data, onRemove, gone = false, reread, cl
   const [asHint, setAsHint] = useState(false);
   const defaults = Object.entries(NEW_TYPE[kind]).filter(([name]) => names.includes(name));
 
-  async function save(edits: RecordEdit[], typed: Record<string, string>) {
+  async function save(entered: RecordEdit[], asTyped: Record<string, string>) {
+    const [edits, typed] = withPlainMinus(entered, asTyped);
     refuseIn(numberProblems(edits));
     const name = row?.cable ?? (typed[MARK] ?? "").trim();
     if (!await form.agreed(name)) return;

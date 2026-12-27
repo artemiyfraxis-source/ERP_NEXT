@@ -17,7 +17,7 @@ import { arrangeCableColumns, knownCableColumn } from "./cableColumnOrder";
 import { CABLE_SORT_HINT, compareNames, compareNumbers } from "./refSort";
 import { EditWindow, type ArchiveTarget } from "./RecordArchive";
 import { CABLE_KIND_LABELS, COLOR, MARK, STRANDS, cableGroups, cableLabel, formLabel, useCableForm, useOpenRow } from "./cableRecordForm";
-import { numberProblems, refuseIn } from "./cableNumbers";
+import { numberProblems, refuseIn, withPlainMinus } from "./cableNumbers";
 import { cableRecordsApi, windowFailure, type HookupPart } from "./cableRecordsApi";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
 import { useConfirm } from "./useConfirm";
@@ -441,7 +441,8 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
     return all;
   }
 
-  async function save(edits: RecordEdit[], typed: Record<string, string>) {
+  async function save(entered: RecordEdit[], asTyped: Record<string, string>) {
+    const [edits, typed] = withPlainMinus(entered, asTyped);
     const of = (name: string) => name === "gauge_id" ? gaugeId((typed.gauge_id ?? "").trim()) : (typed[name] ?? "").trim();
     const isStructure = (name: string) => (STRUCTURE as readonly string[]).includes(name);
     if (!row) {
