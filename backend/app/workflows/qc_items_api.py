@@ -1,7 +1,7 @@
 """ОТК по изделиям — доска, карточка изделия, чек-лист, решение и брак (владелец 27.11.2026, план ОТК v2 §2.1–2.4, §4).
 
-Доска: «Ждут ОТК» (сданные с финальной операции изделия; КБ «партией» — коробкой), «На доработке», «Брак — решение»
-(брак ОТК изделий, брак цеха, брак ОТК коробок), «Принято · 30 дней». Изделие по номерам, если ЭТК ставит на нём
+Доска: «Ждут ОТК» (сданные с финальной операции изделия; КБ «партией» — коробкой), «На доработке», брак без решения
+(брак ОТК изделий, брак цеха, брак ОТК коробок) — на экране одной таблицей «Брак и доработка», — «Принято · 30 дней». Изделие по номерам, если ЭТК ставит на нём
 заводской номер, мерит КСВН каждого или выпускает паспорт по ВАЦ (`items_mode`); иначе ОТК партией, как раньше.
 Карточка изделия: чек-лист из ЭТК (`production/qc_checklist.py`), замеры КСВН изделия, «Открыть станок» — рабочее
 место ВАЦ в «Оборудовании» с номером изделия (`otk_serial`). Запись — `production/qc_items.py`.
@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.application import ConcurrentProductionUpdate
-from app.modules.production.domain import ProductionValidationError
+from app.modules.production.domain import ProductionStatus, ProductionValidationError
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, checklist_points, number_text
 from app.modules.production.qc_items import (
@@ -322,8 +322,25 @@ def defects_result(defects: Sequence[ReviewDefect]) -> list[dict[str, Any]]:
             for defect in defects]
 
 
+def sent_to_rework(reviews: Sequence[QcReview]) -> dict[UUID, QcReview]:
+    """Изделие, вернувшееся с доработки и начатое заново (открыта попытка 2, 3 …) → прошлая попытка: что было не так и кто
+    отправил. У новой попытки своего решения ещё нет — без прошлой экран не назовёт, что перепроверять."""
+    latest = latest_reviews(reviews)
+    back = {serial_id: review.attempt for serial_id, review in latest.items() if review.state is ReviewState.OPEN and review.attempt > 1}
+    return {review.serial_id: review for review in sorted(reviews, key=lambda item: item.attempt)
+            if review.attempt < back.get(review.serial_id, 0)}
+
+
+def _before_rework(review: QcReview, defects: Mapping[UUID, Sequence[ReviewDefect]]) -> dict[str, Any]:
+    return {"defects": defects_result(defects.get(review.id, ())), "reason": review.reason, "defect_number": review.defect_number,
+            "defect_character": review.defect_character, "defect_description": review.defect_description,
+            "inspector": review.inspector_name, "decided_at": _iso(review.decided_at),
+            "disposition": review.disposition.value if review.disposition else None, "act_reference": review.act_reference,
+            "disposed_by": review.disposed_by, "disposed_at": _iso(review.disposed_at)}
+
+
 def _item(serial: SerialUnit, review: QcReview | None, project: str,
-          defects: Mapping[UUID, Sequence[ReviewDefect]] | None = None) -> dict[str, Any]:
+          defects: Mapping[UUID, Sequence[ReviewDefect]] | None = None, back: Mapping[UUID, QcReview] | None = None) -> dict[str, Any]:
     state = item_state(serial, review)
     attempt = (review.attempt + (1 if state == "waiting" else 0)) if review else 1
     return {
@@ -341,6 +358,8 @@ def _item(serial: SerialUnit, review: QcReview | None, project: str,
         "disposition": review.disposition.value if review and review.disposition else None,
         "act_reference": review.act_reference if review else "",
         "disposed_by": review.disposed_by if review else "", "disposed_at": _iso(review.disposed_at) if review else None,
+        # Ключ есть только у вернувшегося с доработки изделия, чья новая попытка уже открыта.
+        **({"before_rework": _before_rework(back[serial.id], defects or {})} if back and serial.id in back else {}),
     }
 
 
@@ -531,6 +550,12 @@ def _task_result(task) -> dict[str, Any]:
             "quantity": task.quantity, "version": task.version}
 
 
+def _board_task(task) -> dict[str, Any]:
+    """Задание группы доски. `cancelled` (ключ есть только у отменённого): в проектах доски такого задания нет, а брак по нему
+    ещё ждёт решения — экран говорит об этом в строке."""
+    return {**_task_result(task), **({"cancelled": True} if task.status is ProductionStatus.CANCELLED else {})}
+
+
 def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> dict[str, Any] | None:
     if item is None:
         return None
@@ -619,9 +644,11 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                                     | {box.task_id for box in rejection_boxes.values() if box}))
         operators = {item.id: item.name for item in uow.operators.list()}
         registry = list(uow.instruments.list())
-        sifted_defects = uow.qc_reviews.defects([review.id for _b, _s, reviews, _v in per_task.values()
-                                                 for review in latest_reviews(reviews).values()
-                                                 if review.state in (ReviewState.REJECTED, ReviewState.REWORK)])
+        back = {serial_id: review for _b, _s, reviews, _v in per_task.values() for serial_id, review in sent_to_rework(reviews).items()}
+        sifted_defects = uow.qc_reviews.defects([*(review.id for review in back.values()),
+                                                 *(review.id for _b, _s, reviews, _v in per_task.values()
+                                                   for review in latest_reviews(reviews).values()
+                                                   if review.state in (ReviewState.REJECTED, ReviewState.REWORK))])
     expired = sum(1 for item in registry if item.kind.value == "Средство измерений" and item.status.value != "Не используется"
                   and item not in _usable([item], now))
 
@@ -658,7 +685,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         document, otk = etk_of(task)
         handed = max((box.closed_at or box.created_at for box in task_boxes), default=None)
         control = " · ".join(part for part in (board_control(document), otk.board_text) if part)
-        base = {"task": _task_result(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
+        base = {"task": _board_task(task), "control": control, "otk": otk.board_text, "handed_at": _iso(handed),
                 "etk_unread": ETK_UNREAD_TEXT if task_id in unread_tasks else "",
                 "vswr": vswr_progress(document, serials, verdicts, otk)}
         by_items = board_items_mode(document, serials, reviewed)
@@ -679,7 +706,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         latest = queue.latest
         shown: list[dict[str, Any]] = []
         if task_id not in shipped:
-            shown += [_item(serial, latest.get(serial.id), task.project, sifted_defects) for serial in (*queue.reviewed, *queue.waiting)]
+            shown += [_item(serial, latest.get(serial.id), task.project, sifted_defects, back) for serial in (*queue.reviewed, *queue.waiting)]
         seen = {item["serial_id"] for item in shown}
         for serial in serials:
             review = latest.get(serial.id)
@@ -698,7 +725,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
     for defect in defects:
         task = defect_tasks.get(defect.task_id)
         groups.append({"key": f"defect:{defect.id}", "column": "rejected", "kind": "defect", "items": [],
-                       "task": _task_result(task) if task else None, "control": "", "otk": "", "vswr": None, "handed_at": _iso(defect.created_at),
+                       "task": _board_task(task) if task else None, "control": "", "otk": "", "vswr": None, "handed_at": _iso(defect.created_at),
                        "defect": {"id": str(defect.id), "number": defect.number, "version": defect.version,
                                   "quantity": float(defect.quantity), "character": defect.character,
                                   "description": defect.description, "operator": operators.get(defect.operator_id, "")}})
@@ -706,7 +733,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         box = rejection_boxes.get(rejection.box_id)
         task = defect_tasks.get(box.task_id) if box else None
         groups.append({"key": f"inspection:{rejection.id}", "column": "rejected", "kind": "box_reject", "items": [],
-                       "task": _task_result(task) if task else None, "control": "", "otk": "", "vswr": None,
+                       "task": _board_task(task) if task else None, "control": "", "otk": "", "vswr": None,
                        "handed_at": _iso(rejection.inspected_at),
                        "rejection": {"id": str(rejection.id), "defect_number": rejection.defect_number,
                                      "rejected": rejection.rejected, "character": rejection.defect_character,
@@ -943,7 +970,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         passport_issued_at = _iso(passport_doc.issued_at) if passport_doc is not None else None
         passport_issued_local = passport_doc.issued_local.isoformat() if passport_doc is not None else None
     latest = latest_reviews(reviews).get(serial.id)
-    item = _item(serial, latest, task.project, sifted_defects)
+    item = _item(serial, latest, task.project, sifted_defects, sent_to_rework(reviews))
     if box_note is not None and box_note.state:   # изделие брака коробки — словами журнала, как в окне КБ
         item.update(state=box_note.state, state_name=box_note.name)
     _with_box_acceptance(item, serial, latest, accepted_in)

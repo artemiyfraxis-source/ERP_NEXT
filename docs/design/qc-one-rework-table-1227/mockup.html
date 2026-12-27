@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ОТК: одна таблица «Брак и доработка» и одно окно изделия — макет</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/quality.css">
+<link rel="stylesheet" href="../../../frontend/src/qcItemWindow.css">
+<style>
+body { margin: 0; }
+.app { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 100vh; }
+.side { border-right: 1px solid var(--border); background: var(--card); }
+.main { padding: 24px 32px; min-width: 0; }
+@media (max-width: 1180px) { .app { display: block; } .side { display: none; } .main { padding: 20px 19px; } }
+@media (max-width: 640px) { .main { padding: 12px 16px; } }
+.st { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; }
+.st input { flex: 1 1 200px; max-width: 480px; height: 40px; }
+.bar { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: center; margin-bottom: 12px; }
+.bar .calendar-chips { margin: 0; }
+.calendar-chip b { margin-left: 4px; }
+/* Таблица */
+.m-t { background: var(--card); border: 1px solid var(--border); border-radius: 10px; overflow: auto; }
+.m-t table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.m-t th { height: 32px; padding: 0 8px; background: var(--table-head); color: var(--table-head-fg); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border); }
+.m-t td { height: 40px; padding: 2px 8px; border-bottom: 1px solid var(--sheet-line); background: var(--card); }
+.m-t tr:nth-child(even) td { background: var(--table-zebra); }
+.m-t tr:last-child td { border-bottom: 0; }
+.m-t .nw { white-space: nowrap; } .m-t .num { text-align: right; font-variant-numeric: tabular-nums; }
+.m-t td.key { font-weight: 700; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.m-t tr.bad > td:first-child { box-shadow: inset 3px 0 var(--tone-danger); }
+.m-t td.long { min-width: 150px; width: 26%; white-space: normal; line-height: 1.3; }
+.m-t td.long span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.m-t td.st1 { min-width: 120px; }
+.m-t .act { position: sticky; right: 0; width: 1%; white-space: nowrap; text-align: right; }
+.m-t .act > span { display: inline-flex; gap: 4px; align-items: center; }
+.m-t .none td { height: 96px; white-space: normal; text-align: center; color: var(--muted-foreground); }
+.m-t .none b { display: block; color: var(--foreground); font-size: 15px; margin-bottom: 4px; }
+@media (max-width: 1500px) { .m-t th, .m-t td { padding-left: 6px; padding-right: 6px; } .m-t td.long { min-width: 110px; } .m-t td.long span { -webkit-line-clamp: 3; } .m-t td .status-chip { height: auto; white-space: normal; line-height: 1.25; padding: 2px 8px; border-radius: 10px; } }
+@media (max-width: 1100px) { .m-t .opt { display: none; } }
+@media (max-width: 640px) {
+  .m-t thead { display: none; } .m-t table, .m-t tbody, .m-t tr { display: block; }
+  .m-t tr { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: baseline; padding: 10px 12px; border-bottom: 1px solid var(--sheet-line); }
+  .m-t tr td, .m-t tr:nth-child(even) td { height: auto; min-width: 0; width: auto; padding: 0; border: 0; background: none; box-shadow: none !important; }
+  .m-t tr.bad { box-shadow: inset 3px 0 var(--tone-danger); } .m-t tr.none { display: block; } .m-t tr.none td { padding: 24px 0; }
+  .m-t td.key { grid-area: 1 / 1 / 2 / 3; font-size: 15px; } .m-t td.st1 { grid-area: 1 / 3 / 2 / 5; justify-self: end; }
+  .m-t td.pr { grid-area: 2 / 1; } .m-t td.kb { grid-area: 2 / 2; } .m-t td.it { grid-area: 2 / 3; white-space: normal; overflow-wrap: anywhere; } .m-t td.q { grid-area: 2 / 4; } .m-t td.q::after { content: " шт"; }
+  .m-t td.long { grid-column: 1 / -1; } .m-t .opt { display: block; color: var(--muted-foreground); } .m-t td.src { grid-area: 5 / 1; } .m-t td.src .idle { padding: 0; } .m-t td.who { grid-area: 5 / 2 / 6 / 4; } .m-t td.when { grid-area: 5 / 4; }
+  .m-t .act { position: static; grid-column: 1 / -1; padding-top: 6px !important; } .m-t .act > span { display: flex; } .m-t .act button.b { flex: 1; min-height: 44px; } .m-t .act .row-action-open { min-width: 44px; height: 44px; border-color: var(--border); }
+}
+/* Окно изделия */
+.m-w .page-window { background: var(--card); overflow: auto; }
+.w-h { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); background: var(--card); }
+.w-h h2 { margin: 0; font-size: 18px; font-weight: 700; } .w-h .sp { flex: 1; }
+.w-f { display: flex; flex-wrap: wrap; gap: 6px 24px; padding: 8px 16px; border-bottom: 1px solid var(--border); background: var(--panel-soft); font-size: 13px; }
+.w-b { display: grid; gap: 12px; padding: 12px 16px; }
+.w-y { padding: 8px 12px; border-left: 3px solid var(--tone-danger); border-radius: 0 8px 8px 0; background: var(--danger-soft); font-size: 14px; }
+.w-y.rw { border-color: var(--tone-warn); background: var(--warn-soft); }
+.w-y small { display: block; margin-top: 2px; font-size: 13px; color: var(--muted-foreground); }
+.w-m { display: grid; grid-template-columns: 1fr 1fr minmax(240px, auto); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.w-m > div { padding: 8px 12px; border-left: 1px solid var(--border); } .w-m > div:first-child { border-left: 0; }
+.w-m b.v { margin-left: 8px; font-size: 18px; } .w-m small { display: block; font-size: 12px; color: var(--muted-foreground); } .w-m .need { background: var(--warn-soft); } .w-m .bad { background: var(--danger-soft); }
+.w-c { border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.w-c > div { display: grid; grid-template-columns: 24px minmax(0, 1fr) minmax(180px, 280px) 264px; gap: 2px 12px; align-items: start; padding: 10px 12px; border-top: 1px solid var(--sheet-line); font-size: 13px; }
+.w-c > div:first-child { border-top: 0; } .w-c > div:nth-child(even) { background: var(--table-zebra); }
+.w-c .ok { box-shadow: inset 3px 0 var(--tone-ok); } .w-c .no { box-shadow: inset 3px 0 var(--tone-danger); }
+.w-c h4 { margin: 0; font-size: 14px; } .w-c p { margin: 2px 0 0; color: var(--muted-foreground); } .w-c select { width: 100%; height: 32px; } .w-c .r { display: flex; gap: 6px; } .w-c .r input { width: 72px; height: 36px; text-align: right; }
+.w-z { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--card); } .w-z .sp { flex: 1; } .w-z button { min-height: 36px; } .w-z .red { color: var(--tone-danger); }
+@media (max-width: 760px) { .w-m, .w-c > div { grid-template-columns: minmax(0, 1fr); } .w-m > div { border-left: 0; border-top: 1px solid var(--border); } .w-c .n { display: none; } .w-z .hint { flex: 1 0 100%; order: -1; } .w-z .sp { display: none; } .w-z button { flex: 1 1 40%; min-height: 44px; } }
+</style></head><body><div id="root"></div>
+<script>
+const S = location.hash.slice(1) || "mixed";
+// Данные выдуманы, форма — как у рабочей базы.
+const D = "danger", W = "warning", I = "info";
+const long = "4.1.1 Длина провода / коаксиала вне допуска, указанного в чертеже заказчика для готовой сборки с двумя разъёмами";
+const longAt = "конец Б: 510 вместо 500 мм; на том же конце экран не дошёл до гильзы на 3 мм, термоусадка легла со сдвигом и закрыла маркировку";
+const boxes = [
+ ["Б-000005-9","ОТК","614К.1","КБ2","614К.1.КБ2·А01·1",1,"4.1.1 Длина провода / коаксиала вне допуска","510 вместо 500 мм",D,"Ждёт решения","Лебедева О.","26.12 21:00","Решение…",1],
+ ["Б-000012-0","цех","720К.2","КБ1","",3,"Повреждение","пережат кабель при обжиме",D,"Ждёт решения","Волков П.","26.12 18:12","Решение…",1],
+ ["Б-000001-8","ОТК","614К.1","КБ2","614К.1.КБ2·С01·3",1,"4.1.1 Длина провода / коаксиала вне допуска","за пределами допуска",I,"Вернулось, ждёт ОТК","Петров И.","26.12 19:40","Проверить 1 шт",1,1],
+ ["Б-000001-8","ОТК","614К.1","КБ2","614К.1.КБ2·С01·3",2,"4.1.1 Длина провода / коаксиала вне допуска","за пределами допуска",W,"На доработке","Петров И.","26.12 19:40","Сдать в ОТК…",0,1]];
+const items = [
+ ["Б-000004-2","ОТК","591К.3","КБ1","КБ1.4",1,"5.8.1 КСВН вне нормы","КСВН 1,42 при 1 800 МГц > 1,35",D,"Ждёт решения","Лебедева О.","26.12 20:54","Решение…",1],
+ ["—","ОТК","591К.3","КБ1","КБ1.6",1,"4.7.2 Маркировка не читается","этикетка у конца А",I,"Вернулось, ждёт ОТК","Лебедева О.","26.12 16:20","Проверить",1],
+ ["—","ОТК","591К.3","КБ1","КБ1.3",1,"Размеры — не годно","510 мм; требование: 500 ± 5 мм",W,"На доработке","Лебедева О.","26.12 20:54","Открыть",0]];
+const mixed = [boxes[0], items[0], boxes[1], boxes[2], items[1], items[2], boxes[3]];
+const longRow = ["Б-000006-7","ОТК","614К.1","КБ2","614К.1.КБ2·А01·2",12,long,longAt,D,"Ждёт решения","Лебедева О.","26.12 21:10","Решение…",1];
+const sets = { mixed, boxes, items, empty: [], long: [longRow, ...mixed] };
+function board(rows) {
+  const sum = (t) => rows.filter((r) => !t || r[8] === t).reduce((a, r) => a + r[5], 0);
+  const chip = (n, c, on) => `<button class="calendar-chip${on ? " active" : ""}">${n} <b>${c}</b></button>`;
+  const body = rows.length ? rows.map((r) => `<tr class="${r[8] === D ? "bad" : ""}"><td class="key">${r[0]}</td><td class="opt src"><span class="qcb-tag ${r[1] === "цех" ? "shop" : "idle"}">${r[1]}</span></td><td class="nw pr">${r[2]}</td><td class="nw kb">${r[3]}</td>
+<td class="nw it">${r[4] || "<span class=muted>—</span>"}</td><td class="num q">${r[5]}</td><td class="long"><span>${r[6]}</span></td><td class="long"><span>${r[7]}</span></td><td class="st1"><span class="status-chip" data-tone="${r[8]}">${r[9]}</span></td>
+<td class="opt nw who">${r[10]}</td><td class="opt num nw when">${r[11]}</td><td class="act"><span><button class="${r[13] ? "primary" : "secondary"} small b">${r[12]}</button>${r[14] ? '<button class="row-action-open" aria-label="Ещё действия">⋯</button>' : ""}</span></td></tr>`).join("")
+    : `<tr class="none"><td colspan="12"><b>Брака и доработки нет</b>Здесь будут забракованные изделия и коробки, пока их не примут или не спишут.</td></tr>`;
+  return `<div class="app"><div class="side"></div><div class="main"><header class="page-head qc-head"><h1>ОТК</h1><div class="seg-tabs"><button class="on">Доска</button><button>Методики</button><button>Паспорта</button></div></header>
+<div class="st"><input placeholder="Изделие или коробка: FRX.831К.КБ4.5"><button class="primary">Найти</button><span class="muted">Сегодня проверено <b>11</b> · брак <b class="tone-danger">3</b></span></div>
+<div class="bar"><div class="seg-tabs"><button>Проекты в ОТК <span class="qcb-cnt">3</span></button><button class="on">Брак и доработка <span class="qcb-cnt ${sum(D) ? "red" : ""}">${sum()}</span></button><button>Принято за 7 дней <span class="qcb-cnt">3</span></button></div>
+<div class="calendar-chips">${chip("Все", sum(), 1)}${chip("Ждёт решения", sum(D))}${chip("На доработке", sum(W))}${chip("Вернулось, ждёт ОТК", sum(I))}${chip("Решено за 7 дней", 2)}</div></div>
+<div class="m-t"><table><thead><tr><th>Брак</th><th class="opt">Откуда</th><th>Проект</th><th>КБ</th><th>Изделие</th><th class="num">Шт</th><th>Дефект</th><th>Где и что именно</th><th>Где сейчас</th><th class="opt">Кто отметил</th><th class="opt">Когда</th><th class="act">Следующий шаг</th></tr></thead><tbody>${body}</tbody></table></div></div></div>`;
+}
+const row = (n, cls, title, steps, tool, res) => `<div class="${cls}"><span class="n muted">${n}</span><div><h4>${title}</h4><p>${steps}</p></div><div>${tool}</div><div class="r">${res}</div></div>`;
+const seg = (on) => `<span class="qci-seg"><button class="${on === 1 ? "on-ok" : ""}">Годно</button><button class="${on === 2 ? "on-bad" : ""}">Не годно</button></span>`;
+const sel = '<select><option>ИНВ-0143 Штангенциркуль ШЦ-150</option></select>', chips = '<span class="qci-chips"><span class="qci-chip">Лупа 4×</span><span class="qci-chip">Визуально</span></span>';
+function win(bad) {
+  return `<div class="dialog-overlay m-w" data-page-window><div class="page-window" data-size="table">
+<div class="w-h"><h2>FRX.591К.3.КБ1.${bad ? 4 : 5}</h2><span class="status-chip" data-tone="${bad ? "danger" : "info"}">${bad ? "Брак — решение" : "Проверяется"}</span><span class="sp"></span><span class="qci-nav"><button class="secondary small">‹ КБ1.${bad ? 3 : 4}</button>${bad ? 4 : 5} из 8<button class="secondary small">КБ1.${bad ? 5 : 6} ›</button></span><button class="secondary qcw-x">×</button></div>
+<div class="w-f"><span>Проект <a class="link-button" style="padding:0">591К.3</a></span><span>КБ <b>КБ1</b></span><span>Кабельная сборка SMA — SMA RG316 500 мм</span><span>Срок отгрузки <b>07.01</b></span><span>ЭТК <b>ред. 1</b></span></div>
+<div class="w-b">${bad ? '<div class="w-y"><b>Б-000004-2 · 5.8.1 КСВН вне нормы</b> — КСВН 1,42 при 1 800 МГц &gt; 1,35<small>Критический · Лебедева Ольга · 26.12 20:54</small></div>' : ""}
+<div class="w-m"><div class="${bad ? "bad" : "need"}"><small style="display:inline">КСВН · норма ≤ 1,35 в полосе 1–3 000 МГц</small><b class="v ${bad ? "tone-danger" : "tone-warn"}">${bad ? "1,42" : "не померено"}</b><small>${bad ? "не годен · СИ.002 · 26.12 20:32 · при 1 800 МГц" : "замер на ВАЦ обязателен"}</small></div>
+<div><small style="display:inline">Затухание: норма не задана</small><b class="v muted">${bad ? "1,94 дБ" : "—"}</b><small>${bad ? "при 1 000 МГц" : ""}</small></div><div><b>ВАЦ</b> <small style="display:inline">СИ.002</small><div class="qci-vna-actions"><button class="${bad ? "secondary" : "primary"} small">${bad ? "Перемерить" : "Измерить КСВН на ВАЦ"}</button><a class="link-button">Загрузить файл замера</a></div></div></div>
+<div class="w-c">${row(1, "ok", "Внешний осмотр", '<b class="tone-ok">годно</b> · Лебедева Ольга · 26.12 20:30', "", '<a class="link-button">Изменить</a>')}${row(2, "", "Размеры: длина", "Длина сборки 500 ± 5 мм", sel, `<input placeholder="мм" value="${bad ? "499,5" : ""}">${seg(bad ? 1 : 0)}`)}${row(3, "", "Маркировка", "1. Надпись по ЭТК, читается <a class='link-button'>ещё 2 шага</a>", chips, seg(0))}</div></div>
+<div class="w-z"><button class="secondary red">Брак…</button><button class="secondary">На доработку…</button><span class="sp"></span>${bad ? '<button class="primary">Решение по браку…</button>' : '<span class="muted hint">осталось: размер, маркировка, КСВН</span><button class="primary" disabled>Годно → КБ1.6</button>'}</div>
+</div></div>`;
+}
+document.getElementById("root").innerHTML = S.startsWith("item") ? board(sets.mixed) + win(S === "item-reject") : board(sets[S]);
+</script></body></html>

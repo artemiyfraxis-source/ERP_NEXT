@@ -586,7 +586,7 @@ def _procurement(request: Request, session: Session, principal: Principal, today
 def _shop(request: Request, uow, principal: Principal, now: datetime, today: date,
           facts: Callable[[], project_kitset.KitsetFacts | None], missed: Callable[[str], None]) -> list[dict]:
     """Дела мастера: «Цех сейчас» его участка (`shop_today`: просрочено, стоит, простои, отдано участку), ПФ без
-    исполнителя (`unassigned_pf` — счёт «Сроков проектов») и брак без решения (колонка «Брак — решение» доски ОТК)."""
+    исполнителя (`unassigned_pf` — счёт «Сроков проектов») и брак без решения («Брак и доработка» доски ОТК, отбор «Брак — решение»)."""
     body = shop_today(principal, now, today, lambda: nullcontext(uow), techcards_uow_factory(request),
                       _fulfillment(request), lambda: _closed(request))
 
@@ -713,7 +713,7 @@ def _unassigned(uow, site: str, site_of: dict, today: date,
 
 
 def _defects(uow, principal: Principal, now: datetime, mine: Callable[[Any], bool] | None) -> list[dict]:
-    """Брак без решения мастера — группы колонки «Брак — решение» доски ОТК (`qc_items_api.qc_board`): брак цеха, брак
+    """Брак без решения мастера — группы `rejected` доски ОТК (`qc_items_api.qc_board`; на экране — «Брак и доработка»): брак цеха, брак
     приёмки коробки и изделия с последней проверкой «Брак» (по заданию). Старый — сверху. `mine` — задание участка
     мастера; None — смотрящему без своего участка видно всё."""
     defects = [item for item in uow.defects.list()
