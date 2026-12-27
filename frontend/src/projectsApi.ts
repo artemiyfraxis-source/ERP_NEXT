@@ -19,7 +19,7 @@ export interface ProjectRow extends KitsetTile {
   burning?: boolean;
   /** «Дальше» по лестнице этапов (`project_now.next_step`). */
   next_step?: string;
-  /** Где делается шаг: tc · kit · shop · qc · stock · send · close (`project_now.next_action`); пусто — шага нет. */
+  /** Где делается шаг: tc · kit · shop · qc · stock · ship · send · run · close (`project_now.next_action`); пусто — шага нет. */
   next_place?: string;
   next_steps?: NextStepItem[];
   /** Работы по проекту больше нет: отменён, этап «Отгружено» или весь тираж уехал (`project_now.work_over`) — срок не горит, ТК и

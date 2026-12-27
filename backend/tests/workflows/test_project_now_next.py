@@ -60,7 +60,7 @@ def test_the_next_step_names_what_holds_the_project(case):
     facts = {name: Decimal(case[name]) for name in ("ordered", "made", "shipped")}
     steps = project_now.next_actions(
         case["stage"], terminal=False, tc_ready=case["tc_ready"], kit_picked=case["kit_picked"], **facts,
-        remainder=case["remainder"], to_send=case["to_send"], to_ship=case["shelf"] > 0,
+        no_run=case["no_run"], remainder=case["remainder"], to_send=case["to_send"], to_ship=case["shelf"] > 0,
     )
     assert [list(step) for step in steps] == case["steps"]
     assert {place for _text, place in steps} <= set(project_now.STEP_PLACES)
@@ -71,9 +71,28 @@ def test_the_list_says_how_many_to_ship_instead_of_the_button_words(case):
     """Список проектов кнопки не знает: там «Отгрузить N шт» ссылкой, как и было."""
     facts = {name: Decimal(case[name]) for name in ("ordered", "made", "shipped")}
     text, _place = project_now.next_action(case["stage"], terminal=False, tc_ready=case["tc_ready"], kit_picked=case["kit_picked"],
-                                           to_send=case["to_send"], **facts)
+                                           to_send=case["to_send"], no_run=case["no_run"], **facts)
     words = [step[0] for step in case["steps"]]
     assert text == (f"Отгрузить {facts['made'] - facts['shipped']} шт" if words == ["Заявка на отгрузку"] else " · ".join(words))
+
+
+@pytest.mark.parametrize("case", [case for case in NEXT if "kbs" in case], ids=lambda case: case["name"])
+def test_the_run_of_the_project_is_whole_only_when_every_kb_has_one(case):
+    """Числа случая — из самих КБ; «всё уехало» и «всё на складе ГП» без тиража одной из них сказать нельзя, снятая не в счёт."""
+    live = [SimpleNamespace(index=kb["index"], run=Decimal(kb["run"])) for kb in case["kbs"] if not kb["excluded"]]
+    goods = [SimpleNamespace(project="801К.1", item_index=kb["index"], accepted=Decimal(kb["accepted"]), shipped=Decimal(kb["sent"]),
+                             sent=Decimal(kb["sent"])) for kb in case["kbs"]]
+    facts = _facts(SimpleNamespace(project="801К.1", live_assemblies=live), goods)
+    assert [project_now._number(value) for value in (facts.ordered, facts.made, facts.shipped)] == [case["ordered"], case["made"], case["shipped"]]
+    assert list(facts.no_run) == case["no_run"]
+    closes = ["Закрыть проект", "close"] in case["steps"]
+    assert (facts.all_shipped, facts.work_over("Готово"), facts.work_days_left is None) == (closes, closes, closes)
+
+
+def test_many_kbs_without_a_run_do_not_stretch_the_line():
+    names = [f"КБ{number}" for number in range(2, 7)]
+    assert project_now.next_step("Новый", terminal=False, tc_ready=True, kit_picked=True, ordered=Decimal(7), made=Decimal(7),
+                                 shipped=Decimal(7), no_run=names) == "Задать тираж КБ2, КБ3, КБ4 и ещё 2"
 
 
 # ── «Остаток N: доделать или закрыть» — по каждой КБ и только когда сдавать больше нечего ─────────────────────────────────
@@ -189,6 +208,10 @@ def test_a_partly_shipped_project_keeps_burning_and_a_plain_one_ships_nothing_ab
     (["Остаток 10: доделать или закрыть"], {"unassigned": 2}, [("Распределить 2 ПФ", "мастер", "plan")]),
     (["Остаток 10: доделать или закрыть"], {}, [("Остаток 10: доделать или закрыть", "менеджер", "project")]),
     (["Отгрузить 30 шт"], {}, [("Отгрузить 30 шт", "менеджер", "project")]),
+    # Весь тираж на складе ГП — слово списка; пока цех делает остальное, его шаги впереди.
+    (["Отгрузить 30 шт"], {"no_etk": True, "unassigned": 2, "all_made": True}, [("Отгрузить 30 шт", "менеджер", "project")]),
+    (["Отгрузить 30 шт"], {"no_etk": True}, [("Выпустить ТК", "технолог", "techcards")]),
+    (["Задать тираж КБ2", "Выпустить ТК"], {}, [("Задать тираж КБ2", "менеджер", "project"), ("Выпустить ТК", "технолог", "techcards")]),
     ([], {}, []),
 ])
 def test_every_step_of_the_deadlines_screen_has_its_owner(words, facts, expected):
@@ -196,12 +219,12 @@ def test_every_step_of_the_deadlines_screen_has_its_owner(words, facts, expected
     assert [(step.text, step.owner, step.place) for step in blocking_steps(words, **values)] == expected
 
 
-@pytest.mark.parametrize(("stage", "terminal", "ordered", "shipped", "over"), [
-    ("Готово", False, 70, 70, True), ("Готово", False, 70, 69, False), ("Отгружено", False, 70, 0, True), ("Отменён", False, 70, 0, True),
-    ("В работе", True, 70, 0, True), ("Новый", False, 0, 0, False),
+@pytest.mark.parametrize(("stage", "terminal", "all_shipped", "over"), [
+    ("Готово", False, True, True), ("Готово", False, False, False), ("Отгружено", False, False, True), ("Отменён", False, False, True),
+    ("В работе", True, False, True),
 ])
-def test_one_rule_says_there_is_no_more_work(stage, terminal, ordered, shipped, over):
-    assert project_now.work_over(stage, terminal=terminal, ordered=Decimal(ordered), shipped=Decimal(shipped)) is over
+def test_one_rule_says_there_is_no_more_work(stage, terminal, all_shipped, over):
+    assert project_now.work_over(stage, terminal=terminal, all_shipped=all_shipped) is over
 
 
 # ── «Можно отправить на комплектацию»: сервер и экран ────────────────────────────────────────────────────────────────────

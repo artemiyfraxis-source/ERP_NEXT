@@ -1713,10 +1713,11 @@ def test_a_shipped_project_marked_done_by_hand_asks_to_close_it_on_every_screen(
 
     assert _list_tile(client)["burning"] is True and hot() == 1
 
-    def ship(index, sent):
+    def ship(index, sent, accepted=None):
+        accepted = accepted or sent
         with app.state.shipping_uow_factory() as uow:
             good = next(item for item in uow.goods.by_project("708К.4") if item.item_index == index)
-            uow.goods.add(replace(good, ordered=runs[index] * 20, accepted=sent, shipped=sent, sent=sent, before_erp=sent,
+            uow.goods.add(replace(good, ordered=runs[index] * 20, accepted=accepted, shipped=sent, sent=sent, before_erp=sent,
                                   version=good.version + 1),
                           MoveContext(actor="Перенос", occurred_at=datetime(2026, 9, 29, 9, 0)))
             uow.commit()
@@ -1740,6 +1741,11 @@ def test_a_shipped_project_marked_done_by_hand_asks_to_close_it_on_every_screen(
     saved = client.post(progress, json={"counts": {"done": int(runs["КБ2"])}, "expected_sequence": seen["sequence"], "expected_run": seen["run"]})
     assert saved.status_code == 200, saved.text
     assert _next_everywhere(client) == "Сдать в ОТК"
+
+    # Весь тираж на складе ГП: делать нечего, и отсутствие ЭТК шаг не заменяет — список и «Сроки проектов» говорят одно.
+    ship("КБ2", Decimal("2"), accepted=runs["КБ2"])
+    words = f"Отгрузить {rest.normalize():f} шт"
+    assert _list_tile(client)["next_step"] == words and (_deadline_row(client)["step"], _deadline_row(client)["owner"]) == (words, "менеджер")
 
     ship("КБ2", runs["КБ2"] + 7)
     assert _next_everywhere(client) == "Закрыть проект"

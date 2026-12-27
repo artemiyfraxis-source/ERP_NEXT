@@ -439,18 +439,19 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   // Пока неизвестно, есть ли что отправлять, «Выпустить ТК» не показывается: иначе кнопка сменилась бы под курсором.
   const sendKnown = !canEdit || unsent !== null;
   const step = (place: string) => nextSteps(now).find((item) => item.place === place)?.step;
-  const allShipped = Number(now?.ordered) > 0 && Number(now?.shipped) >= Number(now?.ordered);
   const ship = managesShipping && waitingPack > 0 ? { kind: "ship", label: "Заявка на отгрузку", run: () => setRequesting(true) } : null;
-  const nothingToMake = Number(now?.made) >= Number(now?.ordered);
+  // Главной отгрузка становится, только когда так говорит «Дальше»: весь тираж на складе ГП и проект ещё не «Отгружено».
+  const shipNext = Boolean(step("ship"));
+  const allShipped = step("close") === "Закрыть проект";
   const steps: StepButton[] = closed ? [] : [
-    canEdit && allShipped && step("close") ? { kind: "close", label: step("close")!, run: () => setClosing(true) } : null,
-    nothingToMake ? ship : null,
+    canEdit && allShipped ? { kind: "close", label: step("close")!, run: () => setClosing(true) } : null,
+    shipNext ? ship : null,
     canEdit && mustSend ? { kind: "send", label: `Отправить на комплектацию${sendCount}`, run: () => setIssuing(true) } : null,
     sendKnown && step("tc") && canAct(principal, "tcgen") && !tab.startsWith("gen") ? { kind: "tc", label: step("tc")!, run: () => setTab(lastGen()) } : null,
   ].filter((item) => item !== null);
   const primary = steps[0] ?? null;
-  // Часть тиража на складе ГП — отгрузка рядом с главной кнопкой, главной она станет, когда делать будет нечего.
-  const second = closed ? [] : [...steps.slice(1), ...(ship && !nothingToMake ? [ship] : [])];
+  // Часть тиража (или излишек) на складе ГП — отгрузка простой кнопкой рядом.
+  const second = closed ? [] : [...steps.slice(1), ...(ship && !shipNext ? [ship] : [])];
   const shown = new Set([...steps, ...second].map((item) => item.kind));
   const more: MoreItem[] = [
     ...(printable ? [{ label: "Печать чертежей…", run: () => setPrinting(true) }] : []),

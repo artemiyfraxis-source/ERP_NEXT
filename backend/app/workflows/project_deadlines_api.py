@@ -74,24 +74,23 @@ class Step:
 
 def blocking_steps(steps: Sequence[str], **facts: Any) -> tuple[Step, ...]:
     """Шаги проекта, у каждого — чей он и где делается: слова «Дальше» (`project_now.next_actions`) через `blocking_step`.
-    Отправка на комплектацию (менеджер) идёт параллельно остальному: она первой, а нормы, ЭТК и раздача ПФ остаются своим
-    людям."""
-    parallel = project_now.SEND_TO_KITTING in steps and not facts["blocker"]
-    rest = next((text for text in steps if text != project_now.SEND_TO_KITTING), "")
-    held = blocking_step(next_step=rest, **facts)
-    return (*((Step(project_now.SEND_TO_KITTING, MANAGER, PLACE_PROJECT),) if parallel else ()), *((held,) if held else ()))
+    Отправка на комплектацию и тираж КБ (менеджер) идут параллельно остальному: они первыми, а нормы, ЭТК и раздача ПФ
+    остаются своим людям."""
+    parallel = [text for text in steps if text == project_now.SEND_TO_KITTING or text.startswith(project_now.SET_RUN)]
+    held = blocking_step(next_step=next((text for text in steps if text not in parallel), ""), **facts)
+    return (*(Step(text, MANAGER, PLACE_PROJECT) for text in parallel if not facts["blocker"]), *((held,) if held else ()))
 
 
 def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_operations: int, no_etk: bool,
-                  unassigned: int) -> Step | None:
+                  unassigned: int, all_made: bool = False) -> Step | None:
     """Шаг, который держит проект, по порядку: блокер журнала → закрытие отгруженного → нормы времени → ЭТК →
     нераспределённые операции запущенных заданий → следующий шаг (`project_now.next_actions`)."""
     if blocker:
         text = f"Проект на {blocker}" + (f": {blocker_text}" if blocker_text else "")
         owner = BLOCKER_OWNERS.get(blocker, MANAGER)
         return Step(text, owner, PLACE_SUPPLY if owner == SUPPLY else PLACE_PROJECT)
-    if next_step == project_now.CLOSE_PROJECT:
-        return Step(next_step, MANAGER, PLACE_PROJECT)  # весь тираж уехал: ни норм, ни ЭТК ему уже не надо
+    if next_step == project_now.CLOSE_PROJECT or (all_made and next_step.startswith("Отгрузить")):
+        return Step(next_step, MANAGER, PLACE_PROJECT)  # делать больше нечего: ни норм, ни ЭТК ему уже не надо
     if unknown_operations:
         return Step(f"Задать нормы времени: {unknown_operations} оп.", TECHNOLOGIST, PLACE_TECHCARDS)
     if no_etk or next_step == "Выпустить ТК":
@@ -353,7 +352,7 @@ def deadlines(
         words = [text for text, _place in project_now.next_actions(
             stage_name, terminal=False, tc_ready=bool(markers and markers.tc_ready),
             kit_picked=bool(markers and markers.kit_picked), ordered=made.ordered if made else ZERO,
-            made=made.made if made else ZERO, shipped=made.shipped if made else ZERO,
+            made=made.made if made else ZERO, shipped=made.shipped if made else ZERO, no_run=made.no_run if made else (),
             to_send=bool(kitset and project_now.unsent_kbs(kitset, stage, requests)),
             remainder=made is not None and project_now.remainder_open(made, stage, lambda: project_now.handed_in_pieces(
                 stage, tasks=own_tasks, boxes=facts.boxes, inspected=facts.inspected, journal=facts.box_journal,
@@ -374,7 +373,7 @@ def deadlines(
         steps = blocking_steps(
             words, blocker=blocker, blocker_text=entry.blocker.text if entry and entry.blocker else "",
             unknown_operations=(work or {}).get("unknown_operations", 0) or (zero.get(project, 0) if not work else 0),
-            no_etk=project in no_etk, unassigned=spare,
+            no_etk=project in no_etk, unassigned=spare, all_made=made is not None and made.all_made,
         )
         rows.append({
             "project": name,

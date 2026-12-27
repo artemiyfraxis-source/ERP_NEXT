@@ -243,12 +243,13 @@ describe("KitsetCardView", () => {
   const everyRight = { ...principal, permissions: { ...principal.permissions, shipping: "edit" } } as Principal;
   const buttonsOf = async (item: (typeof steps)[number], who: Principal = everyRight, canEdit = true) => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
-    vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ project: "713К.4", assemblies: [{ index: "КБ1", name: "", has_items: true, request: item.to_send ? null : { id: "r", no: "REQ-1", status: "Новая" } }] });
-    vi.spyOn(kitsetsApi, "get").mockResolvedValue(withKbs([kb("КБ1", item.stage, item.kit_picked)], { status: item.stage, kit_picked: item.kit_picked, review_values: [] }));
+    vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ project: "713К.4", assemblies: [{ index: item.kbs?.at(-1)?.index ?? "КБ1", name: "", has_items: true, request: item.to_send ? null : { id: "r", no: "REQ-1", status: "Новая" } }] });
+    vi.spyOn(kitsetsApi, "get").mockResolvedValue(withKbs((item.kbs ?? [{ index: "КБ1", excluded: false }]).map((own) => ({ ...kb(own.index, item.stage, item.kit_picked), ...(own.excluded ? { excluded: { who: "А", at: "", reason: "x" } } : {}) })), { status: item.stage, kit_picked: item.kit_picked, review_values: [] }));
     at({ ordered: item.ordered, made: item.made, shipped: item.shipped, terminal: item.stage === "Отменён", kbs: [{ index: "КБ1", waiting_pack: String(item.shelf) }],
       next_step: item.steps.map(([step]) => step).join(" · "), next_place: item.steps[0]?.[1] ?? "", next_steps: item.steps.map(([step, place]) => ({ step, place })) });
     const view = render(<KitsetCardView project="713К.4" principal={who} canEdit={canEdit} canRequest={false} />);
-    await screen.findByRole("table", { name: "Где сейчас по КБ" });
+    await screen.findByLabelText("Факты проекта");
+    await waitFor(() => expect(canEdit ? kitsetsApi.issueState : projectNowApi.now).toHaveBeenCalled());
     await new Promise((done) => setTimeout(done, 0));
     const plain = (button: Element) => button.textContent!.replace(/ · \d+ КБ$/, "");
     const result = { main: [...view.container.querySelectorAll(".kit-head-end > .primary")].map(plain).join(), second: [...view.container.querySelectorAll(".kit-head-end > .secondary")].map(plain),

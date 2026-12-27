@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -30,8 +30,8 @@ logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 
 # Где делается шаг «Дальше» (UX: действие строки живёт в строке): экран открывает это место, если читателю раздел открыт.
-# ship, send и close делаются в самой карточке проекта: заявка на отгрузку, отправка на комплектацию и закрытие.
-STEP_PLACES = ("tc", "kit", "shop", "qc", "stock", "ship", "send", "close")
+# ship, send, run и close делаются в самой карточке проекта: заявка на отгрузку, отправка на комплектацию, тираж КБ и закрытие.
+STEP_PLACES = ("tc", "kit", "shop", "qc", "stock", "ship", "send", "run", "close")
 
 # Слова главной кнопки карточки и её «Дальше» — одни (обход 26.12.2026).
 REQUEST_SHIPMENT = "Заявка на отгрузку"
@@ -39,6 +39,7 @@ SEND_TO_KITTING = "Отправить на комплектацию"
 ISSUE_TECHCARD = "Выпустить ТК"
 CLOSE_PROJECT = "Закрыть проект"
 REMAINDER = "Остаток {}: доделать или закрыть"
+SET_RUN = "Задать тираж "
 CLOSED_STAGES = ("Отгружено", *PROJECT_TERMINALS)
 
 Action = tuple[str, str]
@@ -66,32 +67,42 @@ def _ladder(stage: str, *, tc_ready: bool, kit_picked: bool, ordered: Decimal, m
 
 
 def next_actions(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool, ordered: Decimal, made: Decimal,
-                 shipped: Decimal, remainder: bool = False, to_send: bool = False, to_ship: bool = False) -> tuple[Action, ...]:
+                 shipped: Decimal, no_run: Sequence[str] = (), remainder: bool = False, to_send: bool = False,
+                 to_ship: bool = False) -> tuple[Action, ...]:
     """«Дальше» проекта — (слова, где он делается): то, что держит его завершение. Место: tc — техкарта проекта, kit —
     комплектация, shop — цех (ресурсное планирование), qc — ОТК, stock — склад ГП и отгрузка, ship — заявка на отгрузку, send —
-    отправка на комплектацию, close — закрытие проекта. Шагов нет — пусто; два шага — когда их делают разные люди сразу.
+    отправка на комплектацию, run — тираж КБ в карточке, close — закрытие проекта. Шагов нет — пусто; два шага — когда их делают разные люди сразу.
 
     По порядку (решения координатора 27.12.2026):
     1. весь тираж уехал — закрыть, какой бы этап ни стоял и что бы сверх тиража ни лежало на складе;
     2. весь тираж на складе ГП — отгрузить; ``to_ship`` (карточка того, кто оформляет отгрузку, и есть неупакованное) — теми же
        словами, что её кнопка: «Заявка на отгрузку». Пока делать ещё есть что, отгрузка части шаг проекта не заменяет;
+       «весь тираж» — только когда он задан у каждой КБ (``no_run`` — КБ без тиража): иначе сначала «Задать тираж КБ2», и
+       выпуск ТК этому не мешает;
     3. ``remainder`` (`remainder_open`) — сделанное уехало, а остаток никто не сдал: решает человек;
     4. ``to_send`` (`unsent_kbs`) — отправка на комплектацию идёт параллельно шагу этапа, поэтому названы оба, она первой;
        «Набрать комплект» при этом нечего: набирать ещё не отправили."""
     if terminal or stage in CLOSED_STAGES:
         return ()
-    if 0 < ordered <= shipped:
+    step = _ladder(stage, tc_ready=tc_ready, kit_picked=kit_picked, ordered=ordered, made=made, shipped=shipped)
+    if no_run and 0 < ordered <= made:
+        return ((SET_RUN + _some(no_run), "run"), *((step,) if step[1] == "tc" else ()))
+    if not no_run and 0 < ordered <= shipped:
         return ((CLOSE_PROJECT, "close"),)
-    if to_ship and made >= ordered:
+    if not no_run and to_ship and made >= ordered:
         return ((REQUEST_SHIPMENT, "ship"),)
     if 0 < ordered <= made:
         return ((f"Отгрузить {_number(made - shipped)} шт", "stock"),)
     if remainder:
         return ((REMAINDER.format(_number(ordered - made)), "close"),)
-    step = _ladder(stage, tc_ready=tc_ready, kit_picked=kit_picked, ordered=ordered, made=made, shipped=shipped)
     if to_send and not kit_picked:
         return ((SEND_TO_KITTING, "send"), *((step,) if step[0] and step[1] != "kit" else ()))
     return (step,) if step[0] else ()
+
+
+def _some(names: Sequence[str]) -> str:
+    """До трёх КБ — поимённо, дальше числом: строка списка не растягивается."""
+    return ", ".join(names[:3]) + (f" и ещё {len(names) - 3}" if len(names) > 3 else "")
 
 
 def next_action(stage: str, **facts: Any) -> Action:
@@ -105,11 +116,11 @@ def next_step(stage: str, **facts: Any) -> str:
     return next_action(stage, **facts)[0]
 
 
-def work_over(stage: str, *, terminal: bool, ordered: Decimal, shipped: Decimal) -> bool:
-    """Работы по проекту больше нет: отменён, этап «Отгружено» или весь тираж уехал. Одно правило для списка «Проекты» («Горят»,
+def work_over(stage: str, *, terminal: bool, all_shipped: bool) -> bool:
+    """Работы по проекту больше нет: отменён, этап «Отгружено» или весь тираж уехал (`ProjectFacts.all_shipped`). Одно правило для списка «Проекты» («Горят»,
     «Без срока», «Без техкарты», «ТК не проверены», «Ждут комплект») и главной («Сроки горят», «Задать дедлайн», «Выпустить ЭТК»,
     «Собрать ЭТК проекта»)."""
-    return terminal or stage in CLOSED_STAGES or 0 < ordered <= shipped
+    return terminal or stage in CLOSED_STAGES or all_shipped
 
 
 @dataclass(frozen=True)
@@ -205,13 +216,20 @@ class ProjectFacts:
     waiting_pack: Decimal = ZERO
     # КБ набора с тиражом: по ним решается «Остаток» (`remainder_open`).
     kbs: tuple[KbGoods, ...] = ()
+    # Живые КБ, которым тираж не задан: в суммах их нет, поэтому «весь тираж» без них сказать нельзя.
+    no_run: tuple[str, ...] = ()
+
+    @property
+    def all_made(self) -> bool:
+        """Весь тираж каждой КБ принят на склад ГП: делать больше нечего."""
+        return not self.no_run and 0 < self.ordered <= self.made
 
     @property
     def all_shipped(self) -> bool:
-        return 0 < self.ordered <= self.shipped
+        return not self.no_run and 0 < self.ordered <= self.shipped
 
     def work_over(self, stage: str) -> bool:
-        return work_over(stage, terminal=self.terminal, ordered=self.ordered, shipped=self.shipped)
+        return work_over(stage, terminal=self.terminal, all_shipped=self.all_shipped)
 
     @property
     def burning(self) -> bool:
@@ -231,7 +249,7 @@ class ProjectFacts:
                      remainder: bool = False, ships: bool = False) -> tuple[Action, ...]:
         """``ships`` — карточка человека, который оформляет отгрузку: у него кнопка «Заявка на отгрузку»."""
         return next_actions(stage.status, terminal=self.terminal, tc_ready=tc_ready, kit_picked=kit_picked,
-                            ordered=self.ordered, made=self.made, shipped=self.shipped, remainder=remainder,
+                            ordered=self.ordered, made=self.made, shipped=self.shipped, no_run=self.no_run, remainder=remainder,
                             to_send=to_send, to_ship=ships and self.waiting_pack > 0)
 
 
@@ -332,7 +350,8 @@ def project_facts(
         own_goods = goods_by_project.get(canon, [])
         ordered, made, shipped = made_and_shipped(kitset, own_goods)
         # Весь тираж уехал — срок выполнен: «осталось» считать нечему, как у закрытого.
-        done = terminal or 0 < ordered <= shipped
+        no_run = tuple(assembly.index for assembly in kitset.live_assemblies if assembly.run <= 0)
+        done = terminal or (not no_run and 0 < ordered <= shipped)
         result[kitset.project] = ProjectFacts(
             deadline=deadline,
             work_days_left=None if done else work_days_left(deadline, today, holidays, weekdays),
@@ -342,7 +361,7 @@ def project_facts(
             terminal=terminal,
             over_shipped=shipped_above_run(kitset, own_goods),
             waiting_pack=waiting_to_pack(kitset, own_goods),
-            kbs=_kb_goods(kitset, own_goods),
+            kbs=_kb_goods(kitset, own_goods), no_run=no_run,
         )
     return result
 
