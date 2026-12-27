@@ -12,14 +12,25 @@ export function shortKbNames(names: string[]): string[] {
   return cut >= 8 && known.every((name) => name.length > cut) ? known.map((name) => name.slice(cut)) : names;
 }
 
+/** Чем КБ узнаётся на экране: индекс, а у второй с тем же индексом (расчёт может назвать его дважды) — ещё и место. */
+export function kbIds(assemblies: KitsetAssembly[]): string[] {
+  const seen = new Map<string, number>();
+  return assemblies.map(({ index }) => {
+    const count = (seen.get(index) ?? 0) + 1;
+    seen.set(index, count);
+    return count > 1 ? `${index}\u0000${count}` : index;
+  });
+}
+
 export type KbMarks = { stale: boolean; unsaved: number };
 const STALE = "заявка отличается от спецификации";
 const UNSAVED = "есть несохранённые строки";
 
 /** Список КБ проекта слева; на планшете и телефоне — поле выбора с «‹» и «›» (`KbPick`). */
 export function KbRail({ assemblies, current, marks, pick }: {
-  assemblies: KitsetAssembly[]; current: string; marks: (assembly: KitsetAssembly) => KbMarks; pick: (index: string) => void;
+  assemblies: KitsetAssembly[]; current: string; marks: (assembly: KitsetAssembly) => KbMarks; pick: (id: string) => void;
 }) {
+  const ids = kbIds(assemblies);
   const names = shortKbNames(assemblies.map((assembly) => assembly.name));
   const all = assemblies.map(marks);
   return <nav className="ps-rail" aria-label="КБ проекта">
@@ -28,10 +39,10 @@ export function KbRail({ assemblies, current, marks, pick }: {
       <ul className="ps-rail-list">
         {assemblies.map((assembly, i) => {
           const said = [assembly.excluded ? "снята с заказа" : "", all[i].stale ? STALE : "", all[i].unsaved ? UNSAVED : ""].filter(Boolean);
-          return <li key={assembly.index}>
-            <button type="button" className={assembly.excluded ? "ps-kb is-off" : "ps-kb"} aria-current={assembly.index === current}
+          return <li key={ids[i]}>
+            <button type="button" className={assembly.excluded ? "ps-kb is-off" : "ps-kb"} aria-current={ids[i] === current}
               aria-label={[assembly.index, assembly.name, countLabel(assembly.components.length, ["позиция", "позиции", "позиций"]), ...said].filter(Boolean).join(", ")}
-              title={[assembly.name, ...said].filter(Boolean).join(" — ")} onClick={() => pick(assembly.index)}>
+              title={[assembly.name, ...said].filter(Boolean).join(" — ")} onClick={() => pick(ids[i])}>
               <b>{assembly.index}</b>
               <span className="ps-kb-name">{names[i]}</span>
               <span className="ps-dots">{all[i].unsaved > 0 && <i className="ps-dot is-lost" />}{all[i].stale && <i className="ps-dot" />}</span>
@@ -50,14 +61,15 @@ export function KbRail({ assemblies, current, marks, pick }: {
 
 export function KbPick({ assemblies, current, marks, pick }: Parameters<typeof KbRail>[0]) {
   const names = shortKbNames(assemblies.map((assembly) => assembly.name));
-  const at = assemblies.findIndex((assembly) => assembly.index === current);
-  const step = (by: number) => { const next = assemblies[at + by]; if (next) pick(next.index); };
+  const ids = kbIds(assemblies);
+  const at = ids.indexOf(current);
+  const step = (by: number) => { const next = ids[at + by]; if (next) pick(next); };
   return <div className="ps-pick">
     <button type="button" className="secondary" aria-label="Предыдущая КБ" disabled={at <= 0} onClick={() => step(-1)}>‹</button>
     <select aria-label="КБ проекта" value={current} onChange={(event) => pick(event.target.value)}>
       {assemblies.map((assembly, i) => {
         const mark = marks(assembly);
-        return <option key={assembly.index} value={assembly.index}>
+        return <option key={ids[i]} value={ids[i]}>
           {[assembly.index, names[i], `${assembly.components.length} поз.`, assembly.excluded ? "снята" : "",
             mark.unsaved ? "не сохранено" : "", mark.stale ? "заявка отличается" : ""].filter(Boolean).join(" · ")}
         </option>;

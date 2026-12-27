@@ -22,7 +22,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.fulfillment.application import (
     BindLotCommand, CreateFulfillmentCommand, active_kit_reserves, bind_lot,
-    create_fulfillment,
+    create_fulfillment, kit_requests_of,
 )
 from app.modules.fulfillment.domain import FulfillmentLine
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow, SqlAlchemyFulfillmentUnitOfWork
@@ -31,6 +31,7 @@ from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot, Kit
 from app.modules.warehouse.domain import StockLot
 from app.shared.persistence import create_schema
 from app.workflows import kitset_reserve
+from app.workflows.project_kitset import issue_from_kitset
 from tests.factories import Actor
 
 NOW = datetime(2026, 12, 27, 10, 0)
@@ -201,6 +202,85 @@ def test_two_rows_of_one_article_saved_at_once_leave_the_reserve_of_both(stand):
     (want,) = kitset_reserve.row_wants(stored).values()
     reserved, held = state(stand, item)
     assert reserved == held["801К.1"] == want.batch
+
+
+def sent(stand, project):
+    """«Отправить на комплектацию» as the API does it: the kit takes the reserve over, then the rows are synced."""
+    with stand.cards() as uow:
+        kitset = uow.kitsets.get(project)
+    issue_from_kitset(kitset, date(2027, 1, 15), BY, NOW, stand.stock, indexes=["КБ1"])
+    assert kitset_reserve.resync_project(project, BY, NOW, stand.cards, stand.stock) == ""
+
+
+def settled(stand, item, project):
+    """One need, held once: the kit request alone holds the lot — 50 м — and no techcard reserve stands next to it."""
+    reserved, held = state(stand, item)
+    assert project not in held and reserved == sum(held.values()) == Decimal("50")
+
+
+def resync(stand, project, factory):
+    with stand.cards() as uow:
+        kitset = uow.kitsets.get(project)
+    return kitset_reserve.sync_rows(project, kitset, [kitset_reserve.row_key("КБ1", ART)], BY, NOW, factory)
+
+
+def test_a_send_that_starts_while_the_reserve_is_written_waits_and_takes_it_over(stand):
+    """Первой — правка: резерв пишется под замком проекта, заявка создаётся после него и забирает его."""
+    item = shelf(stand, "500")
+    card(stand, "801К.1", item)
+    sending = threading.Thread(target=sent, args=(stand, "801К.1"))
+
+    def start_and_see_it_wait():
+        sending.start()
+        sending.join(2)
+        assert sending.is_alive()  # the creation of the request waits for our transaction
+        with stand.stock() as uow:
+            assert not uow.fulfillment.list(limit=10)
+
+    factory, raced = between_read_and_write(stand, start_and_see_it_wait)
+    assert resync(stand, "801К.1", factory) == [] and raced == [True]
+    sending.join(60)
+    assert not sending.is_alive()
+    settled(stand, item, "801К.1")
+
+
+def test_a_reserve_written_after_a_send_holds_nothing_next_to_the_request(stand):
+    """Первой — отправка: заявка уже есть, когда резерв берёт замок проекта."""
+    item = shelf(stand, "500")
+    card(stand, "801К.1", item)
+    resync(stand, "801К.1", stand.stock)
+    done = []
+
+    def factory():
+        # The second transaction of `sync_rows` is the one that writes: the send commits right before it.
+        if len(done) == 1:
+            sent(stand, "801К.1")
+        done.append(True)
+        return stand.stock()
+
+    assert resync(stand, "801К.1", factory) == []
+    settled(stand, item, "801К.1")
+
+
+def test_an_edit_of_the_row_and_a_send_at_once(stand):
+    item = shelf(stand, "500")
+    for turn in range(4):
+        project = f"80{turn}К.1"
+        card(stand, project, item)
+        resync(stand, project, stand.stock)
+        failed = together(
+            lambda: kitset_reserve.save_rows(
+                project, [{"index": "КБ1", "art": ART, "pos": 0, "per": "4"}], BY, NOW, stand.cards, stand.stock),
+            lambda: sent(stand, project))
+        # The send may be refused («состав изменился»); whoever won, the project holds the need of the row once.
+        assert failed[0] is None or isinstance(failed[0], kitset_reserve.ConcurrentKitsetUpdate), failed
+        reserved, held = state(stand, item)
+        assert reserved == sum(held.values())
+        with stand.stock() as uow:
+            kits = kit_requests_of(uow.fulfillment.for_project(project), project)
+            lines = sum((line.reserved for kit in kits.values() for line in kit.lines), Decimal("0"))
+        assert not (kits and held.get(project)), (failed, held)
+        assert held.get(project, Decimal("0")) + lines <= Decimal("70")
 
 
 def test_a_returned_kb_and_a_storekeeper_taking_the_same_lot(stand):

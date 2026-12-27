@@ -12,7 +12,7 @@ export type CardStaleKit = StaleKitRequest & {
   marks?: number; other_names?: string[]; old_quantities?: boolean; only_marks?: boolean; changes?: KitChange[];
 };
 /** Заявка КБ, чей тираж уже целиком принят на склад ГП: отличается от спецификации, но пересчитывать нечего. */
-export type MadeKit = { index: string; no: string; status: string };
+export type MadeKit = { index: string; no: string; status: string; only_marks?: boolean };
 
 /** Пересчёт этой заявки сервер примет: комплект ещё набирается и в нём есть что набирать. */
 export const canRecount = (kit: CardStaleKit) => kit.resizable && !kit.only_marks;
@@ -25,6 +25,20 @@ export function shortList(items: string[]): string {
   return items.slice(0, NAMES_SHOWN).join(", ") + (rest > 0 ? ` и ещё ${rest}` : "");
 }
 export const shortNames = (names: string[]) => shortList(names.map((name) => `«${name}»`));
+
+/** Изготовленные КБ: пересчитывать нечего; заявку, где осталась одна маркировка, отменяют — иначе она висит на доске. */
+export function MadeKits({ kits }: { kits: MadeKit[] }) {
+  const list = (items: MadeKit[]) => items.map((kit) => `${kit.index} (${kit.no})`).join(", ");
+  const plain = kits.filter((kit) => !kit.only_marks), marks = kits.filter((kit) => kit.only_marks);
+  return <>
+    {plain.length > 0 && <p className="ps-quiet">
+      {plain.length > 1 ? "Изготовлены" : "Изготовлена"} целиком: {list(plain)} — {plain.length > 1 ? "заявки отличаются" : "заявка отличается"} от спецификации, но пересчитывать {plain.length > 1 ? "их" : "её"} не нужно.
+    </p>}
+    {marks.length > 0 && <p className="ps-quiet">
+      {marks.length > 1 ? "Изготовлены" : "Изготовлена"} целиком: {list(marks)} — в наборе только маркировка, набирать нечего. Отмените {marks.length > 1 ? "заявки" : "заявку"} в «Комплектации», иначе {marks.length > 1 ? "они останутся" : "она останется"} на доске.
+    </p>}
+  </>;
+}
 
 /** Почему заявку КБ надо пересчитать: старые количества, прежние наименования, лишняя маркировка. */
 export function StaleReason({ kit }: { kit: CardStaleKit }) {

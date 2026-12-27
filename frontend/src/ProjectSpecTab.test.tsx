@@ -462,7 +462,7 @@ const openKb = (index: string) => fireEvent.click(within(rail()).getByRole("butt
 describe("SpecTab — несколько строк одного артикула", () => {
   const lot = { lot_id: "l1", warehouse: "ЦАР", grn: "PPM.26.000003", package: "" };
   const twins = (second: Record<string, unknown> = {}) => ({ ...card, assemblies: [{ ...assembly, components: [
-    twin({ per: "0.48", lot, reserve: { ...lot, quantity: "14.4", unit: "м" } }), twin({ per: "0.24", lot, name: "Провод Б", lot_from: 0, ...second }),
+    twin({ per: "0.48", lot, reserve: { ...lot, quantity: "9.6", total: "14.4", unit: "м" } }), twin({ per: "0.24", lot, name: "Провод Б", lot_from: 0, ...second }),
   ] }] }) as unknown as KitsetCard;
 
   it("ГРН первой строки держит обе: числа с запятой и единицей, у второй — «общий с первой строкой»", async () => {
@@ -479,7 +479,7 @@ describe("SpecTab — несколько строк одного артикул�
 
   it("резерв меньше нужды обеих строк — ячейка отмечена", () => {
     const short = twins();
-    (short.assemblies[0].components[0].reserve as { quantity: string }).quantity = "9.6";
+    (short.assemblies[0].components[0].reserve as unknown as { total: string }).total = "9.6";
     show({ card: short });
     expect(screen.getByRole("button", { name: /резерв 9,6 из 14,4/ })).toHaveClass("is-short");
   });
@@ -488,6 +488,14 @@ describe("SpecTab — несколько строк одного артикул�
     show({ card: twins({ lot: null, lot_from: undefined }) });
     expect(screen.getByText("ГРН выбирают в первой строке")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /PPM|выбрать/ })).toHaveLength(1);
+  });
+
+  it("вторая строка, которую первая не покрывает: ячейка говорит почему", () => {
+    const view = show({ card: twins({ lot: null, lot_from: undefined, unit: "шт" }) });
+    expect(screen.getByText("своя единица (шт) — резерв не ставится, партию выберите при наборе")).toBeInTheDocument();
+    view.unmount();
+    show({ card: twins({ lot: null, lot_from: undefined, tolling: true }) });
+    expect(screen.getByText("давальческий материал — со склада не берётся")).toBeInTheDocument();
   });
 
   it("неверные числа обеих строк: у каждой свой текст, введённое названо, ячейка указывает на свой отказ", async () => {
@@ -527,6 +535,16 @@ describe("SpecTab — список КБ", () => {
     expect(within(rail()).getByRole("button", { name: /^КБ7,/ })).toHaveAttribute("aria-current", "true");
     fireEvent.click(screen.getByRole("button", { name: "Следующая КБ" }));
     expect(screen.getByLabelText("На 1 шт ART-8")).toBeInTheDocument();
+  });
+
+  it("две сборки с одним индексом: в списке обе, открываются обе", () => {
+    const [first, second] = many(2);
+    show({ card: { ...card, assemblies: [{ ...first, components: [] }, { ...second, index: "КБ1" }] } as unknown as KitsetCard });
+    expect(screen.getByText("В сборке нет позиций.")).toBeInTheDocument();
+    fireEvent.click(within(rail()).getAllByRole("button", { name: /^КБ1,/ })[1]);
+    expect(screen.getByLabelText("На 1 шт ART-2")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Предыдущая КБ" }));
+    expect(screen.queryByLabelText("На 1 шт ART-2")).toBeNull();
   });
 
   it("у проекта с одной КБ списка нет", () => {
@@ -612,6 +630,12 @@ describe("SpecTab — заявки, которые отличаются", () => 
     expect(screen.queryByRole("button", { name: /Пересчитать \d/ })).toBeNull();  // к пересчёту одна КБ7 — из неё самой
     openKb("КБ16");
     expect(screen.queryByRole("button", { name: /Пересчитать/ })).toBeNull();
+  });
+
+  it("изготовленная КБ, где в заявке одна маркировка: совет отменить заявку остаётся", () => {
+    show18({ kit_made: [{ index: "КБ16", no: "REQ-16", status: "Новая", only_marks: true }] });
+    expect(screen.getByText(/КБ16 \(REQ-16\) — в наборе только маркировка, набирать нечего\. Отмените заявку в «Комплектации», иначе она останется на доске/)).toBeInTheDocument();
+    expect(screen.queryByText(/пересчитывать её не нужно/)).toBeNull();
   });
 
   it("два ответа карточки подряд: пересчитанная в другом окне заявка уходит из полосы, выбранная КБ остаётся", () => {

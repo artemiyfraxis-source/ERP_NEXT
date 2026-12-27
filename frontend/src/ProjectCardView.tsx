@@ -376,7 +376,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     ...(canEdit && (card.calc_source || card.folder_url) ? [{ label: pullingKd ? "Подтягиваю КД…" : "Подтянуть КД из папки", run: () => void pullKd(), disabled: pullingKd }] : []),
     ...(canEdit && card.calc_source ? [{ label: refreshing ? "Читаю расчёт…" : "Обновить из расчёта", run: () => void refresh(), disabled: refreshing }] : []),
     ...(canRequest && card.calc_source ? [{ label: "Оформить заявку из расчёта", run: () => openSection("newrequest", { calc_url: card.calc_source, calc_project: card.project }) }] : []),
-    ...(canEdit && primary?.label !== "Отправить на комплектацию" && kitLeft ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
+    ...(canEdit && primary?.label !== "Отправить на комплектацию" ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
     ...(managesShipping && primary?.label !== "Заявка на отгрузку" && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
     ...(canEdit ? [{ label: "Ссылка на папку проекта…", run: () => setFolderOpen(true) }] : []),
     // Удаление — только там, где пройдёт: сервер заранее говорит, что держит проект. Старый ответ без этих полей — как раньше, решает сервер.

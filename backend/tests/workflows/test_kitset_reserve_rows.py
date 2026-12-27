@@ -14,6 +14,7 @@ from app.modules.shipping.infrastructure import FinishedGoodRow
 from app.modules.techcards.kitsets import KitComponent, KitLot
 from app.modules.warehouse.domain import StockLot
 from app.workflows import kitset_reserve
+from tests.factories import Actor as KitActor
 from tests.workflows.test_kitset_reserve import (  # noqa: F401 — fixture
     ART, PROJECT, _marked_card, assert_clean, binding, env, lot, put, reserves, stored,
 )
@@ -90,6 +91,53 @@ def test_the_reserve_and_the_kit_cover_every_row_of_the_article(env, names):
     assert sum(line.requirement for line in request.lines) == need == sum(line.reserved for line in request.lines)
     assert request.fully_reserved and held(engine) == [] and stored(shelf).reserved == need  # taken over, not doubled
     assert_clean(engine)
+
+
+def test_every_row_of_a_shared_lot_shows_its_own_share_of_the_reserve(env):
+    """Экран прежней сборки знает только `quantity`: «20 из 20» и «15 из 30», а не «35 из 20»."""
+    client, _engine = env
+    rows_of(part("2"), part("3"))
+    shelf = lot("FRX.26.0000001", "35")
+    put(shelf)
+    edit(client, 0, lot=shelf)
+    assert [(row["reserve"]["quantity"], row["reserve"]["total"]) for row in rows(client)] == [("20", "35"), ("15", "35")]
+
+
+def test_a_single_row_shows_its_reserve_as_before(env):
+    client, _engine = env
+    rows_of(part("2"))
+    shelf = lot("FRX.26.0000001", "100")
+    put(shelf)
+    edit(client, 0, lot=shelf)
+    assert rows(client)[0]["reserve"] == {
+        "quantity": "20", "unit": "шт", "lot_id": str(shelf.id), "warehouse": "ЦАР", "grn": shelf.grn, "package": ""}
+    assert not {"lot_from", "tolling"} & set(rows(client)[0])
+
+
+@pytest.mark.parametrize("picked", [False, True])
+def test_two_assemblies_with_one_index_stay_two(env, picked):
+    """ЗКЗ с двумя строками одного индекса: состав достаётся последней, первая пустая. Правка не делает из них копии."""
+    client, _engine = env
+    shelf = lot("FRX.26.0000001", "100")
+    put(shelf)
+    with app.state.techcards_uow_factory() as uow:
+        stored_card = uow.kitsets.get(PROJECT)
+        first, *rest = stored_card.assemblies
+        full, empty = replace(first, components=(part("2"), part("3"))), replace(first, name="Жгут, первая строка", components=())
+        pair = (full, empty) if picked else (empty, full)  # ГРН по месту сервер пишет в первую сборку индекса
+        uow.kitsets.save(replace(stored_card, version=stored_card.version + 1, assemblies=(*pair, *rest)))
+        uow.commit()
+
+    cells = {"pos": 0, "lot": binding(shelf)} if picked else {"per": "4"}
+    answer = client.put(f"{URL}/lines", json={"edits": [{"index": "КБ1", "art": ART, **cells}]})
+
+    assert answer.status_code == 200, answer.text
+    with app.state.techcards_uow_factory() as uow:
+        after = uow.kitsets.get(PROJECT).assemblies
+    assert after[0 if not picked else 1] == empty and after[2:] == tuple(rest)
+    changed = after[1 if not picked else 0]
+    assert len(changed.components) == 2 and changed.name == full.name
+    assert [row.lot.grn if row.lot else None for row in changed.components] == [shelf.grn if picked else None] * 2
 
 
 def test_a_short_lot_holds_what_it_has_and_the_kit_waits_for_the_rest_only(env):
@@ -229,6 +277,21 @@ def test_a_kb_already_made_is_not_offered_for_a_recount(env):
     assert edit(client, 0, per="7")["kits"] == []
 
 
+def test_a_made_kb_with_only_marks_in_its_request_says_so(env):
+    client, _engine = env
+    mark = KitComponent("Маркировка 2/1мм", "ТУТ", name="Маркировка 2/1мм", per_unit=Decimal("4"))
+    rows_of(replace(mark, article="Провод"))
+    send(client)
+    with app.state.fulfillment_uow_factory() as uow:  # a request made before marks left the kit
+        (request,) = [item for item in uow.fulfillment.list(limit=10) if "КБ1" in item.purpose]
+        uow.fulfillment.add(replace(request, version=request.version + 1, lines=tuple(
+            replace(line, article=mark.article, name=mark.name) for line in request.lines)))
+        uow.commit()
+    rows_of(mark)
+    accept("10")
+    assert card(client)["kit_made"] == [{"index": "КБ1", "no": "REQ.26.0000001", "status": "Новая", "only_marks": True}]
+
+
 def test_two_assemblies_under_one_kb_number_are_never_called_made():
     from types import SimpleNamespace
 
@@ -251,6 +314,33 @@ def test_the_send_window_is_told_that_the_project_is_closed(env):
     ), app.state.production_uow_factory)
     assert client.get(f"{URL}/issue").json()["closed"] == "Отменён"
     assert send(client)["created"]  # soft: the person is warned, not refused
+
+
+def test_a_retry_after_a_send_holds_nothing_next_to_the_request(env, monkeypatch):
+    """Между попытками КБ ушла на комплектацию и забрала резерв: повтор видит заявку и второй раз партию не занимает."""
+    from sqlalchemy.orm.exc import StaleDataError
+
+    client, engine = env
+    shelf = lot("FRX.26.0000001", "100")
+    put(shelf)
+    rows_of(part("2"))
+    edit(client, 0, lot=shelf)
+    hold, calls = kitset_reserve.hold_kit_reserve, []
+
+    def sent_meanwhile(command, uow):
+        calls.append(command)
+        if len(calls) == 1:
+            monkeypatch.setattr(kitset_reserve, "hold_kit_reserve", hold)
+            send(client)
+            raise StaleDataError("lot moved")
+        return hold(command, uow)
+
+    monkeypatch.setattr(kitset_reserve, "hold_kit_reserve", sent_meanwhile)
+    with app.state.techcards_uow_factory() as uow:
+        stored_card = uow.kitsets.get(PROJECT)
+    kitset_reserve.sync_rows(PROJECT, stored_card, None, KitActor(name="Т", department="П"), NOW, app.state.fulfillment_uow_factory)
+    assert held(engine) == [] and stored(shelf).reserved == Decimal("20") == sum(line.reserved for line in request_lines().lines)
+    assert_clean(engine)
 
 
 def test_a_save_that_met_a_storekeepers_move_of_the_lot_is_counted_again(env, monkeypatch):

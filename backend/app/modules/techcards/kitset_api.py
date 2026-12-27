@@ -471,15 +471,17 @@ def _card(request: Request, kitset: Kitset) -> dict:
                     "warehouse": component.lot.warehouse, "grn": component.lot.grn,
                     "package": component.lot.package,
                 },
-                "reserve": _reserve_json(reserves.get(reserve_flow.row_key(assembly.index, component.article))),
+                "reserve": _reserve_json(*held[pos]),
                 # A mark the shop prints itself: the row stays, the screen says it is not picked. The rule of
                 # `kit_marks_cleanup`; a row with a bound ГРН is a normal position.
                 "printer_mark": component.lot is None and is_printed_mark(component.article, component.name),
                 "pos": pos,
                 # The row takes the ГРН of the article's first row (its place): one reserve covers both.
                 **({"lot_from": leads[pos]} if pos in leads else {}),
+                **({"tolling": True} if component.tolling else {}),  # the customer's material: never from our stock
             } for pos, component in enumerate(assembly.components)],
-        } for assembly in kitset.assemblies for leads in (reserve_flow.lot_leads(assembly, units),)],
+        } for assembly in kitset.assemblies
+          for leads, held in ((reserve_flow.lot_leads(assembly, units), reserve_flow.row_reserves(assembly, reserves, units)),)],
         # Открытые заявки на комплектацию со старым количеством: пересчитаны где угодно — здесь их больше нет.
         "kit_stale": stale,
         # Те же расхождения у КБ, чей тираж уже целиком принят на склад ГП: пересчитывать нечего, только сказать.
@@ -510,7 +512,8 @@ def _told_apart(kitset: Kitset, kits, requests, goods, units) -> tuple[list[dict
     for kit in kits:
         kb = item_index_key(kit["index"])
         if kb in made:
-            done.append({"index": kit["index"], "no": kit["no"], "status": kit["status"]})  # no number: finished goods may be closed to the reader
+            done.append({"index": kit["index"], "no": kit["no"], "status": kit["status"],  # no number: finished goods may be closed to the reader
+                         **({"only_marks": True} if kit.get("only_marks") else {})})
             continue
         open_.append({**kit, "changes": [
             {**item, "was": _number(item["was"]), "need": _number(item["need"])} for item in changes.get(kb, [])]})
@@ -525,13 +528,16 @@ def _kit_names(kitset: Kitset, requests) -> list[dict[str, Any]]:
         return []
 
 
-def _reserve_json(reserves) -> dict | None:
-    """What the row's ГРН holds for its КБ right now (the techcard reserve); None — nothing held."""
+def _reserve_json(reserves, share: Decimal | None = None) -> dict | None:
+    """What the row's ГРН holds for its КБ right now (the techcard reserve); None — nothing held. Of rows that share one
+    ГРН each shows its `share`, `total` is all of it: a screen that knows no `total` reads every row right too."""
     if not reserves:
         return None
     first = reserves[0]
+    total = sum((item.quantity for item in reserves), Decimal("0"))
     return {
-        "quantity": _number(sum((item.quantity for item in reserves), Decimal("0"))), "unit": first.unit,
+        "quantity": _number(total if share is None else share), "unit": first.unit,
+        **({} if share is None else {"total": _number(total)}),
         "lot_id": str(first.lot_id), "warehouse": first.warehouse, "grn": first.grn, "package": first.package,
     }
 

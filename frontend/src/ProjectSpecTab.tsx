@@ -12,14 +12,14 @@ import {
 } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { AutoTextarea } from "./AutoTextarea";
-import { countLabel, formatNumber, formatQty, plural } from "./format";
+import { countLabel, formatNumber, formatQty, plural, unitConflict } from "./format";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
 import { formatServerClock, shopNow, shopToday } from "./serverTime";
 import { projectSpecApi, specSaves, type KitRequestNames } from "./projectSpecApi";
-import { KbPick, KbRail } from "./ProjectSpecRail";
-import { canRecount, RecountWindow, REQUESTS, shortList, shortNames, StaleReason, type CardStaleKit, type MadeKit } from "./ProjectSpecRecount";
+import { kbIds, KbPick, KbRail } from "./ProjectSpecRail";
+import { canRecount, MadeKits, RecountWindow, REQUESTS, shortList, shortNames, StaleReason, type CardStaleKit, type MadeKit } from "./ProjectSpecRecount";
 import { useFormDraft } from "./formDrafts";
 import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
 
@@ -44,12 +44,22 @@ export function lotLabel(lot: KitsetLot | null, reserve: KitsetReserve | null | 
   if (!lot?.grn) return "";
   const grn = `${lot.grn}${lot.package ? ` / ${lot.package}` : ""}`;
   return reserve && reserve.grn === lot.grn
-    ? `${grn} · резерв ${formatNumber(reserve.quantity)} из ${formatQty(batch, unit)}`
+    ? `${grn} · резерв ${formatNumber(heldBy(reserve))} из ${formatQty(batch, unit)}`
     : `${grn} · резерв при комплектации`;
 }
 
 /** `lot_from` — место первой строки артикула, чей ГРН держит и эту строку (один резерв на все). */
-type SpecComponent = KitsetComponent & { lot_from?: number };
+type SpecComponent = KitsetComponent & { lot_from?: number; tolling?: boolean };
+/** Сколько держит ГРН: у строк с общим ГРН `quantity` — доля строки, `total` — всё вместе. */
+const heldBy = (reserve: KitsetReserve) => (reserve as KitsetReserve & { total?: string }).total ?? reserve.quantity;
+
+/** Вторая строка артикула без своего ГРН: почему ячейка его не предлагает. */
+function noLotReason(component: SpecComponent, lead: SpecComponent) {
+  if (component.printer_mark) return "в набор не идёт";
+  if (component.tolling) return "давальческий материал — со склада не берётся";
+  if (unitConflict(component.unit, lead.unit)) return `своя единица (${component.unit}) — резерв не ставится, партию выберите при наборе`;
+  return "ГРН выбирают в первой строке";
+}
 /** Строки одного артикула в КБ; у каждой, кроме первой, ГРН не выбирают. */
 const twinsOf = (assembly: KitsetAssembly, art: string) => assembly.components.filter((item) => item.art === art);
 const placeOf = (assembly: KitsetAssembly, component: KitsetComponent) => Math.max(assembly.components.indexOf(component), 0);
@@ -195,7 +205,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   }
   // Открытая КБ: первая с несохранёнными строками прошлого раза, иначе первая в заказе.
   const [kb, setKb] = useState(() => Object.keys(failuresRef.current)[0]?.split("\u0000")[0] ?? "");
-  const current = card.assemblies.find((item) => item.index === kb) ?? card.assemblies.find((item) => !item.excluded) ?? card.assemblies[0];
+  const ids = kbIds(card.assemblies);
+  const idOf = (assembly: KitsetAssembly) => ids[card.assemblies.indexOf(assembly)];
+  const current = card.assemblies[ids.indexOf(kb)] ?? card.assemblies.find((item) => !item.excluded) ?? card.assemblies[0];
   useEffect(() => {
     if (Object.keys(failuresRef.current).length) setFailures({ ...failuresRef.current });
     if (orphansRef.current.length) setOrphans([...orphansRef.current]);
@@ -241,7 +253,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   }
   useEffect(() => flush, []);
   /** Другая КБ: таблица прежней уходит с экрана, правка в её ячейке — в очередь сохранений, отклонённые строки остаются. */
-  function pickKb(index: string) { flush(); setKb(index); }
+  function pickKb(id: string) { flush(); setKb(id); }
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (unsaved()) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("beforeunload", warn);
@@ -566,9 +578,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         const text = lotText(assembly, component);
         const twins = twinsOf(assembly, component.art);
         if (twins[0] !== component) {
-          return <span className="ps-lot-shared">{component.lot_from !== undefined || !text ? text || "ГРН выбирают в первой строке" : text}</span>;
+          return <span className="ps-lot-shared">{text || noLotReason(component, twins[0])}</span>;
         }
-        const reserved = component.reserve && draftOf(assembly, component).lot?.grn === component.reserve.grn ? toQuantity(component.reserve.quantity) : null;
+        const reserved = component.reserve && draftOf(assembly, component).lot?.grn === component.reserve.grn ? toQuantity(heldBy(component.reserve)) : null;
         const [grn, held] = text.split(" · ");
         return <button type="button" className={reserved !== null && reserved < needOf(assembly, component) ? "secondary small ps-lot is-short" : "secondary small ps-lot"}
           disabled={!editable(assembly)} aria-label={`${text || "выбрать со склада"}${twins.length > 1 ? ` — ${component.art}, на ${twins.length} строки` : ""}`} onClick={() => setPicking({ assembly, component })}>
@@ -603,14 +615,12 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     </div>)}</div>}
     {elsewhere && <div className="ps-strip">
       <b>{jumps.length > 1 ? `Заявки ${jumps.length} КБ отличаются от спецификации` : "Заявка другой КБ отличается от спецификации"}</b>
-      <span className="ps-jumps">{jumps.map((assembly) => <button key={assembly.index} type="button" className="link-button" onClick={() => pickKb(assembly.index)}>{assembly.index}</button>)}</span>
+      <span className="ps-jumps">{jumps.map((assembly) => <button key={assembly.index} type="button" className="link-button" onClick={() => pickKb(idOf(assembly))}>{assembly.index}</button>)}</span>
       {canEdit && recountable.length > 1 && <button type="button" className="secondary small" disabled={Boolean(recounting)} onClick={() => setBulk(recountable)}>
         Пересчитать {recountable.length} {plural(recountable.length, ["заявку", "заявки", "заявок"])}…
       </button>}
     </div>}
-    {made.length > 0 && <p className="ps-quiet">
-      {made.length > 1 ? "Изготовлены" : "Изготовлена"} целиком: {made.map((kit) => `${kit.index} (${kit.no})`).join(", ")} — {made.length > 1 ? "заявки отличаются" : "заявка отличается"} от спецификации, но пересчитывать {made.length > 1 ? "их" : "её"} не нужно.
-    </p>}
+    <MadeKits kits={made} />
     {bulk && <RecountWindow project={card.project} kits={bulk} done={bulkDone} close={() => setBulk(null)} run={() => void recount(bulk)} />}
     {picking && <LotPicker project={card.project} component={picking.component} batch={needOf(picking.assembly, picking.component)}
       parts={sharers(picking.assembly, picking.component).map((item) => ({ name: draftOf(picking.assembly, item).name || item.art, batch: batchOf(picking.assembly, item) }))}
@@ -622,9 +632,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         return failure;
       }} />}
     {current && <div className={many ? "ps-body" : "ps-body is-single"}>
-      {many && <KbRail assemblies={card.assemblies} current={current.index} marks={marks} pick={pickKb} />}
+      {many && <KbRail assemblies={card.assemblies} current={idOf(current)} marks={marks} pick={pickKb} />}
       <div className={current.excluded ? "ps-main kb-off" : "ps-main"}>
-        {many && <KbPick assemblies={card.assemblies} current={current.index} marks={marks} pick={pickKb} />}
+        {many && <KbPick assemblies={card.assemblies} current={idOf(current)} marks={marks} pick={pickKb} />}
         <div className="ps-head">
           <h2>{current.excluded ? <><span className="kb-off-name">{current.index} · {current.name}</span> <ExcludedMark index={current.index} excluded={current.excluded} /></>
             : [current.index, current.name].filter(Boolean).join(" · ")}</h2>
@@ -647,7 +657,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         </span></div>)}
         {failureList(current)}
         <DataTable
-          key={current.index}
+          key={idOf(current)}
           rows={current.components.map((component) => ({ assembly: current, component }))}
           columns={specColumns}
           rowKey={({ component }) => key(current, component)}

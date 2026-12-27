@@ -48,6 +48,7 @@ from app.modules.techcards.kitsets import (
     KitAssembly, Kitset, KitComponent, KitLot, KitsetNotFound, component_unit, is_printed_mark, is_printer_consumable,
     KitsetVersionConflict, index_key, issue_tasks, project_key,
 )
+from app.shared.advisory_lock import lock_project_run
 from app.shared.identity import Actor
 from app.shared.persistence import lost_race
 
@@ -132,6 +133,28 @@ def row_wants(kitset: Kitset | None, reference_units: Mapping[str, str] | None =
     return wants
 
 
+def row_reserves(
+    assembly: KitAssembly, held: Mapping[RowKey, list[KitReserve]], reference_units: Mapping[str, str] | None = None,
+) -> dict[int, tuple[list[KitReserve], Decimal | None]]:
+    """For the card: place of a row → (the reserves of its article, how much of them falls on the row). Rows that take one
+    ГРН are filled in order, so every cell reads «its share of its need»; None — the row shares with no one."""
+    leads = lot_leads(assembly, reference_units)
+    shared = {*leads, *leads.values()}
+    left: dict[int, Decimal] = {}
+    found: dict[int, tuple[list[KitReserve], Decimal | None]] = {}
+    for place, row in enumerate(assembly.components):
+        reserves = held.get(row_key(assembly.index, row.article)) or []
+        if not reserves or place not in shared:
+            found[place] = reserves, None
+            continue
+        lead = leads.get(place, place)
+        rest = left.setdefault(lead, sum((item.quantity for item in reserves), Decimal("0")))
+        share = min(rest, row.batch(assembly.run, unit=component_unit(row, reference_units)))
+        left[lead] = rest - share
+        found[place] = reserves, share
+    return found
+
+
 def lot_leads(assembly: KitAssembly, reference_units: Mapping[str, str] | None = None) -> dict[int, int]:
     """For the card: place of a row → place of the article's first row whose ГРН it takes. Rows with a ГРН picker of their
     own (every first row) are not listed."""
@@ -150,13 +173,18 @@ def _with_picked_lots(
 ) -> Kitset:
     """The ГРН a person has just picked (or cleared) in one row goes to the other rows of the article that take it, so the
     kit request binds every one of them. A row holding another lot keeps it."""
-    assemblies = {index_key(assembly.index): assembly for assembly in after.assemblies}
-    for edit in edits:
-        if edit.get("pos") is None or "lot" not in edit or edit["lot"] is None:
-            continue  # without a place `with_edits` has edited every row of the article already
-        old, new, place = before.assembly(edit["index"]), assemblies.get(index_key(edit["index"])), int(edit["pos"])
-        if old is None or new is None:
+    # Without a place `with_edits` has edited every row of the article already.
+    picks = [edit for edit in edits if edit.get("pos") is not None and edit.get("lot") is not None]
+    if not picks:
+        return after
+    # By the PLACE of the assembly in the card: a calculation may list one КБ index twice, and the two are not one.
+    assemblies = list(after.assemblies)
+    for edit in picks:
+        old, place = before.assembly(edit["index"]), int(edit["pos"])
+        at = next((i for i, item in enumerate(before.assemblies) if item is old), None)
+        if at is None:
             continue
+        new = assemblies[at]
         lead, was = new.components[place], old.components[place].lot
         rows = list(new.components)
         for other, row in enumerate(rows):
@@ -164,8 +192,8 @@ def _with_picked_lots(
                     and (row.lot is None or _same_binding(row.lot, was)) \
                     and same_unit(component_unit(row, reference_units), component_unit(lead, reference_units)):
                 rows[other] = replace(row, lot=lead.lot)
-        assemblies[index_key(new.index)] = replace(new, components=tuple(rows))
-    return replace(after, assemblies=tuple(assemblies[index_key(item.index)] for item in after.assemblies))
+        assemblies[at] = replace(new, components=tuple(rows))
+    return replace(after, assemblies=tuple(assemblies))
 
 
 def share_lots_for_kit(
@@ -252,7 +280,6 @@ def _sync_rows(
             key for key in (held if keys is None else set(keys))
             if key in held or (key in wants and wants[key].lot is not None)
         )
-        kitted = kit_requested_kbs(uow, project) if any(key in wants and wants[key].lot for key in todo) else set()
     errors: list[tuple[RowKey, str]] = []
     for key in todo:
         want, seen = wants.get(key), (versions or {}).get(key)
@@ -260,7 +287,7 @@ def _sync_rows(
             try:
                 with fulfillment_uow() as uow:
                     stock = None
-                    if want is not None and want.lot is not None and key[0] not in kitted:
+                    if want is not None and want.lot is not None and not _kit_sent(uow, project, key[0]):
                         stock = _resolve_lot(uow, want.lot)
                     hold_kit_reserve(HoldKitReserveCommand(
                         project=project, item_index=want.item_index if want else key[0], article=key[1],
@@ -280,6 +307,17 @@ def _sync_rows(
                 errors.append((key, str(error)))
             break
     return errors
+
+
+def _kit_sent(uow, project: str, kb: str) -> bool:
+    """The КБ has its kit request, read in the transaction that writes the reserve, under the project lock the creation of
+    a request takes (`_StillOrdered`): a request created first is seen here and the row holds nothing next to it; one
+    created after us finds our reserve and takes it over."""
+    session = getattr(uow, "session", None)
+    if session is not None:
+        lock_project_run(session, project)
+    kit = kit_key(f"{project} · {kb}")
+    return kit is not None and uow.fulfillment.live_kit_request(*kit) is not None
 
 
 def _amount(value: Decimal, unit: str) -> str:

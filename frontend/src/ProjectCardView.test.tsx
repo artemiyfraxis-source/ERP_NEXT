@@ -56,6 +56,19 @@ describe("KitsetCardView", () => {
     expect(vi.mocked(kitsetsApi.get).mock.calls.length).toBe(before + 1);
   });
 
+  it("состояние отправки не прочиталось или все КБ отправлены: «Отправить на комплектацию…» остаётся в «Ещё ▾»", async () => {
+    for (const answer of [async () => { throw new Error("нет связи"); }, async () => ({ assemblies: [{ index: "КБ1", request: { id: "r", no: "REQ-1", status: "Новая" }, has_items: true }] })]) {
+      vi.spyOn(kitsetsApi, "issueState").mockImplementation(answer as never);
+      const view = render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
+      await waitFor(() => expect(kitsetsApi.issueState).toHaveBeenCalled());
+      expect(screen.queryByRole("button", { name: "Отправить на комплектацию" })).toBeNull();
+      fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 713К.4" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Отправить на комплектацию…" }));
+      expect(await screen.findByRole("button", { name: "Отправить: КБ1" })).toBeInTheDocument();  // окно открылось — о сбое скажет оно
+      view.unmount();
+    }
+  });
+
   it("«Ещё ▾» focuses the first item on open and moves with the arrows (PRJ-25)", async () => {
     render(<KitsetCardView project="713К.4" principal={principal} canEdit canRequest={false} />);
     fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 713К.4" }));

@@ -1223,15 +1223,19 @@ describe("ProjectsPage", () => {
       await waitFor(() => expect(posts).toHaveLength(1));
     });
 
-    it("offers no send when every КБ already has its request", async () => {
+    it("sends nothing when every КБ already has its request", async () => {
       serve(card, (url, method) => url.endsWith("/issue") && method === "GET"
         ? json({ project: "708К.4", assemblies: [
           { index: "КБ1", name: "Жгут питания", has_items: true, request: { id: "r1", no: "REQ.26.0000018", status: "Новая" } },
         ] })
         : undefined);
       await openSpec();
-      await screen.findByLabelText("На 1 шт 43025-0400");
-      expect(screen.queryByRole("button", { name: /Отправить на комплектацию/ })).toBeNull();  // само окно — ProjectCardWindows.test
+      fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Отправить на комплектацию…" }));
+
+      expect(await screen.findByText(/Все КБ уже отправлены: КБ1 \(REQ\.26\.0000018\)/)).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Отправить" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(screen.queryByLabelText("Дедлайн")).toBeNull();
     });
   });
 
