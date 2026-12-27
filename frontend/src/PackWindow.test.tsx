@@ -669,3 +669,46 @@ it("PL в шаге 4 открывает карточку отправки у с�
   fireEvent.click(screen.getByRole("button", { name: /^Данные отправки / }));
   expect(await screen.findAllByRole("dialog")).toHaveLength(2);
 });
+
+it("«Примечания для ТК» отправки переживают свою раскладку по коробам", async () => {
+  const target = openPl("p1", "PLП-1", "2026-12-01T10:00:00", { tk_note: "Не кантовать" });
+  stub({ items: [{ item_index: "КБ1", effective: delivery }], shipResult: { shipment: { ...target, version: 8 }, shipped: false, closed: false, why: "", replayed: false, added: true } });
+  show([row], [target]);
+  fireEvent.change(screen.getByLabelText("Габариты, место 2"), { target: { value: "40х30х20" } });
+  const add = await screen.findByRole("button", { name: "Добавить в PLП-1 · 6 шт" });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  await screen.findByText(/^Добавлено в PLП-1/);
+  expect(calls.find((call) => call.url.endsWith("/boxes"))!.body.tk_note).toBe("Не кантовать");
+});
+
+it("открыли из меню отправки: добавляют в неё, а не в новейшую, и ничего не отмечено", async () => {
+  const older = openPl("p1", "PLП-1", "2026-12-01T10:00:00"), newer = openPl("p2", "PLП-2", "2026-12-02T10:00:00");
+  stub({ items: [{ item_index: "КБ1", effective: delivery }], shipResult: { shipment: { ...older, version: 8 }, shipped: false, closed: false, why: "", replayed: false, added: true } });
+  show([row], [older, newer], { forShipment: "p1" });
+  expect(await screen.findByLabelText("Куда упаковать")).toHaveValue("p1");
+  const tick = screen.getByRole("checkbox", { name: "Упаковать КБ1" });
+  expect(tick).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Упаковать" })).toBeDisabled();
+  fireEvent.click(tick);
+  const add = await screen.findByRole("button", { name: "Добавить в PLП-1 · 6 шт" });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  await screen.findByText(/^Добавлено в PLП-1/);
+  expect(calls.find((call) => call.url.includes("project-ship"))!.body).toMatchObject({ shipment_id: "p1" });
+});
+
+it("открыли из меню отправки, а доставка КБ другая или отправка уехала: новая отправка, но не соседняя", async () => {
+  const mine = openPl("p1", "PLП-1", "2026-12-01T10:00:00", { shipping_point: "Казань" }), other = openPl("p2", "PLП-2", "2026-12-02T10:00:00");
+  stub({ items: [{ item_index: "КБ1", effective: delivery }] });
+  const at = (shipments: DispatchShipment[]) => <PackWindow project="П" rows={[row]} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} forShipment="p1" />;
+  const view = render(at([mine, other]));
+  await waitFor(() => expect(screen.getByLabelText("Куда упаковать")).toHaveValue("p1"));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Упаковать КБ1" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Упаковать 6 шт · 1 место" })).toBeEnabled());
+  expect(screen.getByLabelText("Куда упаковать")).toHaveValue("new");
+  expect(screen.getByText("у PLП-1 другая доставка — будет новая отправка")).toBeInTheDocument();
+  view.rerender(at([{ ...mine, status: "Отгружена" }, other]));
+  expect(screen.getByLabelText("Куда упаковать")).toHaveValue("new");
+  expect(screen.queryByText(/другая доставка/)).toBeNull();
+});

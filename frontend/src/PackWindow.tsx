@@ -8,7 +8,7 @@ import { actShares } from "./dispatchPositionRows";
 import { parseDecimal } from "./decimalInput";
 import { canPack, kbKey, num, ofProject, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
 import { BoxTable, LaidLine } from "./BoxTable";
-import { addBox, blankBox, boxesBody, boxesState, changeBox, filled, fmt, MAX_BOXES, removeBox, spread, type BoxDraft, type PackItem } from "./boxLayout";
+import { addBox, blankBox, boxesBody, boxesState, changeBox, filled, fmt, heldBy, MAX_BOXES, removeBox, spread, type BoxDraft, type PackItem } from "./boxLayout";
 import { PageWindow } from "./PageWindow";
 import { compareShipments } from "./shipmentOrder";
 import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeRow } from "./productionIntakeApi";
@@ -75,13 +75,15 @@ function useNoScanPress() {
   }, []);
 }
 
-export function PackWindow({ project, rows, shipments, rights, reload, close, onPrintLabel, onOpenShipment }: {
+export function PackWindow({ project, rows, shipments, rights, reload, close, onPrintLabel, onOpenShipment, forShipment }: {
   project: string; rows: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights;
   reload: () => Promise<void> | void; close: () => void;
   /** ГРН в таблице — ссылка на печать этикетки; без неё — просто текст. */
   onPrintLabel?: (grn: string) => void;
   /** PL в «Упаковано, ждёт отгрузки» открывает карточку отправки у страницы; без неё — прежнее окно данных отправки. */
   onOpenShipment?: (shipment: DispatchShipment) => void;
+  /** id отправки, из меню которой открыли окно: добавляют в неё и ни в какую другую, а что добавить — отмечает человек. */
+  forShipment?: string;
 }) {
   const { busy, error, notice, said: acted, mutate } = useMutate(reload);
   // Новая попытка упаковки убирает зелёное «Упаковано…» прошлой, даже если её отказал сам экран, а не сервер.
@@ -109,7 +111,7 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
       <Banners error={error} notice={notice === dismissed ? "" : notice} said={[...acted, ...said]} />
       {dataShipment && <ShipmentDataWindow key={dataShipment.id} shipment={dataShipment} canEdit={rights.canManage || rights.canWarehouse} close={() => setDataFor(null)} onSaved={reload} />}
       {candidates.length > 0 || started
-        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} onStarted={setStarted} onSaid={setSaid}>{packed}</PackForm>
+        ? <PackForm project={project} candidates={candidates} shipments={shipments} rights={rights} busy={busy} mutate={mutate} reload={reload} onPrintLabel={onPrintLabel} onAttempt={() => setDismissed(notice)} onDirty={setDirty} onNothing={setNothing} onStarted={setStarted} onSaid={setSaid} forShipment={forShipment}>{packed}</PackForm>
         : <div className="pack-body"><div className="empty">Принятого и не упакованного по проекту нет.</div>{packed}</div>}
     </section>
   </PageWindow>;
@@ -123,16 +125,16 @@ type PackStep = "Короба" | "Данные отправки" | "PL" | "DN";
 /** Доставка, с которой нажали «Упаковать»: что дали КБ или отправка, чьи записи справочника, что подставлено от заказчика. */
 interface Collected { given: Partial<DeliveryValues> | undefined; stored: RecordIds; usual: Partial<DeliveryDraft> }
 
-function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing, onStarted, onSaid, children }: {
+function PackForm({ project, candidates, shipments, rights, busy, mutate, reload, onPrintLabel, onAttempt, onDirty, onNothing, onStarted, onSaid, forShipment, children }: {
   project: string; candidates: IntakeRow[]; shipments: DispatchShipment[]; rights: CardRights; busy: string; mutate: Mutate;
   reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => void; onAttempt: () => void; onDirty: (dirty: boolean) => void; onNothing: (nothing: boolean) => void;
-  onStarted: (started: boolean) => void; onSaid: (said: string[]) => void;
+  onStarted: (started: boolean) => void; onSaid: (said: string[]) => void; forShipment?: string;
   /** Шаг 4 — под полями, над закреплённой строкой действий. */
   children?: ReactNode;
 }) {
   // Окно открыли упаковать разрешённое: оно уже отмечено с разрешённым количеством — слоем под набранным, закрыть окно с ним
   // можно без вопроса. После упаковки слой пуст: готовая кнопка следом упаковала бы лишнее.
-  const [preset, setPreset] = useState<Record<string, string>>(() => rights.canEdit ? permitted(candidates) : {});
+  const [preset, setPreset] = useState<Record<string, string>>(() => rights.canEdit && !forShipment ? permitted(candidates) : {});
   const [refill, setRefill] = useState(false);
   const [qty, setQty] = useState<Record<string, string>>({});
   const [marked, setMarked] = useState<Record<string, boolean>>({});
@@ -144,7 +146,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   const [deliveryReload, setDeliveryReload] = useState(0);
   const [refreshFailed, setRefreshFailed] = useState(false);
   // «Куда упаковать»: null — по умолчанию (последняя открытая отправка проекта с той же доставкой), "new" — новая.
-  const [choice, setChoice] = useState<string | null>(null);
+  const [choice, setChoice] = useState<string | null>(forShipment ?? null);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже заведённую отправку, а не заведёт вторую.
   const packKey = useRef(crypto.randomUUID());
   const packSignature = useRef("");
@@ -199,14 +201,19 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
   // расходится с доставкой КБ; по умолчанию — самая свежая из них.
   const kbDelivery = (chosenGroups[0] ?? groups[0])?.delivery;
   const targets = shipments.filter((shipment) => OPEN.includes(shipment.status) && ofProject(shipment, project)
-    && deliveryConflicts(shipment, kbDelivery ?? {}).length === 0)
+    // Своя отправка меню, пока ничего не отмечено, стоит: расходиться ещё не с чем.
+    && ((shipment.id === forShipment && !chosen.length) || deliveryConflicts(shipment, kbDelivery ?? {}).length === 0))
     .sort((a, b) => (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0));
-  const target = choice === "new" ? null : targets.find((shipment) => shipment.id === choice) ?? targets[0] ?? null;
-  const targetPlaces = target ? target.boxes.length || (target.lines.some((line) => num(line.picked) > 0) ? 1 : 0) : 0;
+  // Окно открыли ради одной отправки: не подходит она — новая, а не соседняя.
+  const own = forShipment !== undefined && choice === forShipment;
+  const target = choice === "new" ? null : targets.find((shipment) => shipment.id === choice) ?? (own ? null : targets[0]) ?? null;
+  const misfit = own && !target ? shipments.find((shipment) => shipment.id === forShipment && OPEN.includes(shipment.status)) : undefined;
+  const held = heldBy(target);
+  const targetPlaces = held.boxes.length;
 
   // Короба: пока человек не трогал раскладку, это один короб со всем отмеченным.
   const boxes = filled(boxesDraft ?? [blankBox()], totals);
-  const layout = boxesState(boxes, totals, [], targetPlaces);
+  const layout = boxesState(boxes, totals, [], held);
   const change = (at: number, patch: Partial<BoxDraft>) => setBoxesDraft(changeBox(boxesDraft ?? [blankBox()], at, patch));
 
   // Данные отправки: то, что даёт доставка выбранных КБ (в существующую — её данные), поверх — набранное здесь.
@@ -248,7 +255,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     let step: PackStep = from;
     try {
       if (step === "Короба") {
-        const laid = await shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: "", boxes: boxBody as never });
+        const laid = await shippingApi.boxes(shipment.id, { version: shipment.version, tk_note: shipment.tk_note ?? "", boxes: boxBody as never });
         shipment = laid.shipment; say(serverWords(laid));
         step = "Данные отправки";
       }
@@ -425,6 +432,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
             : !layout.ok && <span className="tone-warn">Разложите по коробам: {[...layout.laid.filter((item) => Math.abs(item.got - item.qty) >= 0.005).map((item) => `${item.index} ${fmt(item.got)} из ${fmt(item.qty)}`),
               ...(layout.empty.length ? [`пустое место ${layout.empty.join(", ")}`] : [])].join(" · ")}</span>}
           {gross.sum > 0 && gross.missing.length > 0 && <span className="tone-warn">брутто не внесён: место {gross.missing.join(", ")}</span>}
+          {misfit && <span className="tone-warn">у {docName(misfit)} другая доставка — будет новая отправка</span>}
           {noUpd && <span className="tone-warn">без УПД</span>}
           {open.length > 0 && <span className="tone-warn">не внесено: {open.join(", ")}</span>}</>
           : <span className="muted">Отметьте КБ и укажите, сколько упаковать</span>}

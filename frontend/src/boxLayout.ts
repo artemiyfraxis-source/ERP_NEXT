@@ -88,9 +88,25 @@ export interface BoxesState {
   gross: { sum: number; missing: number[] };
 }
 
-/** Всё о раскладке разом. `first` — сколько мест у отправки уже есть: новые нумеруются следом, как на печати. */
-export function boxesState(boxes: BoxDraft[], items: PackItem[], stored: Stored[] = [], first = 0): BoxesState {
-  const quantities = quantityProblems(boxes, items, stored);
+/** Что у отправки уже есть: её места и сколько штук каждой КБ в ней набрано. */
+export interface Held { boxes: Stored[]; picked: Record<string, number> }
+const EMPTY: Held = { boxes: [], picked: {} };
+/** Места как у сервера: своя раскладка, иначе всё набранное — одним местом. */
+export function heldBy(shipment: Pick<Shipment, "boxes" | "lines"> | null): Held {
+  const picked: Record<string, number> = {};
+  for (const line of shipment?.lines ?? []) { const quantity = Number(line.picked); if (quantity > 0) picked[line.item_index] = round2((picked[line.item_index] ?? 0) + quantity); }
+  const items = Object.entries(picked).map(([item_index, quantity]) => ({ item_index, quantity: String(quantity) }));
+  return { picked, boxes: shipment?.boxes.length ? shipment.boxes : items.length ? [{ items }] : [] };
+}
+
+/** Всё о раскладке разом. `held` — отправка, в которую добавляют: новые места нумеруются следом, как на печати, а дробь судится по
+ *  всей отправке — её местам, набранному в ней и добавленному, которое сервер уже положил одним местом. */
+export function boxesState(boxes: BoxDraft[], items: PackItem[], stored: Stored[] = [], held: Held = EMPTY): BoxesState {
+  const first = held.boxes.length;
+  const added: Stored = { items: items.map((item) => ({ item_index: item.index, quantity: String(round2(item.qty)) })) };
+  const quantities = !first ? quantityProblems(boxes, items, stored) : quantityProblems(
+    [...held.boxes.map((box) => ({ q: Object.fromEntries(box.items.map((item) => [item.item_index, String(item.quantity)])) })), ...boxes],
+    items.map((item) => ({ ...item, qty: round2(item.qty + (held.picked[item.index] ?? 0)) })), [...held.boxes, added]).slice(first);
   const place = (at: number) => first + at + 1;
   const bad = (text: string) => text.trim() && !WEIGHT.test(text.trim()) ? "число в кг, например 12,5" : "";
   const weights = boxes.map((box) => {

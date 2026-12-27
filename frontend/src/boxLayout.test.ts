@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import cases from "./__fixtures__/boxPieces.json";
-import { addBox, blankBox, boxesBody, boxesState, filled, quantityProblems, removeBox, spread, type BoxDraft } from "./boxLayout";
+import { addBox, blankBox, boxesBody, boxesState, filled, heldBy, quantityProblems, removeBox, spread, type BoxDraft } from "./boxLayout";
 
 const box = (quantity: string, more: Partial<BoxDraft> = {}): BoxDraft => ({ ...blankBox(), q: { КБ1: quantity }, ...more });
 const item = (qty: number, unit = "шт") => [{ index: "КБ1", qty, unit }];
@@ -12,8 +12,16 @@ describe("количество в месте", () => {
     expect(problems.flatMap((place, at) => place.КБ1 ? [at + 1] : [])).toEqual(refused);
   });
 
+  it.each(cases.filter((row) => row.held))("окно упаковки, места отправки уже есть: $case", ({ unit, total, stored, boxes, refused, held = 0 }) => {
+    const already = boxes.slice(0, held), sum = already.reduce((all, text) => all + Number(text), 0);
+    const shipment = { lines: [{ item_index: "КБ1", picked: String(sum) }], boxes: [] };   // раскладки нет — всё набранное одним местом
+    const state = boxesState(boxes.slice(held).map((text) => box(text)), item(Number(total) - sum, unit), [], heldBy(shipment as never));
+    expect(stored.slice(0, held)).toEqual(already);
+    expect(state.wrong).toEqual(refused.map((place) => `КБ1 в месте ${place}`));
+  });
+
   it("слова отказа — под полем, поле названо с номером места, как на печати", () => {
-    const state = boxesState([box("5,5"), box("4,5")], item(10), [], 2);
+    const state = boxesState([box("5,5"), box("4,5")], item(10), [], heldBy({ lines: [], boxes: ["1", "1"].map((quantity) => ({ items: [{ item_index: "КБ1", quantity }] })) } as never));
     expect(state.quantities.map((place) => place.КБ1)).toEqual(["штуки — только целым числом", "штуки — только целым числом"]);
     expect(state.wrong).toEqual(["КБ1 в месте 3", "КБ1 в месте 4"]);
     expect(state.ok).toBe(false);
