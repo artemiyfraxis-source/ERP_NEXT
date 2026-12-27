@@ -101,7 +101,6 @@
 .intake-num-btn:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
 .intake-num-btn:disabled { color: var(--muted-foreground); border-style: dashed; cursor: not-allowed; }
 .intake-take-btn:focus-visible, .intake-num-btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
-.intake-tracks { font-variant-numeric: tabular-nums; }
 .intake-delivery-list { display: flex; flex-direction: column; gap: 8px; white-space: normal; }
 .intake-delivery-line { display: flex; align-items: baseline; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .intake-delivery-line > span { white-space: pre-line; }
@@ -110,7 +109,7 @@
 .intake-contact { margin-top: 4px; font-size: 12px; }
 .intake-page td[data-label="Телефон"], .intake-page td[data-label="Дата приёмки"], .intake-page td[data-label="Дата отгрузки"] { font-variant-numeric: tabular-nums; }
 .intake-ships { display: grid; gap: 10px; margin-top: 14px; }
-.intake-ships h3, .intake-window h3:where(:not(.pw-step)) { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
+.intake-ships h3, .intake-window h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
 .intake-ship { display: grid; gap: 10px; }
 .ship-card-ready { margin-top: -4px; }
 .intake-pin-grid { padding: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }

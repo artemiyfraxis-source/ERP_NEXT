@@ -79,7 +79,6 @@ tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button:hover { color: var
 .cust-block-head .secondary { margin-left: auto; }
 .cust-acts { display: flex; justify-content: flex-end; align-items: center; gap: 4px 12px; white-space: nowrap; }
 .link-button.cust-inline, .cust-acts .link-button { padding: 0; font-size: 13px; }
-.cust-why { color: var(--muted-foreground); font-weight: 400; }
 .cust-banner { display: flex; align-items: center; gap: 12px; }
 .cust-banner > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .cust-banner > button { flex: none; }
