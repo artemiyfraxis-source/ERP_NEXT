@@ -20,6 +20,8 @@
 .ps-kb-name { overflow: hidden; color: var(--muted-foreground); text-overflow: ellipsis; white-space: nowrap; }
 .ps-kb-count { min-width: 18px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; text-align: right; }
 .ps-kb.is-off b, .ps-kb.is-off .ps-kb-name { color: var(--muted-foreground); text-decoration: line-through; text-decoration-thickness: 1px; }
+.ps-kb-off { padding: 0 4px; border: 1px dashed var(--muted-foreground); border-radius: 4px; color: var(--muted-foreground); font-size: 12px; line-height: 16px; }
+.ps-pick-off { grid-column: 1 / -1; margin: 0; color: var(--muted-foreground); font-size: 13px; }
 .ps-dots { display: inline-flex; gap: 4px; }
 .ps-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--kb-part); }
 .ps-dot.is-lost { background: var(--tone-danger); }

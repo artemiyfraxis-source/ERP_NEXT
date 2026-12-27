@@ -1,5 +1,6 @@
 import type { KitsetAssembly } from "./api";
 import { countLabel } from "./format";
+import { exclusionText } from "./ProjectSostavTab";
 
 /** Чем КБ отличается от остальных в списке: общее начало названий убрано («Кабельная сборка АБВГ.002.00000.» → «207.00»).
  *  Полное название — в заголовке КБ и в подсказке. Общего мало или КБ одна — как есть. */
@@ -40,7 +41,7 @@ export function KbRail({ assemblies, current, marks, pick }: {
       <div className="ps-rail-head" aria-hidden="true"><span>КБ</span><span>поз.</span></div>
       <ul className="ps-rail-list">
         {assemblies.map((assembly, i) => {
-          const said = [assembly.excluded ? "снята с заказа" : "", all[i].stale ? STALE : "", all[i].unsaved ? UNSAVED : ""].filter(Boolean);
+          const said = [assembly.excluded ? `снята с заказа: ${exclusionText(assembly.excluded)}` : "", all[i].stale ? STALE : "", all[i].unsaved ? UNSAVED : ""].filter(Boolean);
           return <li key={ids[i]}>
             <button type="button" className={assembly.excluded ? "ps-kb is-off" : "ps-kb"} aria-current={ids[i] === current}
               aria-label={[assembly.index, assembly.name, countLabel(assembly.components.length, ["позиция", "позиции", "позиций"]), ...said].filter(Boolean).join(", ")}
@@ -48,7 +49,7 @@ export function KbRail({ assemblies, current, marks, pick }: {
               <b>{assembly.index}</b>
               <span className="ps-kb-name">{names[i]}</span>
               <span className="ps-dots">{all[i].unsaved > 0 && <i className="ps-dot is-lost" />}{all[i].stale && <i className="ps-dot" />}</span>
-              <span className="ps-kb-count">{assembly.components.length}</span>
+              {assembly.excluded ? <span className="ps-kb-off">снята</span> : <span className="ps-kb-count">{assembly.components.length}</span>}
             </button>
           </li>;
         })}
@@ -65,6 +66,7 @@ export function KbPick({ assemblies, current, marks, pick }: Parameters<typeof K
   const names = shortKbNames(assemblies.map((assembly) => assembly.name));
   const ids = kbIds(assemblies);
   const at = ids.indexOf(current);
+  const off = assemblies.filter((assembly) => assembly.excluded);
   const step = (by: number) => { const next = ids[at + by]; if (next) pick(next); };
   return <div className="ps-pick">
     <button type="button" className="secondary" aria-label="Предыдущая КБ" disabled={at <= 0} onClick={() => step(-1)}>‹</button>
@@ -72,11 +74,13 @@ export function KbPick({ assemblies, current, marks, pick }: Parameters<typeof K
       {assemblies.map((assembly, i) => {
         const mark = marks(assembly);
         return <option key={ids[i]} value={ids[i]}>
-          {[assembly.index, names[i], `${assembly.components.length} поз.`, assembly.excluded ? "снята" : "",
+          {[assembly.index, names[i], `${assembly.components.length} поз.`, assembly.excluded ? "снята с заказа" : "",
             mark.unsaved ? "не сохранено" : "", mark.stale ? "заявка отличается" : ""].filter(Boolean).join(" · ")}
         </option>;
       })}
     </select>
     <button type="button" className="secondary" aria-label="Следующая КБ" disabled={at >= assemblies.length - 1} onClick={() => step(1)}>›</button>
+    {/* Поле закрыто — о снятых говорит строка под ним; кто, когда и почему — в самой КБ. */}
+    {off.length > 0 && <p className="ps-pick-off">{off.length > 1 ? "Сняты" : "Снята"} с заказа: {off.map((assembly) => assembly.index).join(", ")}</p>}
   </div>;
 }
