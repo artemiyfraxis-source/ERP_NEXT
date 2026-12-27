@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { cleanHeader, headerLabel, terFieldHint, valueLabel } from "./referenceLabels";
+import { cleanHeader, fieldTitle, fileTitle, headerLabel, terFieldHint, valueLabel } from "./referenceLabels";
 
 it("L+ / L− of a terminal say what they measure: the wire end in the housing, not the contact length", () => {
   expect(terFieldHint("terLPlus")).toBe("L+ — глубина конца жилы от торца корпуса со стороны провода");
@@ -40,4 +40,14 @@ it("БД-1/БД-5: contact sex and site names are shown the shop's way", () => {
   expect(valueLabel("Расположение", "Цар")).toBe("ЦАР");
   expect(valueLabel("Расположение", "ЖУК")).toBe("ЖУК");
   expect(valueLabel("Расположение", "Стеллаж 3")).toBe("Стеллаж 3");
+});
+
+it("REF-W21: a section is «мм²» on the screen; the downloaded file's headers stay as the sheet writes them", () => {
+  expect(headerLabel("Сечение, мм2")).toBe("Сечение, мм²");
+  expect(headerLabel("От\n мм2")).toBe("От мм²");
+  expect(fieldTitle("До мм2")).toBe("До мм²");
+  expect(fileTitle("Сечение, мм2")).toBe("Сечение, мм2");
+  expect(fileTitle("От\n мм2")).toBe("От мм2");
+  expect(fileTitle("Шаг\nразьема")).toBe(fieldTitle("Шаг\nразьема"));
+  expect(fileTitle("mm2From")).toBe("Сечение от, мм²");
 });

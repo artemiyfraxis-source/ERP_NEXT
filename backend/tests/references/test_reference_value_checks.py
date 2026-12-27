@@ -199,6 +199,54 @@ def test_a_column_named_as_a_shown_title_is_refused(references_api):  # noqa: F8
     assert (english.status_code, reel.status_code, new.status_code) == (422, 422, 201)
 
 
+@pytest.mark.parametrize("stored", ["Сечение, мм2", "Сечение, мм²"])
+def test_either_spelling_of_the_section_unit_is_the_same_column(references_api, stored):  # noqa: F811
+    """REF-W21: the list shows «мм²»; «+ Столбец» refuses both spellings, and the stored key stays as it was."""
+    created = references_api.post(URL, json={"tab": "ter", "fields": {**TER, stored: "0,5"}})
+    assert created.status_code == 201, created.text
+
+    for typed in ("Сечение, мм2", "Сечение, мм²"):
+        refused = references_api.post(f"{URL}/columns", json={"tab": "ter", "name": typed})
+        assert (refused.status_code, refused.json()["detail"]) == (422, f"Столбец «{typed}» уже есть в таблице")
+
+    [row] = _records(references_api, "ter")
+    assert [name for name in row["fields"] if name.startswith("Сечение")] == [stored]
+
+
+def test_the_covering_group_is_a_cell_edit_with_its_old_value(references_api):  # noqa: F811
+    """REF-W15: the record window of a covering saves «Раздел оболочек» as a field edit — a second writer who still sees
+    the old choice is refused, not written over."""
+    created = references_api.post(URL, json={"tab": "heat_shrink", "fields": {"Наименование": "ТУТ 4/2 черная"}})
+    assert created.status_code == 201, created.text
+    record = f"{URL}/{created.json()['id']}"
+
+    first = references_api.patch(record, json={"edits": [{"field": "Раздел оболочек", "old": "", "value": "ТТК"}]})
+    second = references_api.patch(record, json={"edits": [{"field": "Раздел оболочек", "old": "", "value": "Прочее"}]})
+
+    assert (first.status_code, second.status_code) == (200, 409), second.text
+    [row] = _records(references_api, "heat_shrink")
+    assert row["fields"]["Раздел оболочек"] == "ТТК"
+
+
+def test_the_covering_group_takes_only_the_choices_of_the_group_command(references_api):  # noqa: F811
+    """REF-W15: the group is a cell edit now — a request that skips the window stores no unknown word."""
+    body = {"Наименование": "ТУТ 4/2 черная"}
+    junk = references_api.post(URL, json={"tab": "heat_shrink", "fields": {**body, "Раздел оболочек": "мусор"}})
+    created = references_api.post(URL, json={"tab": "heat_shrink", "fields": body})
+    assert created.status_code == 201, created.text
+    record = f"{URL}/{created.json()['id']}"
+    patched = references_api.patch(record, json={"edits": [{"field": "Раздел оболочек", "old": "", "value": "мусор"}]})
+
+    refusal = "Раздел оболочек: ТУТ, ТТК, Кембрик, Гофра, Оплётки, Ленты, Прочее"
+    assert (junk.status_code, junk.json()["detail"]) == (422, refusal)
+    assert (patched.status_code, patched.json()["detail"]) == (422, refusal)
+    old = ""
+    for value in ("ТТК", "Оплётки", ""):  # empty is «Авто»
+        saved = references_api.patch(record, json={"edits": [{"field": "Раздел оболочек", "old": old, "value": value}]})
+        assert saved.status_code == 200, saved.text
+        old = value
+
+
 def test_the_titles_are_the_screens_titles():
     """`domain.FIELD_TITLES` / `HEADER_TITLES` / `shown_title` are the copy of `frontend/src/referenceLabels.ts`."""
     source = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "referenceLabels.ts").read_text(encoding="utf-8")
@@ -211,8 +259,9 @@ def test_the_titles_are_the_screens_titles():
     assert block("export const FIELD_TITLES") == domain.FIELD_TITLES
     assert block("const HEADERS") == domain.HEADER_TITLES
     assert [shown_title(name) for name in ("Артикул\n контакта (REEL)", "Усилие обрыва контакта, N", "Series", "Потребление,вват/ч",
-                                           "Шаг\nразьема", "terSeries")] == [
-        "Артикул контакта (катушка)", "Усилие обрыва контакта, Н", "Серия", "Потребление, Вт", "Шаг разъёма, мм", "Серия"]
+                                           "Шаг\nразьема", "terSeries", "Сечение, мм2")] == [
+        "Артикул контакта (катушка)", "Усилие обрыва контакта, Н", "Серия", "Потребление, Вт", "Шаг разъёма, мм", "Серия",
+        "Сечение, мм²"]
 
 
 # --- REF-16: a repeated map key is named ---

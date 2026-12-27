@@ -34,6 +34,7 @@
 .rw-foot { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); background: var(--card); }
 .rw-note { margin-right: auto; color: var(--muted-foreground); font-size: 12px; }
 .rw-danger { color: var(--tone-danger); font-weight: 600; }
+.rw-existing { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
 .rw-extra { display: grid; gap: 8px; }
 .rw-extra > details > summary { font-size: 13px; font-weight: 600; }
 .rw-extra > .cable-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
@@ -44,5 +45,5 @@
 }
 @media (pointer: coarse) {
   .rw-x { width: 44px; height: 44px; }
-  .rw-foot button { min-height: 44px; }
+  .rw-foot button, .rw-existing button { min-height: 44px; }
 }
