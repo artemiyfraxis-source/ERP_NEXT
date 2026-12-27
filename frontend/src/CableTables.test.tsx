@@ -527,7 +527,7 @@ it("structures a hook-up wire from its БД.ПРОВ suggestion and edits a size
   render(<ReferencesPage principal={admin} initialTab="cab_wire" />);
   fireEvent.click(await screen.findByText("ПВАМ 0,50"));
   const wireWindow = within(screen.getByRole("dialog", { name: "Провод ПВАМ 0,50" }));
-  expect(wireWindow.getByLabelText("Сечение")).toHaveValue("g20");
+  expect(wireWindow.getByLabelText("Сечение")).toHaveValue("20 AWG · 0,5 мм² · жила Ø 0,81 мм");
   fireEvent.change(wireWindow.getByLabelText("Ø наружный, мм"), { target: { value: "1,6" } });
   fireEvent.click(wireWindow.getByRole("button", { name: /^Сохранить 1/ }));
   await waitFor(() => expect(calls.find((call) => call.path === "/api/references/tech-operations/w-pvam")).toMatchObject({ method: "PATCH", body: { edits: [], hookup: {
@@ -557,7 +557,7 @@ describe("hook-up wire window and a mistaken record «В архив»", () => {
     expect(screen.queryAllByText("—").length).toBeGreaterThan(0);
     fireEvent.click(mark);
     const window = screen.getByRole("dialog", { name: "Провод ПВАМ 0,50" });
-    expect(within(window).getByLabelText("Сечение")).toHaveValue("g20");
+    expect(within(window).getByLabelText("Сечение")).toHaveValue("20 AWG · 0,5 мм² · жила Ø 0,81 мм");
     fireEvent.click(within(window).getByRole("button", { name: "Отмена" })); // nothing changed: closes at once
     expect(screen.queryByRole("dialog", { name: "Провод ПВАМ 0,50" })).toBeNull();
 

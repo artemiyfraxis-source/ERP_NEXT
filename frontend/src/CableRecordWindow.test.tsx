@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CableKind, CableRow, CablesResult } from "./api";
+import { numberProblems } from "./cableNumbers";
 import { CableTable, kindSelect } from "./CableTables";
 import { GaugeTable, HookupWireTable } from "./CableStructure";
 
@@ -15,12 +16,15 @@ const row = (id: string, kind: CableKind, fields: Record<string, string>, more: 
 const dia = { id: "d1", cable: "ТЕСТ-316", D1: "0,5", D2: "1,5", D3: "2" };
 const hookup = { series: "ПРОБА", gauge_id: "g20", insulation: "ПВХ", outer_d_mm: 1.6, voltage_v: 300, temp_min_c: -40, temp_max_c: 80 };
 const GAUGES = [{ id: "g20", awg: "20", section_mm2: 0.5, conductor_d_mm: 0.8, strands: "", label: "20 AWG · 0,5 мм²", wires: 1 },
-  { id: "g07", awg: "", section_mm2: 0.07, conductor_d_mm: null, strands: "", label: "0,07 мм²", wires: 0 }];
+  { id: "g07", awg: "", section_mm2: 0.07, conductor_d_mm: null, strands: "", label: "0,07 мм²", wires: 0 },
+  { id: "g22", awg: "22", section_mm2: 0.35, conductor_d_mm: 0.64, strands: "", label: "22 AWG · 0,35 мм²", wires: 0 }];
+const G20 = "20 AWG · 0,5 мм² · жила Ø 0,8 мм"; // the window holds «Сечение» by its words, the id goes to the server
 const START: CableRow[] = [
   row("c1", "coax", { "Марка": "ТЕСТ-316", "Тип провода": "коаксиальный", "Наружный диаметр, мм": "2,5", "Производители": "Завод" }, { dia }),
   row("m1", "multi", { "Марка": "ТЕСТ 4x0,5", "Тип провода": "многожильный", "AWG": "22", "Число жил": "4", "Наружный диаметр, мм": "", "Производители": "Завод",
     "Ссылка на datasheet": "https://example.test/d.pdf" }),
   row("l1", "lan", { "Марка": "ТЕСТ Cat5e", "Тип провода": "витая пара (LAN)", "AWG": "24", "Категория": "Cat5e" }),
+  row("w2", "wire", { "Марка": "ПРОБА 1,0", "Тип провода": "монтажный", "Цвет": "", "Производители": "" }, { hookup: { ...hookup, gauge_id: "g22" } }),
   row("w1", "wire", { "Марка": "ПРОБА 0,5", "Тип провода": "монтажный", "Цвет": "белый", "Производители": "Завод" }, { hookup }),
 ];
 type Refusal = { status: number; body: Record<string, unknown> };
@@ -42,13 +46,14 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const refuse = (detail: string, status = 422, more: Record<string, unknown> = {}) => answers.push({ status, body: { detail, ...more } });
 
 /** Экран страницы: список перечитывается через `onSaved`; `reload` — что отдаст следующее чтение. */
-function Host({ kind, reload, canEdit = true }: { kind: CableKind; reload?: (rows: CableRow[]) => CableRow[]; canEdit?: boolean }) {
+function Host({ kind, reload, sizes, canEdit = true }: { kind: CableKind; reload?: (rows: CableRow[]) => CableRow[]; sizes?: typeof GAUGES; canEdit?: boolean }) {
   const [rows, setRows] = useState(START);
+  const [gauges, setGauges] = useState(GAUGES);
   const [said, setSaid] = useState("");
-  const data = { columns: COLUMNS, counts: { coax: 1, wire: 1, multi: 1, lan: 1 }, rows, gauges: GAUGES,
+  const data = { columns: COLUMNS, counts: { coax: 1, wire: 1, multi: 1, lan: 1 }, rows, gauges,
     columns_by_kind: { coax: COLUMNS, multi: [...COLUMNS, "Цвета жил"], lan: [...COLUMNS, "Категория"], wire: ["Марка", "Цвет", "Тип провода", "Производители"] },
   } as unknown as CablesResult;
-  const onSaved = async (message: string) => { if (message) setSaid(message); if (reload) setRows(reload); };
+  const onSaved = async (message: string) => { if (message) setSaid(message); if (reload) setRows(reload); if (sizes) setGauges(sizes); };
   return <><p data-testid="said">{said}</p>{kind === "wire"
     ? <HookupWireTable data={data} canEdit={canEdit} onSaved={onSaved} kindSelect={kindSelect} />
     : <CableTable kind={kind} data={data} canEdit={canEdit} onSaved={onSaved} />}</>;
@@ -64,16 +69,16 @@ describe("a new record with one bad field: one request, the window stays with th
   it("coax: D1–D3 go along with the row", async () => {
     render(<Host kind="coax" />);
     add();
-    type(/^Марка/, "НОВЫЙ-316"); type("D1 жила, мм", "abc");
-    refuse("D1: укажите число в мм не меньше нуля, например 0,5, или оставьте пустым, а не «abc»");
+    type(/^Марка/, "НОВЫЙ-316"); type("D1 жила, мм", "77");
+    refuse("D1: укажите диаметр меньше наружного");
     press("Сохранить запись");
-    await waitFor(() => expect(error("D1 жила, мм")).toMatch(/укажите число в мм/));
+    await waitFor(() => expect(error("D1 жила, мм")).toMatch(/меньше наружного/));
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ path: "/api/references/tech-operations", method: "POST", body: { tab: "cab_coax",
-      fields: { "Марка": "НОВЫЙ-316", "Тип провода": "коаксиальный", "Число жил": "1" }, diameters: { dia_id: null, value: { D1: "abc", D2: "", D3: "" } } } });
+      fields: { "Марка": "НОВЫЙ-316", "Тип провода": "коаксиальный", "Число жил": "1" }, diameters: { dia_id: null, value: { D1: "77", D2: "", D3: "" } } } });
     expect(calls[0].body.fields).not.toHaveProperty("D1");
     expect(box().getByLabelText(/^Марка/)).toHaveValue("НОВЫЙ-316");
-    expect(box().getByLabelText("D1 жила, мм")).toHaveValue("abc");
+    expect(box().getByLabelText("D1 жила, мм")).toHaveValue("77");
     // corrected — the same window saves and closes
     type("D1 жила, мм", "0,5"); press("Сохранить запись");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -105,14 +110,14 @@ describe("a new record with one bad field: one request, the window stays with th
   it("монтажный wire: the structure and the colour go along with the row", async () => {
     render(<Host kind="wire" />);
     add();
-    type(/^Марка/, "НОВЫЙ 0,5"); type(/^Серия/, "НОВЫЙ"); type(/^Сечение/, "g20"); type("Ø наружный, мм", "-1");
+    type(/^Марка/, "НОВЫЙ 0,5"); type(/^Серия/, "НОВЫЙ"); type(/^Сечение/, G20); type("Ø наружный, мм", "99");
     press("красный");
     refuse("Наружный Ø, мм: укажите число больше нуля");
     press("Сохранить запись");
     await waitFor(() => expect(error("Ø наружный, мм")).toBe("укажите число больше нуля"));
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ method: "POST", body: { tab: "prov", fields: { "Марка": "НОВЫЙ 0,5", "Цвет": "красный", "Тип провода": "монтажный" },
-      hookup: { series: "НОВЫЙ", gauge_id: "g20", outer_d_mm: "-1", old: null } } });
+      hookup: { series: "НОВЫЙ", gauge_id: "g20", outer_d_mm: "99", old: null } } });
     expect(box().getByLabelText(/^Серия/)).toHaveValue("НОВЫЙ");
     expect(box().getByRole("button", { name: "красный" })).toHaveAttribute("aria-pressed", "true");
   });
@@ -120,7 +125,10 @@ describe("a new record with one bad field: one request, the window stays with th
   it("another colour of a structured mark does not empty the mark's structure", async () => {
     render(<Host kind="wire" />);
     add();
-    type(/^Марка/, "ПРОБА 0,5"); type(/^Серия/, "ПРОБА"); type(/^Сечение/, "g20"); press("красный"); press("Сохранить запись");
+    type(/^Марка/, "ПРОБА 0,5"); type(/^Серия/, "ПРОБА"); type(/^Сечение/, G20); press("красный");
+    // the window says it: the new colour does not lose the values silently
+    expect(box().getByText(/Ø, напряжение и температура — от марки, если её строение уже записано/)).toBeInTheDocument();
+    press("Сохранить запись");
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0].body).not.toHaveProperty("hookup"); // voltage, Ø and temperature left empty are not a change of the mark
   });
@@ -151,13 +159,13 @@ describe("an edit: everything in one request, a refusal writes nothing and keeps
   it("wire: a cell and a bad Ø together (MISS-references-2)", async () => {
     render(<Host kind="wire" />);
     openRow("ПРОБА 0,5");
-    type("Тип провода", "силовой"); type("Ø наружный, мм", "-1");
+    type("Тип провода", "силовой"); type("Ø наружный, мм", "99");
     refuse("Наружный Ø, мм: укажите число больше нуля");
     press(/^Сохранить 2/);
     await waitFor(() => expect(error("Ø наружный, мм")).toBe("укажите число больше нуля"));
     const old = { series: "ПРОБА", gauge_id: "g20", insulation: "ПВХ", outer_d_mm: "1,6", voltage_v: "300", temp_min_c: "-40", temp_max_c: "80" };
     expect(calls).toEqual([{ path: "/api/references/tech-operations/w1", method: "PATCH", body: {
-      edits: [{ field: "Тип провода", old: "монтажный", value: "силовой" }], hookup: { ...old, outer_d_mm: "-1", old } } }]);
+      edits: [{ field: "Тип провода", old: "монтажный", value: "силовой" }], hookup: { ...old, outer_d_mm: "99", old } } }]);
     expect(box().getByLabelText("Тип провода")).toHaveValue("силовой");
   });
 
@@ -172,13 +180,13 @@ describe("an edit: everything in one request, a refusal writes nothing and keeps
   it("coax: cells and diameters together", async () => {
     render(<Host kind="coax" />);
     openRow("ТЕСТ-316"); press("Править");
-    type("Наружный диаметр, мм", "2,6"); type("D2 диэлектрик, мм", "x");
-    refuse("D2: укажите число в мм не меньше нуля, например 0,5, или оставьте пустым, а не «x»");
+    type("Наружный диаметр, мм", "2,6"); type("D2 диэлектрик, мм", "77");
+    refuse("D2: укажите диаметр меньше наружного");
     press(/^Сохранить 2/);
-    await waitFor(() => expect(error("D2 диэлектрик, мм")).toMatch(/укажите число/));
+    await waitFor(() => expect(error("D2 диэлектрик, мм")).toMatch(/меньше наружного/));
     expect(calls).toEqual([{ path: "/api/references/tech-operations/c1", method: "PATCH", body: {
       edits: [{ field: "Наружный диаметр, мм", old: "2,5", value: "2,6" }],
-      diameters: { dia_id: "d1", old: { D1: "0,5", D2: "1,5", D3: "2" }, value: { D1: "0,5", D2: "x", D3: "2" } } } }]);
+      diameters: { dia_id: "d1", old: { D1: "0,5", D2: "1,5", D3: "2" }, value: { D1: "0,5", D2: "77", D3: "2" } } } }]);
     expect(box().getByLabelText("Наружный диаметр, мм")).toHaveValue("2,6");
   });
 
@@ -307,6 +315,32 @@ describe("a colleague changed the record meanwhile", () => {
     expect(calls).toHaveLength(1);
   });
 
+  it("«Сечение» changed by both: the notice and the choice name the sizes, never their ids; the ids go to the server", async () => {
+    render(<Host kind="wire" reload={change("w1", {}, { hookup: { ...hookup, gauge_id: "g07" } })} />);
+    openRow("ПРОБА 0,5"); type("Сечение", "22 AWG · 0,35 мм² · жила Ø 0,64 мм");
+    refuse("Провод уже поменяли — откройте его заново", 409);
+    press(/^Сохранить 1/);
+    expect(await screen.findByRole("alert", { name: "Что изменилось" })).toHaveTextContent(`Сечение: «${G20}» → «0,07 мм²»`);
+    expect(box().getByText(/у коллеги: «0,07 мм²» · у вас: «22 AWG · 0,35 мм² · жила Ø 0,64 мм»/)).toBeInTheDocument();
+    expect(screen.getByRole("dialog").textContent).not.toMatch(/g07|g20|g22/);
+    press("Сохранить поверх чужих правок (1)");
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[0].body.hookup).toMatchObject({ gauge_id: "g22", old: { gauge_id: "g20" } });
+    expect(calls[1].body.hookup).toMatchObject({ gauge_id: "g22", old: { gauge_id: "g07" } });
+  });
+
+  it("the picked size itself was edited meanwhile: its new words, the same row of the table", async () => {
+    render(<Host kind="wire" reload={change("w1", {}, { hookup: { ...hookup, voltage_v: 600 } })}
+      sizes={GAUGES.map((gauge) => gauge.id === "g22" ? { ...gauge, conductor_d_mm: 0.7 } : gauge)} />);
+    openRow("ПРОБА 0,5"); type("Сечение", "22 AWG · 0,35 мм² · жила Ø 0,64 мм");
+    refuse("Провод уже поменяли — откройте его заново", 409);
+    press(/^Сохранить 1/);
+    await screen.findByRole("status", { name: "Что изменилось" });
+    press(/^Сохранить 1/);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].body.hookup).toMatchObject({ gauge_id: "g22", old: { gauge_id: "g20" } });
+  });
+
   it("the same «Производители»: nothing goes over the colleague until the person chooses", async () => {
     render(<Host kind="multi" reload={change("m1", { "Производители": "Другой" })} />);
     openRow("ТЕСТ 4x0,5"); press("Убрать Завод");
@@ -361,5 +395,76 @@ describe("«Сечения AWG ↔ мм²» in the same window", () => {
     expect(calls).toEqual([]);
     fireEvent.click(within(question).getByRole("button", { name: "Удалить сечение" }));
     await waitFor(() => expect(calls[0]).toMatchObject({ method: "DELETE", path: "/api/references/wire-gauges/g07" }));
+  });
+});
+
+describe("a wire renamed into a mark that has its own structure", () => {
+  it("together with a structure edit: the true reason at «Марка», nothing is sent, the input stays", async () => {
+    render(<Host kind="wire" />);
+    openRow("ПРОБА 0,5"); type("Марка", "проба 1,0"); type("Ø наружный, мм", "1,7");
+    press(/^Сохранить 2/);
+    await waitFor(() => expect(error("Марка")).toBe("«проба 1,0» уже есть в списке со своим строением (22 AWG · 0,35 мм² · жила Ø 0,64 мм). Ничего не записано: откройте её или добавьте ей этот цвет новой записью"));
+    expect(calls).toEqual([]);
+    expect(box().getByLabelText("Ø наружный, мм")).toHaveValue("1,7");
+    type("Марка", "ПРОБА 0,5 А"); press(/^Сохранить 2/); // a free mark goes with the structure
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ edits: [{ field: "Марка", value: "ПРОБА 0,5 А" }], hookup: { outer_d_mm: "1,7" } });
+  });
+
+  it("the rename alone: the server's «изменён конкурентно» is said as it is", async () => {
+    render(<Host kind="wire" />);
+    openRow("ПРОБА 0,5"); type("Марка", "ПРОБА 1,0");
+    refuse("Справочник изменён конкурентно", 409);
+    press(/^Сохранить 1/);
+    await waitFor(() => expect(error("Марка")).toMatch(/уже есть в списке со своим строением/));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("the mark got its structure after the list was read: the list is read again, the next try says the true reason", async () => {
+    const other = (rows: CableRow[]) => rows.some((item) => item.id === "w9") ? rows
+      : [...rows, row("w9", "wire", { "Марка": "ПРОБА 2,0", "Тип провода": "монтажный", "Цвет": "", "Производители": "" }, { hookup })];
+    render(<Host kind="wire" reload={other} />);
+    openRow("ПРОБА 0,5"); type("Марка", "ПРОБА 2,0"); type("Ø наружный, мм", "1,7");
+    refuse("Провод уже поменяли — откройте его заново", 409);
+    press(/^Сохранить 2/);
+    await waitFor(() => expect(error("Марка")).toMatch(/поменял коллега — список перечитан/));
+    expect(screen.queryByText(/читаем её заново/)).toBeNull();
+    press(/^Сохранить 2/);
+    await waitFor(() => expect(error("Марка")).toMatch(/уже есть в списке со своим строением/));
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("text in a numeric field is marked before anything is sent", () => {
+  it.each([
+    ["multi", "AWG", "abc"], ["multi", "Наружный диаметр, мм", "-1"], ["lan", "AWG", "24.5"], ["coax", "D1 жила, мм", "abc"], ["coax", "Наружный диаметр, мм", "толстый"],
+    ["wire", "Ø наружный, мм", "-1"], ["wire", "Напряжение, В", "много"], ["wire", "Темп. от, °C", "мороз"],
+  ] as const)("%s, %s «%s»", async (kind, label, text) => {
+    render(<Host kind={kind} />);
+    add();
+    type(/^Марка/, "НОВЫЙ 1"); type(label, text);
+    if (kind === "wire") { type(/^Серия/, "НОВЫЙ"); type(/^Сечение/, G20); }
+    press("Сохранить запись");
+    await waitFor(() => expect(error(label)).toContain(`а не «${text}»`));
+    expect(calls).toEqual([]);
+    expect(box().getByLabelText(label)).toHaveValue(text);
+  });
+
+  it("every bad field at once, on an edit too", async () => {
+    render(<Host kind="multi" />);
+    openRow("ТЕСТ 4x0,5"); type("AWG", "abc"); type("Наружный диаметр, мм", "x"); press(/^Сохранить 2/);
+    await waitFor(() => expect(error("AWG")).toMatch(/номер AWG/));
+    expect(error("Наружный диаметр, мм")).toMatch(/число больше нуля/);
+    expect(calls).toEqual([]);
+  });
+
+  it("takes what the base really holds: a flat cable, a voltage with its condition, «8 (4 пары)», 1/0", () => {
+    const of = (field: string, ...values: string[]) => values.flatMap((value) => numberProblems([{ field, value }]));
+    expect(of("Наружный диаметр, мм", "4,8×2,34", "6×4 (овал)", "3,9 x 6,2", "2.45", "")).toEqual([]);
+    expect(of("Напряжение, В", "48 (ном.) / 1000 (испыт.)", "300/500", "250")).toEqual([]);
+    expect(of("Число жил", "8 (4 пары)", "3 (вкл. PE)", "5 коакс. + 4 доп.")).toEqual([]);
+    expect([...of("AWG", "22", "1/0"), ...of("Темп. от, °C", "-60", "+5"), ...of("D1", "0"), ...of("Волновое сопротивление, Ом", "100 ±15")]).toEqual([]);
+    expect(of("Марка", "abc")).toEqual([]);
+    expect(of("Наружный диаметр, мм", "0", "0×4", "-1", "abc")).toHaveLength(4);
   });
 });

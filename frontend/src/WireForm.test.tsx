@@ -118,6 +118,6 @@ it("puts «Структура жилы» with the conductor in the wire window a
   open();
   expect(screen.getAllByText("7×0,16").length).toBeGreaterThan(0);
   const conductor = screen.getByRole("heading", { name: "Размеры и конструкция" }).closest("section") as HTMLElement;
-  expect(within(conductor).getByLabelText("Сечение")).toHaveValue("g1");
+  expect(within(conductor).getByLabelText("Сечение")).toHaveValue("0,5 мм²");
   expect(within(conductor).getByLabelText("Структура жилы: проволок × Ø, мм")).toHaveValue("7×0,16");
 });

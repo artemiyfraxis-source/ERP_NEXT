@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { cellFailure, fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { DataTable, type DataCellEdit, type DataColumn } from "./DataTable";
 import {
@@ -17,6 +17,7 @@ import { arrangeCableColumns, knownCableColumn } from "./cableColumnOrder";
 import { CABLE_SORT_HINT, compareNames, compareNumbers } from "./refSort";
 import { EditWindow, type ArchiveTarget } from "./RecordArchive";
 import { CABLE_KIND_LABELS, COLOR, MARK, STRANDS, cableGroups, cableLabel, formLabel, useCableForm, useOpenRow } from "./cableRecordForm";
+import { numberProblems, refuseIn } from "./cableNumbers";
 import { cableRecordsApi, windowFailure, type HookupPart } from "./cableRecordsApi";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
 import { useConfirm } from "./useConfirm";
@@ -160,9 +161,9 @@ export function GaugeTable({ gauges, canEdit, onSaved }: {
 function GaugeWindow({ gauge, close, onDone }: { gauge: WireGauge | null; close: () => void; onDone: (message: string) => Promise<void> }) {
   const [confirm, confirmWindow] = useConfirm();
   const [refusal, setRefusal] = useState("");
-  async function save(_edits: RecordEdit[], values: Record<string, string>) {
+  async function save(edits: RecordEdit[], values: Record<string, string>) {
     setRefusal("");
-    if (!(values.section_mm2 ?? "").trim()) throw new Error("section_mm2: заполните — по сечению провод находит жилу");
+    refuseIn([...((values.section_mm2 ?? "").trim() ? [] : ["section_mm2: заполните — по сечению провод находит жилу"]), ...numberProblems(edits)]);
     const draft: GaugeDraft = { ...gaugeDraft(gauge), ...values };
     let saved: WireGauge;
     try { saved = await referencesApi.saveGauge(gauge?.id ?? null, draft); } catch (reason) { throw windowFailure(reason, "gauge", "Сечение не сохранено"); }
@@ -421,28 +422,34 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
   const extras = [COLOR, MAKERS].filter((name) => columns.includes(name) || name in cells);
   const unparsed = Boolean(row?.record && !row.hookup);
   const shown = hookupPayload(row?.hookup ?? row?.hookup_suggestion);
+  // The window shows and compares «Сечение» by its words (a colleague's change reads «20 AWG…» → «22 AWG…», not two ids);
+  // the id goes to the server. Every label seen is kept: a size edited meanwhile still leads to its row.
+  const gaugeIds = useRef(new Map<string, string>());
+  gauges.forEach((gauge) => gaugeIds.current.set(gaugeOption(gauge), gauge.id));
+  const gaugeId = (text: string) => gaugeIds.current.get(text) ?? text;
+  const gaugeName = (id: string) => { const found = gauges.find((gauge) => gauge.id === id); return found ? gaugeOption(found) : id; };
   // `insulation` is no field of the form (owner 15.10.2026), but the structure is saved whole: it follows the row.
-  const values: Record<string, string> = { ...Object.fromEntries(names.map((name) => [name, cells[name] ?? ""])), ...shown };
+  const values: Record<string, string> = { ...Object.fromEntries(names.map((name) => [name, cells[name] ?? ""])), ...shown, gauge_id: gaugeName(shown.gauge_id) };
   const [structure, setStructure] = useState(false);
   const form = useCableForm({ row, kind: "wire", extras, gone, seriesColors: seriesColors(shown.series), makerNames, kindSelect, reread });
   const sorted = useMemo(() => [...gauges].sort((a, b) => a.section_mm2 - b.section_mm2), [gauges]);
 
-  function payload(typed: Record<string, string>, value: (name: keyof HookupPayload) => string): HookupPayload {
+  function payload(typed: Record<string, string>, value: (name: keyof HookupPayload) => string, edits: RecordEdit[]): HookupPayload {
     const all = { insulation: typed.insulation ?? "", ...Object.fromEntries(STRUCTURE.map((name) => [name, value(name)])) } as HookupPayload;
     const empty = [["series", "заполните"], ["gauge_id", "выберите сечение из списка"]].filter(([name]) => !all[name as "series" | "gauge_id"].trim());
-    if (empty.length) throw new Error(empty.map(([name, words]) => `${name}: ${words}`).join("; "));
+    refuseIn([...empty.map(([name, words]) => `${name}: ${words}`), ...numberProblems(edits)]);
     return all;
   }
 
   async function save(edits: RecordEdit[], typed: Record<string, string>) {
-    const of = (name: string) => (typed[name] ?? "").trim();
+    const of = (name: string) => name === "gauge_id" ? gaugeId((typed.gauge_id ?? "").trim()) : (typed[name] ?? "").trim();
     const isStructure = (name: string) => (STRUCTURE as readonly string[]).includes(name);
     if (!row) {
       const mark = of(MARK);
       // Another colour of a structured mark: the structure is the mark's — an empty field keeps its value, nothing changed is not sent.
       const known = hookupOf(mark);
       const shared = known ? hookupPayload(known) : null;
-      const wire = payload({ insulation: shared?.insulation ?? "" }, (name) => of(name) || (shared?.[name] ?? ""));
+      const wire = payload({ insulation: shared?.insulation ?? "" }, (name) => of(name) || (shared?.[name] ?? ""), edits);
       const hookup: HookupPart | undefined = shared && STRUCTURE.every((name) => wire[name] === shared[name]) ? undefined : { ...wire, old: shared };
       const fields = Object.fromEntries([...names, ...extras].map((name) =>
         [name, (extras.includes(name) ? form.valueOf(name) : typed[name] ?? "").trim() || (name === TYPE ? NEW_WIRE_TYPE : "")]));
@@ -451,14 +458,29 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
     }
     if (!row.record) return onDone("");
     const own_ = [...edits.filter((edit) => !isStructure(edit.field)), ...form.edits];
+    const mark = of(MARK) || row.cable;
+    const renamed = markKey(mark) !== markKey(row.cable);
+    const known = renamed ? hookupOf(mark) : null;
+    const taken = () => new Error(`${MARK}: «${mark}» уже есть в списке со своим строением${known ? ` (${gaugeName(known.gauge_id)})` : ""}. Ничего не записано: откройте её или добавьте ей этот цвет новой записью`);
     let hookup: HookupPart | undefined;
     if (structure || edits.some((edit) => isStructure(edit.field))) {
-      const was = { ...typed, ...Object.fromEntries(edits.map((edit) => [edit.field, edit.old])) };
-      hookup = { ...payload(typed, of), old: row.hookup ? { insulation: was.insulation ?? "", ...Object.fromEntries(STRUCTURE.map((name) => [name, was[name] ?? ""])) } as HookupPayload : null };
-    }
-    const mark = of(MARK) || row.cable;
+      // The server compares the structure with the one of the new mark: it could only answer «Провод уже поменяли», time after time.
+      if (known) throw taken();
+      const before = { ...typed, ...Object.fromEntries(edits.map((edit) => [edit.field, edit.old])) };
+      const was: Record<string, string> = { ...before, gauge_id: gaugeId(before.gauge_id ?? "") };
+      hookup = { ...payload(typed, of, edits), old: row.hookup ? { insulation: was.insulation ?? "", ...Object.fromEntries(STRUCTURE.map((name) => [name, was[name] ?? ""])) } as HookupPayload : null };
+    } else refuseIn(numberProblems(edits));
     if (!await form.agreed(row.cable)) return;
-    await form.send(() => cableRecordsApi.save(row.record!.id, own_, { hookup, moveTo: form.moves ? form.moveTo : undefined }), true);
+    try {
+      await form.send(() => cableRecordsApi.save(row.record!.id, own_, { hookup, moveTo: form.moves ? form.moveTo : undefined }), true);
+    } catch (reason) {
+      // The base keeps one structure per mark: the only row of its mark cannot take a mark that has one.
+      const collided = renamed && /изменён конкурентно/i.test((reason as Error).message);
+      if (collided && known) throw taken();
+      if (!collided && !(renamed && hookup && /^Провод уже поменяли/.test((reason as Error).message))) throw reason;
+      await reread(); // the list was behind: the new mark, or this wire, got another structure meanwhile
+      throw new Error(`${MARK}: строение «${mark}» или этого провода поменял коллега — список перечитан, проверьте и сохраните ещё раз`);
+    }
     return onDone(form.moves ? `«${mark}» перенесён во вкладку «${CABLE_KIND_LABELS[form.moveTo]}», заполненные значения сохранены` : `«${mark}» сохранён`);
   }
 
@@ -470,9 +492,9 @@ function HookupWindow({ row, columns, own, gauges, onRemove, gone = false, rerea
       values={values} isNew={!row}
       groups={cableGroups([...names, ...STRUCTURE], (name) => own.includes(name) && !knownCableColumn(name))}
       fieldTitle={wireLabel}
-      options={(name) => name === "gauge_id" ? [{ value: "", label: "— выберите сечение —" }, ...sorted.map((gauge) => ({ value: gauge.id, label: gaugeOption(gauge) }))] : undefined}
+      options={(name) => name === "gauge_id" ? [{ value: "", label: "— выберите сечение —" }, ...sorted.map((gauge) => ({ value: gaugeOption(gauge), label: gaugeOption(gauge) }))] : undefined}
       required={(name) => name === MARK || name === "series" || name === "gauge_id"}
-      note={row ? undefined : `если пусто: «${TYPE}» — «${NEW_WIRE_TYPE}»`}
+      note={row ? undefined : `если пусто: «${TYPE}» — «${NEW_WIRE_TYPE}»; Ø, напряжение и температура — от марки, если её строение уже записано`}
       pending={form.pending + (structure ? 1 : 0)} pendingLabel={structure && !form.pending ? "Записать строение" : form.pendingLabel} disabled={form.blocked}
       danger={onRemove ? { label: "В архив…", run: onRemove } : undefined}
       onSave={save} onStale={reread} close={close}
