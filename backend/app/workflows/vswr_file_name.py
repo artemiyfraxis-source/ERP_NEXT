@@ -128,7 +128,7 @@ def _places(found: list[Part], spelling: tuple[str, ...]) -> list[tuple[int, int
     return places
 
 
-def _judge(found: list[Part], own: NamedItem, others: Iterable[NamedItem]) -> FileItem:
+def _named_in(found: list[Part], own: NamedItem, others: Iterable[NamedItem]) -> FileItem:
     dates = _dates(found)
     units = {at for at in range(len(found) - 1) if found[at].number is not None and _UNIT.match(found[at + 1].text)}
 
@@ -167,7 +167,7 @@ def _readings(file_name: str) -> list[list[Part]]:
 
 def judge(file_name: str, own: NamedItem, others: Iterable[NamedItem]) -> FileItem:
     others = list(others)
-    answers = [_judge(found, own, others) for found in _readings(file_name)]
+    answers = [_named_in(found, own, others) for found in _readings(file_name)]
     return next((one for status in (OWN, OTHER) for one in answers if one.status == status), answers[0])
 
 
