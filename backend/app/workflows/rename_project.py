@@ -265,9 +265,8 @@ def _changes(table: Table, row: dict[str, Any], old: str, new: str) -> dict[str,
         from app.workflows.arbiter import KINDS
 
         kind = KINDS.get(row.get("kind"))
-        title = row.get("title")
-        if kind is not None and title and (moved := kind.moved_text(title, row["item_index"], row["project"], new)) != title:
-            values["title"] = moved
+        if kind is not None and row.get("title") == kind.text(row["project"], row["item_index"]):
+            values["title"] = kind.text(new, row["item_index"])
     return values
 
 
