@@ -465,3 +465,24 @@ it("without the picking right a scan beside the search finds the lot's request, 
   expect(screen.queryByRole("button", { name: /^Открыть 2К\.1/ })).not.toBeInTheDocument();
   expect(posts).toEqual([]);
 });
+
+it("without the picking right a scan in the Russian layout from the open «⋯» finds the lot too; words typed by hand stay as typed", async () => {
+  serve([kit("1К.1", "КБ1", "Укомплектован", [line("1", { reserved: "4", lot: { ...lot, grn: "PPM.26.000013" } })]), kit("2К.1", "КБ1", "Укомплектован", [bound("1")])]);
+  render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view", handout: "edit" } }} mode="all" />);
+  await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
+  const field = screen.getByRole("searchbox", { name: "Поиск по доске" });
+  for (const typed of ["2К.1", "нет такой"]) {
+    fireEvent.change(field, { target: { value: typed } });
+    fireEvent.submit((field as HTMLInputElement).form!);
+    expect(field).toHaveValue(typed);
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
+  fireEvent.click(screen.getAllByRole("button", { name: /Ещё действия/ })[0]);
+  await waitFor(() => expect(document.activeElement).toHaveAttribute("role", "menuitem"));
+  scan("ЗЗЬю26ю000013");
+  await waitFor(() => expect(field).toHaveValue("PPM.26.000013"));
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Открыть 1К\.1/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Открыть 2К\.1/ })).not.toBeInTheDocument();
+  expect(posts).toEqual([]);
+});

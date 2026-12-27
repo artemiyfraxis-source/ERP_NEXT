@@ -523,6 +523,10 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
   const grid = columns.map((info) => (!phone && strip(info.id) && !unfolded[info.id] ? "40px" : info.id === "closed" && !phone ? "minmax(124px, .8fr)" : "minmax(150px, 1fr)")).join(" ");
   // Нет права набора — нет и поля скана: код, отсканированный мимо поиска, ищет заявку этой партии.
   useScanAnywhere((code) => setQuery(latinKeys(code)), !canEdit);
+  // Скан из открытого «⋯» приходит в поле как набран и отправляет форму: в русской раскладке партия находится по латинским
+  // клавишам. Набранное рукой («713К.4») и так находит — его не трогаем.
+  const finds = (text: string) => requests.some((request) => requestMatches(request, text));
+  const searchByKeys = () => { if (!finds(query) && finds(latinKeys(query))) setQuery(latinKeys(query)); };
 
   return <div className="board fb" data-mode="all">
     <div className="board-tools">
@@ -531,7 +535,7 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
       {canEdit
         ? <ScanGrnField requests={requests} compact query={query} onQuery={setQuery} onScanned={actions.scanned}
           onChanged={async () => { setBindNote(""); setBindError(""); await reload?.(); }} />
-        : <input type="search" data-scan-field="" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} />}
+        : <form className="fb-scan is-compact is-shared" onSubmit={(event) => { event.preventDefault(); searchByKeys(); }}><input type="search" data-scan-field="" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} /></form>}
       {phone && <button type="button" className="secondary fb-filters-key" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>Отбор{chip || customer ? <> · <b>{(chip ? 1 : 0) + (customer ? 1 : 0)}</b></> : null}</button>}
       {(!phone || filtersOpen) && <>{CHIPS.map((item) => <button key={item.id} type="button" className={`board-chip${chip === item.id ? " on" : ""}`} aria-pressed={chip === item.id}
         onClick={() => setChip(chip === item.id ? null : item.id)}>{item.label} <b>{counts[item.id]}</b></button>)}
