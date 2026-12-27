@@ -81,7 +81,7 @@ it("«Ждёт поставки» offers «Выдать на N шт…» as the 
   expect(within(card).getByRole("button", { name: "Выдать на N шт…" })).toBeInTheDocument();
   expect(within(card).queryByRole("button", { name: "Проверить приход…" })).not.toBeInTheDocument();
   fireEvent.click(within(card).getByRole("button", { name: "Выдать на N шт…" }));
-  expect(await screen.findByRole("dialog", { name: /Выдать на N шт/ })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: "Выдать в цех · 713К.4 · КБ1" })).toBeInTheDocument();
 });
 
 it("a viewer without the handout right still gets «Проверить приход…» in «Ждёт поставки»", async () => {

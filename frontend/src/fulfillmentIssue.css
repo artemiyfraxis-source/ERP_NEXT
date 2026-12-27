@@ -1,0 +1,56 @@
+/* «Выдать в цех» — одно окно выдачи (обход 26.12.2026, KIT-14; рендеры docs/design/issue-window-1227). Окно столбцом:
+   шапка и строка кнопок стоят, прокручивается середина. */
+.page-window:has(> .fb-issue) { display: flex; flex-direction: column; overflow: hidden; }
+.page-window > .panel.fb-issue { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; padding: 0; }
+.fb-issue-head, .fb-issue-foot { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 12px 18px; }
+.fb-issue-head { border-bottom: 1px solid var(--border); }
+.fb-issue-head h2 { margin: 0; padding: 0; font-size: 16px; }
+.fb-issue-head .fb-window-x { margin-left: auto; }
+.fb-issue-facts { font-size: 13px; font-variant-numeric: tabular-nums; }
+.fb-issue-foot { justify-content: flex-end; border-top: 1px solid var(--border); }
+.fb-issue-foot > .muted { margin-right: auto; font-size: 13px; }
+.fb-issue-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px 18px; }
+.fb-issue-body h3 { margin: 16px 0 8px; padding: 0; font-size: 14px; }
+.fb-issue-body p { margin: 0; font-size: 13px; }
+.fb-issue-body > :is(.error-banner, .warning-inline) { margin: 0 0 8px; }
+.fb-issue-body .fb-receiver-row { margin: 16px 0 0; }
+.fb-issue td { font-variant-numeric: tabular-nums; }
+.fb-issue .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; font-variant-numeric: tabular-nums slashed-zero; }
+.fb-issue-kits .mono, .fb-issue-takes .fb-loc { white-space: nowrap; }
+.fb-issue-hit { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; cursor: pointer; }
+.fb-issue-now { white-space: nowrap; }
+.fb-issue-now input { width: 72px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.fb-issue-now input[aria-invalid="true"] { border-color: var(--tone-danger); }
+.fb-issue-now :is(.link-button, .muted) { display: inline-block; min-width: 56px; margin-left: 4px; padding: 0; text-align: left; }
+.fb-issue-now .fb-field-error { white-space: normal; }
+.fb-issue .fb-issue-off > td, .fb-issue-off strong { color: var(--muted-foreground); font-weight: 400; }
+.fb-issue-unit { display: none; }
+@media (pointer: coarse) {
+  .fb-issue-hit, .fb-issue-now .link-button { min-width: 44px; min-height: 44px; }
+  .fb-issue-hit input { width: 22px; height: 22px; }
+  .fb-issue-now input, .fb-issue-foot button, .fb-issue-head .fb-window-x { min-height: 44px; }
+}
+/* Планшет 1024: таблица КБ целиком в окне. */
+@media (max-width: 1180px) { .fb-issue .grid :is(th, td) { padding-left: 8px; padding-right: 8px; } }
+@media (max-width: 640px) {
+  .page-window > .panel.fb-issue { flex: 1 1 auto; }
+  .fb-issue-head { flex-wrap: nowrap; }
+  .fb-issue-facts { display: none; }
+  /* Галочка, имя КБ и состояние — одной строкой, дальше числа. */
+  .fb-issue .fb-issue-kits > tbody > tr:not(.detail) { align-items: center; }
+  .fb-issue .fb-issue-kits > tbody > tr:not(.detail) > td.check { order: -3; flex: 0 0 44px; }
+  .fb-issue .fb-issue-kits > tbody > tr:not(.detail) > td.text { order: -2; flex: 1 1 0; min-width: 0; }
+  .fb-issue .fb-issue-kits > tbody > tr:not(.detail) > td.fb-issue-state { order: -2; }
+  .fb-issue .fb-issue-kits > tbody > tr:not(.detail)::before { content: ""; order: -1; flex: 1 0 100%; }
+  .fb-issue .fb-cards td.fb-none { display: none; }
+  .fb-issue .fb-cards td.fb-issue-now { order: 1; flex: 1 0 100%; }
+  .fb-issue-now input { width: 112px; }
+  .fb-issue-takes td.fb-loc, .fb-issue-takes td.num { font-size: 14px; }
+  /* Единица стоит у числа, а не отдельной подписью. */
+  .fb-issue-unit { display: inline; }
+  .fb-issue .fb-cards td.num + td:last-child:not([data-label]) { display: none; }
+  .fb-issue .fb-receiver { width: 100%; }
+  .fb-issue-foot > .muted { flex: 1 0 100%; }
+  .fb-issue-foot > button { flex: 1 1 auto; }
+}
+.fb-receiver-from { padding-bottom: 8px; font-size: 13px; }
