@@ -5,6 +5,8 @@
 
 import sqlite3
 from collections import Counter
+from datetime import timedelta
+from itertools import count
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,6 +16,7 @@ from sqlalchemy import select
 from app.modules.shipping.customers import customer_key, is_generic_name, matching_inn
 from app.modules.shipping.customers_infrastructure import CustomerAddressRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, DismissedNameRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, ItemAddresseeRow, ProjectAddresseeRow, ShipmentLineRow, ShipmentRow
+from app.shared.persistence import AuditEventRow
 from tests.shipping.test_customers_master import INN, INN_2, INN_IP, NOW, URL, create, edit, env, ok, ship  # noqa: F401
 from tests.shipping.test_customers_names import from_name, good, same_as
 
@@ -60,12 +63,31 @@ def shipped(sessions, recorded):
         session.commit()
 
 
-# ВСЕ, кто держит адрес проекта: карточка, КБ и отправки. (вид, статус, отметка разбора, вписан ли заказчик)
-SHIPPED_HOLDERS = (("разбор", "Новая", True, False), ("разбор, вписан", "Новая", True, True), ("человек", "Новая", False, False), ("упакована", "Упакована", True, False))
-UNTOUCHED = ("человек", "упакована")
+# ВСЕ, кто держит адрес проекта: карточка, КБ и отправки. (вид, статус, отметка разбора, вписан ли заказчик, что в её журнале)
+SHIPPED_HOLDERS = (
+    ("разбор", "Новая", True, False, ()), ("разбор, вписан", "Новая", True, True, ()), ("человек", "Новая", False, False, ()),
+    ("упакована", "Упакована", True, False, ()),
+    # Адрес взят из карточки: при заведении, «Обновить доставку» (карточка с тех пор другая) — и выбран потом заново человеком.
+    ("из карточки", "Новая", False, False, ("created",)), ("обновлена из карточки", "Новая", False, False, ("old", "refreshed")),
+    ("перевыбрана", "Новая", False, False, ("created", "chosen")), ("упакована из карточки", "Упакована", False, False, ("created",)))
+UNTOUCHED = ("человек", "упакована", "перевыбрана")
+TAKEN = ("из карточки", "обновлена из карточки")
+moments = count(1)
 
 
-def _holding_shipment(session, project, text, kind, status, mark, typed, record, value, who):
+def _journal(session, row, record, steps):
+    """Журнал отправки, каким его пишут `_create_shipment` и `edit_shipment_head`."""
+    taken = {"card_record_ids": {"address_id": str(record)}}
+    for step in steps:
+        event_type, details = {
+            "created": ("shipping.created", taken), "old": ("shipping.created", {"card_record_ids": {"address_id": str(uuid4())}}),
+            "refreshed": ("shipping.head_edited", {"fields": ["shipping_point"], "refresh_delivery": True, **taken}),
+            "chosen": ("shipping.head_edited", {"fields": ["address_id"], "refresh_delivery": False})}[step]
+        session.add(AuditEventRow(id=uuid4(), aggregate_id=row.id, event_type=event_type, actor_id=uuid4(), actor_name="Менеджер", actor_department="",
+                                  occurred_at=NOW + timedelta(microseconds=next(moments)), details=details))
+
+
+def _holding_shipment(session, project, text, kind, status, mark, typed, journal, record, value, who):
     """Отправка проекта со ссылкой на запись; отпущенную разбором прежнюю — снова к нынешнему заказчику, как после нового разбора."""
     number = f"{kind} {project}"
     row = session.scalar(select(ShipmentRow).where(ShipmentRow.number == number))
@@ -81,6 +103,7 @@ def _holding_shipment(session, project, text, kind, status, mark, typed, record,
     if row.address_id is None:
         row.customer_id, row.address_id, row.shipping_point = who, record, f"г. Тула, дом {who}"
         row.address_value_id = value if mark else None
+        _journal(session, row, record, journal)
 
 
 def referred(sessions):
@@ -129,8 +152,9 @@ def _saved(client, what):
     if what == "shipment":
         row = next(item for item in client.get("/api/shipping/shipments").json()["shipments"] if item["number"] == "ОТГ-1")
         return client.put(f"/api/shipping/shipments/{row['id']}/head", json={"version": row["version"], "contact": person})
+    written = {row["project"]: row["customer"] for row in client.get("/api/shipping/goods").json()["goods"]} if what == "item" else {}
     for project, number in SAVED.items():
-        body = {"project": project, "item_index": f"КБ{uuid4().hex[:6]}", "customer": TEXTS[number], "name": "Жгут", "ordered": "1", "unit": "шт"} \
+        body = {"project": project, "item_index": f"КБ{uuid4().hex[:6]}", "customer": written.get(project) or TEXTS[number], "name": "Жгут", "ordered": "1", "unit": "шт"} \
             if what == "item" else {"project": project, "contact": person}
         answer = client.post("/api/shipping/goods", json=body) if what == "item" else client.put("/api/shipping/project-addressee", json=body)
         assert answer.status_code == 200, answer.text
@@ -180,6 +204,41 @@ def _there_and_back(client, row):
     return take_back(client, row, **{key: value for key, value in undo.items() if value is not None}) if undo else answer
 
 
+def _retyped(client, sessions, row):
+    """На проекте написали другого заказчика, а потом просто сохранили карточку."""
+    with sessions() as session:
+        for good_row in session.scalars(select(FinishedGoodRow).where(FinishedGoodRow.project == "961К.1")):
+            good_row.customer = "АО «Василёк»" if good_row.customer == BARE else BARE
+        session.commit()
+    return client.put("/api/shipping/project-addressee", json={"project": "961К.1", "contact": f"Сохранён {uuid4().hex[:6]}"})
+
+
+def _chosen_in_cards(client, row):
+    """В карточках проектов, которые у заказчика стоят, выбрали его адрес — и тех, что он показывает за архивного тёзку."""
+    if not row["address_records"]:
+        answer = client.post(f"{URL}/{row['id']}/addresses", json={"text": f"г. Клин, дом {row['id']}"})
+        if answer.status_code != 200:
+            return answer
+        row = answer.json()["customer"]
+    if row["archived_at"] is not None:
+        return client.put(f"{URL}/{row['id']}", json={"version": row["version"], "comment": "в архиве"})
+    answer = client.get(f"{URL}/{row['id']}")
+    for project in row["projects"]:
+        answer = client.put("/api/shipping/project-addressee", json={"project": project, "address_id": row["address_records"][0]["id"]})
+        assert answer.status_code == 200, answer.text
+    return answer
+
+
+def _sorted_at_once(client, row):
+    """«Сохранить разбор»: накопленное заказчика одним сохранением, как предложено."""
+    decisions = []
+    for item in row["unsorted"]:
+        found = item["proposal"]
+        decisions.append({"value_id": item["id"], "version": item["version"], "decision": found["decision"] or "hidden", **(
+            {key: name for key, name in (("record_id", found["record_id"]), ("as_value", found["value_id"])) if name} if found["decision"] == "same" else {})})
+    return client.post(f"{URL}/{row['id']}/values/sort", json={"decisions": decisions}) if decisions else client.get(f"{URL}/{row['id']}")
+
+
 def _given(client, row):
     """«Это он» с `projects`: записанные за архивным, если такие есть, иначе — первый из ничьих с этим названием."""
     lent = ok(client.get(f"{URL}/{row['id']}"))["lent"]
@@ -226,7 +285,10 @@ COMMANDS = {
     "save_shipment": lambda client, row: _saved(client, "shipment"),
     "another_item": lambda client, row: _saved(client, "item"),
     "restore": lambda client, row: client.post(f"{URL}/{row['id']}/restore", json={"version": row["version"]}),
+    "address_chosen": _chosen_in_cards,
+    "sorted_at_once": _sorted_at_once,
 }
+STORED = {"text_changed": _retyped}  # правят и голые строки: на проекте другой текст
 
 
 class Model:
@@ -242,7 +304,8 @@ class Model:
                 (row.project_key, row.item_index): row.address_id for row in session.scalars(select(ItemAddresseeRow)) if row.address_id}
             shipments = list(session.scalars(select(ShipmentRow).order_by(ShipmentRow.number)))
             keys = {row.shipment_id: row.project for row in session.scalars(select(ShipmentLineRow))}
-            self.referring |= {(keys[row.id], row.number): row.address_id for row in shipments if row.address_value_id and row.status == "Новая"}
+            self.referring |= {(keys[row.id], row.number): row.address_id for row in shipments
+                               if row.address_id and row.status == "Новая" and (row.address_value_id or row.number.startswith(TAKEN))}
             # Выбранное человеком и бумага: каждая колонка строки.
             self.kept = {row.number: tuple(repr(getattr(row, column.key)) for column in ShipmentRow.__table__.columns)
                          for row in shipments if row.number.startswith(UNTOUCHED)}
@@ -335,11 +398,11 @@ def check(client, sessions, where):
 def run(client, sessions, name, row, before, where):
     """Команда, сверка с моделью и то, чего команда не вправе: переписать чужую связь."""
     row = ok(client.get(f"{URL}/{row['id']}"))
-    answer = COMMANDS[name](client, row)
+    answer = STORED[name](client, sessions, row) if name in STORED else COMMANDS[name](client, row)
     if answer.status_code != 200:  # отказ ничего не записал: положение то же, оно уже сверено
         if name in ("same_and_back", "not_customer_back"):  # первая половина могла пройти
             return check(client, sessions, where)
-        assert answer.status_code == 409 and vars(Model(sessions)) == vars(before), (where, answer.text)
+        assert answer.status_code == 409 and name not in STORED and vars(Model(sessions)) == vars(before), (where, answer.text)
         return before
     after = check(client, sessions, where)
     assert after.kept == before.kept, where  # выбранное человеком в отправке и бумагу не меняет никто
@@ -362,7 +425,7 @@ def run(client, sessions, name, row, before, where):
 
 
 @pytest.mark.parametrize("state", STATES)
-@pytest.mark.parametrize("first", COMMANDS)
+@pytest.mark.parametrize("first", [*COMMANDS, *STORED])
 def test_every_project_stands_in_exactly_one_place_after_any_two_commands(env, state, first):  # noqa: F811
     client, sessions = env
     queued(sessions)
@@ -379,7 +442,7 @@ def test_every_project_stands_in_exactly_one_place_after_any_two_commands(env, s
     model = check(client, sessions, first)
     with sqlite3.connect(":memory:") as saved:
         connection.backup(saved)
-        for second in COMMANDS:
+        for second in (*COMMANDS, *STORED):
             saved.backup(connection)
             now = model
             for row in rows:
@@ -424,6 +487,8 @@ def test_the_sweep_meets_every_place(env):  # noqa: F811
 
 
 MOVES = {  # (положение, команда, кто её получает): каждая забирает проекты у заказчика
+    "text_changed": (STATES["holder"], "text_changed", 0),
+    "text_changed_to_a_known_one": (lambda client: [_holder(client, inn=INN), create(client, "АО «Василёк»")], "text_changed", 0),
     "undo": (lambda client: _claimed(client), "name_taken_off", 0),
     "claimed_by_another": (STATES["holder_renamed_and_twin"], "same", 1),
     "inn_changed": (STATES["holder"], "inn_set", 0),
@@ -457,7 +522,7 @@ def test_whoever_holds_a_project_lets_the_former_customer_go(env, move):  # noqa
     left = {project for project, who in before.links.items() if after.links.get(project) != who}
     gone = left & set(HELD)
     assert gone, "команда никого не увела — проверять нечего"
-    places = ("карточка", "КБ1", *(kind for kind, _status, mark, _typed in SHIPPED_HOLDERS if mark and kind != "упакована"))
+    places = ("карточка", "КБ1", *(kind for kind, *_ in SHIPPED_HOLDERS if not kind.startswith(UNTOUCHED)))
     for project in gone:
         held = {place for owner, place in before.referring if owner == project}
         assert held == {place if place in ("карточка", "КБ1") else f"{place} {project}" for place in places}, project
@@ -469,7 +534,7 @@ def test_whoever_holds_a_project_lets_the_former_customer_go(env, move):  # noqa
     def delivery():
         with sessions() as session:
             return {row.number: (row.shipping_point, row.version) for row in session.scalars(select(ShipmentRow)) if row.number.split(" ")[-1] in gone
-                    and row.number.startswith("разбор")} | {
+                    and not row.number.startswith(UNTOUCHED)} | {
                 row.project: (row.shipping_point, row.version) for row in session.scalars(select(ProjectAddresseeRow)) if row.project in gone}
 
     texts, former = delivery(), {before.links[project] for project in gone}
@@ -478,7 +543,7 @@ def test_whoever_holds_a_project_lets_the_former_customer_go(env, move):  # noqa
             ok(client.post(f"{URL}/{who}/restore", json={"version": ok(client.get(f"{URL}/{who}"))["version"]}))
         for record in ok(client.get(f"{URL}/{who}"))["address_records"]:
             ok(client.put(f"{URL}/{who}/addresses/{record['id']}", json={"version": record["version"], "text": "г. Пермь, ул. Чужая, д. 1"}))
-    assert len(texts) == 3 * len(gone) and delivery() == texts
+    assert len(texts) == (1 + len(places) - 2) * len(gone) and delivery() == texts
 
 
 def test_the_sweep_sees_a_reference_to_a_foreign_record(env):  # noqa: F811

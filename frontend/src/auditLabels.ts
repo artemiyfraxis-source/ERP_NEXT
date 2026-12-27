@@ -697,7 +697,7 @@ const CUSTOMER_LABELS: Record<string, string> = {
   was_main: "был основным", record_restored: "запись возвращена из архива", record_archived: "запись убрана в архив",
   carrier_cleared: "ТК по умолчанию снята", source: "как на проекте", projects: "привязано проектов", project: "проект", moved_from: "от кого", moved_to: "к кому", main_moved: "основным стал",
   linked: "поставлено в карточках и отправках", released: "снято в карточках и отправках", followed: "изменено карточек и отправок",
-  skipped_pickup: "не изменено (самовывоз)",
+  skipped_pickup: "не изменено (самовывоз)", kept_papers: "не изменено (на бумаге)",
 };
 const CUSTOMER_WORDS: Record<string, string> = {
   address: "адрес", contact: "получатель", carrier: "ТК", added: "добавлено в справочник", same: "отнесено к записи", hidden: "убрано",

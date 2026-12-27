@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import (
     Boolean, CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, Uuid,
-    false, or_, select, text,
+    and_, false, func, or_, select, text,
 )
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -25,9 +25,10 @@ from app.shared.persistence import AuditEventRow, Base, lost_race
 from app.shared.project_number import normalize_project_number
 
 from .customers import (
-    AddressRecord, ContactRecord, CustomerShipment, CustomerSummary, LentProjects, Likeness, OldValue, Usage, address_key, bounded_key, clean_name,
+    AddressRecord, ContactRecord, CustomerShipment, CustomerSummary, FormerName, LentProjects, Likeness, OldValue, Usage, address_key, bounded_key, clean_name,
     contact_key, customer_key, is_generic_name, is_pickup, matching_inn, spelling,
 )
+from .customers_references import TAKEN
 from .domain import ShipmentStatus
 from .normalize_rules import normalize_address
 
@@ -498,8 +499,14 @@ class SqlAlchemyCustomerDirectory:
             project = normalize_project_number(use.last_project)
             if project not in gone:
                 continue
-            known = known_before(project)
+            known, seen = known_before(project), set()
             had = known.get(str(use.id)) if known is not None else None
+            # Решений об этом названии было несколько, и до последнего значение стояло на проекте, который отдало другое: он тоже
+            # ушёл — сейчас или прежней отменой, — значит, и спрашивать надо то решение.
+            while had is not None and (other := normalize_project_number(had[1])) != project and other not in seen and (
+                    before := known_before(other)) is not None and (other in gone or self._held_by(other) != customer.id):
+                seen.add(other)
+                had = before.get(str(use.id))
             if had is not None:
                 use.uses, use.last_project, use.last_used_at = had[0], had[1], datetime.fromisoformat(had[2])
             elif use.decision is None and use.id not in marked and known is not None:
@@ -511,6 +518,23 @@ class SqlAlchemyCustomerDirectory:
         self.session.flush()
         self.gather(customer, now)
         return added
+
+    def _held_by(self, project: str) -> UUID | None:
+        held = self.for_project(project)
+        return held.id if held is not None else None
+
+    def taken_from_card(self, shipment_id: UUID) -> dict[str, str]:
+        """Какие ссылки отправка взяла из карточки проекта: колонка → номер записи — по её журналу (`customers_references.taken_from_card`).
+        Выбрали или сняли запись в самой отправке — она уже выбрана человеком. Журнал молчит — и ответ пустой."""
+        found: dict[str, str] = {}
+        rows = self.session.scalars(select(AuditEventRow).where(AuditEventRow.aggregate_id == shipment_id, AuditEventRow.event_type.in_(
+            ("shipping.created", "shipping.pieces_added", "shipping.head_edited"))).order_by(AuditEventRow.occurred_at))
+        for row in sorted(rows, key=lambda item: item.event_type != "shipping.created"):  # заведение — раньше всего, что с отправкой делали
+            if row.event_type == "shipping.head_edited":
+                for column in list(found) if row.details.get("refresh_delivery") else row.details.get("fields") or ():
+                    found.pop(column, None)  # «Обновить доставку» взяла ссылки из карточки заново — какие, говорит она сама
+            found.update(row.details.get(TAKEN) or {})
+        return found
 
     # ----- «не заказчик»
     def dismissed(self) -> list[DismissedNameRow]:
@@ -655,6 +679,20 @@ class SqlAlchemyCustomerDirectory:
             self.carriers(customer_id, lock=True)
         return self._locked(CustomerUseRow, *mine)
 
+    def locked_values(self, customer_id: UUID) -> dict[UUID, CustomerUseRow]:
+        """То же, что `lock_values`, и сами значения, прочитанные заново."""
+        return {row.id: row for row in self.session.scalars(
+            select(CustomerUseRow).where(CustomerUseRow.customer_id == customer_id).order_by(CustomerUseRow.id)
+            .with_for_update(key_share=True).execution_options(populate_existing=True))}
+
+    def waiting(self) -> tuple[int, list[tuple[UUID, str, int]]]:
+        """(сколько действующих заказчиков, у кого есть неразобранное: номер, название, сколько) — по названию, как в реестре."""
+        rows = list(self.session.execute(
+            select(CustomerRow.id, CustomerRow.name, func.count(CustomerUseRow.id))
+            .outerjoin(CustomerUseRow, and_(CustomerUseRow.customer_id == CustomerRow.id, CustomerUseRow.decision.is_(None)))
+            .where(CustomerRow.archived_at.is_(None)).group_by(CustomerRow.id, CustomerRow.name).order_by(CustomerRow.name, CustomerRow.id)))
+        return len(rows), [(found, name, count) for found, name, count in rows if count]
+
     def lock_values(self, customer_id: UUID) -> None:
         """Всё накопленное заказчика под замком — раньше самого заказчика, как у накопления: команда будет писать счётчики."""
         self.session.execute(select(CustomerUseRow.id).where(CustomerUseRow.customer_id == customer_id).order_by(CustomerUseRow.id)
@@ -776,6 +814,7 @@ class SqlAlchemyCustomerDirectory:
                 kpp=row.kpp, comment=row.comment, default_terms=row.default_terms, default_carrier=row.default_carrier,
                 verified_at=row.verified_at, verified_by=row.verified_by, archived_at=row.archived_at, version=row.version,
                 names=tuple(name.name for name in names.get(row.id, ())),
+                former_names=tuple(directory.former_name(row, name) for name in names.get(row.id, ()) if name.name_key != row.name_key),
                 address_records=tuple(AddressRecord(
                     id=str(item.id), text=item.text, consignee=item.consignee, comment=item.comment, is_main=item.is_main,
                     archived_at=item.archived_at, version=item.version) for item in addresses.get(row.id, ())),
@@ -854,6 +893,12 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
         """Что у действующего стоит, но записано за архивным, — по строке на архивного и написание."""
         return tuple(LentProjects(str(held), self._rows[held].name, " ".join(items[0][1].split()), tuple(sorted(project for project, _ in items)))
                      for (held, *_), items in self._lent.get(customer_id, {}).items())
+
+    def former_name(self, customer: CustomerRow, name: CustomerNameRow) -> FormerName:
+        """Прежнее написание и проекты заказчика, где стоит ровно оно: их уведёт «Убрать»."""
+        mine = self.standing.get(customer.id, {})
+        return FormerName(name.name, tuple(sorted(project for key, project in mine.items()
+                                                  if customer_key(self._texts.get(key, ("", ""))[1]) == name.name_key)))
 
     @cached_property
     def standing(self) -> dict[UUID, dict[str, str]]:
