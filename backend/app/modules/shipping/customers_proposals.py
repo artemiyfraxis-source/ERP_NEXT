@@ -62,6 +62,13 @@ def equal_text(one: str, other: str) -> bool:
     return _folded(one) == _folded(other)
 
 
+def same_record(kind: str, one, other) -> bool:
+    """Одна запись справочника из двух: тот же адрес или тот же человек с тем же телефоном. Похожее — не то же."""
+    if kind == "address":
+        return equal_text(one.text, other.text)
+    return equal_text(one.person, other.person) and equal_text(one.phone, other.phone)
+
+
 @lru_cache(maxsize=4096)  # каждое значение сравнивают со всеми прежними
 def _folded(text: str) -> str:
     text = _QUOTES.sub(" ", text.casefold().replace("ё", "е").replace(";", ","))

@@ -35,7 +35,7 @@ from .normalize_rules import normalize_address
 USE_KINDS = ("address", "contact", "carrier")
 
 
-# Литералы — те же, что в миграциях 0279 и 0282. Выражения NULL-безопасны: CHECK с неизвестным результатом база пропускает.
+# Литералы — те же, что в миграциях 0279, 0282 и 0283. Выражения NULL-безопасны: CHECK с неизвестным результатом база пропускает.
 CUSTOMER_CHECKS = {
     "ck_shipping_customers_inn": "inn IS NULL OR length(inn) IN (10, 12)",
     "ck_shipping_customers_name": "name_key <> '' AND name <> ''",
@@ -49,6 +49,8 @@ CUSTOMER_CHECKS = {
     "ck_shipping_customers_verified": (
         "(verified_at IS NULL AND verified_by = '') OR (verified_at IS NOT NULL AND verified_by <> '')"),
     "ck_shipping_customers_version": "version >= 1",
+    "ck_shipping_customers_merged_archived": "merged_into_id IS NULL OR archived_at IS NOT NULL",
+    "ck_shipping_customers_merged_other": "merged_into_id IS NULL OR merged_into_id <> id",
 }
 NAME_CHECKS = {"ck_shipping_customer_names_name": "name_key <> '' AND name <> ''"}
 LINK_CHECKS = {
@@ -100,7 +102,8 @@ def _partial(name: str, *columns: str, where: str) -> Index:
 
 
 class CustomerRow(Base):
-    """`version` растёт от правки записи; накопление (`remember`) её не двигает, кроме узнанного из текста ИНН."""
+    """`version` растёт от правки записи; накопление (`remember`) её не двигает, кроме узнанного из текста ИНН. `merged_into_id` —
+    карточку объединили с другой (0283): она в архиве, и CHECK её оттуда не выпустит."""
 
     __tablename__ = "shipping_customers"
     __table_args__ = (
@@ -124,6 +127,8 @@ class CustomerRow(Base):
     verified_by: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    merged_into_id: Mapped[UUID | None] = mapped_column(
+        Uuid, ForeignKey("shipping_customers.id", name="fk_shipping_customers_merged_into", ondelete="RESTRICT"), nullable=True, index=True)
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
 
@@ -258,18 +263,6 @@ class DismissedNameRow(Base):
 
 RECORDS = {"address": CustomerAddressRow, "contact": CustomerContactRow}
 
-# КАРТОЧКУ ОБЪЕДИНИЛИ С ДРУГОЙ: ключ её названия — эта метка и номер той карточки. Ни одно написание такого ключа не даёт
-# (`customer_key` — только буквы, цифры и пробелы), поэтому по названию её больше не найдёт никто; само название остаётся в `name`.
-MERGED = "→"
-
-
-def merged_key(customer_id: UUID) -> str:
-    return f"{MERGED}{customer_id}"
-
-
-def _merged_id(customer: CustomerRow) -> UUID | None:
-    return UUID(customer.name_key.removeprefix(MERGED)) if customer.name_key.startswith(MERGED) else None
-
 
 def _naive(value: datetime) -> datetime:
     return value.replace(tzinfo=None) if value.tzinfo else value
@@ -313,18 +306,18 @@ class SqlAlchemyCustomerDirectory:
 
     def by_inn(self, inn: str) -> list[CustomerRow]:
         rows = self.session.scalars(select(CustomerRow).where(
-            CustomerRow.inn == inn, CustomerRow.name_key.not_like(f"{MERGED}%")).order_by(CustomerRow.updated_at.desc()))
+            CustomerRow.inn == inn, CustomerRow.merged_into_id.is_(None)).order_by(CustomerRow.updated_at.desc()))
         return sorted(rows, key=lambda row: row.archived_at is not None)
 
     def successor(self, customer: CustomerRow) -> CustomerRow:
         """Карточка, в которой теперь всё, что было в этой: сама она или та, с которой её объединили, — и дальше по цепочке."""
-        while (merged := _merged_id(customer)) is not None:
-            customer = self.customer(merged)
+        while customer.merged_into_id is not None:
+            customer = self.customer(customer.merged_into_id)
         return customer
 
     def claimants(self, key: str) -> list[CustomerRow]:
-        """Все, кого так называют или называли, архивные тоже."""
-        return list(self.session.scalars(select(CustomerRow).where(or_(
+        """Все, кого так называют или называли, архивные тоже. Объединённую — нет: её названия у остающейся."""
+        return list(self.session.scalars(select(CustomerRow).where(CustomerRow.merged_into_id.is_(None), or_(
             CustomerRow.name_key == key, CustomerRow.id.in_(select(CustomerNameRow.customer_id).where(CustomerNameRow.name_key == key)),
         )).order_by(CustomerRow.updated_at.desc())))
 
@@ -588,7 +581,7 @@ class SqlAlchemyCustomerDirectory:
         """Так этого заказчика зовут или звали — и ИНН другой организации в названии не вписан: ни не тот, что у него, ни — пока
         у него ИНН не записан — уже записанный у другого действующего. Объединённую карточку никак не зовут: её названия у той,
         с которой её объединили."""
-        if _merged_id(customer) is not None:
+        if customer.merged_into_id is not None:
             return False
         number = matching_inn(name)
         if number and customer.inn:
@@ -801,9 +794,9 @@ class SqlAlchemyCustomerDirectory:
         self.session.flush()
         return copied
 
-    def give_names(self, source: CustomerRow, target: CustomerRow) -> list[str]:
-        """Все написания — другому заказчику; ответ — чего у него ещё не было."""
-        given = []
+    def give_names(self, source: CustomerRow, target: CustomerRow) -> tuple[list[str], list[str]]:
+        """Все написания — другому заказчику; ответ — чего у него ещё не было и что было у обоих."""
+        given, shared = [], []
         rows = {row.name_key: row for row in self.session.scalars(
             select(CustomerNameRow).where(CustomerNameRow.customer_id == source.id).order_by(CustomerNameRow.name_key))}
         for key, name, at in [(source.name_key, source.name, source.created_at)] * (source.name_key not in rows) + [
@@ -811,10 +804,22 @@ class SqlAlchemyCustomerDirectory:
             if self.session.get(CustomerNameRow, (target.id, key)) is None:
                 self.session.add(CustomerNameRow(customer_id=target.id, name_key=key, name=name, created_at=at))
                 given.append(name)
+            else:
+                shared.append(name)
         for row in rows.values():
             self.session.delete(row)
         self.session.flush()
-        return given
+        return given, shared
+
+    def value_of_kept(self, value_id: UUID | None, customer_id: UUID, record_id: UUID) -> UUID | None:
+        """То же накопленное значение у остающейся карточки, если там оно отнесено к этой же записи; иначе — прежний номер."""
+        value = self.session.get(CustomerUseRow, value_id) if value_id is not None else None
+        if value is None:
+            return None
+        found = self.session.scalar(select(CustomerUseRow.id).where(
+            CustomerUseRow.customer_id == customer_id, CustomerUseRow.kind == value.kind, CustomerUseRow.key == value.key,
+            or_(CustomerUseRow.address_id == record_id, CustomerUseRow.contact_id == record_id)))
+        return found or value_id
 
     def values_of(self, record_id: UUID) -> list[CustomerUseRow]:
         """Накопленные значения, отнесённые к записи справочника."""
@@ -911,12 +916,14 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
         self._by_inn: dict[str, list[CustomerRow]] = {}
         called: dict[str, dict[UUID, CustomerRow]] = {}
         for row in rows.values():
+            if row.merged_into_id is not None:
+                continue
             called.setdefault(row.name_key, {})[row.id] = row
-            if row.inn and _merged_id(row) is None:
+            if row.inn:
                 self._by_inn.setdefault(row.inn, []).append(row)
         self._spelled = {row.id: [row.name] for row in rows.values()}
         for claim in session.scalars(select(CustomerNameRow).order_by(CustomerNameRow.name_key)):
-            if claim.customer_id in rows:
+            if claim.customer_id in rows and rows[claim.customer_id].merged_into_id is None:
                 called.setdefault(claim.name_key, {})[claim.customer_id] = rows[claim.customer_id]
                 self._spelled[claim.customer_id].append(claim.name)
         self._claimants = {key: list(holders.values()) for key, holders in called.items()}

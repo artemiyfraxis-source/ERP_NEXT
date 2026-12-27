@@ -1339,7 +1339,8 @@ def release_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork,
         back: dict[UUID, Any] = {}
         for project, text in mine.values():
             former = uow.customers.moved_from(project)
-            if former is not None and directory.own_name(former, text):
+            # Карточку, у которой забирали, объединили с этой же — возвращать некому.
+            if former is not None and former is not customer and directory.own_name(former, text):
                 uow.customers.link_project(project, former, by.now)
                 back[former.id] = former
             else:
@@ -1351,6 +1352,8 @@ def release_customer_name(customer_id: UUID, name: str, by: By, uow: UnitOfWork,
                 uow.customers.gather(former, by.now)
         now = uow.customers.loaded()
         gone = sorted(project for project, _ in mine.values() if now.for_project(project) is not customer)
+        if projects is not None and not gone:
+            raise ShippingConflict(f"Проект останется у заказчика «{customer.name}»: больше так никого не называют. Другое название ставят на самом проекте")
         # Отправка с этим названием в чужом проекте — тоже ушла вместе с тем, что в неё вписано.
         sent = {key for item in reach.shipments() if reach.shipped[item.id] is customer and now.shipment_holder(item) is not customer
                 for key in item.projects if now.for_project(key) is not customer}

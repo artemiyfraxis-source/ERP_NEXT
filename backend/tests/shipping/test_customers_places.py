@@ -331,7 +331,7 @@ class Model:
     def __init__(self, sessions):
         with sessions() as session:
             self.people = {row.id: (row.name_key, row.inn, row.archived_at is None) for row in session.scalars(select(CustomerRow))}
-            self.became = {who: UUID(key[1:]) for who, (key, *_) in self.people.items() if key[0] == "→"}  # объединённая → с кем
+            self.became = {row.id: row.merged_into_id for row in session.scalars(select(CustomerRow)) if row.merged_into_id}  # объединённая → с кем
             self.names = {(row.customer_id, row.name_key) for row in session.scalars(select(CustomerNameRow))}
             self.links = {row.project_key: self.now(row.customer_id) for row in session.scalars(select(CustomerProjectRow))}
             self.owners = {row.id: row.customer_id for row in session.scalars(select(CustomerAddressRow))}

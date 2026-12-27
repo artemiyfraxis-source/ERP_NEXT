@@ -10,7 +10,7 @@ from sqlalchemy import select
 from app.modules.shipping.customers_infrastructure import CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow
 from app.modules.shipping.infrastructure import ItemAddresseeRow, ProjectAddresseeRow, ShipmentRow
 from app.shared.persistence import AuditEventRow
-from tests.shipping.test_customers_master import INN, INN_2, KPP, NOW, URL, address, contact, create, edit, env, events, links, ok, refused, sort  # noqa: F401
+from tests.shipping.test_customers_master import INN, INN_2, INN_IP, KPP, NOW, URL, address, contact, create, edit, env, events, links, ok, refused, sort  # noqa: F401
 from tests.shipping.test_customers_master import ship as ship_row
 from tests.shipping.test_customers_name_decisions import archive, card
 from tests.shipping.test_customers_names import from_name, good, head, loose, same_as, save_card, ship, write_customer
@@ -20,6 +20,7 @@ from tests.shipping.test_project_ship import MANAGER, STOREKEEPER, _as
 
 BIRCH, CLOVE = "ООО «Берёзка»", "АО «Гвоздика Связь»"
 MINE, THEIRS = "911К.1", "921К.1"  # проекты остающейся и второй
+PROJECT_OF_ANOTHER = "931К.1"
 HOME, NEAR, YARD = "г. Тула, ул. Мира, д. 1", "г. Тула, ул. Мира, д. 1, стр. 2", "г. Клин, ул. Своя, д. 2"
 PERSON = "Иванов Иван"
 TABLES = (CustomerRow, CustomerNameRow, CustomerAddressRow, CustomerContactRow, CustomerUseRow, CustomerProjectRow, ProjectAddresseeRow, ItemAddresseeRow,
@@ -111,6 +112,7 @@ def test_one_card_holds_everything_and_the_other_is_archived_with_a_note(two):
     assert (there["before_inn"], there["after_inn"]) == ("", INN)
     ids = there["ids"]
     assert (ids["from"], ids["to"], ids["names"], ids["projects"]) == (clove["id"], birch["id"], [CLOVE], {THEIRS: None})
+    assert ids["names_of_both"] == []
     assert set(ids["addresses"]) == {item["id"] for item in clove["address_records"]}
     assert set(ids["addresses"].values()) <= {item["id"] for item in now["address_records"]}
     assert set(ids["contacts"]) == {item["id"] for item in clove["contact_records"]}
@@ -290,6 +292,138 @@ def test_a_reader_neither_asks_nor_merges(two):
     assert ask(client, birch, clove).status_code == merge(client, birch, clove, token).status_code == 403
     _as(STOREKEEPER)
     assert merge(client, birch, clove, token).status_code == 200  # как и прочие команды справочника
+
+
+def test_the_names_both_cards_had_are_recorded_too(env):  # noqa: F811
+    """Разобрать руками можно только то, что записано: общие написания у второй карточки тоже сняты."""
+    client, sessions = env
+    birch, clove = (ok(edit(client, create(client, "ООО «Ромашка»", inn=inn), name=name, inn=inn)) for inn, name in ((INN, BIRCH), (INN_2, CLOVE)))
+    clove = ok(edit(client, card(client, clove), inn=None))
+    now = merged(client, birch, clove)
+    (_, there), = events(sessions, "shipping.customer_merged")
+    assert (there["ids"]["names"], there["ids"]["names_of_both"]) == ([CLOVE], ["ООО «Ромашка»"])
+    assert now["merged"]["names"] == []
+
+
+def test_undoing_projects_whose_former_card_was_merged_into_this_one(env):  # noqa: F811
+    """Проект забрали у второй карточки, потом её объединили с этой: отмена не возвращает его этой же и не говорит «отменено» впустую."""
+    client, sessions = env
+    clove = create(client, "ООО «Ромашка»", inn=INN)
+    good(client, THEIRS, "ООО «Ромашка»")
+    birch = create(client, "ООО «Ромашка»", inn=INN_2)
+    archive(client, clove)
+    taken = {"source": "ООО «Ромашка»", "projects": [THEIRS]}
+    ok(client.post(f"{URL}/{birch['id']}/names", json=taken))
+    clove = ok(client.post(f"{URL}/{clove['id']}/restore", json={"version": card(client, clove)["version"]}))
+    ok(edit(client, card(client, clove), inn=None, name=CLOVE))
+    merged(client, card(client, birch), card(client, clove))
+    with sessions() as session:
+        assert session.get(CustomerProjectRow, THEIRS).moved_from_id == UUID(clove["id"])
+    before = dump(sessions)
+    refused(client.post(f"{URL}/{birch['id']}/names/remove", json=taken), 409, "останется у заказчика")
+    assert dump(sessions) == before  # так зовут только её — отменять нечего, и журнал этого не выдумывает
+    twin = create(client, "ООО «Ромашка»", inn=INN_IP)
+    ok(client.post(f"{URL}/{birch['id']}/names/remove", json=taken))
+    assert THEIRS not in links(sessions) and loose(client)["ООО «Ромашка»"]["projects"] == [THEIRS] and card(client, twin)["projects"] == []
+
+
+def _on_paper(client, sessions, clove, **fields):
+    """Отправка проекта второй карточки, которая взяла её адрес из карточки проекта, — уже на бумаге."""
+    place = next(item for item in clove["address_records"] if item["text"] == YARD)
+    save_card(client, THEIRS, address_id=place["id"])
+    shipment = ship(client, good(client, THEIRS, CLOVE, "КБ2"))
+    with sessions() as session:
+        row = session.get(ShipmentRow, UUID(shipment["id"]))
+        for name, value in fields.items():
+            setattr(row, name, value)
+        session.commit()
+    return shipment, place
+
+
+def _back(client, shipment, way):
+    version = shipment_of(client, shipment["id"])["version"]
+    if way == "unship":
+        return client.post(f"/api/shipping/shipments/{shipment['id']}/unship", json={"version": version, "reason": "по ошибке"})
+    return client.put(f"/api/shipping/shipments/{shipment['id']}/documents", json={"version": version, "upd_number": "7", "track_number": ""})
+
+
+@pytest.mark.parametrize("edited", [False, True])
+@pytest.mark.parametrize("way,fields", [
+    ("unship", {"status": "Отгружена"}), ("unship", {"status": "Отгружена", "pl_number": "PL-1"}), ("track", {"track_number": "77"})])
+def test_a_shipment_back_from_paper_follows_the_kept_card(two, way, fields, edited):
+    """Объединили, пока отправка была на бумаге, а потом её вернули в работу: ссылка — на запись остающейся, текст прежний, и правка
+    адреса до неё доходит (упакованную — называет). Адрес исправили раньше, чем её вернули, — ссылки нет, текст вписан."""
+    client, sessions, birch, clove = two
+    shipment, place = _on_paper(client, sessions, clove, **fields)
+    kept = merged(client, birch, card(client, clove))["customer"]
+    moved = next(item for item in kept["address_records"] if item["text"] == YARD)
+    assert (shipment_of(client, shipment["id"])["address_id"], shipment_of(client, shipment["id"])["customer_id"]) == (place["id"], clove["id"])
+
+    def rewrite(version):
+        return client.put(f"{URL}/{birch['id']}/addresses/{moved['id']}", json={"version": version, "text": "г. Клин, ул. Своя, д. 22"})
+
+    if edited:
+        ok(rewrite(moved["version"]))
+    assert _back(client, shipment, way).status_code == 200
+    now = shipment_of(client, shipment["id"])
+    assert (now["shipping_point"], now["address_id"], now["customer_id"]) == ((YARD, None, None) if edited else (YARD, moved["id"], birch["id"]))
+    if edited:
+        return
+    with sessions() as session:
+        (event,) = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "shipping.head_customer_merged", AuditEventRow.aggregate_id == UUID(shipment["id"])))
+        assert event.details["card_record_ids"] == {"address_id": moved["id"]} and event.details["customer"] == BIRCH
+    answer = rewrite(moved["version"])
+    ok(answer)
+    paper = "pl_number" in fields
+    assert shipment_of(client, shipment["id"])["shipping_point"] == (YARD if paper else "г. Клин, ул. Своя, д. 22")
+    assert ("PL-1" in (answer.json()["notice"] or "")) is paper
+
+
+def test_an_open_shipment_that_absorbs_a_packed_one_follows_the_kept_card(two):
+    client, sessions, birch, clove = two
+    shipment, _place = _on_paper(client, sessions, clove, status="Упакована", pl_number="PL-1", customer="", receiver="Склад")
+    merged(client, birch, card(client, clove))
+    other = ship(client, good(client, THEIRS, CLOVE, "КБ3"))
+    with sessions() as session:
+        row = session.get(ShipmentRow, UUID(other["id"]))
+        row.shipping_point, row.address_id, row.customer_id, row.delivery_snapshot_at, row.inherited_fields = "", None, None, NOW, ""
+        session.commit()
+    answer = client.post(f"/api/shipping/shipments/{shipment['id']}/merge", json={
+        "version": shipment_of(client, shipment["id"])["version"], "into_id": other["id"], "into_version": shipment_of(client, other["id"])["version"]})
+    assert answer.status_code == 200, answer.text
+    now = shipment_of(client, other["id"])
+    assert (now["shipping_point"], now["customer_id"]) == (YARD, birch["id"]) and now["address_id"] in {item["id"] for item in card(client, birch)["address_records"]}
+
+
+def test_a_record_of_a_merged_card_is_refused_with_the_kept_one(two):
+    client, _sessions, birch, clove = two
+    place = clove["address_records"][0]["id"]
+    merged(client, birch, clove)
+    detail = refused(client.put("/api/shipping/project-addressee", json={"project": THEIRS, "address_id": place}), 422, "объединили с «ООО «Берёзка»»", "выберите адрес")
+    assert "верните" not in detail
+
+
+def test_a_customer_typed_into_a_foreign_shipment_keeps_his_address_in_the_archive(env):  # noqa: F811
+    """«Берёзка» вписана в отправку чужого проекта, и адрес в ней её. Проект она и сама показывала — за архивного тёзку. Её убрали в
+    архив: проект вернулся к своему, а её адрес в отправке на месте — чей проект, отправке не важно."""
+    client, sessions = env
+    owner = create(client, "ООО «Ромашка»", inn=INN)
+    good(client, PROJECT_OF_ANOTHER, "ООО «Ромашка»")
+    birch = ok(edit(client, create(client, "ООО «Ромашка»", inn=INN_2), name=BIRCH))  # «Ромашка» — её прежнее название
+    archive(client, owner)
+    birch = address(client, card(client, birch), HOME)
+    assert birch["projects"] == [PROJECT_OF_ANOTHER]
+    place = birch["address_records"][0]["id"]
+    typed = head(client, ship(client, good(client, PROJECT_OF_ANOTHER, "ООО «Ромашка»", "КБ2"), customer=BIRCH), address_id=place)
+    with sessions() as session:  # ссылку поставил разбор, а не человек: иначе её не тронули бы и так
+        value = CustomerUseRow(id=uuid4(), customer_id=UUID(birch["id"]), kind="address", key="k", value=HOME, extra="", uses=1, last_used_at=NOW, last_project="",
+                               decision="added", address_id=UUID(place), decided_at=NOW, decided_by="Менеджер", version=1)
+        session.add(value)
+        session.flush()
+        session.get(ShipmentRow, UUID(typed["id"])).address_value_id = value.id
+        session.commit()
+    archive(client, birch)
+    assert (shipment_of(client, typed["id"])["address_id"], shipment_of(client, typed["id"])["customer_id"]) == (place, birch["id"])
 
 
 # ------------------------------------------------------------------ клетки: записи, отметки, решения, реквизиты

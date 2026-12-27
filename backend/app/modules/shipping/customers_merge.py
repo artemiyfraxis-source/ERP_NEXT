@@ -7,9 +7,9 @@
 отправки вместе. Поэтому вторая карточка остаётся снимком на день объединения, бумага — до знака прежней, а карточки проектов, доставка
 КБ и неупакованные отправки переходят на записи остающейся (`_carry_references`): дальше они идут за её правкой.
 
-ВТОРАЯ КАРТОЧКА БОЛЬШЕ НИЧЬЯ: её названия у остающейся, а ключ — метка с номером остающейся (`customers_infrastructure.MERGED`). По
-этой строке, а не по журналу, её не находит ни одно название и ИНН, её не вернуть и не объединить снова, а отправки на бумаге видны у
-остающейся (`successor`).
+ВТОРАЯ КАРТОЧКА БОЛЬШЕ НИЧЬЯ: `merged_into_id` — номер остающейся (0283). По нему её не находит ни одно название и ИНН, её не вернуть
+(CHECK: объединённая — в архиве) и не объединить снова, а отправки на бумаге видны у остающейся (`successor`). Бумага кончилась —
+отгрузку откатили, трек стёрли, — и ссылка отправки переходит на запись остающейся (`customers_references.at_kept_card`).
 
 ВОПРОС — ТОТ ЖЕ РАСЧЁТ БЕЗ ЗАПИСИ: `merge_question` проделывает всё под теми же замками и откатывает. Нажатие присылает отпечаток
 вопроса (`token`): изменилось с тех пор что-нибудь из перечисленного — отказ и новый вопрос, а не молчаливая разница."""
@@ -28,8 +28,7 @@ from .customers import CustomerSummary, comment_text
 from .customers_application import (
     ADDED, ADDRESS, CARRIER, COLUMN, CONTACT, By, _apply, _audit, _checked_notice, _customer, _few, _joined, _label, _Reach, _set_archived, _value_text,
 )
-from .customers_infrastructure import merged_key
-from .customers_proposals import equal_text
+from .customers_proposals import equal_text, same_record
 from .customers_references import KINDS, TAKEN
 from .domain import MARKS, DeliveryTerms, ShippingValidationError
 
@@ -116,7 +115,7 @@ def _merge(uow: UnitOfWork, target_id: UUID, source_id: UUID, by: By) -> MergeQu
     was = {name: getattr(target, name) for name in REQUISITES}
     values = _carry_values(uow, source, target, addresses.ids | contacts.ids, addresses.copied | contacts.copied, takes_carrier=not target.default_carrier)
     holders = _carry_references(uow, source, target, addresses.ids | contacts.ids, values, by)
-    names = customers.give_names(source, target)
+    names, shared_names = customers.give_names(source, target)
     links = {}
     for project in customers.linked(source.id):
         former = customers.moved_from(project)
@@ -124,7 +123,7 @@ def _merge(uow: UnitOfWork, target_id: UUID, source_id: UUID, by: By) -> MergeQu
         # У кого проект забрали ещё раньше, помнит и новая связь: отмена «это тот же, что …» вернёт его туда же.
         customers.link_project(project, target, by.now, moved_from=former if former is not None and former is not target else source)
 
-    source.archived_at, source.name_key, source.version = by.now, merged_key(target.id), source.version + 1
+    source.archived_at, source.merged_into_id, source.version = by.now, target.id, source.version + 1
     customers.flush()  # ИНН свободен раньше, чем его получит остающаяся: у действующих он один
     changed, stays = _take_requisites(source, target)
     target.version += 1
@@ -154,7 +153,7 @@ def _merge(uow: UnitOfWork, target_id: UUID, source_id: UUID, by: By) -> MergeQu
     _journal(uow, source, target, by, question, changed, {
         "from": str(source.id), "to": str(target.id), "addresses": _texts(addresses.ids), "contacts": _texts(contacts.ids), "values": _texts(values.ids),
         "restored": addresses.restored + contacts.restored, "filled": addresses.filled + contacts.filled, "main": addresses.main + contacts.main,
-        "values_before": values.before, "names": names, "projects": links, "holders": holders, "shipments": [str(item.id) for item in shipments]})
+        "values_before": values.before, "names": names, "names_of_both": shared_names, "projects": links, "holders": holders, "shipments": [str(item.id) for item in shipments]})
     return replace(question, token=_print(question, versions))
 
 
@@ -192,13 +191,6 @@ class _Carried:
         self.stays: tuple[str, ...] = ()
 
 
-def _one(kind: str, mine: Any, theirs: Any) -> bool:
-    """Тот же адрес или тот же человек: равен текст, а у человека — и телефон. Похожее — не то же."""
-    if kind == ADDRESS:
-        return equal_text(mine.text, theirs.text)
-    return equal_text(mine.person, theirs.person) and equal_text(mine.phone, theirs.phone)
-
-
 def _carry_records(uow: UnitOfWork, kind: str, source: Any, target: Any, by: By, places: dict[UUID, UUID]) -> _Carried:
     """`places` — куда перешли адреса: получатель остаётся при своём."""
     customers, result = uow.customers, _Carried()
@@ -207,8 +199,8 @@ def _carry_records(uow: UnitOfWork, kind: str, source: Any, target: Any, by: By,
     own.sort(key=lambda row: row.archived_at is not None)  # одинаковых бывает две — действующая и в архиве: берётся действующая
     for row in coming:
         live = row.archived_at is None
-        twin = next((item for item in own if _one(kind, item, row)), None)
-        close = next((item for item in own if live and item.archived_at is None and item.key == row.key and not _one(kind, item, row)), None)
+        twin = next((item for item in own if same_record(kind, item, row)), None)
+        close = next((item for item in own if live and item.archived_at is None and item.key == row.key and not same_record(kind, item, row)), None)
         if close is not None:  # двух действующих с одним ключом база не держит, а решить, одно ли это, программа не вправе
             raise ShippingConflict(f"{'Адреса' if kind == ADDRESS else 'Получатели'} «{_label(kind, close)}» и «{_label(kind, row)}» отличаются только знаками: "
                                    "исправьте в одной из карточек и объедините снова")

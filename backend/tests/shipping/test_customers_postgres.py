@@ -189,6 +189,9 @@ BAD = {
     "ck_shipping_customers_verified": [customer(verified_at=NOW), customer(verified_by="Менеджер")],
     "ck_shipping_customers_version": [customer(version=0)],
     "ck_shipping_customers_name": [customer(name=""), customer(name_key="")],
+    "ck_shipping_customers_merged_archived": [customer(merged_into_id=A)],
+    "ck_shipping_customers_merged_other": [customer(id=B_PLACE, merged_into_id=B_PLACE, archived_at=NOW)],
+    "fk_shipping_customers_merged_into": [customer(merged_into_id=uuid4(), archived_at=NOW)],
     "ux_shipping_customers_live_inn": [customer(inn=INN)],
     "ux_shipping_customers_live_name_no_inn": [customer(name_key="василек")],
     # названия
@@ -254,6 +257,7 @@ BAD = {
 GOOD = [
     customer(inn="7700000023", kpp="770001001"), customer(inn=INN, archived_at=NOW), customer(default_terms="САМОВЫВОЗ"),
     customer(default_carrier="СДЭК"), customer(verified_at=NOW, verified_by="Менеджер"),
+    customer(merged_into_id=A, archived_at=NOW),
     customer(name_key="василек", archived_at=NOW), customer(name_key="василек", inn="7700000023"),
     (CustomerNameRow, {"name_key": "ромашка", "customer_id": B, "name": "Р", "created_at": NOW}),
     use(customer_id=B, kind="carrier", decision="added", sets_carrier=True, **DECIDED),
@@ -1335,6 +1339,57 @@ def test_a_merge_meets_another_writer(sessions, step, merge_first):
         assert shipment.customer_id == (gone if on_paper_first else kept) and summary.shipments_count == 1
         assert session.get(CustomerAddressRow, shipment.address_id).customer_id == shipment.customer_id
         assert session.get(CustomerAddressRow, session.get(ProjectAddresseeRow, "901К.1").address_id).customer_id == kept
+    assert _stands(sessions) == (["ООО «Берёзка»"], [])
+
+
+def test_the_database_keeps_a_merged_card_in_the_archive(sessions):
+    """Вернуть объединённую или объединить с самой собой не даёт сама база; заново посчитанный ключ названия и строка названия её не
+    оживляют."""
+    kept, gone = _two_cards(sessions)
+    _merging(sessions, kept, gone)(SqlAlchemyShippingUnitOfWork(sessions))
+    for values, name in (({"archived_at": None}, "ck_shipping_customers_merged_archived"), ({"merged_into_id": gone}, "ck_shipping_customers_merged_other")):
+        with pytest.raises(IntegrityError, match=name), sessions() as session:
+            session.execute(update(CustomerRow).where(CustomerRow.id == gone).values(**values))
+            session.commit()
+    with pytest.raises(IntegrityError), sessions() as session:
+        session.execute(CustomerRow.__table__.delete().where(CustomerRow.id == kept))
+        session.commit()
+    with sessions() as session:
+        row = session.get(CustomerRow, gone)
+        assert row.name_key == "гвоздика"  # ключ прежний: пересчёт названий его не меняет
+        session.add(CustomerNameRow(customer_id=gone, name_key="гвоздика", name="Гвоздика", created_at=NOW))
+        session.commit()
+        for directory in (SqlAlchemyCustomerDirectory(session), SqlAlchemyCustomerDirectory(session).loaded()):
+            assert [found.id for found in directory.claimants("гвоздика")] == [kept] and directory.find("Гвоздика").id == kept
+    assert _stands(sessions) == (["ООО «Берёзка»"], [])
+
+
+@pytest.mark.parametrize("merge_first", [True, False])
+def test_a_merge_meets_the_real_packing(sessions, merge_first):
+    """Настоящая команда упаковки: первой — отправка на бумаге, и её ссылка остаётся у второй карточки; второй — уже у остающейся."""
+    kept, gone = _two_cards(sessions)
+    with sessions() as session:
+        shipment = session.scalar(select(ShipmentRow))
+        line = session.scalar(select(ShipmentLineRow))
+        session.scalar(select(FinishedGoodRow)).packed = 1
+        shipment.status, shipment.terms, shipment.carrier, shipment.contact, shipment.phone, shipment.upd_type, line.picked, line.grn = (
+            "Собрана", "ДОСТАВКА ТК", "СДЭК", "Иванов Иван", "+7 900 000-00-01", "ЭДО", 1, "")
+        shipment.delivery_snapshot_at = NOW
+        session.commit()
+        shipment_id = shipment.id
+    pack = lambda uow: pack_shipment(ShipmentCommand(shipment_id=shipment_id, expected_version=1, actor=BY.actor, now=NOW), uow)  # noqa: E731
+    merging = _merging(sessions, kept, gone)
+    results = race(sessions, *((merging, pack) if merge_first else (pack, merging)))
+    assert not isinstance(results[0], HTTPException), results
+    if merge_first:
+        assert not isinstance(results[1], HTTPException), results
+    else:
+        assert isinstance(results[1], HTTPException) and results[1].status_code == 409, results
+        _merging(sessions, kept, gone)(SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        row = session.get(ShipmentRow, shipment_id)
+        assert (row.status, bool(row.pl_number), row.customer_id) == ("Упакована", True, kept if merge_first else gone)
+        assert session.get(CustomerAddressRow, row.address_id).customer_id == row.customer_id
     assert _stands(sessions) == (["ООО «Берёзка»"], [])
 
 
