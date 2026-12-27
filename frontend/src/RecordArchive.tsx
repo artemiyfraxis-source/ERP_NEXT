@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { failureText, referencesApi, type BroughtCell, type RecordReissue, type RecordUsage, type TechOperationRecord, type TechOperationTab } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
+import { rememberRows } from "./referencePreload";
 import { countLabel, plural } from "./format";
 import { existingOf, useExistingRecord, type ExistingRow } from "./RecordWindow";
 import { fieldTitle } from "./referenceLabels";
@@ -275,7 +276,11 @@ export function ArchivedRecords({ tab, label, canEdit, revision, onReturn, chips
     let live = true;
     setError("");
     referencesApi.techOperations(tab, "", 5000, false, true).then(
-      (result) => { if (live) setRows(result.records.filter((record) => record.archived && record.tab === tab)); },
+      (result) => {
+        const archived = result.records.filter((record) => record.archived && record.tab === tab);
+        rememberRows(tab, archived); // «Вернуть из архива» then leaves only this table out of date, not the whole base
+        if (live) setRows(archived);
+      },
       (reason) => { if (live) { setRows([]); setError(failureText(reason, "")); } });
     return () => { live = false; };
   }, [tab, revision, attempt]);
