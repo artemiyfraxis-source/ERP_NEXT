@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CoveringsTable, rangeText, shrinkTemperatureText, tempText } from "./Coverings";
-import { ApiError, referencesApi, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord } from "./api";
+import { ApiError, referencesApi, type CoveringRow, type CoveringsResult, type CoveringTab, type RecordUsage, type ShrinkTemperature, type TechOperationRecord } from "./api";
 import { blockLines, blockTables } from "./test/blocks";
 import { ColumnViewsProvider } from "./ColumnViews";
 import { inColumns } from "./test/dbTabs";
@@ -336,15 +336,96 @@ it("removes a computed column only from the active list while preserving its val
   expect(within(card).queryByLabelText("Стенка, мм")).toBeNull();
 });
 
-it("requires confirmation before deleting a material record", async () => {
+const NOT_TOUCHED = { cards: [], total: 0, checked: 0, more: 0, twin: "", auto: true, touches: false };
+const PLACES = { places: ["ЭТК 713К.4 поз. КБ1, выдана", "набор КБ 713К.4"], total: 2, complete: true };
+/** «В архив…» of the corrugated tube, opened from its record window. */
+async function openArchive(usage: RecordUsage | Error) {
   mockCoverings();
-  const remove = vi.spyOn(referencesApi, "deleteRecord").mockResolvedValue({ id: "g1" });
+  vi.spyOn(referencesApi, "recordReissue").mockResolvedValue(NOT_TOUCHED);
+  const read = vi.spyOn(referencesApi, "recordUsage");
+  if (usage instanceof Error) read.mockRejectedValue(usage); else read.mockResolvedValue(usage);
   render(<CoveringsTable canEdit />);
   fireEvent.click(await screen.findByText("Трубка гофрированная 8,5мм"));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить запись…" }));
+  fireEvent.click(screen.getByRole("button", { name: "В архив…" }));
+  return screen.findByRole("dialog", { name: "В архив: Трубка гофрированная 8,5мм" });
+}
+
+it("REF-W15: a used record goes to the archive with a reason; the window names the places, offers no delete and says the issued ЭТК stay", async () => {
+  const archive = vi.spyOn(referencesApi, "archiveRecord").mockResolvedValue({ id: "g1", tab: "cov", archived: true, reason: "дубль" } as never);
+  const confirm = await openArchive(PLACES);
+  expect(await within(confirm).findByText("ЭТК 713К.4 поз. КБ1, выдана")).toBeInTheDocument();
+  expect(await within(confirm).findByText("Выданные ЭТК не меняются.")).toBeInTheDocument();
+  expect(within(confirm).queryByRole("button", { name: "Удалить запись…" })).toBeNull();
+  expect(within(confirm).getByText("Удалить её нельзя, только перенести в архив.")).toBeInTheDocument();
+  expect(within(confirm).getByRole("button", { name: "В архив" })).toBeDisabled(); // no reason yet
+  fireEvent.change(within(confirm).getByLabelText("Причина"), { target: { value: "дубль" } });
+  fireEvent.click(within(confirm).getByRole("button", { name: "В архив" }));
+  await waitFor(() => expect(archive).toHaveBeenCalledWith("g1", "дубль"));
+  expect(await screen.findByText("Запись «Трубка гофрированная 8,5мм» перенесена в архив")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull(); // the record window is closed too
+});
+
+const UNKNOWN = /^Не удалось проверить, где используется\. В архив перенести можно; удалить — только если её никто не называет/;
+it.each([["nothing names it", { places: [], total: 0, complete: true }, "Нигде не используется: можно перенести в архив или удалить."],
+  ["the search did not finish", { places: [], total: 0, complete: false }, UNKNOWN],
+  ["the search failed", new Error("нет связи"), UNKNOWN]] as Array<[string, RecordUsage | Error, string | RegExp]>)("REF-W15: «Удалить запись…» while %s — after a confirmation", async (_why, usage, words) => {
+  const remove = vi.spyOn(referencesApi, "deleteRecord").mockResolvedValue({ id: "g1" });
+  const confirm = await openArchive(usage);
+  expect(await within(confirm).findByText(words)).toBeInTheDocument();
+  expect(confirm).not.toHaveTextContent("запись не удаляется"); // never beside a button that deletes it
+  fireEvent.click(await within(confirm).findByRole("button", { name: "Удалить запись…" }));
   expect(remove).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Подтвердить удаление" }));
+  const question = screen.getByRole("dialog", { name: "Удалить запись" });
+  fireEvent.click(within(question).getByRole("button", { name: "Удалить" }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith("g1"));
+  expect(await screen.findByText("Запись удалена")).toBeInTheDocument();
+});
+
+it("REF-W15: the server refuses the delete of a used record: its places and «В архив…» instead of «Удалить»", async () => {
+  vi.spyOn(referencesApi, "deleteRecord").mockRejectedValue(new ApiError("Удалить нельзя: …", 422, "Удалить нельзя: …", { usage: PLACES }));
+  const confirm = await openArchive({ places: [], total: 0, complete: false });
+  fireEvent.click(await within(confirm).findByRole("button", { name: "Удалить запись…" }));
+  const question = screen.getByRole("dialog", { name: "Удалить запись" });
+  fireEvent.click(within(question).getByRole("button", { name: "Удалить" }));
+  const refusal = await within(question).findByRole("alert");
+  expect(refusal).toHaveTextContent("набор КБ 713К.4");
+  expect(within(question).queryByRole("button", { name: "Удалить" })).toBeNull();
+  fireEvent.click(within(question).getByRole("button", { name: "В архив…" }));
+  expect(await screen.findByRole("dialog", { name: "В архив: Трубка гофрированная 8,5мм" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Удалить запись" })).toBeNull();
+});
+
+it("REF-W15: a refusal without the places (an older server) shows its words", async () => {
+  vi.spyOn(referencesApi, "deleteRecord").mockRejectedValue(new ApiError("Запись связана с другими документами", 409, "Запись связана с другими документами"));
+  const confirm = await openArchive({ places: [], total: 0, complete: true });
+  fireEvent.click(await within(confirm).findByRole("button", { name: "Удалить запись…" }));
+  const question = screen.getByRole("dialog", { name: "Удалить запись" });
+  fireEvent.click(within(question).getByRole("button", { name: "Удалить" }));
+  expect(await within(question).findByText("Запись связана с другими документами")).toBeInTheDocument();
+  expect(within(question).getByRole("button", { name: "Удалить" })).toBeEnabled();
+});
+
+it("REF-W15: «Архив · N» lists the archived records by name and maker, «Вернуть из архива» in the row", async () => {
+  mockCoverings();
+  const shelved = { ...rawRecord(DATA.rows[4]), id: "a1", display_text: "Гофра старая", fields: { Наименование: "Гофра старая", Производитель: "КВТ" },
+    archived: true, archive_reason: "дубль", archive_by: "Технолог", archive_at: "2026-12-27T10:00:00Z" };
+  vi.mocked(referencesApi.techOperations).mockImplementation(async (_tab, _q, _limit, _family, withArchive) => ({ metadata: null, archived_count: 1,
+    records: [...DATA.rows.filter((item) => tabOf(item) === "cov").map(rawRecord), ...(withArchive ? [shelved] : [])] }));
+  vi.spyOn(referencesApi, "recordReturnPlan").mockResolvedValue({ brought: [] });
+  vi.spyOn(referencesApi, "recordReissue").mockResolvedValue(NOT_TOUCHED);
+  const back = vi.spyOn(referencesApi, "unarchiveRecord").mockResolvedValue({} as never);
+  render(<CoveringsTable canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "Архив · 1" }));
+  const line = (await screen.findByText("Гофра старая")).closest("tr") as HTMLElement;
+  expect(line).toHaveTextContent("КВТ"); expect(line).toHaveTextContent("дубль");
+  expect(screen.queryByText("Оплётка GTRPA-10")).toBeNull();
+  fireEvent.click(within(line).getByRole("button", { name: "Вернуть из архива" }));
+  const confirm = await screen.findByRole("dialog", { name: "Вернуть из архива: Гофра старая" });
+  expect(await within(confirm).findByText("Выданные ЭТК не меняются.")).toBeInTheDocument();
+  expect(within(confirm).queryByRole("button", { name: "Удалить запись…" })).toBeNull();
+  fireEvent.change(within(confirm).getByLabelText("Причина"), { target: { value: "нужна" } });
+  fireEvent.click(within(confirm).getByRole("button", { name: "Вернуть из архива" }));
+  await waitFor(() => expect(back).toHaveBeenCalledWith("a1", "нужна", []));
 });
 
 it("applies migrated raw shared-view keys and saves only the active catalog's view", async () => {
@@ -490,7 +571,7 @@ it.each(["Температура, °C", "Рабочая температура, 
   await waitFor(() => expect(screen.queryByRole("columnheader", { name: "Рабочая температура, °C" })).toBeNull());
 });
 
-it("opens a heat-shrink record in the shared record window: sentence-case labels, groups, a danger delete and a close cross", async () => {
+it("opens a heat-shrink record in the shared record window: sentence-case labels, groups, «В архив…» and a close cross", async () => {
   mockCoverings({ ...DATA, rows: [DATA.rows[0]] });
   const original = { ...rawRecord(DATA.rows[0]), fields: { Наименование: DATA.rows[0].name, "Размер до, мм": "4", "Коэф. усадки": "2:1", Цвет: "черный" } };
   vi.mocked(referencesApi.techOperations).mockResolvedValue({ metadata: null, columns: ["Наименование", "Размер до, мм", "Коэф. усадки", "Цвет"], records: [original] });
@@ -498,7 +579,7 @@ it("opens a heat-shrink record in the shared record window: sentence-case labels
   fireEvent.click(await screen.findByText(DATA.rows[0].name));
   const card = await screen.findByRole("dialog", { name: /^Запись: / });
   expect(within(card).getByRole("button", { name: "Закрыть окно" })).toBeInTheDocument();
-  expect(within(card).getByRole("button", { name: "Удалить запись…" })).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: "В архив…" })).toBeInTheDocument();
   expect(within(card).getByRole("region", { name: "Температура усадки, °C" })).toBeInTheDocument();
   expect(within(card).getByLabelText("Вид значения").tagName).toBe("SELECT");
   expect(within(card).queryByText(/НАИМЕНОВАНИЕ|КОЭФ\. УСАДКИ/)).toBeNull();
@@ -512,7 +593,7 @@ it("a new heat-shrink record is the same window and sends only the filled fields
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   fireEvent.click(await screen.findByRole("button", { name: "+ Запись" }));
   const card = await screen.findByRole("dialog", { name: "Новая запись: Термоусадка" });
-  expect(within(card).queryByRole("button", { name: "Удалить запись…" })).toBeNull();
+  expect(within(card).queryByRole("button", { name: "В архив…" })).toBeNull();
   fireEvent.change(within(card).getByLabelText(/^Наименование/), { target: { value: "ТУТ 8/4" } });
   fireEvent.change(within(card).getByLabelText("От, °C"), { target: { value: "90" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));

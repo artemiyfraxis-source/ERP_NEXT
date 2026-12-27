@@ -12,7 +12,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field as dc_field, replace
 from datetime import datetime
-from typing import Iterable, Iterator, Mapping, Protocol, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.bulk_import import AUDIT_KEYS_MAX
@@ -38,7 +38,7 @@ from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .domain import checked_values, shown_title
 from .domain import (
-    SUPPLIER_BY_LINK, CableMarkInUseError, ExistingRecord, ExistingRecordError, MapChange, StaleMapsError, article_twin_key,
+    SUPPLIER_BY_LINK, CableMarkInUseError, ExistingRecord, ExistingRecordError, MapChange, RecordInUseError, StaleMapsError, article_twin_key,
     cable_twin_key, half_filled_problem, merge_country_pairs, wire_twin_key,
 )
 from .lugs import ter_kind_of
@@ -1480,7 +1480,8 @@ def coverings_catalog(uow: UnitOfWork, tab: TechOperationTab = TechOperationTab.
     if tab not in MATERIAL_CATALOG_TABS:
         raise ReferenceValidationError("Таблица: термоусадка или оболочки")
     with uow:
-        records = uow.tech_operations.list(tab=tab, query="", limit=100_000)
+        shelved = archived_record_reasons(uow)  # «В архив»: shown by its own list (`GET /tech-operations?include_archived`)
+        records = [item for item in uow.tech_operations.list(tab=tab, query="", limit=100_000) if item.id not in shelved]
         columns = material_columns(tab, uow)
         own = [name for name in custom_columns(tab, uow) if name in columns]
         removed = sorted(removed_columns(tab, uow))
@@ -1763,7 +1764,10 @@ def part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> 
     be. «В архив» — not while an archived row has a part of this one: the cards that write the shared article would take the norm of that row, and nothing asks
     for a check of the issued ones. An edit does ask, so the article leaves the live row first — then both ways are open.
     What to clear is asked of the live row as it is now (`part_cells`): every cell the shared articles stand in, all at once — with these empty the command passes.
+    «Термоусадка» and «Оболочки»: «Вернуть» — not beside a live record of the same name or article and maker (`_material_twin`); «В архив» is never refused.
     → (the words, the other row — the first one named)."""
+    if record.tab in MATERIAL_CATALOG_TABS:
+        return ("", None) if archive else _material_twin(record, uow)
     shared = uow.tech_operations.part_twins(record, live=not archive) if record.tab in TERMINAL_TABS else {}
     others = [(other, keys) for record_id, keys in shared.items() if (other := uow.tech_operations.get(record_id)) and part_cells(other.fields, keys)]
     if not others:
@@ -1787,9 +1791,21 @@ def part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> 
             f"Сначала очистите {clear}: карты с {articles} возьмут норму из этой записи, проверка выданных ЭТК запросится."), others[0][0]
 
 
+def _material_twin(record: TechOperationRecord, uow: UnitOfWork) -> tuple[str, TechOperationRecord | None]:
+    """Why a heat-shrink or a covering does not come back: its name or article (with the maker) is a live record's by now."""
+    own, archived = dict(_identities(record.tab, record.fields)), archived_record_reasons(uow)
+    for other in uow.tech_operations.list(tab=tab_family(record.tab), query="", limit=100_000):
+        same = next((key for key, _words in _identities(other.tab, other.fields) if key in own), None)
+        if same is not None and other.id != record.id and other.id not in archived:
+            return (f"Вернуть нельзя: {own[same][0].lower()}{own[same][1:]} уже есть в базе действующей записью.\n"
+                    "Откройте её: нужна эта запись — сначала перенесите в архив ту или исправьте у неё наименование и артикул."), other
+    return "", None
+
+
 def _refuse_part_switch(record: TechOperationRecord, archive: bool, uow: UnitOfWork) -> None:
     if not archive:  # two returns of one part at once: the second one sees the row of the first
-        uow.tech_operations.lock_identities(family_root(record.tab).value, sorted(_part_locks(record.tab, record.fields)))
+        names = {key for key, _words in _identities(record.tab, record.fields)} if record.tab in MATERIAL_CATALOG_TABS else set()
+        uow.tech_operations.lock_identities(family_root(record.tab).value, sorted(names | _part_locks(record.tab, record.fields)))
     refusal, other = part_switch(record, archive, uow)
     if other is not None:
         raise ExistingRecordError(refusal, existing_record(other, uow))
@@ -1828,8 +1844,11 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
         # (`resolvable_records`): the refresh is queued. Without one nothing a card reads changes — no request, no revision.
         same_key = records_of_key(record, uow)
         twins = [item for item in same_key if item.id not in others]
+        # «Термоусадка», «Оболочки»: a stored card reads what it read when it was built, whatever is in the archive
+        # (`techcard_build.enrich_shrink_temperatures`) — no request, no revision, with a twin or without.
+        reread = bool(same_key) and record.tab not in MATERIAL_CATALOG_TABS
         brought: list[str] = []
-        if record.tab in TERMINAL_TABS:
+        if record.tab in (*TERMINAL_TABS, *MATERIAL_CATALOG_TABS):
             _refuse_part_switch(record, command.archive, uow)
         plan = () if command.archive else bring_up_to_date_plan(record, uow, others)
         if not command.archive and set(command.brought or ()) != {(edit.field, edit.old, edit.value) for edit in plan}:
@@ -1842,9 +1861,9 @@ def set_record_archived(command: RecordArchiveCommand, uow: UnitOfWork) -> dict[
                 + ". Окно показывало другое — закройте его и откройте заново")
         if command.archive:
             uow.references.add(ReferenceEntry(uuid4(), ReferenceKind.RECORD_ARCHIVE, key, key, reason, len(current)),
-                               refresh=bool(same_key))
+                               refresh=reread)
         else:
-            uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key, refresh=bool(same_key))
+            uow.references.discard(ReferenceKind.RECORD_ARCHIVE, key, refresh=reread)
             if plan:
                 _take_cells(record, plan, uow)
                 brought = [edit.field for edit in plan]
@@ -2420,17 +2439,21 @@ def delete_equipment(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWo
 
 
 def delete_record(record_id: UUID, actor: Actor, now: datetime, uow: UnitOfWork, reason: str = "",
-                  *, equipment_only: bool = False, catalog_only: bool = False) -> TechOperationRecord:
+                  *, equipment_only: bool = False, catalog_only: bool = False,
+                  places: Callable[[TechOperationRecord, UnitOfWork], Sequence[str]] | None = None) -> TechOperationRecord:
     """Удаляет строку таблицы «Базы данных» (владелец 20.10.2026: слитые дубли БД.КОАКС не должны висеть на экране).
     Всё в одной транзакции: строка уходит, а в журнал пишется `references.record_deleted` с её полной старой записью —
-    по нему строку можно восстановить. Ссылки по имени (партии, комплекты, техкарты) здесь не проверяются — это дело
-    вызывающего: он решает, можно ли удалять."""
+    по нему строку можно восстановить. Ссылки по имени (партии, комплекты, техкарты) проверяет только `places` (экран,
+    REF-W15: `reference_usage.every_place`, читается под замком записи): нашлось место — `RecordInUseError`, ничего не
+    удалено. Без `places` это дело вызывающего: он решает, можно ли удалять."""
     with uow:
         record = _editable(record_id, uow)
         if equipment_only and record.tab not in EQUIPMENT_TABS:
             raise ReferenceValidationError("Запись не относится к оборудованию")
         if catalog_only and record.tab not in MATERIAL_CATALOG_TABS:
             raise ReferenceValidationError("Удаление доступно в таблицах термоусадки и оболочек")
+        if places is not None and (found := places(record, uow)):
+            raise RecordInUseError(found)
         uow.tech_operations.delete(record_id)
         _audit("references.record_deleted", actor, now, {
             "record_id": str(record.id), "tab": record.tab.value, "display_text": record.display_text,

@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.techcards.assembly_drafts_infrastructure import AssemblyDraftRow
+from app.modules.techcards.etk_heat_shrink import material_key
 from app.modules.techcards.generator_drafts_infrastructure import GeneratorDraftRow
 from app.modules.techcards.infrastructure import ProjectTechcardRow
 from app.modules.techcards.kitset_infrastructure import KitsetRow
@@ -47,6 +48,6 @@ class SqlAlchemyCableMarkPlaces:
             if extra is not None:
                 statement = statement.where(extra)
             for row in self.session.execute(statement.execution_options(yield_per=200)):
-                if any(named.search(text.casefold()) for value in row[1:] for text in _strings(value)):
+                if any(named.search(material_key(text)) for value in row[1:] for text in _strings(value)):
                     found.append(f"{noun} {row[0]}{suffix}")
         return list(dict.fromkeys(found))

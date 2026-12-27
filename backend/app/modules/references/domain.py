@@ -66,6 +66,24 @@ class CableMarkInUseError(ReferenceValidationError):
                                for record_id, article, wire in self.connectors], "places": list(self.places)}
 
 
+class RecordInUseError(ReferenceValidationError):
+    """«Удалить» of a record somebody names: it goes «В архив» instead (REF-W15)."""
+
+    def __init__(self, places: Iterable[str]) -> None:
+        self.places = tuple(places)  # every place, by its own name («ЭТК 713К.4 поз. КБ1, выдана»)
+        shown = self.places[:PLACES_NAMED]
+        more = f" и ещё {len(self.places) - len(shown)}" if len(self.places) > len(shown) else ""
+        super().__init__(f"Удалить нельзя: запись или её название уже есть здесь — {'; '.join(shown)}{more}. "
+                         "Перенесите её в архив: из выбора она уйдёт, а эти места найдут её как раньше")
+
+    @property
+    def answer(self) -> dict:
+        return {"usage": {"places": list(self.places[:PLACES_NAMED]), "total": len(self.places), "complete": True}}
+
+
+PLACES_NAMED = 12  # as many as «Где используется» names
+
+
 @dataclass(frozen=True)
 class MapChange:
     """A row of a map that is not what the client loaded: `was` None — added since, `now` None — removed since."""
@@ -247,10 +265,10 @@ SCREEN_GROUPS: dict[str, str] = {
 CABLE_TABS = (TechOperationTab.CAB_COAX, TechOperationTab.WIRE, TechOperationTab.CAB_MULTI, TechOperationTab.CAB_LAN)
 MATERIAL_TABS = (TechOperationTab.MATERIAL, TechOperationTab.HEAT_SHRINK, TechOperationTab.COVERING)
 MATERIAL_CATALOG_TABS = MATERIAL_TABS[1:]
-# The bases whose mistaken record goes «В архив» (owner 21.12.2026 via L15); «Термоусадка» and «Оболочки» keep the delete
-# they had (`delete_record(catalog_only=True)`), the operations have their own archive, the equipment its own delete.
-ARCHIVABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS,
-                   TechOperationTab.MATERIAL)
+# The bases whose mistaken record goes «В архив» (owner 21.12.2026 via L15); «Термоусадка» and «Оболочки» since 27.12.2026
+# (REF-W15): their delete (`delete_record(catalog_only=True)`) stays only for a record nothing names. The operations have
+# their own archive, the equipment its own delete.
+ARCHIVABLE_TABS = (TechOperationTab.TERMINAL, TechOperationTab.LUG, TechOperationTab.COAX, *CABLE_TABS, *MATERIAL_TABS)
 # The cable kind (`cables.CableKind`, the API's «список кабелей») ↔ its base; the БД.ТЕР kind (contact / lug) ↔ its base.
 CABLE_TAB_BY_KIND: dict[str, TechOperationTab] = dict(zip(("coax", "wire", "multi", "lan"), CABLE_TABS))
 CABLE_KIND_BY_TAB: dict[TechOperationTab, str] = {tab: kind for kind, tab in CABLE_TAB_BY_KIND.items()}

@@ -15,6 +15,7 @@ from app.modules.references.equipment import INV_KEY, NAME_KEYS
 from app.modules.references.infrastructure import EquipmentTemplateToolRow, SqlAlchemyReferencesUnitOfWork
 from app.modules.techcards.etk_builder import EQUIPMENT_ID, build_etk
 from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardsUnitOfWork
+from app.modules.techcards.etk_heat_shrink import LEFT_OUT
 from app.workflows.etk_refresh import IDENTITY_KEYS, run_refresh, without_identity
 from app.workflows.techcard_build import enrich_equipment, load_refs, with_technology
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
@@ -151,8 +152,11 @@ def test_a_former_side_template_id_takes_the_links_of_the_merged_template():
     assert "equipmentTools" not in enrich_equipment(CONFIG, [T21, BZW], [unrelated])["ops"][2]
 
 
-def test_identity_keys_are_only_the_model_id():
-    assert IDENTITY_KEYS == frozenset({EQUIPMENT_ID})
+def test_identity_keys_are_only_the_model_id_and_the_archived_tubes():
+    """Each says which record, never what the sheet shows: alone it issues no revision (REF-W15 for the second)."""
+    assert IDENTITY_KEYS == frozenset({EQUIPMENT_ID, LEFT_OUT})
+    requirement = {"status": "resolved", LEFT_OUT: {"ids": ["x"], "text": "трубка в архиве"}}
+    assert without_identity({"shrinkRequirements": [requirement]}) == {"shrinkRequirements": [{"status": "resolved"}]}
     assert without_identity({"a": [{EQUIPMENT_ID: "x", "name": "n"}], EQUIPMENT_ID: "y"}) == {"a": [{"name": "n"}]}
 
 

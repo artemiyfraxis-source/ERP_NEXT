@@ -9,6 +9,7 @@ from app.main import app
 from app.modules.references.application import ReplaceSnapshotCommand, TechRecordInput, replace_snapshot_detailed
 from app.modules.references.domain import MATERIAL_TABS, TechOperationTab
 from app.modules.references.infrastructure import (
+    SqlAlchemyReferencesUnitOfWork,
     ConsumableRecordRow, CoveringRecordRow, HeatShrinkRecordRow, ReferenceStockLinkRow, TechOperationRecordRow,
 )
 from app.modules.references.material_catalogs import route
@@ -143,7 +144,10 @@ def test_stock_link_follows_two_moves_and_deletion_keeps_journal(stock_refs):
             # 0260: the live «Материалы» row moved out of `consumable_records`, it is not archived any more
             assert session.get(ConsumableRecordRow, UUID(record["id"])) is None
             assert session.get(TechOperationRecordRow, UUID(record["id"])) is None
-    assert client.delete(f"/api/references/tech-operations/{record['id']}").status_code == 200
+    refused = client.delete(f"/api/references/tech-operations/{record['id']}")  # a stock lot is bound to it (REF-W15)
+    assert refused.status_code == 422 and "журнал «склад → база данных»" in refused.json()["detail"]
+    from app.modules.references.application import delete_record
+    delete_record(UUID(record["id"]), ACTOR, NOW, SqlAlchemyReferencesUnitOfWork(sessions))  # a script still can
     with sessions() as session:
         [journal] = session.scalars(select(ReferenceStockLinkRow))
         assert journal.covering_id is None and journal.record_text == record["display_text"]

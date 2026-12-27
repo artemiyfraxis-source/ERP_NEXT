@@ -1061,19 +1061,23 @@ class SqlAlchemyTechOperationRepository:
         mirror reload takes `FOR UPDATE`), but not with `FOR KEY SHARE` — the lock a foreign-key check of an unrelated
         insert takes (a stock link, a journal row pointing at the record), so those never wait on it; the archive state is
         not a key, so nothing else needs to be excluded. SQLite has one writer. Only reference writers take it — no
-        stock, ETK or production path."""
+        stock, ETK or production path.
+
+        «Термоусадка» and «Оболочки» have no registry row: their own row is taken, the same way, after the registry ones."""
         ids = {item for item in ([record_ids] if isinstance(record_ids, UUID) else record_ids)}
         if not ids or not self.locks:
             return
         self.session.flush()
         self.open_tables()
         self.wait_briefly()
-        self.session.execute(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id.in_(ids))
-                             .order_by(ReferenceRecordRow.id).with_for_update(key_share=True)).all()
+        left = ids - set(self.session.scalars(select(ReferenceRecordRow.id).where(ReferenceRecordRow.id.in_(ids))
+                                              .order_by(ReferenceRecordRow.id).with_for_update(key_share=True)))
+        for model in MATERIAL_ROWS.values() if left else ():
+            self.session.execute(select(model.id).where(model.id.in_(left)).order_by(model.id).with_for_update(key_share=True)).all()
         # What this session read of the records before the lock may be older than what the last holder committed: the next
         # read goes to the database (a cached row would write its stale cells back over the other writer's).
         for record_id in ids:
-            for model in (ReferenceRecordRow, *RECORD_ROWS.values()):
+            for model in (ReferenceRecordRow, *RECORD_ROWS.values(), *MATERIAL_ROWS.values()):
                 loaded = self.session.identity_map.get(identity_key(model, (record_id,)))
                 if loaded is not None:
                     self.session.expire(loaded)
@@ -1086,12 +1090,12 @@ class SqlAlchemyTechOperationRepository:
         self.session.execute(text("SELECT set_config('lock_timeout', :wait, true)"), {"wait": LOCK_WAIT})
 
     def tabs_of(self, record_ids) -> dict:
-        """Record id → its base, one query (the registry); ids outside the registry are left out."""
+        """Record id → its base: the registry, and «Термоусадка» / «Оболочки», which have no registry row."""
         ids = list(record_ids)
         if not ids:
             return {}
-        return {row.id: TechOperationTab(row.tab) for row in self.session.execute(
-            select(ReferenceRecordRow.id, ReferenceRecordRow.tab).where(ReferenceRecordRow.id.in_(ids)))}
+        return {row.id: TechOperationTab(row.tab) for owner in (ReferenceRecordRow, *MATERIAL_ROWS.values())
+                for row in self.session.execute(select(owner.id, owner.tab).where(owner.id.in_(ids)))}
 
     def _delete_row(self, row):
         if row.tab in {tab.value for tab in MATERIAL_TABS}:
@@ -1312,7 +1316,8 @@ class SqlAlchemyTechOperationRepository:
             self.open_tables()
             # the registry rows first, in id order — the order every writer of a record takes (`hold`, then its table row):
             # a reload that deletes rows never waits on a writer that waits on it
-            self.session.execute(select(ReferenceRecordRow.id).order_by(ReferenceRecordRow.id).with_for_update())
+            for owner in (ReferenceRecordRow, *MATERIAL_ROWS.values()):  # the last two bases have no registry row (`hold`)
+                self.session.execute(select(owner.id).order_by(owner.id).with_for_update())
         rows = [*self.session.scalars(select(TechOperationRecordRow).where(
                     TechOperationRecordRow.tab != "ob", TechOperationRecordRow.material_archived.is_(False))),
                 *self.session.scalars(select(EquipmentRecordRow)),

@@ -66,13 +66,13 @@ from app.modules.references.technology import (
 from app.modules.references import technology as technology_rules, wire_marks as wire_marks_rules
 from app.modules.references.wire_marks import WireMarks, finish_mismatch
 from app.modules.techcards import etk_derive
-from app.modules.techcards.etk_builder import CRIMP_TYPES, ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, vswr_control
+from app.modules.techcards.etk_builder import CRIMP_TYPES, ROTARY_CUTS, WIRE_REFERENCE_KEY, WIRE_SIMILAR_KEY, clean_material_name, vswr_control
 from app.modules.techcards.etk_derive import ACCEPTED_NORMS_KEY, NORM_UPDATES_KEY
 from app.shared import article_key as article_key_rules
 from app.shared.persistence import AuditEventRow
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
-    is_shrink, kvt_passport_series, match_shrink_material, material_association, missing_requirement, requirement_summary,
+    LEFT_OUT, is_shrink, kvt_passport_series, left_out_ids, match_shrink_material, material_association, missing_requirement, requirement_summary,
 )
 
 
@@ -104,6 +104,9 @@ class Refs:
     equipment_models: tuple[Mapping[str, Any], ...] = ()
     template_tools: tuple[Mapping[str, Any], ...] = ()
     heat_shrink_rows: tuple[Mapping[str, Any], ...] = ()
+    # `_reference_id` of the rows of `heat_shrink_rows` in the archive (`_shrink_match`). Not part of the stamp: what a stored card
+    # reads does not depend on them.
+    archived_shrinks: frozenset[str] = frozenset()
     # Places in `terminal_rows` of the archived terminals that a row of another article stands beside under one key (`_archived_rivals`): only
     # there the archive decides which row a card takes. Part of the stamp only when there are such.
     archived_terminals: tuple[int, ...] = ()
@@ -197,10 +200,12 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         equipment_models, template_tools = _equipment_identity(uow)
         heat_shrink_rows = tuple(MappingProxyType({**record.fields, "_reference_id": str(record.id)})
                                 for record in uow.tech_operations.list(tab=TechOperationTab.HEAT_SHRINK, query="", limit=10_000))
+        archived_shrinks = frozenset(map(str, shelved)) & {row["_reference_id"] for row in heat_shrink_rows}
         if not metadata or metadata["schema_version"] != TECH_SNAPSHOT_SCHEMA_VERSION:
             # The wire Ø come from the cable bases, not from the snapshot: the ETK gets them even without it.
             return Refs(None, gauges=gauges, hookups=hookups, wire_rows=wire_rows,
-                        equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows)
+                        equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows,
+                        archived_shrinks=archived_shrinks)
         terminal_records = resolvable_records(as_if(uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=10_000)), shelved)
         terminal, archived_terminals = _rows(terminal_records), _archived_rivals(terminal_records, shelved)
         # ГОСТ section → AWG from «Сечения AWG ↔ мм²» of the база монтажных проводов (the old СПР.КАБ AWG table is
@@ -226,6 +231,7 @@ def load_refs(references_factory: Callable[[], ReferencesUnitOfWork], *, coax: b
         terminal_rows=terminal, archived_terminals=archived_terminals, gost_awg=MappingProxyType(dict(gost_awg)), equipment=equipment, operations=operations,
         gauges=gauges, hookups=hookups, wire_rows=wire_rows, coax_rows=coax_rows, dia_rows=dia_rows,
         coax_cards=coax_cards, equipment_models=equipment_models, template_tools=template_tools, heat_shrink_rows=heat_shrink_rows,
+        archived_shrinks=archived_shrinks,
         operation_norms=operation_norms, archived_operations=archived, norms=norms,
         edit_reader=(lambda rows: _read_norm_edits(references_factory, rows)) if norms else None,
     )
@@ -264,7 +270,7 @@ def refs_stamp(refs: Refs) -> str:
 
 def with_technology(
     config: Mapping[str, Any], references_factory: Callable[[], ReferencesUnitOfWork] | None = None,
-    refs: Refs | None = None, *, norms: bool = False,
+    refs: Refs | None = None, *, norms: bool = False, stored: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The config «Создать техкарты» builds from, with terminal norms from the references snapshot, and the
     snapshot stamp for the ETK. Without a current snapshot wire Ø, equipment identity and material temperatures
@@ -272,7 +278,9 @@ def with_technology(
     `refs` (from `load_refs`) is used as given — a batch loads it once; without it the references are read here.
     `norms` — the time norms of БД.ОП replace the stored ones the technologist did not set (`enrich_operation_norms`):
     only the ETK refresh asks for it; the generator sends the norms of its own form. The norms a norm pass already issued
-    (`ACCEPTED_NORMS_KEY` of the card's inputs) are applied first, whatever `norms` says."""
+    (`ACCEPTED_NORMS_KEY` of the card's inputs) are applied first, whatever `norms` says.
+    `stored` — the document of a card that is only re-derived (the ETK refresh): its tubes are read as they were when it was
+    built, whatever went to the archive or came back since; without it the build is a new one."""
     config = apply_accepted_norms(config)
     if refs is None:
         if references_factory is None:
@@ -281,7 +289,7 @@ def with_technology(
     if refs.snapshot is None:
         enriched = enrich_wire_diameters(config, refs.hookups, refs.gauges, refs.wire_rows)
         enriched = enrich_equipment(enriched, refs.equipment_models, refs.template_tools)
-        return enrich_shrink_temperatures(enriched, refs.heat_shrink_rows), None
+        return enrich_shrink_temperatures(enriched, refs.heat_shrink_rows, refs.archived_shrinks, stored), None
     enriched = enrich_terminal_norms(config, refs.terminal_records, refs.gost_awg, wire_rows=refs.wire_rows)
     enriched = enrich_marking(enriched, refs.equipment, refs.operations)
     enriched = enrich_linear_timing(enriched, refs.operations)
@@ -292,7 +300,7 @@ def with_technology(
     enriched = enrich_coax_diameters(enriched, refs.dia_rows)
     enriched = enrich_coax_vswr_norm(enriched, refs.coax_rows, refs.coax_cards, refs.wire_rows)
     enriched = enrich_equipment(enriched, refs.equipment_models, refs.template_tools)
-    enriched = enrich_shrink_temperatures(enriched, refs.heat_shrink_rows)
+    enriched = enrich_shrink_temperatures(enriched, refs.heat_shrink_rows, refs.archived_shrinks, stored)
     return enriched, dict(refs.snapshot)
 
 
@@ -313,13 +321,123 @@ def _shrink_evidence(row: Mapping[str, Any]) -> dict[str, Any]:
     )), "basis": "series_passport", "series": series}
 
 
-def enrich_shrink_temperatures(config: Mapping[str, Any], rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Resolve catalog identity before temperature; freeze the selected series and its provenance."""
+def _material_key(material: object) -> tuple[str, str]:
+    material = material if isinstance(material, Mapping) else {}
+    article, name = str(material.get("article") or "").strip(), clean_material_name(material.get("name"))
+    return article, "" if name == article else name  # as the builder writes it into the document
+
+
+def _stored_requirements(document: Mapping[str, Any]) -> dict[tuple[str, str], list[Mapping[str, Any]]]:
+    """(article, name) of a tube → what a stored document says of it."""
+    result: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for operation in document.get("operations") or ():
+        for item in ((operation.get("fields") or {}).get("shrinkRequirements") or ()) if isinstance(operation, Mapping) else ():
+            if isinstance(item, Mapping):
+                result.setdefault(_material_key(item.get("material")), []).append(item)
+    return result
+
+
+def _own_archived(found: Sequence[Mapping[str, Any]], archived: Container[str], stored: Iterable[Mapping[str, Any]]) -> set[str]:
+    """Ids of the archived rows among `found` that a stored card was built from: the ones its requirement names by id. Several
+    rows of one exact name left no ids there. Then an archived row is the card's only for what the live ones do not account for:
+    one row for each temperature entry the requirement lists beyond theirs; with one common temperature — while fewer than two
+    live rows are left."""
+    own: set[str] = set()
+    shelved = [row for row in found if row.get("_reference_id") in archived]
+    live = [_shrink_evidence(row) for row in found if row.get("_reference_id") not in archived]
+    for item in stored if shelved else ():
+        ids = {str(part["reference_id"]) for part in (item, *(item.get("candidates") or ())) if part.get("reference_id")}
+        left, temperature = list(item.get("evidence") or ()), item.get("temperature") or {}
+        if ids:
+            own |= ids
+        elif left:
+            for evidence in live:
+                if evidence in left:
+                    left.remove(evidence)
+            for row in shelved:
+                if (evidence := _shrink_evidence(row)) in left:
+                    left.remove(evidence)
+                    own.add(row["_reference_id"])
+        elif temperature and len(live) < 2:
+            own |= {row["_reference_id"] for row in shelved
+                    if all(value == "" or _shrink_evidence(row).get(key) == value for key, value in temperature.items())}
+    return own
+
+
+def _says_the_same(requirement: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
+    """The two requirements of one tube say the same: the evidence in any order, the archived rows left out aside."""
+    def plain(item: Mapping[str, Any]) -> dict[str, Any]:
+        return {**{key: value for key, value in item.items() if key not in ("material", LEFT_OUT)},
+                "evidence": sorted(json.dumps(part, sort_keys=True, default=str) for part in item.get("evidence") or ())}
+    return plain(requirement) == plain(stored)
+
+
+def _row_name(row: Mapping[str, Any]) -> str:
+    article = str(row.get("Артикул") or "").strip()
+    known = ", ".join(filter(None, (str(row.get("Производитель") or "").strip(), f"арт. {article}" if article else "")))
+    return f"«{str(row.get('Наименование') or article).strip()}»" + (f" ({known})" if known else "")
+
+
+def _left_out_note(out: Container[str], rows: Iterable[Mapping[str, Any]], found: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """`LEFT_OUT` of a requirement: which archived rows the card is built without, and what it takes instead."""
+    gone = [row for row in rows if row.get("_reference_id") in out]
+    names = ", ".join(dict.fromkeys(map(_row_name, gone)))
+    taken = ", ".join(dict.fromkeys(map(_row_name, found)))
+    return {"ids": sorted(row["_reference_id"] for row in gone),
+            "text": f"трубка {names} в архиве — {f'взята {taken}' if taken else 'другой подходящей в базе нет'}"}
+
+
+def _shrink_match(material: Mapping[str, str], rows: tuple[Mapping[str, Any], ...], archived: Container[str],
+                  stored: Sequence[Mapping[str, Any]] = (),
+                  ) -> tuple[str, list[Mapping[str, Any]], frozenset[str]]:
+    """(`match_shrink_material`, the archived rows left out). An archived tube is not offered: the match is asked again without
+    the archived rows it gave, until it gives none. A new card reads one only when it names the tube exactly and no active row
+    has that name. `stored` — what the document of a card that is there says of this tube: it leaves out what it was built
+    without, reads an archived row only if it was built from it (`_own_archived`), and never takes another one instead."""
+    out = frozenset(record_id for item in stored for record_id in left_out_ids(item))
+    first = None
+    while True:
+        resolution, found = match_shrink_material(material, tuple(row for row in rows if row.get("_reference_id") not in out))
+        first = first or (resolution, found)
+        own = _own_archived(found, archived, stored)
+        shelved = {row["_reference_id"] for row in found if row.get("_reference_id") in archived} - own
+        if not shelved:
+            break
+        out |= shelved
+    if not stored and first[0] == "exact" and resolution != "exact":
+        return (*first, frozenset())
+    return resolution, found, out
+
+
+def enrich_shrink_temperatures(
+    config: Mapping[str, Any], rows: Iterable[Mapping[str, Any]], archived: Container[str] = frozenset(),
+    stored: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve catalog identity before temperature; freeze the selected series and its provenance. `archived` — ids of the
+    rows «В архив»; a new card leaves them out (`_shrink_match`) and writes which into the requirement (`LEFT_OUT`). `stored` —
+    the document of a card that is there: it reads its tubes as when it was built, so neither «В архив» nor «Вернуть» changes
+    it; a tube the document does not know is read as in a new card."""
     enriched = deepcopy(dict(config))
     rows = tuple(rows)
+    known = _stored_requirements(stored or {})
+
+    def match(material: Mapping[str, str]) -> tuple[str, list[Mapping[str, Any]], frozenset[str]]:
+        return _shrink_match(material, rows, archived, known.get(_material_key(material), ()))
 
     def resolve(material: Mapping[str, str]) -> dict[str, Any]:
-        resolution, found = match_shrink_material(material, rows)
+        resolution, found, out = match(material)
+        result = requirement(material, resolution, found)
+        if not out and not any(row.get("_reference_id") in archived for row in found):
+            return result
+        stored_items = known.get(_material_key(material), ())
+        if (same := next((item for item in stored_items if _says_the_same(result, item)), None)) is not None:
+            return {**deepcopy(dict(same)), "material": dict(material)}  # an archived row is near, the card stays byte for byte
+        if out:
+            said = next((item[LEFT_OUT] for item in stored_items if left_out_ids(item) == out), None)
+            result[LEFT_OUT] = deepcopy(said) or _left_out_note(out, rows, found)
+        return result
+
+    def requirement(material: Mapping[str, str], resolution: str, found: list[Mapping[str, Any]]) -> dict[str, Any]:
         result = missing_requirement(material)
         if not found:
             return result
