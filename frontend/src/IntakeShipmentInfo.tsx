@@ -137,7 +137,8 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
         window.confirm(`Заменить № УПД «${typed}» на «${found}» из документа?
 ОК — заменить, Отмена — оставить мой №.`), (index) => setSheet(index ? `Лист ${index} из ${files.length}…` : "Склеиваем…"));
       onShipment(result.shipment as DispatchShipment);
-      if (!result.recognised) setFileError("Файл приложен, № и дату распознать не удалось — внесите их вручную.");
+      if (result.remark) setSaid([result.remark]);
+      else if (!result.recognised) setFileError("Файл приложен, № и дату распознать не удалось — внесите их вручную.");
     } catch (reason) {
       if (conflicted(reason)) { await onConflict(); setFileError(CONFLICT_TEXT); }
       else setFileError(failureText(reason, "Файл УПД не загружен"));

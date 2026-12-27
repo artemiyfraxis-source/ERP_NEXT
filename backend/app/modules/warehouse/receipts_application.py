@@ -686,6 +686,17 @@ def scan_is_edo(uow: UnitOfWork, link: str) -> bool:
     return file_id is not None and scan_labels(uow, [file_id]).get(file_id, ("", ""))[1] in EDO_KINDS
 
 
+def scan_remark(uow: UnitOfWork, link: str) -> str:
+    """What was said of the delivery's document when it was read: «Лист 2 «счёт.pdf» — не УПД»; «» — nothing."""
+    from .scan_foreign import file_words
+
+    file_id = scan_file_id(link)
+    if file_id is None:
+        return ""
+    with uow:
+        return file_words(uow.session, file_id, uow.receipts.recognition(file_id))
+
+
 def scan_recognition(uow: UnitOfWork, file_id: UUID) -> str:
     """The reading kept with the scan file ('' — not read yet)."""
     with uow:

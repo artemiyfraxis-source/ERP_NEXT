@@ -346,3 +346,188 @@ it("colours the VSWR of a tile by the measurement, not by the state of the item"
   expect(screen.getByText("КСВН 1,42")).toHaveClass("tone-danger");
   expect(screen.getByText("КСВН 1,30")).toHaveClass("tone-warn");
 });
+
+// Одно окно изделия: плитка открывает его на месте карточки, оно же ведёт обратно (27.12.2026; раньше — длинный блок под плитками).
+it("opens the item window from a tile in place of the card, follows its item and comes back to the same tile", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  vi.mocked(qualityApi.item).mockImplementation(async (id) => { const at = Number(id.slice(1)); return { ...itemCard, item: { ...itemCard.item, ...tile(at, "waiting"), can_check: true },
+    nav: { prev: { serial_id: `s${at - 1}`, short: `.КБ1.${at - 1}` }, next: { serial_id: `s${at + 1}`, short: `.КБ1.${at + 1}` }, index: at, total: 4, next_waiting: null } }; });
+  open({ deadlineOf: () => "2027-01-07" });
+  expect(await screen.findByRole("list", { name: "Изделия задания" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();   // карточка сама окно не открывает
+  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.2 — брак" }));
+  const item = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.2" });
+  expect(document.querySelectorAll("[data-page-window]:not([hidden])")).toHaveLength(1);   // карточка спрятана, не закрыта
+  expect(item).toHaveTextContent("Срок отгрузки 07.01");
+  fireEvent.click(within(item).getByRole("button", { name: "Следующее изделие" }));
+  const next = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  fireEvent.click(within(next).getByRole("button", { name: "Закрыть" }));
+  expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "FRX.831К.КБ1.3 — ждёт" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("measures from the item window on the VNA of the card: the window closes and the card targets this item", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  vi.mocked(qualityApi.item).mockResolvedValue({ ...itemCard, item: { ...itemCard.item, can_measure: true },
+    checks: [{ position: 1, kind: "vswr", title: "КСВН", criterion: "≤ 1,99", source: "", tools: "", required: true, result: null, value: "", instrument_id: null, suggested_instrument_id: null, checked_by: "", checked_at: null }] });
+  const scrolled = vi.fn();
+  const before = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value: function (this: Element) { scrolled(this.className); } });
+  try {
+    open({ initialSerial: "s3" });   // ссылка с изделием — сразу его окном
+    fireEvent.click(await screen.findByRole("button", { name: "Измерить КСВН на ВАЦ" }));
+    expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();
+    expect(scrolled).toHaveBeenCalledWith(expect.stringContaining("qc-vna"));
+    expect(screen.getByText("ВАЦ запишет замер изделию:").parentElement).toHaveTextContent("FRX.831К.КБ1.3");
+  } finally {
+    if (before) Object.defineProperty(Element.prototype, "scrollIntoView", before); else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
+});
+
+it("a tile of a КБ accepted by boxes only picks what to measure: there is no item decision to open", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench());
+  vi.mocked(qualityApi.task).mockResolvedValue({ ...card, items_mode: false });
+  open({ initialSerial: "s3" });
+  const picked = await screen.findByRole("button", { name: "FRX.831К.КБ1.1 — годен" });
+  fireEvent.click(picked);
+  expect(picked).toHaveAttribute("aria-pressed", "true");
+  expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();
+  expect(qualityApi.item).not.toHaveBeenCalled();
+});
+
+// Ревью #1750, п. 3: решённое изделие в очереди замера не стоит — раньше «Перемерить» у него целилось в следующее.
+it.each([[1, "accepted", "Годен"], [2, "rejected", "Брак — решение"]] as const)("aims the VNA at item %i (%s) whose window asked to measure, not at the next one in the queue, and names it before the measurement", async (position, state, word) => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({
+    session: session({ steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+01:00" }] }),
+    calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+01:00", valid_until: "2026-11-27T18:30:00+01:00", reason: null, temperatures: null } }));
+  const own: VnaBenchTarget = { ...target, position, serial: `FRX.831К.КБ1.${position}` };
+  vi.mocked(vnaBenchApi.resolve).mockImplementation(async (text) => ({ candidates: [text === own.serial ? own : target] }));
+  const measured = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(bench({ session: session({ version: 4 }) }));
+  vi.mocked(qualityApi.item).mockResolvedValue({ ...itemCard, item: { ...itemCard.item, ...tile(position, state), can_check: false, can_measure: true }, vswr: null, measurements: [vswr],
+    checks: [{ position: 1, kind: "vswr", title: "КСВН", criterion: "≤ 1,99", source: "", tools: "", required: true, result: null, value: "", instrument_id: null, suggested_instrument_id: null, checked_by: "", checked_at: null }] });
+  open();
+  expect((await screen.findByText("Следующее:")).parentElement).toHaveTextContent("FRX.831К.КБ1.3");
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(`^FRX\\.831К\\.КБ1\\.${position} — `) }));
+  fireEvent.click(await screen.findByRole("button", { name: /^(Перемерить|Измерить КСВН на ВАЦ)$/ }));
+  expect(screen.getByText("ВАЦ запишет замер изделию:").parentElement).toHaveTextContent(`${own.serial} · ${word}`);
+  const press = await screen.findByRole("button", { name: `Измерить: ${own.serial}` });
+  await waitFor(() => expect(press).toBeEnabled());
+  fireEvent.click(press);
+  await waitFor(() => expect(measured).toHaveBeenCalledWith("bench-1", 2, own, plan));
+});
+
+/* Правило координатора 27.12.2026: цель из окна изделия держится, пока её не уведёт человек, — ни запись замера, ни перечитанная
+   карточка, ни число замеров её не снимают: на кабелях может стоять именно это изделие. */
+const vswrCheck = { position: 1, kind: "vswr" as const, title: "КСВН", criterion: "≤ 1,99", source: "", tools: "", required: true, result: null, value: "", instrument_id: null, suggested_instrument_id: null, checked_by: "", checked_at: null };
+const targetOf = (position: number): VnaBenchTarget => ({ ...target, position, serial: `FRX.831К.КБ1.${position}` });
+const calibrated = { session: { steps: [{ key: "calibration" as const, status: "passed" as const, result_text: null, refusal: null, finished_at: "2026-11-27T14:30:00+01:00" }] },
+  calibration: { valid: true, calibrated_at: "2026-11-27T14:30:00+01:00", valid_until: "2026-11-27T18:30:00+01:00", reason: null, temperatures: null } };
+/** Замер изделия в сеансе стенда: идёт или закончен. */
+const benchItemOf = (position: number, finished: boolean) => ({ id: `i${position}`, version: finished ? 3 : 2, target: targetOf(position), plan, connections_total: 1,
+  connections: [{ no: 1, status: finished ? "passed" : "running", max_vswr: finished ? 1.27 : null, max_mhz: 9000, measured_at: null }], trace: [], refusal: null, recorded_at: null, recorded_to: null,
+  verdict: finished ? { code: "pass", worst_vswr: 1.27, worst_mhz: 9000, norm_vswr: 1.99, uncertainty: 0.02, reason: null, final: true } : null }) as unknown as VnaBenchSession["items"][number];
+const benchWith = (items: VnaBenchSession["items"]) => bench({ calibration: calibrated.calibration, session: session({ steps: calibrated.session.steps, items }) });
+/** Карточки изделий: какие открыли, такие и пришли; ВАЦ находит изделие по его номеру. */
+function serveItems() {
+  vi.mocked(vnaBenchApi.resolve).mockImplementation(async (text) => ({ candidates: [targetOf(Number(text.split(".").at(-1)))] }));
+  vi.mocked(qualityApi.item).mockImplementation(async (id) => {
+    const found = card.items.find((one) => one.serial_id === id)!;
+    return { ...itemCard, item: { ...itemCard.item, ...found, can_check: false, can_measure: true, passport_available: false }, checks: [vswrCheck],
+      nav: { prev: null, next: { serial_id: "s3", short: ".КБ1.3" }, index: found.position, total: 4, next_waiting: null } } as QcItemCard;
+  });
+}
+const aimLine = () => screen.getByText(/^ВАЦ запишет замер изделию:/);
+async function askFrom(position: number) {
+  fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^FRX\\.831К\\.КБ1\\.${position} — `) }));
+  fireEvent.click(await screen.findByRole("button", { name: /^(Перемерить|Измерить КСВН на ВАЦ)$/ }));
+}
+const measurementOf = (position: number, at: string) => ({ ...vswr, id: `m-${position}-${at}`, measured_at: at, serial_id: `s${position}`, number: `FRX.831К.КБ1.${position}` });
+
+// Сценарий проверяющего: замер изделия закончился, пока цель стояла на другом, — карточка о нём не знает; «Перемерить» в его
+// окне находит готовый результат, карточка перечитывается, и раньше цель уходила на следующее в очереди.
+it.each([[1, "accepted"], [2, "rejected"]] as const)("keeps the VNA on item %i (%s) when its earlier result reaches a stale card right after «Перемерить»", async (position, _state) => {
+  const stale = { ...card, measurements: [] };
+  const read = vi.mocked(qualityApi.task).mockResolvedValue(stale);
+  serveItems();
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(benchWith([benchItemOf(position, true)]));
+  open();
+  await screen.findByText("Следующее:");
+  const before = read.mock.calls.length;
+  read.mockResolvedValue({ ...card, measurements: [measurementOf(position, "2026-11-27T16:02:00+01:00")] });
+  await askFrom(position);
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThan(before));   // панель нашла готовый результат — карточка перечитана
+  await waitFor(() => expect(aimLine()).toHaveTextContent("последний замер: 27.11 16:02, КСВН 1,27"));
+  expect(aimLine()).toHaveTextContent(`FRX.831К.КБ1.${position}`);
+  expect(await screen.findByRole("button", { name: `Измерить заново: FRX.831К.КБ1.${position}` })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Измерить: / })).toBeNull();   // кнопки замера другого изделия нет
+});
+
+it.each([[1, "accepted"], [2, "rejected"], [3, "waiting"]] as const)("stays on item %i (%s) after its asked measurement is recorded and says so; only «Дальше по очереди» resumes the queue", async (position, _state) => {
+  const queue = position === 3 ? 4 : 3;
+  const base: QcTaskCard = { ...card, measurements: [], items: card.items.map((one) => (one.serial_id === "s4" ? tile(4, "waiting") : one)) };
+  const read = vi.mocked(qualityApi.task).mockResolvedValue(base);
+  serveItems();
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(benchWith([]));
+  vi.spyOn(vnaBenchApi, "measure").mockImplementation(async () => {
+    read.mockResolvedValue({ ...base, measurements: [measurementOf(position, "2026-11-27T16:10:00+01:00")],
+      items: base.items.map((one) => (one.serial_id === `s${position}` && position === 3 ? { ...one, state: "accepted" as const, state_name: "Годен", vswr } : one)) });
+    return benchWith([benchItemOf(position, true)]);
+  });
+  open();
+  await askFrom(position);
+  const press = await screen.findByRole("button", { name: `Измерить: FRX.831К.КБ1.${position}` });
+  await waitFor(() => expect(press).toBeEnabled());
+  expect(aimLine()).not.toHaveTextContent("последний замер");   // замеров ещё нет — сказать нечего
+  fireEvent.click(press);
+  await waitFor(() => expect(aimLine()).toHaveTextContent(`FRX.831К.КБ1.${position}`));
+  await waitFor(() => expect(aimLine()).toHaveTextContent("последний замер: 27.11 16:10, КСВН 1,27"));
+  expect(screen.queryByText("Следующее:")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: `Дальше по очереди: FRX.831К.КБ1.${queue}` }));
+  expect(screen.queryByText(/^ВАЦ запишет замер изделию:/)).toBeNull();
+  expect(screen.getByText("Следующее:").parentElement).toHaveTextContent(`FRX.831К.КБ1.${queue}`);
+  expect(await screen.findByRole("button", { name: `Измерить: FRX.831К.КБ1.${queue}` })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /ОТК · FRX/ })).toBeNull();   // очередь идёт дальше одним нажатием, без окна изделия
+});
+
+it("lets the target go when a person opens another item, by its tile or by the arrow of the window, and not when the same one is opened again", async () => {
+  serveItems();
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(benchWith([]));
+  open();
+  const shut = async () => fireEvent.click(within(await screen.findByRole("dialog", { name: /ОТК · FRX/ })).getByRole("button", { name: "Закрыть" }));
+  await askFrom(2);
+  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.2 — брак" }));
+  await shut();
+  expect(aimLine()).toHaveTextContent("FRX.831К.КБ1.2");
+  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.3 — ждёт" }));
+  await shut();
+  expect(screen.queryByText(/^ВАЦ запишет замер изделию:/)).toBeNull();
+  await askFrom(2);
+  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.2 — брак" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Следующее изделие" }));
+  await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  await shut();
+  expect(screen.queryByText(/^ВАЦ запишет замер изделию:/)).toBeNull();
+  expect(screen.getByText("Следующее:").parentElement).toHaveTextContent("FRX.831К.КБ1.3");
+});
+
+// Окно изделия после «Годно» само открывает следующее ждущее — это не выбор человека: на кабелях всё ещё то, что просили измерить.
+it("holds the target when the window itself moves to the next item after «Годно»", async () => {
+  serveItems();
+  const items = card.items.map((one) => (one.serial_id === "s4" ? tile(4, "waiting") : one));
+  vi.mocked(qualityApi.task).mockResolvedValue({ ...card, items });
+  vi.mocked(qualityApi.item).mockImplementation(async (id) => ({ ...itemCard, item: { ...itemCard.item, ...items.find((one) => one.serial_id === id)!, can_check: true, can_measure: true }, vswr, checks: [vswrCheck],
+    nav: { prev: null, next: { serial_id: "s4", short: ".КБ1.4" }, index: 3, total: 4, next_waiting: id === "s3" ? { serial_id: "s4", short: ".КБ1.4" } : null } }) as QcItemCard);
+  const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(benchWith([]));
+  open();
+  await askFrom(3);
+  fireEvent.click(screen.getByRole("button", { name: "FRX.831К.КБ1.3 — ждёт" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Годно → КБ1.4" }));
+  const moved = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.4" });
+  expect(decided).toHaveBeenCalledWith("s3", { version: 0, decision: "accept" });
+  fireEvent.click(within(moved).getByRole("button", { name: "Закрыть" }));
+  expect(screen.getByRole("button", { name: "FRX.831К.КБ1.4 — ждёт" })).toHaveAttribute("aria-pressed", "true");   // окно ушло на КБ1.4 …
+  expect(aimLine()).toHaveTextContent("FRX.831К.КБ1.3");   // … а ВАЦ — на КБ1.3
+  expect(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Измерить: FRX.831К.КБ1.4" })).toBeNull();
+});

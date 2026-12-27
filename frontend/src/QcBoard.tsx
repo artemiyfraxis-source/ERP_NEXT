@@ -4,7 +4,7 @@ import { productionApi, type VswrTaskListItem } from "./api";
 import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { parseServerTime, shopNow } from "./serverTime";
 import { qualityApi, type QcBoard, type QcBoardGroup, type QcBoardItem, type QcCounts, type QcItemState, type QcProject, type QcProjectKb, type QcRejectionRow, type QcScanItem, type QcVswrProgress } from "./qualityApi";
-import { BY_ITEMS_NOTE, QcReworkTab } from "./QcRework";
+import { DefectFilters, QcDefectsTab, defectPieces, defectRows, type DefectFilter } from "./QcRework";
 import { scanText } from "./vnaScan";
 
 /** Значок состояния изделия в карточке задания; та же легенда там же. */
@@ -61,39 +61,9 @@ export function NothingInQc({ project, box = "" }: { project: string; box?: stri
   return <>{box && `Коробка ${box} · `}{projectLabel(project)}: в ОТК дел нет. <a href={href}>Реестр изделий</a></>;
 }
 
-type BoardTab = "projects" | "decisions" | "rework" | "accepted";
+type BoardTab = "projects" | "defects" | "accepted";
 const EMPTY_COUNTS: QcCounts = { items: 0, idle: 0, waiting: 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0 };
 const WEEK_MS = 7 * 24 * 3600 * 1000;
-
-interface DecisionRow {
-  key: string; source: "цех" | "ОТК"; number: string; project: string; kb: string; product: string; amount: string; character: string;
-  description: string; who: string; at: string | null; group: QcBoardGroup; item?: QcBoardItem;
-}
-
-/** Строки «Брак — решение»: брак цеха, брак ОТК коробок и изделия в состоянии «брак» — по одной строке на каждое.
- *  «Номер» — номер брака Б-…, изделие (зав. номер) или коробка — в своей колонке (обход 21.12 Q10). */
-export function decisionRows(groups: QcBoardGroup[]): DecisionRow[] {
-  const rows: DecisionRow[] = [];
-  for (const group of groups) {
-    const project = group.task?.project ?? "";
-    const kb = group.task ? kbName(group.task.item) : "";
-    if (group.kind === "defect" && group.defect) {
-      const defect = group.defect;
-      rows.push({ key: group.key, source: "цех", number: defect.number, project, kb, product: "", amount: `${defect.quantity} шт`, character: defect.character,
-        description: defect.description, who: defect.operator, at: group.handed_at, group });
-    } else if (group.kind === "box_reject" && group.rejection) {
-      const rejection = group.rejection;
-      rows.push({ key: group.key, source: "ОТК", number: rejection.defect_number ?? "", project, kb, product: rejection.box ? `коробка ${rejection.box}` : "",
-        amount: `${rejection.rejected} шт`, character: rejection.character, description: rejection.description, who: rejection.inspector ?? "", at: group.handed_at, group });
-    } else if (group.kind === "items") {
-      for (const item of group.items.filter((entry) => entry.state === "rejected")) {
-        rows.push({ key: `${group.key}:${item.serial_id}`, source: "ОТК", number: item.defect_number ?? "", project, kb, product: item.factory_number || item.short, amount: "1 изделие",
-          character: item.defect_character + (item.defects && item.defects.length > 1 ? ` +${item.defects.length - 1}` : ""), description: item.defect_description || item.reason, who: item.inspector, at: item.decided_at, group, item });
-      }
-    }
-  }
-  return rows;
-}
 
 /** КБ, принятые целиком за последние 7 дней, свежие выше. */
 export function acceptedRows(projects: QcProject[], now = shopNow().getTime()): Array<{ project: QcProject; kb: QcProjectKb }> {
@@ -129,9 +99,8 @@ const rowProps = (open: () => void) => ({
   onKeyDown: (event: KeyboardEvent<HTMLElement>) => { if (event.key === "Enter" && event.target === event.currentTarget) open(); },
 });
 
-/** Доска ОТК (владелец 07.12.2026): станция скана, затем «Проекты в ОТК» таблицей — по строке на проект; «Брак — решение»;
- *  «Доработка» — брак коробок после решения (шаг T3 22.12: сдать снова, исправить решение, списать остаток); «Принято за
- *  7 дней». Проект открывается карточкой с изделиями по КБ (QcProjectWindow). */
+/** Доска ОТК (владелец 07.12.2026): станция скана, затем «Проекты в ОТК» таблицей — по строке на проект; «Брак и доработка» —
+ *  брак цеха, коробок и изделий одной таблицей, у строки её следующий шаг (`QcDefectsTab`, 27.12); «Принято за 7 дней». Проект открывается карточкой с изделиями по КБ (QcProjectWindow). */
 export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, onChanged, initialShowVswr = false, flow = false, onFlow, itemOpen = false,
   onOpenTask, onOpenProject, onDecide }: {
   board: QcBoard;
@@ -139,7 +108,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
   canDecide: boolean;
   /** «Сдать после доработки» / «Отменить сдачу»: «Задания» на правку (маршруты требуют её и у мастера); участник ли — решает сервер. */
   canHandIn?: boolean;
-  /** Действие на вкладке «Доработка» выполнено или отклонено — перечитать доску. */
+  /** Действие на вкладке «Брак и доработка» выполнено или отклонено — перечитать доску. */
   onChanged?: () => void | Promise<void>;
   /** `?tab=vswr`: сразу показать задания КСВН, ещё не сданные в ОТК. */
   initialShowVswr?: boolean;
@@ -171,12 +140,11 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
 
   const projects = board.projects ?? [];
   const today = board.today ?? { checked: 0, rejected: 0 };
-  const decisions = useMemo(() => decisionRows(board.groups), [board]);
   const accepted = useMemo(() => acceptedRows(projects), [board]);
   const working = projects.filter((project) => project.active);
   const acceptedWithoutQc = accepted.some(({ kb }) => kb.counts.without_qc);
 
-  // Брак коробок (решения и штуки по состояниям) — вкладка «Доработка»; перечитывается вместе с доской.
+  // Брак коробок (решения и штуки по состояниям) — для «Брак и доработка»; перечитывается вместе с доской.
   const [rejections, setRejections] = useState<QcRejectionRow[] | null>(null);
   const [rejectionsError, setRejectionsError] = useState("");
   const [rejectionsRead, setRejectionsRead] = useState(0);
@@ -186,10 +154,9 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
       .catch((reason) => { if (live) { setRejections((last) => last ?? []); setRejectionsError(reason instanceof Error ? reason.message : "Брак коробок не загрузился"); } });
     return () => { live = false; };
   }, [board, rejectionsRead]);
-  /** Брак коробки у КБ, которую ОТК принимает по изделиям: решения по коробке сервер не примет. */
-  const byItems = useMemo(() => new Set((rejections ?? []).filter((row) => row.by_items).map((row) => row.id)), [rejections]);
-  // Штуки — те же, что в колонке «На доработке» таблицы проектов: число на вкладке равно её сумме.
-  const reworkCount = working.reduce((sum, project) => sum + project.counts.rework, 0);
+  const [filter, setFilter] = useState<DefectFilter>("open");
+  // Число на вкладке и у каждого отбора — сумма «Шт» его строк; «На доработке» — то же, что в сумме колонки таблицы проектов.
+  const defects = useMemo(() => defectRows(board.groups, projects, rejections), [board, rejections]);
 
   const [coax, setCoax] = useState<VswrTaskListItem[] | null>(null);
   const [coaxError, setCoaxError] = useState("");
@@ -218,7 +185,6 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
 
   const clearScan = () => { setScanError(""); setMatches([]); setBoxes([]); };
   const openProject = (...target: Parameters<typeof onOpenProject>) => { dropScan(); onOpenProject(...target); };
-  const decide = (row: DecisionRow) => { dropScan(); onDecide(row.group, row.item); };
 
   function openMatch(match: QcScanItem) {
     setScan(""); clearScan();
@@ -277,8 +243,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
 
   const tabs: Array<{ id: BoardTab; label: string; count: number; red?: boolean }> = [
     { id: "projects", label: "Проекты в ОТК", count: working.length + extra.length },
-    { id: "decisions", label: "Брак — решение", count: decisions.length, red: decisions.length > 0 },
-    { id: "rework", label: "Доработка", count: reworkCount },
+    { id: "defects", label: "Брак и доработка", count: defectPieces(defects, "open"), red: defectPieces(defects, "pending") > 0 },
     { id: "accepted", label: "Принято за 7 дней", count: accepted.length },
   ];
 
@@ -310,6 +275,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
         <label className="qcb-vswr-toggle"><input type="checkbox" checked={showVswr} onChange={(event) => setShowVswr(event.target.checked)} />
           Показать задания КСВН, ещё не сданные в ОТК</label>
       </>}
+      {tab === "defects" && <DefectFilters rows={defects} filter={filter} onFilter={setFilter} />}
     </div>
     {coaxError && showVswr && <p className="warning-inline" role="status">{coaxError}</p>}
 
@@ -337,26 +303,9 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
         {!needle && "Проект появится здесь, когда монтажник сдаст коробку с последней операции."}</td></tr>}</tbody>
     </table></div>}
 
-    {tab === "decisions" && <div className="qcb-table qcb-decisions"><table aria-label="Брак — решение">
-      <thead><tr><th>Откуда</th><th>Номер</th><th>Проект</th><th>КБ</th><th>Изделие</th><th>Сколько</th><th>Характер брака</th><th>Описание</th><th>Кто зафиксировал</th><th>Когда</th><th /></tr></thead>
-      <tbody>{decisions.length ? decisions.map((row) => {
-        // Решение по изделию КБ «по изделиям» — в карточке изделия, без права — только список: такая строка не нажимается.
-        const byItem = Boolean(row.group.rejection && byItems.has(row.group.rejection.id));
-        const open = canDecide && !byItem ? () => decide(row) : undefined;
-        return <tr key={row.key} className={open ? "hot" : "hot still"} aria-label={`Брак ${row.number || row.product}`} {...(open ? rowProps(open) : {})}>
-        <td><span className={`qcb-tag ${row.source === "цех" ? "shop" : "bad"}`}>{row.source}</span></td>
-        <td className="key tabular">{row.number || "—"}</td>
-        <td>{projectLabel(row.project)}</td><td>{row.kb}</td><td className="tabular">{row.product || "—"}</td><td>{row.amount}</td>
-        <td className="tone-danger qcb-long" title={row.character}><span>{row.character || "—"}</span></td>
-        <td className="qcb-long wide" title={row.description}><span>{row.description || "—"}</span></td>
-        <td>{row.who || "—"}</td><td className="tabular">{formatMoment(row.at) || "—"}</td>
-        <td className="act">{byItem ? <span className="muted qcb-elsewhere">{BY_ITEMS_NOTE}</span> : open && <button type="button" className="primary small" onClick={(event) => { event.stopPropagation(); open(); }}>Решение…</button>}</td>
-      </tr>;
-      }) : <tr className="qcb-empty"><td colSpan={11}><b>Брака на решение нет</b></td></tr>}</tbody>
-    </table></div>}
-
-    {tab === "rework" && <QcReworkTab rejections={rejections} projects={projects} groups={board.groups} onOpenProject={openProject} error={rejectionsError} canHandIn={canHandIn} canDecide={canDecide}
-      onChanged={onChanged ?? (() => setRejectionsRead((value) => value + 1))} />}
+    {tab === "defects" && <QcDefectsTab rows={defects} filter={filter} projects={projects} loading={rejections === null} error={rejectionsError} canQuality={canQuality} canHandIn={canHandIn}
+      canDecide={canDecide} onChanged={onChanged ?? (() => setRejectionsRead((value) => value + 1))} onOpenProject={openProject}
+      onDecide={(group, item) => { dropScan(); onDecide(group, item); }} onOpenItem={(taskId, serialId) => { dropScan(); onOpenTask(taskId, serialId); }} />}
 
     {tab === "accepted" && <div className="qcb-table qcb-accepted"><table aria-label="Принято за 7 дней">
       <thead><tr><th>Проект</th><th>КБ</th><th>Изделие</th><th className="num">Шт</th><th className="num">Годны</th>{acceptedWithoutQc && <th className="num" title={WITHOUT_QC}>Без ОТК</th>}<th className="num">Списано</th><th>Принято</th><th /></tr></thead>
