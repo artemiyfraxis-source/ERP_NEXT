@@ -16,6 +16,7 @@ import { covered, OutcomeLines, useOutcomes, type About, type Outcomes } from ".
 import { canonicalTrack, TRACK_PROBLEM } from "./phone";
 import { ACTIVE, BoxesEditor, printShipment, readyForTrack, readyToShip, type CardRights, type Mutate } from "./ShipmentCard";
 import { useCanPrint } from "./rights";
+import { RowActionMenu } from "./RowActionMenu";
 import { DASH, filledText, gapCodes } from "./ShipmentData";
 import { shipmentStageLabel } from "./dispatchStage";
 import { GapCell } from "./ShipmentDataTable";
@@ -592,6 +593,11 @@ function PackedRow({ shipment, rights, busy, outcomes, act, reload, openData, re
     void act("merge", shipment, () => shippingApi.merge(shipment.id, shipment.version, into.id, into.version),
       `Объединено в ${other}. Перепечатайте PL, DN и этикетки коробов.`);
   };
+  const actions = [
+    ...(rights.canEdit && picked.length > 0 ? [{ label: shipment.pl_number ? "Перевыпустить PL/DN" : "Сформировать PL/DN", run: reissue }] : []),
+    ...(rights.canEdit ? mergeInto.map((into) => ({ label: `Объединить с ${docName(into)}`, run: () => void merge(into) })) : []),
+    ...(canReturn ? [{ label: "Вернуть на склад", run: () => void giveBack() }] : []),
+  ].map((item) => ({ ...item, disabled: Boolean(busy) }));
   return <tr>
     <td data-label="PL"><button type="button" className="link-button pw-pl" aria-label={`Открыть ${title}`} onClick={openData}>{shipment.pl_number || "без PL"}</button></td>
     <td data-label="DN">{shipment.dn_number || <span className="muted">—</span>}</td>
@@ -614,12 +620,8 @@ function PackedRow({ shipment, rights, busy, outcomes, act, reload, openData, re
     <td className="pack-ship"><span className="pack-acts">
       {canShip && <button type="button" className="primary small" disabled={Boolean(busy) || !readyToShip(shipment)}
         title={readyToShip(shipment) ? undefined : `Отгрузить можно, когда есть всё. Не хватает: ${shipment.missing_ship.join(", ") || "данных"}`} onClick={() => void ship()}>Отгрузить</button>}
-      {(rights.canEdit || canReturn) && <details className="ship-menu"><summary className="secondary small" aria-label={`Действия ${title}`}>⋯</summary>
-        <div className="ship-menu-list">
-          {rights.canEdit && picked.length > 0 && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={reissue}>{shipment.pl_number ? "Перевыпустить PL/DN" : "Сформировать PL/DN"}</button>}
-          {rights.canEdit && mergeInto.map((into) => <button key={into.id} type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void merge(into)}>{`Объединить с ${docName(into)}`}</button>)}
-          {canReturn && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={() => void giveBack()}>Вернуть на склад</button>}
-        </div></details>}
+      {/* Список поверх окна: внутри таблицы его обрезала бы её прокрутка. */}
+      {actions.length > 0 && <RowActionMenu label={`Действия ${title}`} caption="⋯ ▾" buttonClass="secondary small" items={actions} />}
     </span></td>
   </tr>;
 }

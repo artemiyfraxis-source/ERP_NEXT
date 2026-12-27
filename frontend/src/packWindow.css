@@ -107,4 +107,7 @@
   .pack-packed .pack-print { grid-column: 1 / -1; }
   .pack-packed .pack-ship { grid-column: 1 / -1; }
   .pack-acts { flex-wrap: wrap; }
+  /* Список меню растёт влево от кнопки: у левого края он уходил за экран. */
+  .pack-ship .pack-acts { display: flex; }
+  .pack-ship .row-action-menu { margin-left: auto; }
 }

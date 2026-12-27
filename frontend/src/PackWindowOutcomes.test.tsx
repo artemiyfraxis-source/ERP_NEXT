@@ -68,6 +68,8 @@ const button = (name: string | RegExp, root: ParentNode = document) => {
 const press = (name: string | RegExp, root?: ParentNode) => { const found = button(name, root); expect(found).toBeEnabled(); return act(async () => { fireEvent.click(found); }); };
 const line = (title: string) => button(`Открыть ${title}`).closest("tr")!;
 const tap = (title: string, name: string) => press(name, line(title));
+/** Пункт меню «⋯» отправки: список открыт поверх окна, а не в строке. */
+const pick = async (title: string, name: string) => { await tap(title, `Действия ${title}`); await press(name, document.querySelector(".row-action-popup")!); };
 const windowOf = (title: string | RegExp) => [...document.querySelectorAll('[role="dialog"]')].find((item) => { const own = item.getAttribute("aria-label") ?? ""; return typeof title === "string" ? own === title : title.test(own); });
 const agree = async (title: RegExp, name: RegExp) => { await waitFor(() => expect(windowOf(title)).toBeDefined()); await press(name, windowOf(title)); };
 const send = async (where: string, name: RegExp) => {
@@ -93,11 +95,11 @@ const ACTIONS: Record<string, Action> = {
   // После шагов: удавшаяся упаковка новой сняла бы её прежний отказ — это её же действие.
   "упаковать новой": { key: "pack", about: "П", done: PACKED, gate: /project-ship/, press: packNew },
   "отгрузить": { key: "ship", about: P1, done: /^Отгружено: П · КБ2 · PLП-1$/, gate: /p1\/ship$/, press: async () => { await tap(P1, "Отгрузить"); await agree(/^Отгрузить .*\?$/, /^Отгрузить/); } },
-  "вернуть набранное": { key: "unpick", about: P3, done: /^Возвращено на склад: П · КБ4 · PLП-3$/, gate: /p3\/unpick/, press: async () => { await tap(P3, "Вернуть на склад"); await agree(/^Вернуть набранное/, /^Вернуть/); } },
-  "вернуть упакованное": { key: "cancel", about: P1, done: /^Возвращено на склад: П · КБ2 · PLП-1$/, gate: /p1\/cancel/, press: async () => { await tap(P1, "Вернуть на склад"); await agree(/^Отменить заявку/, /^Вернуть и отменить/); } },
-  "объединить": { key: "merge", about: P1, done: /^П · КБ2 · PLП-1: Объединено в PLП-2\. Перепечатайте/, gate: /p1\/merge/, press: async () => { await tap(P1, "Объединить с PLП-2"); await agree(/^Объединить/, /^Объединить/); } },
+  "вернуть набранное": { key: "unpick", about: P3, done: /^Возвращено на склад: П · КБ4 · PLП-3$/, gate: /p3\/unpick/, press: async () => { await pick(P3, "Вернуть на склад"); await agree(/^Вернуть набранное/, /^Вернуть/); } },
+  "вернуть упакованное": { key: "cancel", about: P1, done: /^Возвращено на склад: П · КБ2 · PLП-1$/, gate: /p1\/cancel/, press: async () => { await pick(P1, "Вернуть на склад"); await agree(/^Отменить заявку/, /^Вернуть и отменить/); } },
+  "объединить": { key: "merge", about: P1, done: /^П · КБ2 · PLП-1: Объединено в PLП-2\. Перепечатайте/, gate: /p1\/merge/, press: async () => { await pick(P1, "Объединить с PLП-2"); await agree(/^Объединить/, /^Объединить/); } },
   "перевыпустить PL/DN": { key: "boxes", about: P1, done: /^Перевыпущены: PLП-1 и DNП-1$/, gate: /p1\/boxes/, press: async () => {
-    await tap(P1, "Перевыпустить PL/DN");
+    await pick(P1, "Перевыпустить PL/DN");
     await press("Перевыпустить", windowOf(`Документы ${P1}`)); await agree(/^Перевыпустить PLП-1/, /^Перевыпустить/);
   } },
   "трек-номер": { key: "track", about: P1, gate: /p1\/(head|documents)/, press: async () => {
@@ -134,7 +136,7 @@ const outer = () => [...document.querySelectorAll(".intake-pack > .pack-outcomes
 /** «Документы X» показывает только итоги X, а свои окно упаковки на это время уступает ему. */
 async function expectOnlyOwnInDocuments(name: string, ok: boolean) {
   for (const title of [P1, P3]) {
-    if (!windowOf(`Документы ${title}`)) await tap(title, "Перевыпустить PL/DN");
+    if (!windowOf(`Документы ${title}`)) await pick(title, "Перевыпустить PL/DN");
     const dialog = windowOf(`Документы ${title}`)!;
     const shown = [...dialog.querySelectorAll(".act-refusal, .success-banner")].map((item) => item.textContent!);
     expect(shown.filter((text) => text.includes(`отказ «${name}»`))).toHaveLength(!ok && ACTIONS[name].about === title ? 1 : 0);

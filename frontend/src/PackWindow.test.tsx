@@ -30,6 +30,8 @@ function stub(options: { items?: unknown[]; failAt?: string; packedBoxes?: boole
   vi.stubGlobal("fetch", fetcher);
   return fetcher;
 }
+/** Меню «⋯» отправки; щелчок мимо закрывает прежнее. */
+const openMenu = (pl: string) => { fireEvent.mouseDown(document.body); fireEvent.click(screen.getByRole("button", { name: new RegExp(`^Действия .*${pl}$`) })); };
 /** Строки жёлтой плашки со словами сервера (вверху окна). */
 const warnings = () => [...document.querySelectorAll(".intake-pack > .pack-outcomes .server-said > .warning-inline > div")].map((line) => line.textContent);
 const show = (rows = [row], shipments: DispatchShipment[] = [], extra = {}) => render(<PackWindow onOpenShipment={vi.fn()} project="П" rows={rows} shipments={shipments} rights={rights} reload={vi.fn()} close={vi.fn()} {...extra} />);
@@ -263,10 +265,11 @@ it("step 4 merges a shipment into another open one of the project with the same 
   const elsewhere = openPl("p3", "PLП-3", "2026-12-02T11:00:00", { shipping_point: "Казань" });
   show([], [first, second, elsewhere]);
   // PLП-3 едет в другое место — ни ей, ни с ней объединения нет.
-  expect(screen.queryByText("Объединить с PLП-3")).not.toBeInTheDocument();
-  expect(screen.getAllByText("Объединить с PLП-1")).toHaveLength(1);
-  expect(screen.getAllByText("Объединить с PLП-2")).toHaveLength(1);
-  fireEvent.click(screen.getByText("Объединить с PLП-1"));
+  const merges = (pl: string) => { openMenu(pl); return screen.getAllByRole("menuitem").map((item) => item.textContent).filter((text) => text!.startsWith("Объединить")); };
+  expect(merges("PLП-3")).toEqual([]);
+  expect(merges("PLП-1")).toEqual(["Объединить с PLП-2"]);
+  expect(merges("PLП-2")).toEqual(["Объединить с PLП-1"]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Объединить с PLП-1" }));
   const question = screen.getByRole("dialog", { name: /^Объединить .* с PLП-1\?$/ });
   expect(question).toHaveTextContent("будет отменена");
   expect(calls.some((call) => call.url.endsWith("/merge"))).toBe(false);
@@ -425,7 +428,7 @@ it.each([["Собрана", false, /^Вернуть набранное по /, "
   "«Вернуть на склад» of a «%s» shipment asks in an ERP window before it writes", async (status, canManage, title, action, url) => {
     stub();
     show([], [openPl("p1", "PLП-1", "2026-12-01T10:00:00", { status })], { rights: { ...rights, canManage } });
-    const ask = () => { fireEvent.click(screen.getByRole("button", { name: "Вернуть на склад" })); return within(screen.getByRole("dialog", { name: title })); };
+    const ask = () => { openMenu("PLП-1"); fireEvent.click(screen.getByRole("menuitem", { name: "Вернуть на склад" })); return within(screen.getByRole("dialog", { name: title })); };
     fireEvent.click(ask().getByRole("button", { name: "Отмена" }));
     expect(calls.some((call) => call.url.includes(url))).toBe(false);
     fireEvent.click(ask().getByRole("button", { name: action }));
@@ -647,7 +650,8 @@ it("разрешили упаковку отсюда же: окно разреш
 it("перевыпуск из шага 4 — своим окном: несохранённая раскладка спрашивает, дробь — отказ под полем", async () => {
   stub();
   show([row], [openPl("p1", "PLП-1", "2026-12-01T10:00:00")]);
-  fireEvent.click(screen.getByRole("button", { name: "Перевыпустить PL/DN" }));
+  openMenu("PLП-1");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Перевыпустить PL/DN" }));
   const dialog = within(await screen.findByRole("dialog", { name: /^Документы / }));
   fireEvent.change(dialog.getByLabelText("КБ2 в месте 1"), { target: { value: "3,5" } });
   expect(dialog.getByText("штуки — только целым числом")).toBeInTheDocument();
