@@ -205,16 +205,19 @@ def _kit_requests(request: Request, facts: flow.KitsetFacts) -> dict[str, list] 
     return None if fulfillment_factory(request) is None else now_flow.requests_by_project(facts.fulfillment)
 
 
-def _remainder(request: Request, facts: flow.KitsetFacts, header: now_flow.ProjectFacts, stage, project: str) -> bool:
-    """«Остаток N»: что вышло из цеха, читается одним проектом и только когда остальное сошлось (`remainder_open`)."""
-    def handed_in():
+def _rest(request: Request, facts: flow.KitsetFacts, header: now_flow.ProjectFacts, stage, project: str) -> dict[str, bool]:
+    """Остаток тиража, когда ОТК ждать нечего (`rest_of_run`): штуки цеха и брак читаются одним проектом и только когда этап и
+    отставание сошлись."""
+    def read():
         canon = normalize_project_number(project)
         tasks = [task for task in facts.tasks if normalize_project_number(task.project) == canon]
-        with production_factory(request)() as uow:
-            delivered = read_delivered(uow, tasks)
-        return now_flow.handed_in_pieces(stage, tasks=tasks, delivered=delivered, boxes=facts.boxes,
-                                         inspected=facts.inspected, journal=facts.box_journal)
-    return now_flow.remainder_open(header, stage, handed_in)
+        delivered, rejects = {}, {}
+        if tasks:
+            with production_factory(request)() as uow:
+                delivered, rejects = read_delivered(uow, tasks), now_flow.read_rejects(uow, tasks)
+        return now_flow.shop_pieces(stage, tasks=tasks, delivered=delivered, rejects=rejects, boxes=facts.boxes,
+                                    inspected=facts.inspected, journal=facts.box_journal)
+    return now_flow.rest_of_run(header, stage, read)
 
 
 @router.get("")
@@ -256,7 +259,7 @@ def kitsets(
             **_next(extra[kitset.project].next_actions(
                 stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
                 to_send=bool(now_flow.unsent_kbs(kitset, stage, requests)),
-                remainder=_remainder(request, facts, extra[kitset.project], stage, kitset.project),
+                **_rest(request, facts, extra[kitset.project], stage, kitset.project),
             )),
         })
     rows = sort_kitsets(rows, sort, statuses)
@@ -860,7 +863,7 @@ def project_now(
         **_next(header.next_actions(
             stage, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked,
             to_send=bool(now_flow.unsent_kbs(kitset, stage, _kit_requests(request, facts))),
-            remainder=_remainder(request, facts, header, stage, kitset.project),
+            **_rest(request, facts, header, stage, kitset.project),
             ships=section_allowed(principal, ("shipping", "shipping_goods"), "edit"),
         )),
         "rights": {"work": rights.work, "quality": rights.quality, "shipping": rights.shipping, "kitting": rights.kitting},

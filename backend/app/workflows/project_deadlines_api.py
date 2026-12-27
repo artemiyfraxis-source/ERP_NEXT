@@ -302,6 +302,7 @@ def deadlines(
     running = [task.id for task in tasks if task.status is ProductionStatus.RUNNING and not task.handed_to]
     with uow_factory() as uow:
         delivered = read_delivered(uow, tasks)
+        rejects = project_now.read_rejects(uow, tasks)
         holidays, absences, shift, operators = shop_capacity(uow)
         done_by_operation, _by_operator = made_by(uow.outputs.active_for_tasks(tuple(running))) if running else ({}, {})
         grouped = grouped_operations(uow.session, running)
@@ -354,9 +355,9 @@ def deadlines(
             kit_picked=bool(markers and markers.kit_picked), ordered=made.ordered if made else ZERO,
             made=made.made if made else ZERO, shipped=made.shipped if made else ZERO, no_run=made.no_run if made else (),
             to_send=bool(kitset and project_now.unsent_kbs(kitset, stage, requests)),
-            remainder=made is not None and project_now.remainder_open(made, stage, lambda: project_now.handed_in_pieces(
-                stage, tasks=own_tasks, boxes=facts.boxes, inspected=facts.inspected, journal=facts.box_journal,
-                delivered={key: item for key, item in delivered.items() if item.project == project})),
+            **(project_now.rest_of_run(made, stage, lambda: project_now.shop_pieces(
+                stage, tasks=own_tasks, rejects=rejects, boxes=facts.boxes, inspected=facts.inspected, journal=facts.box_journal,
+                delivered={key: item for key, item in delivered.items() if item.project == project})) if made is not None else {}),
         )] if stage is not None else []
         state, ready, why = forecast_of(work, no_etk=project in no_etk, stage=stage_name, zero=zero.get(project, 0))
         due = project_deadline(entry, snapshot, cards_of.get(project, []))

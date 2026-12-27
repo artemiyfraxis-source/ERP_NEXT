@@ -19,7 +19,7 @@ from app.modules.production.plan import (
 from app.modules.fulfillment.application import kit_requests_of
 from app.modules.fulfillment.domain import item_index_key, project_of
 from app.modules.procurement.domain import project_key
-from app.modules.production.qc_pieces import BoxJournal, box_reject_counts
+from app.modules.production.qc_pieces import BoxJournal, BoxRejectCounts, box_reject_counts
 from app.modules.production.traceability import TAKEABLE_BOX
 from app.modules.techcards.kitsets import Kitset, nothing_to_pick
 from app.workflows.production_plan import final_pieces, project_deadline
@@ -67,8 +67,8 @@ def _ladder(stage: str, *, tc_ready: bool, kit_picked: bool, ordered: Decimal, m
 
 
 def next_actions(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool, ordered: Decimal, made: Decimal,
-                 shipped: Decimal, no_run: Sequence[str] = (), remainder: bool = False, to_send: bool = False,
-                 to_ship: bool = False) -> tuple[Action, ...]:
+                 shipped: Decimal, no_run: Sequence[str] = (), remainder: bool = False, make_rest: bool = False,
+                 to_send: bool = False, to_ship: bool = False) -> tuple[Action, ...]:
     """«Дальше» проекта — (слова, где он делается): то, что держит его завершение. Место: tc — техкарта проекта, kit —
     комплектация, shop — цех (ресурсное планирование), qc — ОТК, stock — склад ГП и отгрузка, ship — заявка на отгрузку, send —
     отправка на комплектацию, run — тираж КБ в карточке, close — закрытие проекта. Шагов нет — пусто; два шага — когда их делают разные люди сразу.
@@ -79,7 +79,8 @@ def next_actions(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool
        словами, что её кнопка: «Заявка на отгрузку». Пока делать ещё есть что, отгрузка части шаг проекта не заменяет;
        «весь тираж» — только когда он задан у каждой КБ (``no_run`` — КБ без тиража): иначе сначала «Задать тираж КБ2», и
        выпуск ТК этому не мешает;
-    3. ``remainder`` (`remainder_open`) — сделанное уехало, а остаток никто не сдал: решает человек;
+    3. ``remainder`` / ``make_rest`` (`rest_of_run`) — этап зовёт в ОТК, а сдавать нечего: сделанное уехало — остаток решает человек;
+       недостающее списано ОТК — его изготовить;
     4. ``to_send`` (`unsent_kbs`) — отправка на комплектацию идёт параллельно шагу этапа, поэтому названы оба, она первой;
        «Набрать комплект» при этом нечего: набирать ещё не отправили."""
     if terminal or stage in CLOSED_STAGES:
@@ -95,6 +96,8 @@ def next_actions(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool
         return ((f"Отгрузить {_number(made - shipped)} шт", "stock"),)
     if remainder:
         return ((REMAINDER.format(_number(ordered - made)), "close"),)
+    if make_rest:
+        return ((f"Изготовить {_number(ordered - made)} шт", "shop"),)
     if to_send and not kit_picked:
         return ((SEND_TO_KITTING, "send"), *((step,) if step[0] and step[1] != "kit" else ()))
     return (step,) if step[0] else ()
@@ -134,46 +137,98 @@ class KbGoods:
     sent: Decimal
 
 
-def remainder_open(facts: ProjectFacts, stage: ProjectStage, handed_in: Callable[[], Mapping[str, Decimal]]) -> bool:
-    """«Остаток N: доделать или закрыть»: этап проекта — «Готово», всё принятое на склад ГП уехало, а каждая КБ, которой до
-    тиража не хватает, уже отгружалась и больше ничего не сдала — ни цех, ни ОТК. Сдано или проверено больше принятого — это
-    шаг ОТК или приёмки, он и остаётся. ``handed_in`` (`handed_in_pieces`) читается, только когда остальное сошлось."""
-    if stage.status != "Готово":
-        return False
-    at_qc = {_kb_key(kit.item_index) for kit in stage.kits if kit.status in ("ОТК", "ОТК пройден")}
+@dataclass(frozen=True)
+class KbPieces:
+    """Штуки одной КБ в цехе и у ОТК: сдано цехом; из них списано; забраковано и ещё не решено или на доработке; запущено и не
+    сдано (в том числе замена списанного)."""
+
+    handed: Decimal = ZERO
+    written_off: Decimal = ZERO
+    undecided: Decimal = ZERO
+    in_work: Decimal = ZERO
+
+
+def rest_of_run(facts: ProjectFacts, stage: ProjectStage, read: Callable[[], Mapping[str, KbPieces]]) -> dict[str, bool]:
+    """Чем закончить тираж, когда этап («Готово», «ОТК», «ОТК пройден») говорит «дело за ОТК», а сдавать, проверять и принимать уже
+    нечего, — доводы `next_actions`:
+
+    * ``remainder`` — «Остаток N: доделать или закрыть»: этап «Готово», всё принятое на склад ГП уехало, каждая отстающая КБ уже
+      отгружалась, ни цех, ни ОТК больше ничего не сдали, замену списанному не запускали;
+    * ``make_rest`` — «Изготовить N шт»: у отстающей КБ списан брак, а остальное решить человеку рано (замена в работе, склад не
+      пуст, КБ ещё не отгружали) или этап — не «Готово».
+
+    Списанному от ОТК ничего не нужно. Ждущая решения, на доработке, проверенная и не принятая на склад штука — шаг ОТК или
+    приёмки: он и остаётся. ``read`` (`shop_pieces`) читается, только когда этап и отставание сошлись."""
     behind = [kb for kb in facts.kbs if kb.accepted < kb.run]
-    if not behind or any(kb.sent < kb.accepted for kb in facts.kbs) or any(not kb.accepted or kb.key in at_qc for kb in behind):
-        return False
-    pieces = handed_in()
-    return all(pieces.get(kb.key, ZERO) <= kb.from_shop for kb in behind)
+    if stage.status not in ("Готово", "ОТК", "ОТК пройден") or not behind:
+        return {}
+    pieces = read()
+    status = {_kb_key(kit.item_index): kit.status for kit in stage.kits}
+    written_off = False
+    shipped_all = all(kb.sent >= kb.accepted for kb in facts.kbs) and all(kb.accepted for kb in behind)
+    for kb in behind:
+        own = pieces.get(kb.key, KbPieces())
+        if own.undecided or own.handed - own.written_off > kb.from_shop:
+            return {}
+        if own.written_off:
+            written_off = True
+        elif status.get(kb.key) in ("ОТК", "ОТК пройден") or not kb.accepted:
+            return {}
+    replacing = written_off and any(pieces.get(kb.key, KbPieces()).in_work for kb in behind)
+    if stage.status == "Готово" and shipped_all and not replacing:
+        return {"remainder": True}
+    return {"make_rest": written_off}
 
 
-def handed_in_pieces(
-    stage: ProjectStage, *, tasks: Iterable, delivered: Mapping[str, Any], boxes: Iterable = (), inspected: Iterable = (),
-    journal: BoxJournal = BoxJournal(),
-) -> dict[str, Decimal]:
-    """{КБ (`_kb_key`): штук вышло из цеха} одного проекта — наибольшее из трёх счётов: сдано заданиями и площадками
+def read_rejects(uow, tasks: Iterable) -> dict[Any, BoxRejectCounts]:
+    """Брак коробок ОТК по заданиям — тот же читатель, что у доски ОТК и у колонки «Брак» (`read_defects`)."""
+    return box_reject_counts(uow, [task.id for task in tasks])
+
+
+def shop_pieces(
+    stage: ProjectStage, *, tasks: Iterable, delivered: Mapping[str, Any], rejects: Mapping[Any, BoxRejectCounts],
+    boxes: Iterable = (), inspected: Iterable = (), journal: BoxJournal = BoxJournal(),
+) -> dict[str, KbPieces]:
+    """{КБ (`_kb_key`): штуки цеха и ОТК} одного проекта. «Сдано» — наибольшее из трёх счётов: сдано заданиями и площадками
     (`finished_goods.read_delivered`), коробки последней операции в очереди ОТК и проверенные, количества, внесённые вручную
-    («Готово», «На ОТК», «ОТК прошло»)."""
+    («Готово», «На ОТК», «ОТК прошло»). Списанное и нерешённое — журнал брака коробки (`qc_pieces.box_reject_counts`, как доска
+    ОТК): брак, решённый по изделиям, попадает в него с приёмкой их коробки."""
     live = {task.id: task for task in tasks if getattr(task.status, "value", task.status) != "Отменено"}
-    found: dict[str, Decimal] = {}
+    handed: dict[str, Decimal] = {}
 
     def put(key: str, pieces: Decimal) -> None:
-        found[key] = max(found.get(key, ZERO), pieces)
+        handed[key] = max(handed.get(key, ZERO), pieces)
 
+    by_task: dict[str, Decimal] = {}  # № задания → сдано им
     for item in delivered.values():
         put(_kb_key(item.item_index), item.delivered)
+        by_task.update((share.number, share.delivered) for share in item.tasks)
     checked, boxed = frozenset(inspected), {}
     for task_id, pieces in final_pieces(live, boxes, lambda box: box.status in TAKEABLE_BOX or box.id in checked,
                                         box_journal=journal, settled=True).items():
-        key = _kb_key(live[task_id].item)
-        boxed[key] = boxed.get(key, ZERO) + (Decimal(live[task_id].quantity) if pieces is None else pieces)
+        task = live[task_id]
+        key, pieces = _kb_key(task.item), Decimal(task.quantity) if pieces is None else pieces
+        boxed[key] = boxed.get(key, ZERO) + pieces
+        by_task[task.number] = max(by_task.get(task.number, ZERO), pieces)
     for key, pieces in boxed.items():
         put(key, pieces)
     for kit in stage.kits:
         if kit.progress is not None:
             put(_kb_key(kit.item_index), Decimal(max(kit.progress.done or 0, kit.progress.qc or 0, kit.progress.passed or 0)))
-    return found
+    in_work: dict[str, Decimal] = {}
+    written_off: dict[str, int] = {}
+    undecided: dict[str, int] = {}
+    for task in live.values():
+        key, reject = _kb_key(task.item), rejects.get(task.id, BoxRejectCounts())
+        # Закрытое задание больше ничего не сделает: в работе — только запущенное и не сданное.
+        left = ZERO if getattr(task.status, "value", task.status) == "Выполнено" else task.quantity - by_task.get(task.number, ZERO)
+        in_work[key] = in_work.get(key, ZERO) + max(left, ZERO)
+        written_off[key] = written_off.get(key, 0) + reject.written_off
+        undecided[key] = undecided.get(key, 0) + reject.pending + reject.rework + reject.rechecking
+    return {key: KbPieces(
+        handed=handed.get(key, ZERO), written_off=Decimal(written_off.get(key, 0)), undecided=Decimal(undecided.get(key, 0)),
+        in_work=in_work.get(key, ZERO),
+    ) for key in {*handed, *in_work}}
 
 
 def requests_by_project(requests: Iterable) -> dict[str, list]:
@@ -214,7 +269,7 @@ class ProjectFacts:
     over_shipped: Decimal = ZERO
     # Лежит на складе ГП и не отобрано в отправку («Ждёт упаковки» строк КБ, всего).
     waiting_pack: Decimal = ZERO
-    # КБ набора с тиражом: по ним решается «Остаток» (`remainder_open`).
+    # КБ набора с тиражом: по ним решается «Остаток» (`rest_of_run`).
     kbs: tuple[KbGoods, ...] = ()
     # Живые КБ, которым тираж не задан: в суммах их нет, поэтому «весь тираж» без них сказать нельзя.
     no_run: tuple[str, ...] = ()
@@ -246,10 +301,10 @@ class ProjectFacts:
         }
 
     def next_actions(self, stage: ProjectStage, *, tc_ready: bool, kit_picked: bool, to_send: bool = False,
-                     remainder: bool = False, ships: bool = False) -> tuple[Action, ...]:
+                     remainder: bool = False, make_rest: bool = False, ships: bool = False) -> tuple[Action, ...]:
         """``ships`` — карточка человека, который оформляет отгрузку: у него кнопка «Заявка на отгрузку»."""
         return next_actions(stage.status, terminal=self.terminal, tc_ready=tc_ready, kit_picked=kit_picked,
-                            ordered=self.ordered, made=self.made, shipped=self.shipped, no_run=self.no_run, remainder=remainder,
+                            ordered=self.ordered, made=self.made, shipped=self.shipped, no_run=self.no_run, remainder=remainder, make_rest=make_rest,
                             to_send=to_send, to_ship=ships and self.waiting_pack > 0)
 
 

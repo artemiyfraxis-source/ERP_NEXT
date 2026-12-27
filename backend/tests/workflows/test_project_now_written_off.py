@@ -4,14 +4,16 @@
 
 from dataclasses import replace
 from decimal import Decimal
+from uuid import UUID
 
 import pytest
 
 from app.main import app
+from app.modules.production.domain import FinishBasis
 from app.modules.shipping.domain import FinishedGood, MoveContext
 from app.modules.techcards.kitsets import KitAssembly, Kitset
 from tests.production.test_api import production_api  # noqa: F401  (fixture)
-from tests.production.test_qc_board_projects import _board, _decide, _decide_box, _etk, _hand, _reject_box, _task
+from tests.production.test_qc_board_projects import _board, _decide, _decide_box, _hand, _reject_box, _task
 from tests.production.test_qc_items import QUALITY
 from tests.workflows.test_coax_vswr_api import NOW, _as, _launch
 
@@ -93,8 +95,16 @@ def test_a_replacement_in_work_is_to_be_made_then_checked_then_accepted(producti
     _stock(4, 4)
     _done_by_hand(client)
     assert _next(client) == CHOICE
+    # Место под замену: задание закрыто с недостачей 1 — на списанную штуку тираж снова можно запустить.
+    with app.state.production_uow_factory() as uow:
+        uow.production.add(uow.production.get(UUID(task["id"])).complete(
+            Decimal(4), Decimal(RUN), basis=FinishBasis.STAGES, at=NOW, by="Мастер", short=1))
+        uow.commit()
+    assert _next(client) == CHOICE
     _as(QUALITY)
-    again = _launch(client, _etk(PROJECT, "КБ1", vswr="none", run=6), key="replacement", quantity=1)
+    with app.state.techcards_uow_factory() as uow:
+        (card,) = [item for item in uow.techcards.list() if item.project == PROJECT]
+    again = _launch(client, card, key="replacement", quantity=1)
     _as(EVERYTHING)
     assert _next(client) == "Изготовить 1 шт"
     box = _hand(again, 1, minutes=3)
