@@ -36,10 +36,9 @@ export function normText(norm: QcTaskCard["norm"]): string {
 export function nextToMeasure(card: QcTaskCard, selected: string): TaskItem | null {
   // По изделиям — сданное и ещё не решённое без годного замера (после доработки — снова); партией — не мерянное из выборки.
   // Запишет ли сервер замер, говорит он сам (`can_measure`) — и штуке в коробке после доработки, хотя она не в очереди изделий.
-  // Кто ждёт замера, говорит сервер — то же правило, что у стенда и очереди ВАЦ; ниже — ответ старого сервера, без поля.
-  const needs = (item: TaskItem & { to_measure?: boolean }) => item.to_measure ?? (item.in_sample && (card.items_mode
+  const needs = (item: TaskItem) => item.in_sample && (card.items_mode
     ? (item.can_measure ?? item.in_qc) && (item.state === "waiting" || item.state === "open") && (Boolean(item.vswr_gap) || item.vswr?.verdict !== "pass")
-    : (!item.vswr || Boolean(item.vswr_gap)) && item.state !== "scrapped" && item.state !== "rework"));
+    : (!item.vswr || Boolean(item.vswr_gap)) && item.state !== "scrapped" && item.state !== "rework");
   const chosen = card.items.find((item) => item.serial_id === selected);
   if (chosen && needs(chosen)) return chosen;
   return [...card.items].sort((left, right) => left.position - right.position).find(needs) ?? null;

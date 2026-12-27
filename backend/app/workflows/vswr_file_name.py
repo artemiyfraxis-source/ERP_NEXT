@@ -2,10 +2,11 @@
 
 - СВОЁ — имя содержит обозначение этого изделия в любом написании: заводской номер, проект + изделие + k, изделие + k, КБ задания + k,
   номер ERP;
-- ЧУЖОЕ (не записывается, подтверждением не обходится) — имя содержит обозначение другого изделия, которое есть в реестре, и не
-  содержит своего. Существование проверяется по изделиям с этим k, а не угадывается по виду номера;
-- всё остальное — ВОПРОС: номера нет, названы двое, номер читается и как дата («КБ1.27.12.2026») или как число с единицей («401 точек»),
-  рядом стоит номер другого проекта.
+- ЧУЖОЕ (не записывается, подтверждением не обходится) — только бесспорное: номер другого изделия, которое есть в реестре (проверяется
+  по изделиям с этим k, а не угадывается), стоит как на этикетке — k присоединён точкой («КБ1.5»), — после него в имени нет цифр, а
+  своего номера нет;
+- всё остальное — ВОПРОС: номера нет, названы двое, «КБ1.5-6», «КБ1 5», «КБ1 2-й замер», номер читается и как дата («КБ1.27.12.2026») или
+  как число с единицей («401 точек»), рядом стоит номер другого проекта.
 
 Обе стороны читаются одинаково, частями (`parts`): регистр, латинские двойники, «KB» = «КБ», разделители « », «_», «-», «/», «.» и
 ведущие нули номера не меняют. Ничего не пишет."""
@@ -142,10 +143,13 @@ def _named_in(found: list[Part], own: NamedItem, others: Iterable[NamedItem]) ->
     own_spots = {spot for spot in mine if not inside(spot, every)}
     foreign = {label: kept for label, spots in foreign.items() if (kept := {spot for spot in spots if not inside(spot, mine)})}
     clear = lambda spot: spot[1] - 1 not in dates and spot[1] - 1 not in units  # noqa: E731
-    named = tuple(sorted(foreign))
     if foreign:
-        sure = not own_spots and any(clear(spot) for spots in foreign.values() for spot in spots)
-        return FileItem(OTHER if sure else UNNAMED, tuple(label for label in named if not sure or any(map(clear, foreign[label]))))
+        def certain(spot: tuple[int, int]) -> bool:
+            k = found[spot[1] - 1]
+            return (clear(spot) and k.before == "." and not k.raw.startswith("0")
+                    and not any(char.isdigit() for part in found[spot[1]:] for char in part.raw))
+        sure = [] if own_spots else sorted(label for label, spots in foreign.items() if any(map(certain, spots)))
+        return FileItem(OTHER, tuple(sure)) if sure else FileItem(UNNAMED, tuple(sorted(foreign)))
     project = _texts(own.project)
     for low, high in own_spots:
         if not clear((low, high)):

@@ -813,7 +813,7 @@ def task_measurements(
     """По изделиям задания: действующий (последний) замер и число попыток; изделия без замера — attempts 0. Изделие,
     вернувшееся из доработки, мерить заново: `latest` — null, `vswr_gap` — почему, `in_sample` — и вне выборки.
     `passport_available` — выдаст ли сервер паспорт изделия сейчас (`qc_items_api.passport_positions`); `to_measure` — ждёт ли
-    изделие замера сейчас (`vna_waiting.awaits_measurement` — то же правило у очереди ВАЦ и окна КБ)."""
+    изделие замера сейчас (`vna_waiting.awaits_measurement` — то же правило у очереди ВАЦ)."""
     from app.modules.production.qc_items import standing_and_stale
 
     from .qc_items_api import passport_positions
@@ -854,8 +854,7 @@ def task_measurements(
         measured_as = latest.get(serial.id)
         return awaits_measurement(
             status=serial.status, planned=position in planned, reworked=position in retest,
-            verdict=None if measured_as is None else measured_as.outcome.value,
-            task_done=task.status is ProductionStatus.DONE, boxed=serial.current_box_id is not None)
+            verdict=None if measured_as is None else measured_as.outcome.value)
     return {
         "task": {"id": str(task.id), "number": task.number, "name": task.name, "quantity": task.quantity,
                  "project": task.project, "item": task.item, "version": task.version, "status": task.status.value},

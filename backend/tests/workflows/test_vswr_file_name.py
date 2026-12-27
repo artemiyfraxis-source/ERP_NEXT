@@ -39,10 +39,10 @@ def test_any_spelling_of_the_item_is_its_own(items, k, names):
 
 
 @pytest.mark.parametrize(("items", "k", "name", "named"), [
-    (KB, 3, "FRX.591К.3.КБ1.6.s2p", "FRX.591К.3.КБ1.6"), (KB, 3, "КБ1.6.s2p", "FRX.591К.3.КБ1.6"), (KB, 3, "kb01-06.csv", "FRX.591К.3.КБ1.6"),
-    (KB, 3, "КБ1.30.s2p", "FRX.591К.3.КБ1.30"), (KB, 3, "FRX.831К.КБ1.3.s2p", "FRX.831К.КБ1.3"), (KB, 3, "831К КБ4 27.s2p", "FRX.831К.КБ4.27"),
-    (KB, 3, "ПЗ-0004-0006.s2p", "FRX.591К.3.КБ1.6"), (KB, 3, "АКЧю591Лю3юЛИ1ю6.s2p", "FRX.591К.3.КБ1.6"), (KB, 3, "FRX.591К.КБ1.3.s2p", "FRX.591К.КБ1.3"),
-    (RTS, 7, "FRX.831К.34.226.8.s2p", "FRX.831К.34.226.8"), (RTS, 7, "34-226-8.s2p", "FRX.831К.34.226.8"), (RTS, 7, "КБ2.8.s2p", "FRX.831К.34.226.8"),
+    (KB, 3, "FRX.591К.3.КБ1.6.s2p", "FRX.591К.3.КБ1.6"), (KB, 3, "КБ1.6.s2p", "FRX.591К.3.КБ1.6"), (KB, 3, "kb1.6 повтор.csv", "FRX.591К.3.КБ1.6"),
+    (KB, 3, "КБ1.30.s2p", "FRX.591К.3.КБ1.30"), (KB, 3, "FRX.831К.КБ1.3.s2p", "FRX.831К.КБ1.3"), (KB, 3, "831К КБ4.27.s2p", "FRX.831К.КБ4.27"),
+    (KB, 3, "КБ1.6А.s1p", "FRX.591К.3.КБ1.6"), (KB, 3, "АКЧю591Лю3юЛИ1ю6.s2p", "FRX.591К.3.КБ1.6"), (KB, 3, "FRX.591К.КБ1.3.s2p", "FRX.591К.КБ1.3"),
+    (RTS, 7, "FRX.831К.34.226.8.s2p", "FRX.831К.34.226.8"), (RTS, 7, "34.226.8.s2p", "FRX.831К.34.226.8"), (RTS, 7, "КБ2.8.s2p", "FRX.831К.34.226.8"),
     (PN, 5, "FRX.708К.4.120907-AA.6.s2p", "FRX.708К.4.120907/АА.6"),
 ])
 def test_another_item_of_the_registry_is_named(items, k, name, named):
@@ -55,6 +55,10 @@ def test_another_item_of_the_registry_is_named(items, k, name, named):
     # Дата или номер: изделие 27 у КБ есть, но это и 27 декабря.
     (KB, 3, "591К.3.КБ1.27.12.2026.s2p"), (KB, 3, "КБ1.27.12.26.s2p"), (KB, 3, "КБ1_27_12_2026.s2p"), (KB, 3, "831К КБ4 27.12.2026.s2p"), (KB, 3, "КБ1.27.12.s2p"),
     (KB, 27, "591К.3.КБ1.27.12.2026.s2p"), (KB, 3, "КБ1.3.12.2026.s2p"),       # и своё, если читается датой
+    # Не как на этикетке или дальше есть цифры: пара, дата, время, число через пробел, номер ERP, копия файла.
+    (KB, 3, "КБ1.5-6.s2p"), (KB, 6, "КБ1.5-6.s2p"), (KB, 3, "КБ1.1-1.6.s2p"), (KB, 3, "КБ1.5, 1.6.s2p"), (KB, 3, "КБ1_27_12.s2p"), (KB, 3, "КБ1 27-12.s2p"), (KB, 3, "КБ1 14-05.s2p"),
+    (KB, 3, "КБ1 5 м.s2p"), (KB, 3, "КБ1 2-й замер.s2p"), (KB, 3, "КБ1_6.s2p"), (KB, 3, "КБ1-6.s2p"), (KB, 3, "kb01-06.csv"), (KB, 3, "КБ1.06.s2p"), (KB, 3, "КБ1.6 (1).s2p"),
+    (KB, 3, "591К.3_КБ1_6.s2p"), (KB, 3, "831К КБ4 27.s2p"), (KB, 3, "ПЗ-0004-0006.s2p"), (RTS, 7, "34-226-8.s2p"), (KB, 3, "FRX.591К.3.КБ1.6 2026-12-27.s2p"),
     # Число с единицей.
     (KB, 3, "591К.3_КБ1_401 точек.s2p"), (KB, 3, "КБ1 6 ГГц.s2p"), (KB, 3, "КБ1.6ГГц.s2p"), (KB, 6, "КБ1 6 GHz.s2p"), (KB, 3, "КБ1_10 dBm.s2p"),
     (KB, 3, "КБ1 (1).s2p"), (KB, 1, "КБ1 (1).s2p"),   # вторая копия файла «КБ1», а не изделие 1
@@ -97,3 +101,18 @@ def test_no_spelling_of_the_own_item_is_ever_foreign(items, kbs):
             if tail in ("", " повтор", "_2026-12-27", "А"):
                 assert found.status == OWN, (text, own.label, found)
     assert checked > 1000 and asked < checked / 2
+
+
+@pytest.mark.parametrize(("items", "kbs"), [(KB, ["КБ1", "591К.3.КБ1"]), (RTS, ["34.226", "КБ2"]), (PN, ["120907-АА", "КБ5"])], ids=["КБ", "34.226", "120907/АА"])
+def test_a_shortened_pair_a_date_a_time_or_a_spaced_number_is_never_foreign(items, kbs):
+    """Свойство: к какому бы изделию файл ни загружали, такая форма — свой номер или вопрос, но не отказ."""
+    names = [f"{kb}{tail}" for kb in kbs for tail in (
+        ".5-6", ".5–6", ".5_6", ".5+6", ".1-1.6", ".5, 1.6", "_27_12", " 27-12", " 14-05", "_14_05", " 5 м", " 5м", " 2-й замер", " 2 повтор", "_5", "-5", " 5", ".05", ".5 (1)", ".5_v2",
+        ".27.12.2026", ".27.12", ".5.1", ".5 14-05", " 401 точек", " 6 ГГц")]
+    kin = [item for item in items if item.kin]
+    found = {(name, own.label): judge(f"{name}.s2p", own, [item for item in items if item is not own]).status for name in names for own in kin}
+    assert {case: status for case, status in found.items() if status == OTHER} == {}
+    # А форма этикетки без хвоста — отказ каждому, кроме своего.
+    for kb in kbs:
+        assert {own.k: judge(f"{kb}.5.s2p", own, [item for item in items if item is not own]).status for own in kin} == {
+            own.k: OWN if own.k == 5 else OTHER for own in kin}

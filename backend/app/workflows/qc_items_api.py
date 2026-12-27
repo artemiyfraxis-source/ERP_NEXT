@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.production.api import _box_result, _execution, production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.application import ConcurrentProductionUpdate
-from app.modules.production.domain import ProductionStatus, ProductionValidationError
+from app.modules.production.domain import ProductionValidationError
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, checklist_points, number_text
 from app.modules.production.qc_items import (
@@ -102,7 +102,6 @@ from .otk_sample import (ETK_UNREAD, ETK_UNREAD_REFUSAL, ETK_UNREAD_TEXT, UNREAD
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
-from .vna_waiting import awaits_measurement
 from app.modules.production.rf_infrastructure import RfRepository
 
 router = APIRouter(prefix="/api/production", tags=["production"])
@@ -791,11 +790,6 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
                       # Мерили только до доработки (`vswr.valid_now`): нужен новый замер — и изделию вне выборки.
                       "vswr_gap": AFTER_REWORK_GAP if serial.id in stale else "",
                       "can_measure": can_measure(serial, item["state"]),
-                      "to_measure": awaits_measurement(
-                          status=serial.status, reworked=serial.id in retest,
-                          planned=control is not None and otk.measured(control, serial.position),
-                          verdict=latest_measurement[serial.id].outcome.value if serial.id in latest_measurement else None,
-                          task_done=task.status is ProductionStatus.DONE, boxed=serial.current_box_id is not None),
                       "in_sample": serial.id in retest or (
                           control is not None and otk.measured(control, serial.position)),
                       "otk_sample": otk.sampled and otk.in_sample(serial.position),

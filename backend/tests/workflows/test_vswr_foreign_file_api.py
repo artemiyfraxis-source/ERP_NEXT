@@ -2,10 +2,10 @@
 
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 
 from app.main import app
-from app.modules.production.infrastructure import ProductionArchiveItemRow, ProductionSerialRow, ProductionVswrMeasurementRow
+from app.modules.production.infrastructure import ProductionArchiveItemRow, ProductionSerialRow, ProductionTaskRow, ProductionVswrMeasurementRow
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_items import _coax_task, _hand
@@ -106,7 +106,8 @@ def test_only_an_item_that_exists_is_another_item(production_api):  # noqa: F811
     def ask_name(name):
         answer = ask(client, "/preview", task, instrument, name, 3)
         return answer.json()["detail"]["code"] if answer.status_code == 422 else "question" if "file_question" in answer.json() else "own"
-    assert ask_name("591К.3 КБ4 2.s2p") == ask_name("ПЗ-0002-2.s2p") == "file_of_other_item"
+    assert ask_name("591К.3 КБ4.2.s2p") == ask_name("КБ1.2 повтор.s2p") == "file_of_other_item"
+    assert {ask_name(name) for name in ("591К.3 КБ4 2.s2p", "ПЗ-0002-2.s2p", "КБ1.1-2.s2p", "КБ1 2-й замер.s2p", "КБ1_2_12.s2p")} == {"question"}
     assert {name: ask_name(name) for name in ("КБ1.99.s2p", "591К.3.КБ4.9.s2p", "591К.3.КБ1.2.12.2026.s2p", "КБ4.2.s2p")} == dict.fromkeys(
         ("КБ1.99.s2p", "591К.3.КБ4.9.s2p", "591К.3.КБ1.2.12.2026.s2p", "КБ4.2.s2p"), "question")
     assert ask_name("591k3-kb01_03.s2p") == ask_name("ПЗ-1-3.s2p") == "own"
@@ -168,7 +169,7 @@ def _end_only() -> bytes:
 
 def test_the_overview_says_who_waits_for_a_measurement(production_api):  # noqa: F811
     """`to_measure`: не мерили, негоден или неполный — да; годен, забраковано ОТК, у монтажника — нет; сдано после доработки — снова да.
-    Одно правило (`vna_waiting`): стенд, очередь ВАЦ и окно КБ называют одни и те же изделия."""
+    Одно правило (`vna_waiting`): стенд и очередь ВАЦ называют одни и те же изделия."""
     client, _ = production_api
     task, instrument = _coax_task(client, "to-measure", quantity=5), _instrument(client)
     _hand(task, 5)
@@ -179,9 +180,6 @@ def test_the_overview_says_who_waits_for_a_measurement(production_api):  # noqa:
     def queued():
         row = next(one for one in client.get("/api/production/vna-bench/queue").json()["tasks"] if one["task_id"] == task["id"])
         return [unit["position"] for unit in row["units"]]
-
-    def carded():
-        return [row["position"] for row in client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"] if row["to_measure"]]
 
     def decide(position, decision, **extra):
         card = client.get(f"/api/production/qc/items/{overview()[position]['serial_id']}").json()["item"]
@@ -195,19 +193,36 @@ def test_the_overview_says_who_waits_for_a_measurement(production_api):  # noqa:
     assert ask(client, "", task, instrument, f"{numbers[2]}.s2p", 2, sweep(1.21)).status_code == 200
     decide(2, "rework", reason="Перепаять")
     decide(4, "reject", defect_character="5.8.1 КСВН вне нормы", defect_description="непропай")
-    assert waits() == [3, 5] == queued() == carded()
+    assert waits() == [3, 5] == queued()
     # Негодный и неполный замер изделие не закрывают: ждёт нового, пока ОТК не решит.
     assert ask(client, "", task, instrument, f"{numbers[3]}.s2p", 3, BAD).json()["measurement"]["verdict"] == "fail"
     short = ask(client, "", task, instrument, f"{numbers[5]}.s2p", 5, _both([(1500, 1.10), (2000, 1.21), (2500, 1.10)])).json()["measurement"]
     assert (short["verdict"], short["incomplete"]) == ("fail", True)
-    assert waits() == [3, 5] == queued() == carded()
+    assert waits() == [3, 5] == queued()
     decide(3, "reject", defect_character="5.8.1 КСВН вне нормы", defect_description="непропай")
-    assert waits() == [5] == queued() == carded()
+    assert waits() == [5] == queued()
     assert (overview()[4]["status"], overview()[4]["latest"]) == ("Брак", None)
     back = overview()[2]["serial_id"]
     _as({"production": "edit", "myops": "edit"}, name="Монтажник")
     done = client.post(f"/api/production/my/serials/{back}/rework-done")
     assert done.status_code == 200, done.text
     _as({"quality": "edit", "production": "edit"})
-    assert waits() == [2, 5] == queued() == carded()
+    assert waits() == [2, 5] == queued()
     assert overview()[2]["vswr_gap"] == "нужен новый замер после доработки"
+
+
+def test_a_done_task_still_offers_its_unmeasured_items_on_the_bench_and_in_the_card(production_api):  # noqa: F811
+    """«Выполнено» ставится по сдаче этапа, а не по решению ОТК: сданное и не измеренное изделие мерить всё равно надо. Отсеивает такие
+    задания только очередь ВАЦ."""
+    client, _ = production_api
+    task, instrument = _coax_task(client, "done-unmeasured", quantity=2), _instrument(client)
+    _hand(task, 2)
+    assert ask(client, "", task, instrument, f"{named(task)[1]}.s2p", 1).status_code == 200
+    with app.state.production_uow_factory().session_factory.begin() as session:
+        session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(task["id"])).values(
+            status="Выполнено", finished_at=NOW, finished_by="Мастер", finish_basis="stages"))
+    bench = client.get(f"{URL}/tasks/{task['id']}").json()
+    assert bench["task"]["status"] == "Выполнено" and [row["position"] for row in bench["serials"] if row["to_measure"]] == [2]
+    second = client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"][1]   # поля, по которым предлагает окно КБ (`nextToMeasure`)
+    assert (second["position"], second["in_sample"], second["can_measure"], second["state"], second["vswr"]) == (2, True, True, "waiting", None)
+    assert task["id"] not in {row["task_id"] for row in client.get("/api/production/vna-bench/queue").json()["tasks"]}

@@ -144,9 +144,6 @@ it("prints the passport of an accepted item and picks what to measure next", asy
   expect(await screen.findByText("Паспорта отправлены на принтер «Canon iR C3326»: 1 шт")).toBeInTheDocument();
   expect(nextToMeasure(card, "s1")?.serial_id).toBe("s3");
   expect(nextToMeasure({ ...card, items_mode: false }, "")?.serial_id).toBe("s3");
-  // Кто ждёт замера, говорит сервер (то же правило у стенда и очереди): негодное изделие 2 — ждёт, 3 — нет.
-  const told = card.items.map((item) => ({ ...item, to_measure: item.position === 2 }));
-  expect([nextToMeasure({ ...card, items: told }, "s3")?.serial_id, nextToMeasure({ ...card, items_mode: false, items: told }, "")?.serial_id]).toEqual(["s2", "s2"]);
   expect(normText({ ...card.norm!, status: "undefined", vswr_max: null, reason: "нет нормы" })).toBe("КСВН: норма не установлена (нет нормы)");
 });
 
