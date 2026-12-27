@@ -4,6 +4,7 @@ import { PageWindow } from "./PageWindow";
 import { withSide } from "./vnaBenchApi";
 import type { StandRefusal, VnaBenchIdent, VnaStandLinkInput } from "./vnaBenchApi";
 import { isPortSeries, placeFixed, placeLink, parseFaces, schemeColumns, turnable, type Face, type Placed } from "./vnaStandDraw";
+import { REGISTRY_HREF } from "./vnaStandModel";
 import type { StandCandidate, StandChain, StandMate, StandPair, StandPart, StandPort, StandPortChoice, StandPortView, StandRow } from "./vnaStandModel";
 import "./VnaStand.css";
 
@@ -94,7 +95,7 @@ function Resource({ row, wide }: { row: StandRow; wide: boolean }) {
 /** Открытое окно: переход на порту (`row`) или место для нового. */
 interface Pick { port: 1 | 2; index: number; row: StandRow | null; replacing: boolean }
 
-export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", note = "", adapters = null, onAdapter, pairOpen = false, onPairOpen, onPair, adding = null, onAdding, onClosed, cables = null }: {
+export function VnaStand({ chain, editable = false, locked = "", declare, find, acm = "", notice = "", note = "", problem = "", adapters = null, onAdapter, pairOpen = false, onPairOpen, onPair, adding = null, onAdding, onClosed, cables = null }: {
   chain: StandChain;
   /** Управляет ли этот человек стендом: без права кнопок нет. */
   editable?: boolean;
@@ -110,6 +111,8 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
   notice?: string;
   /** Выбранное до сеанса сброшено: что и почему. */
   note?: string;
+  /** На портах не два кабеля — почему схема пуста (слова сервера). */
+  problem?: string;
   /** Калибровать с переходом на кабеле или без него; null — сервер выбора не даёт. */
   adapters?: StandPortChoice | null; onAdapter?: (port: 1 | 2, off: boolean) => void;
   /** Окно выбора парного перехода открывают с места на схеме и с пульта; `onPair(null)` — без пары. */
@@ -231,18 +234,21 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
 
   return <section className="vb-stand" aria-label={ahead ? "Схема замера" : "Стенд"} data-ahead={ahead || undefined}>
     {notice && <p className="error-banner" role="alert">{notice}</p>}
+    {problem && <p className="vb-lines" role="status"><span>{problem}. <a href={REGISTRY_HREF} target="_blank" rel="noreferrer">Открыть реестр СИ</a></span></p>}
     <div className="vb-scroll"><div ref={box} className="vb-scheme" role="group" aria-label={ahead ? "Цепочка замера" : "Цепочка подключения"} data-stage={chain.stage} data-fold={fold} data-one={chain.onePort || undefined}
       style={{ gridTemplateColumns: names.map((name) => name === "item" ? "minmax(0, 1fr)" : `${n(widthOf(name))}px`).join(" "), minWidth: size.width ? n(columns.needs) : undefined, ["--rows" as string]: rows }}>
       {known && ([1, 2] as const).map((port) => <div key={`z${port}`} className="zone" data-port={port} style={at(zoneOf(port).from, 1, last, zoneOf(port).wide)} />)}
       {known && calibrated && fold < 2 && ([1, 2] as const).map((port) => { const { from, wide: span } = zoneOf(port), tall = rows >= 5;
         return <div key={`i${port}`} className="inside" data-port={port} style={at(from, tall ? rows + 1 : last, tall ? 2 : 1, span)}><span>{chain.onePort && port === 2 ? "порт 2 свободен" : "внутри калибровки"}</span>{(!bare(port) || columns.cable > 142 * size.row / 13) && <span>плоскость калибровки</span>}</div>; })}
-      {!calibrated && known && ([1, 2] as const).filter((port) => !off(port)).map((port) => <div key={`s${port}`} className="lab soft" data-port={port} style={at("item", 5)}>плоскость калибровки</div>)}
+      {/* Узкая схема: две подписи легли бы друг на друга — одна на обе плоскости. */}
+      {!calibrated && known && !off(1) && !off(2) && rest < 22.5 * size.row ? <div className="lab soft both" style={at("item", 5)}>плоскости калибровки</div>
+        : !calibrated && known && ([1, 2] as const).filter((port) => !off(port)).map((port) => <div key={`s${port}`} className="lab soft" data-port={port} style={at("item", 5)}>плоскость калибровки</div>)}
       {(ahead ? AHEAD : LABELS).slice(0, rows).map((text, index) => <div key={text} className="lab" style={at("label", index + 3)}>{text}</div>)}
       {known && ([1, 2] as const).map((port) => <i key={`p${port}`} className="plane" data-soft={!calibrated || undefined} title="плоскость калибровки" style={off(port) ? { ...at(`adapter${port}`, 1, last), justifySelf: port === 1 ? "start" : "end" } : at(`plane${port}`, 1, last)} />)}
       {choice && <div className="lab choice-label" style={at("label", last)}>Переход</div>}
       <svg className="drawing" style={{ gridArea: "2 / 1 / span 1 / -1" }} viewBox={`0 0 ${n(width)} ${size.draw}`} aria-hidden="true">
         <line className="axis" x1={spans.label.to} x2={spans.end.from} y1={y} y2={y} />
-        {([1, 2] as const).map((port) => { const x = port === 1 ? spans.label.to : spans.end.from, d = port === 1 ? 1 as const : -1 as const, w = size.nut * 1.5, from = port === 1 ? x - size.nut * 0.6 - w : x + size.nut * 0.6, m = from + w / 2 - d * size.nut * 0.1;
+        {([1, 2] as const).map((port) => { const x = port === 1 ? spans.label.to : spans.end.from, d = port === 1 ? 1 as const : -1 as const, w = size.nut * 1.78, from = port === 1 ? x - size.nut * 0.47 - w : x + size.nut * 0.47, m = from + w / 2;
           const high = size.nut * 1.85, r = 5, a = port === 1 ? from : from + w, b = port === 1 ? from + w : from;   // скруглены только наружные углы
           return <g key={port} className="part vna" data-port={port}><Connector x={x} y={y} d={d} face={{ series: "N", male: false, angled: false }} size={size.nut} />
             <path className="case" d={`M${n(b)} ${n(y - high / 2)}H${n(a + d * r)}Q${n(a)} ${n(y - high / 2)} ${n(a)} ${n(y - high / 2 + r)}V${n(y + high / 2 - r)}Q${n(a)} ${n(y + high / 2)} ${n(a + d * r)} ${n(y + high / 2)}H${n(b)}Z`} />
@@ -285,7 +291,7 @@ export function VnaStand({ chain, editable = false, locked = "", declare, find, 
       {(choice?.note || cables && !calibrated) && <div className="choice-note" style={at("item", last)}>{choice?.note && <p>{choice.note}</p>}
         {cables && !calibrated && <><p className={cables.notice ? "tone-warn" : "cap"}>{cables.notice || cables.source}</p>{cables.open && <div className="choice-acts"><button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.open}>Поменять кабели местами…</button>
           {cables.notice && <button type="button" className="secondary" disabled={Boolean(locked)} onClick={cables.confirm}>Всё верно</button>}</div>}</>}</div>}
-      {fold > 0 && ([1, 2] as const).map((port) => <div key={`more${port}`} className="act" data-side={port} style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label={`Данные кабеля и постоянного перехода порта ${port}`} onClick={() => setParts(true)}>Данные</button></div>)}
+      {known && fold > 0 && ([1, 2] as const).map((port) => <div key={`more${port}`} className="act" data-side={port} style={at(zoneOf(port).from, last, 1, zoneOf(port).wide)}><button type="button" aria-label={`Данные кабеля и постоянного перехода порта ${port}`} onClick={() => setParts(true)}>Данные</button></div>)}
     </div></div>
     {note && <p className="vb-locked tone-warn" role="status">{note}</p>}
     {lines.length > 0 && <div className="vb-lines">{lines.map((text) => <p key={text}>{text}</p>)}</div>}

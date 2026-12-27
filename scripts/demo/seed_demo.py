@@ -1306,7 +1306,7 @@ def quality_screen():
         content = f"# MHz S RI R 50\n{rows}\n".encode("utf-8")
         qc.ok("POST", "/api/production/vswr", "quality_measurements", json={
             "task_id": task["id"], "position": position, "instrument_id": parent["id"],
-            "file_name": f"Изделие {position}.s2p", "file_base64": base64.b64encode(content).decode()})
+            "file_name": f"Изделие {position}.s2p", "file_base64": base64.b64encode(content).decode(), "file_confirmed": True})
 
 
 @step("11b. Canonical instrument legacy link (0217)")

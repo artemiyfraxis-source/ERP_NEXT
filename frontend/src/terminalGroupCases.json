@@ -1,0 +1,282 @@
+{
+ "rows": [
+  {
+   "id": "1",
+   "card": {
+    "maker": "JST",
+    "series": "SHDP, SHR",
+    "article": "SSH-003T-P0.2-H"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "1",
+   "source_sheet": ""
+  },
+  {
+   "id": "2",
+   "card": {
+    "maker": "JST",
+    "series": "PHDR",
+    "article": "SPHD-001T-P0.5"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "2",
+   "source_sheet": ""
+  },
+  {
+   "id": "3",
+   "card": {
+    "maker": "JST",
+    "series": "PAP",
+    "article": "SPHD-9"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "3",
+   "source_sheet": ""
+  },
+  {
+   "id": "4",
+   "card": {
+    "maker": "Molex",
+    "series": "5557",
+    "article": "39-00-0038"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "4",
+   "source_sheet": ""
+  },
+  {
+   "id": "5",
+   "card": {
+    "maker": "Molex",
+    "series": "5557",
+    "article": "39-00-9999"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "5",
+   "source_sheet": ""
+  },
+  {
+   "id": "6",
+   "card": {
+    "maker": "КВТ",
+    "series": "НШВИ 1.5",
+    "article": "НШВИ 1.5-8"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "6",
+   "source_sheet": ""
+  },
+  {
+   "id": "7",
+   "card": {
+    "maker": "КВТ",
+    "series": "РППи-м 1.5-(6.3)",
+    "article": "X"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "7",
+   "source_sheet": ""
+  },
+  {
+   "id": "8",
+   "card": {
+    "maker": "KST",
+    "series": "FDFN1-250",
+    "article": "Y"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "8",
+   "source_sheet": ""
+  },
+  {
+   "id": "9",
+   "card": {
+    "maker": "н/д",
+    "series": "2,8мм",
+    "article": "Z"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "9",
+   "source_sheet": ""
+  },
+  {
+   "id": "10",
+   "card": {
+    "maker": "",
+    "series": "",
+    "article": ""
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "10",
+   "source_sheet": ""
+  },
+  {
+   "id": "11",
+   "card": {
+    "maker": "JST",
+    "series": "XHP",
+    "article": "SXH-001T-P0.6"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "11",
+   "source_sheet": ""
+  },
+  {
+   "id": "12",
+   "card": {
+    "maker": "TE",
+    "series": "Superseal",
+    "article": "—"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "12",
+   "source_sheet": ""
+  },
+  {
+   "id": "13",
+   "card": {
+    "maker": "",
+    "series": "n10",
+    "article": "Q"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "13",
+   "source_sheet": ""
+  },
+  {
+   "id": "14",
+   "card": {
+    "maker": "",
+    "series": "n9",
+    "article": "Q2"
+   },
+   "fields": {},
+   "tab": "ter",
+   "display_text": "14",
+   "source_sheet": ""
+  }
+ ],
+ "series": [
+  {
+   "id": "JST PH",
+   "title": "JST PH",
+   "maker": "JST",
+   "terminals": []
+  },
+  {
+   "id": "JST PHD",
+   "title": "JST PHD",
+   "maker": "JST",
+   "terminals": [
+    {
+     "article": "SPHD-001T-P0.5"
+    }
+   ]
+  },
+  {
+   "id": "JST LBT",
+   "title": "JST LBT",
+   "maker": "JST",
+   "terminals": [
+    {
+     "article": "SSH-003T-P0.2-H"
+    }
+   ]
+  },
+  {
+   "id": "JST SH",
+   "title": "JST SH",
+   "maker": "JST",
+   "terminals": [
+    {
+     "article": "SSH-003T-P0.2-H"
+    }
+   ]
+  },
+  {
+   "id": "JST PA",
+   "title": "JST PA",
+   "maker": "JST",
+   "terminals": []
+  },
+  {
+   "id": "JST XH",
+   "title": "JST XH",
+   "maker": "JST",
+   "terminals": [
+    {
+     "article": "SXH-001T-P0.6"
+    }
+   ]
+  },
+  {
+   "id": "Molex Mini-Fit Jr.",
+   "title": "Molex Mini-Fit Jr.",
+   "maker": "Molex",
+   "terminals": [
+    {
+     "article": "39000038"
+    }
+   ]
+  },
+  {
+   "id": "TE Superseal 1.5",
+   "title": "TE Superseal 1.5",
+   "maker": "TE",
+   "terminals": []
+  },
+  {
+   "id": "Наконечники и гильзы",
+   "title": "Наконечники и гильзы",
+   "maker": "",
+   "terminals": [
+    {
+     "article": "НШВИ 1,5-8"
+    }
+   ]
+  }
+ ],
+ "groups": {
+  "1": "JST SH",
+  "2": "JST PHD",
+  "4": "Molex Mini-Fit Jr.",
+  "6": "Наконечники и гильзы",
+  "11": "JST XH",
+  "3": "JST PA",
+  "5": "Molex Mini-Fit Jr.",
+  "7": "КВТ РППИ-М",
+  "8": "KST FDFN1-250",
+  "9": "Без серии",
+  "10": "Без серии",
+  "12": "TE Superseal 1.5",
+  "13": "n10",
+  "14": "n9"
+ },
+ "order": [
+  "JST PA",
+  "JST PHD",
+  "JST SH",
+  "JST XH",
+  "Molex Mini-Fit Jr.",
+  "TE Superseal 1.5",
+  "KST FDFN1-250",
+  "n9",
+  "n10",
+  "КВТ РППИ-М",
+  "Наконечники и гильзы",
+  "Без серии"
+ ]
+}

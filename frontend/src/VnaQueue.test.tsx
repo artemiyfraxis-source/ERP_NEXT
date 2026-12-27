@@ -25,8 +25,8 @@ describe("VnaQueue", () => {
     load.mockResolvedValue(queue());
     render(<VnaQueue onTake={vi.fn()} />);
     expect(screen.getByText("Загрузка…")).toBeInTheDocument();
-    expect(await screen.findByText(EMPTY_QUEUE_TEXT)).toBeInTheDocument();
-    expect(screen.getByText("Ждут замера: 0 изделий")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: EMPTY_QUEUE_TEXT })).toBeInTheDocument();
+    expect(screen.queryByText(/Ждут замера/)).toBeNull();   // одна строка, а не «0 изделий» над «очередь пуста»
   });
 
   it("показывает ошибку с «Повторить», и повтор читает мимо кэша", async () => {
@@ -42,7 +42,7 @@ describe("VnaQueue", () => {
   it("ответ без списков (старый сервер) — пустая очередь, окно стенда не падает", async () => {
     load.mockResolvedValue({} as never);
     render(<VnaQueue onTake={() => {}} />);
-    expect(await screen.findByText("Ждут замера: 0 изделий")).toBeInTheDocument();
+    expect(await screen.findByText(EMPTY_QUEUE_TEXT)).toBeInTheDocument();
   });
 
   it("одна строка на КБ: заголовок со счётом, «ждут N из M», норма словами ЭТК", async () => {

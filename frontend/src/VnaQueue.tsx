@@ -65,11 +65,10 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
   });
 
   const waiting = queue?.waiting_total ?? 0;
-  const nothing = queue !== null && queue.tasks.length === 0 && queue.instruments.length === 0;
   return (
     <section className="vna-queue" aria-label="Очередь ВАЦ" aria-busy={loading}>
       <h3 className="vna-queue-title">
-        Ждут замера{queue ? `: ${waiting} ${plural(waiting, "изделие", "изделия", "изделий")}` : ""}
+        {queue && !queue.tasks.length ? EMPTY_QUEUE_TEXT : `Ждут замера${queue ? `: ${waiting} ${plural(waiting, "изделие", "изделия", "изделий")}` : ""}`}
       </h3>
       {error ? (
         <div className="error-banner vna-queue-error" role="alert">
@@ -78,7 +77,6 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
         </div>
       ) : null}
       {!queue && loading && !error ? <p className="empty">Загрузка…</p> : null}
-      {nothing ? <p className="empty vna-queue-empty">{EMPTY_QUEUE_TEXT}</p> : null}
       {queue && queue.tasks.length > 0 ? (
         <table className="vna-queue-table">
           <thead>
@@ -90,9 +88,6 @@ export default function VnaQueue({ onTake, onTakeInstrument, measuredStamp = nul
             ))}
           </tbody>
         </table>
-      ) : null}
-      {queue && queue.tasks.length === 0 && queue.instruments.length > 0 ? (
-        <p className="empty vna-queue-empty">{EMPTY_QUEUE_TEXT}</p>
       ) : null}
       {queue && queue.instruments.length > 0 ? (
         <>

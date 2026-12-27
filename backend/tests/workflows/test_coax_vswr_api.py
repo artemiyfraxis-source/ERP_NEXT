@@ -88,7 +88,8 @@ def _body(task, instrument, content, position=1, name="sn1.csv", **extra):
     # 0258: a re-measure carries the controller's reason (СТО ФРАК-002 п. 12.4.1); a first attempt stores none.
     return {"task_id": task["id"], "position": position, "instrument_id": instrument["id"],
             "file_name": name, "file_base64": base64.b64encode(content).decode(),
-            "remeasure_reason": "контролёр: момент затяжки не соответствует", **extra}
+            # «sn1.csv» names no item: the controller has said whose it is (`vswr_file_name`).
+            "file_confirmed": True, "remeasure_reason": "контролёр: момент затяжки не соответствует", **extra}
 
 
 def _setup(client, norm=NORM):
@@ -165,7 +166,7 @@ def _end_file(end, vswr=1.2, **extra):
 
 
 def _pair_body(task, instrument, files):
-    return {"task_id": task["id"], "position": 1, "instrument_id": instrument["id"], "files": files}
+    return {"task_id": task["id"], "position": 1, "instrument_id": instrument["id"], "files": files, "file_confirmed": True}
 
 
 @pytest.mark.parametrize("b_vswr,verdict", [(1.2, "pass"), (1.5, "fail")])

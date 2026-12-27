@@ -26,11 +26,7 @@ export function otkTarget(task: VswrTaskOverview["task"], serial: VswrSerialRow)
     serial: serial.factory_number ?? null, name: task.name, item: task.item ?? "" };
 }
 
-/** Следующее изделие задания без замера после текущего (по кругу); null — все измерены. */
-export function nextSerial(serials: VswrSerialRow[], current: number): VswrSerialRow | null {
-  const open = serials.filter((serial) => serial.in_sample !== false && !serial.latest && serial.position !== current);
-  return open.find((serial) => serial.position > current) ?? open[0] ?? null;
-}
+export { nextSerial } from "./vnaNext";
 
 /** Поле вердикта (макет А): крупное слово, худший КСВН с частотой, запас до нормы; ниже — график с нормой и зоной брака. */
 export function VerdictBoard({ item, plan, running, hint }: {

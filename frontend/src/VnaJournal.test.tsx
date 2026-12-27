@@ -34,6 +34,25 @@ it("words a legacy «на границе» row by the state of its series and ne
   expect(within(table).getAllByText("годен")).toHaveLength(1);
 });
 
+// Обход 26.12.2026: у одного изделия «1,564 не годен», «1,597 годен» за день читались как противоречие — нормы были разные.
+it("puts the norm next to every verdict; without a norm — a dash", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [
+    row({ id: "a", max_vswr: 1.564, verdict: "fail", norm_vswr_max: 1.55 }), row({ id: "b", max_vswr: 1.6, verdict: "pass", norm_vswr_max: 1.6 }),
+    row({ id: "c", norm_vswr_max: null, verdict: "not_assessed" })] });
+  render(<VnaJournal />);
+  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  const cells = within(table).getAllByRole("row").slice(1).map((line) => [4, 5].map((at) => (line as HTMLTableRowElement).cells[at].textContent));
+  expect(cells).toEqual([["1,564 на 3\u202f000 МГц", "≤ 1,55"], ["1,600 на 3\u202f000 МГц", "≤ 1,60"], ["1,200 на 3\u202f000 МГц", "—"]]);
+});
+
+it("calls a sweep that did not cover the band incomplete, not a reject", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [row({ id: "a", max_vswr: 1.21, verdict: "fail", ...{ incomplete: true } }), row({ id: "b", max_vswr: 1.42, verdict: "fail" })] });
+  render(<VnaJournal />);
+  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  const cells = within(table).getAllByRole("row").slice(1).map((line) => (line as HTMLTableRowElement).cells[3]);
+  expect(cells.map((cell) => [cell.textContent, cell.className])).toEqual([["неполный замер", "tone-warn"], ["не годен", "tone-danger"]]);
+});
+
 // 0258, СТО ФРАК-002 п. 12.4.1: причина повторного измерения видна в журнале рядом с попыткой.
 it("shows the re-measure reason next to the attempt", async () => {
   vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [

@@ -343,13 +343,59 @@ def test_a_replaced_cable_stops_nothing(env, monkeypatch):  # noqa: F811
         details = bench_api.RfRepository(session).get(old.id)
         old.parent_id = None
         session.commit()
-    two = "В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт"
+    two = "В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт; сейчас их 1 (СИ.101). Добавьте кабель в карточку ВАЦ"
     assert post(env, "/sessions", expect=409)["detail"] == dict(code="station_setup", message=two)
-    assert state(env)["stand"] == dict(source="card", ports=[])
+    assert state(env)["stand"] == dict(source="card", ports=[], cables_problem=two)   # the scheme and the refusal: the same words
     _stand_card(env, "СИ.102", "Кабель C50SMNM.2", replace(details, version=0), parent=UUID(S2_INSTRUMENT))
     view = state(env)
     assert drawn(view) == [(["СИ.101"], ["СИ.007"]), (["СИ.102"], ["СИ.006"])] and "Состав кабелей" in view["stand"]["port_cables"]["notice"]
     calibrated(env, **opens)
+
+
+def cable_of(env, number):  # noqa: F811
+    """One more test cable on the card of the VNA, with the connectors of СИ.100."""
+    with env["sessions"]() as session:
+        details = bench_api.RfRepository(session).get(env["ids"]["cable1"])
+    _stand_card(env, number, "Кабель C50SMNM.2", replace(details, version=0), parent=UUID(S2_INSTRUMENT))
+
+
+@pytest.mark.parametrize("said", [False, True], ids=["by number", "stated"])
+def test_a_cable_out_of_use_is_not_on_a_port_and_the_new_one_takes_its_place(env, monkeypatch, said):  # noqa: F811
+    """Walkthrough 26.12.2026: the written-off cable stayed on the scheme, the new one emptied it. Now the plan of a КБ, the
+    session and the scheme see the same pair — also when a person has said the order of the new one."""
+    target, opens = kb(env, monkeypatch)
+    idle(env, cards(env, "СИ.101")["СИ.101"])
+    one = "В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт; сейчас их 1 (СИ.100); не используются: СИ.101. Добавьте кабель в карточку ВАЦ"
+    assert state(env)["stand"] == dict(source="card", ports=[], cables_problem=one)
+    assert post(env, "/sessions", expect=409)["detail"] == dict(code="station_setup", message=one)
+    assert post(env, "/port-cables", dict(version=0, cables=[str(uuid) for uuid in cards(env, *CABLES).values()], adapters=None), 409)["detail"]["code"] == "station_setup"
+    cable_of(env, "СИ.102")
+    pair_ = ("СИ.102", "СИ.100") if said else ("СИ.100", "СИ.102")
+    if said:
+        say(env, pair_, ADAPTERS)
+    view = state(env)
+    assert "cables_problem" not in view["stand"] and [cable for (cable,), _ in drawn(view)] == list(pair_)
+    plan = vna_plan_api.vna_plan(*env["kb"], UUID(S2_INSTRUMENT), None, env["clock"].now, app.state.production_uow_factory, None, None, frozenset())["chains"]
+    assert [[s["label"].split(" · ")[0] for s in c["steps"] if s["role"] == "test_cable"] for c in plan["measurement_connections"]] == [[c] for c in pair_]
+    calibrated(env, **opens)
+    assert [c["inventory_number"] for c in snapshot(env)["cables"]] == list(pair_)
+    idle(env, cards(env, pair_[0])[pair_[0]])   # written off while the session is open: it keeps what it was opened with
+    assert [cable for (cable,), _ in drawn(state(env))] == list(pair_)
+
+
+def test_three_cables_or_none_in_use_say_which(env):  # noqa: F811
+    cable_of(env, "СИ.102")
+    many = ("В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт; сейчас их 3 (СИ.100, СИ.101, СИ.102). "
+            "Лишнему поставьте «Не используется» или уберите его из карточки ВАЦ")
+    assert state(env)["stand"]["cables_problem"] == many
+    assert post(env, "/sessions", expect=409)["detail"]["message"] == many
+    ids = cards(env, "СИ.100", "СИ.101", "СИ.102")
+    idle(env, *ids.values())
+    none = state(env)["stand"]["cables_problem"]
+    assert "сейчас ни одного; не используются: СИ.100, СИ.101, СИ.102" in none
+    # Named by the caller, a written-off cable opens nothing either.
+    chosen = [dict(instrument_id=str(ids[number]), end="B") for number in CABLES]
+    assert post(env, "/sessions", dict(cables=chosen), 409)["detail"]["message"] == "Тестовый кабель СИ.100, СИ.101 отмечен «Не используется»"
 
 
 def test_nothing_is_refused_because_of_the_statement_but_an_open_session_and_an_old_version():

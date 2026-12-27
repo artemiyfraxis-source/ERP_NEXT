@@ -95,7 +95,7 @@ from app.modules.production.vna_sessions import (ARTIFACT_LIMIT, TERMINAL, Profi
                                                 closed_unrestored, resolved_profile)
 from app.modules.production.vswr import (AWAITING_CONTROLLER, CONFIRMATION_REASON_MAX, ITEM_BAND, REMEASURE_REQUIRED,
                                          RecordVswrCommand, VswrFileInput, awaiting_controller, awaits_confirmation, border_decision,
-                                         confirm_pass, confirmation_reason, readiness, record_vswr, remeasure_reason,
+                                         confirm_pass, confirmation_reason, is_incomplete, readiness, record_vswr, remeasure_reason,
                                          valid_now)
 from app.modules.references.coax_vswr import (GENERIC_MAKER, STATUS_OK, assembly_loss_norm, cable_card, cable_type_name,
                                               cable_types, connector_cells, connector_kind, measured_loss_norm, vswr_norm)
@@ -396,9 +396,25 @@ def _accessories(uow, vna_id, role):
     return [r for r in rows if rf.get(r.id).role == role]
 
 
+def _cables_problem(cables) -> str | None:
+    """Why the ports have no pair of test cables, naming what is on the VNA card («Не используется» left out); None — there are two.
+    The scheme before a session and the refusal to open one say the same words."""
+    in_hand = [card for card in cables if _active_adapter(card)]
+    if len(in_hand) == 2:
+        return None
+    listed = lambda cards: ", ".join(card.inventory_number for card in cards)  # noqa: E731
+    away = [card for card in cables if not _active_adapter(card)]
+    now = (f"сейчас их {len(in_hand)} ({listed(in_hand)})" if in_hand else "сейчас ни одного") + (
+        f"; не используются: {listed(away)}" if away else "")
+    return (f"В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт; {now}. "
+            + ("Лишнему поставьте «Не используется» или уберите его из карточки ВАЦ" if len(in_hand) > 2
+               else "Добавьте кабель в карточку ВАЦ"))
+
+
 def _port_cables(uow, vna_id) -> list:
-    """The test cables of the VNA port by port: by inventory number, or as a person stated the order of these two."""
-    cards = {card.id: card for card in _accessories(uow, vna_id, "test_cable")}
+    """The test cables of the VNA port by port: by inventory number, or as a person stated the order of these two. A cable out of
+    use is not on a port."""
+    cards = {card.id: card for card in _accessories(uow, vna_id, "test_cable") if _active_adapter(card)}
     return [cards[key] for key in cables_in_order(cards, PortCablesRepository(uow.session).stated(vna_id))[0]]
 
 
@@ -2155,6 +2171,9 @@ def history(_principal: Person, factory: ReadFactory, instrument_id: UUID | None
                      task_number=r.number, position=r.position, attempt=r.attempt,
                      # «held» — «Годно», ждущее подтверждения контролёра (`vswr.readiness`).
                      verdict=readiness(r.verdict, r.loss_verdict, r.verdict_manual, r.file_meta),
+                     # The sweep did not cover the band or an end: not a reject of the item, a new one is needed.
+                     **({"incomplete": True} if r.loss_verdict != "fail" and is_incomplete(
+                         r.verdict, r.max_vswr, r.norm_vswr_max, manual=r.verdict_manual) else {}),
                      max_vswr=float(r.max_vswr), max_vswr_mhz=float(r.max_vswr_mhz),
                      norm_vswr_max=float(r.norm_vswr_max) if r.norm_vswr_max is not None else None,
                      operator=r.inspector_name, remeasure_reason=r.remeasure_reason) for r in found[:HISTORY_LIMIT]]
@@ -2754,8 +2773,12 @@ def _session_setup(payload: SessionInput, principal, now, factory, techcards_fac
         if len(acms) != 1 or acms[0] is None:
             raise Refusal("station_setup", "Укажите АКМ рабочего места: в карточке ВАЦ должна быть ровно одна "
                                            "принадлежность с ролью «АКМ»")
+        if not payload.cables and (problem := _cables_problem(_accessories(uow, vna_id, "test_cable"))):
+            raise Refusal("station_setup", problem)
         if len(cables) != 2 or any(c is None for c in cables):
             raise Refusal("station_setup", "В карточке ВАЦ должно быть два тестовых кабеля — по одному на порт")
+        if unused := [c.inventory_number for c in cables if not _active_adapter(c)]:
+            raise Refusal("station_setup", f"Тестовый кабель {', '.join(unused)} отмечен «Не используется»")
         acm_id, cable_ids = acms[0].id, [c.id for c in cables]
         if payload.without_port_adapter:   # said before a КБ is planned for a setup that cannot be
             _find_port_adapters(uow, vna_id, cable_ids, payload.without_port_adapter)
@@ -5252,9 +5275,10 @@ def _card_stand(uow, vna) -> dict:
         ProductionInstrumentRow.parent_id.in_([c.id for c in children])).order_by(ProductionInstrumentRow.inventory_number))) if children else []
     details = _rf_of(uow, [c.id for c in (*children, *grandchildren)])
     role = lambda card_: details.get(card_.id, RfDetails()).role  # noqa: E731
-    cables = [c for c in children if role(c) == "test_cable"]
-    if len(cables) != 2:
-        return dict(source="card", ports=[])
+    every = [c for c in children if role(c) == "test_cable"]
+    if problem := _cables_problem(every):
+        return dict(source="card", ports=[], cables_problem=problem)
+    cables = [c for c in every if _active_adapter(c)]
     cable_ids = {c.id for c in cables}
     accessories = sorted((c for c in (*children, *grandchildren) if (c.parent_id == vna.id or c.parent_id in cable_ids)
                           and c.id not in cable_ids), key=lambda c: c.inventory_number)

@@ -3299,7 +3299,7 @@ class SqlAlchemyVswrRepository:
             query = query.where(row.serial_id.in_(ids))
         return [VswrOutcome(serial_id=serial_id, attempt=attempt, measured_at=at,
                             outcome=VswrVerdict(readiness(verdict, loss or "undefined", manual, meta)),
-                            incomplete=is_incomplete(verdict, top, norm), box_rejects=rejects,
+                            incomplete=is_incomplete(verdict, top, norm, manual=manual), box_rejects=rejects,
                             before_rework=bool(stale))
                 for (serial_id, attempt, at, verdict, loss, manual, meta, top, norm, rejects,
                      stale) in self.session.execute(query)]

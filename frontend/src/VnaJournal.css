@@ -5,3 +5,4 @@
 .vna-journal-reason { display: inline-block; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .vna-journal-table td { white-space: nowrap; }
 .vna-journal-table td:nth-child(3) { white-space: normal; max-width: 420px; }
+.grid.vna-journal-table td.tone-danger { color: var(--tone-danger); } .grid.vna-journal-table td.tone-warn { color: var(--chip-warning-fg); }
