@@ -80,9 +80,9 @@ it("shows the ETHERNET list with all its columns in the group order, grouped by 
   expect(await screen.findByText("ParLan U/UTP Cat5e PVC 4х2х0,52")).toBeInTheDocument();
   expect(screen.queryByText("КДВВГ 4х0,50")).toBeNull();
   expect(heads()).toEqual([
-    "Марка кабеля", "Тип провода", "Категория", "Стандарт", "Производители", "AWG", "Сечение, мм2", "Число пар",
+    "Марка кабеля", "Тип провода", "Категория", "Стандарт", "Производители", "AWG", "Сечение, мм²", "Число пар",
     "Жила: проволок × диаметр, мм", "Материал жилы", "Материал изоляции жилы", "Экран", "Материал оболочки", "Прокладка",
-    "Наружный диаметр, мм", "Поставщик", "Артикул поставщика", "Цена поставщика, ₽/м", "Ссылка на datasheet",
+    "Наружный диаметр, мм", "Поставщик", "Артикул поставщика", "Цена поставщика, ₽/м", "Ссылка на даташит",
   ]);
   // a block per screen and category (25.10), each with its count
   expect(blockLines()).toEqual(["U/UTP Cat5e · 1", "F/UTP Cat6 · 1"]);

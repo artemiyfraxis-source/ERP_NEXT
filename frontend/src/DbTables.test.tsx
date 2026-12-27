@@ -248,9 +248,9 @@ it("Сечения AWG ↔ мм²: Ø жилы is written in the cell with the s
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ReferencesPage principal={admin} initialTab="gauges" />);
-  await screen.findByText("только ГОСТ");
+  await screen.findByTitle(/^Только ГОСТ/);
   expect(cellOf("22", "AWG")).not.toHaveClass("dt-editable");
-  typeInCell(cellOf("только ГОСТ", "Ø жилы, мм"), "0,39");
+  typeInCell(cellOf("0,12", "Ø жилы, мм"), "0,39");
   await waitFor(() => expect(saved).toEqual([{ awg: "", section_mm2: "0,12", conductor_d_mm: "0,39", strands: "" }]));
   fireEvent.click(screen.getByRole("button", { name: /^Без Ø жилы · 1/ }));
   expect(screen.queryByText("22")).toBeNull();
