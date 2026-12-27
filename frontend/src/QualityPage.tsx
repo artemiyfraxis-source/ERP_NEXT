@@ -152,7 +152,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
     });
     if (done) {
       setDeciding(null);
-      // Строка ушла из «Ждёт решения» — итог говорим словами (обход 21.12 Q5); предупреждения сервера — следом.
+      // Строка ушла из «Брак — решение» — итог говорим словами (обход 21.12 Q5); предупреждения сервера — следом.
       const number = item?.defect_number ?? group.defect?.number ?? group.rejection?.defect_number ?? "";
       setNotice((warnings) => [`Решение по ${number || "браку"} записано: ${disposition}`, warnings].filter(Boolean).join(". "));
     }

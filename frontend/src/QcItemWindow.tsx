@@ -204,8 +204,8 @@ export function QcItemWindow({ close, replace = false, onSerial, ...props }: Omi
   close: () => void;
   /** Открыто из другого окна (карточка задания) — встаёт на его место и возвращает в него. */
   replace?: boolean;
-  /** Окно перешло к другому изделию задания: открывшее окно выделяет его же. */
-  onSerial?: (serialId: string) => void;
+  /** Окно перешло к другому изделию задания: открывшее окно выделяет его же. `byHand` — стрелкой, а не само после решения. */
+  onSerial?: (serialId: string, byHand: boolean) => void;
 }) {
   const [label, setLabel] = useState("ОТК · изделие");
   const [serialId, setSerialId] = useState(props.serialId);
@@ -213,8 +213,8 @@ export function QcItemWindow({ close, replace = false, onSerial, ...props }: Omi
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => setSerialId(props.serialId), [props.serialId]);
   /** Кнопка, нажатая у прошлого изделия, у следующего значит другое — фокус с неё снимается (Enter сканера решил бы не то). */
-  function navigate(next: string) {
-    setResult(""); setSerialId(next); onSerial?.(next);
+  function navigate(next: string, byHand = false) {
+    setResult(""); setSerialId(next); onSerial?.(next, byHand);
     const box = root.current?.closest<HTMLElement>(".page-window");
     box?.focus({ preventScroll: true });
     if (box) box.scrollTop = 0;
@@ -270,7 +270,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   /** Карточка задания: номер образца, по которому принимается это изделие (выборочный контроль ОТК). */
   sampleOf?: string;
   /** Окно изделия: открыть другое изделие задания (стрелки шапки, «Годно — следующее изделие»). */
-  onNavigate?: (serialId: string) => void;
+  onNavigate?: (serialId: string, byHand?: boolean) => void;
   /** КБ отгружена, а решения ОТК по изделию не было (знает окно проекта, карточка изделия об отгрузке не знает): проверку от
    *  ОТК не ждут — форма свёрнута, записать задним числом можно. */
   shippedWithoutQc?: boolean;
@@ -505,10 +505,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             : <span className={`qci-tag state-${item.state}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>}
           <span className="qci-spacer" />
           {nav && nav.total > 1 && (pane ? <span className="qci-nav tabular">{nav.index} из {nav.total}</span> : <span className="qci-nav" role="group" aria-label="Изделия задания">
-            <button type="button" className="secondary small" disabled={!nav.prev || busy} aria-label="Предыдущее изделие" onClick={() => nav.prev && onNavigate?.(nav.prev.serial_id)}>
+            <button type="button" className="secondary small" disabled={!nav.prev || busy} aria-label="Предыдущее изделие" onClick={() => nav.prev && onNavigate?.(nav.prev.serial_id, true)}>
               ‹{nav.prev ? ` ${shortName(nav.prev)}` : ""}</button>
             <span className="tabular">{nav.index} из {nav.total}</span>
-            <button type="button" className="secondary small" disabled={!nav.next || busy} aria-label="Следующее изделие" onClick={() => nav.next && onNavigate?.(nav.next.serial_id)}>
+            <button type="button" className="secondary small" disabled={!nav.next || busy} aria-label="Следующее изделие" onClick={() => nav.next && onNavigate?.(nav.next.serial_id, true)}>
               {nav.next ? `${shortName(nav.next)} ` : ""}›</button>
           </span>)}
           {close && <button type="button" className="secondary qcw-x" aria-label="Закрыть" onClick={close}>×</button>}

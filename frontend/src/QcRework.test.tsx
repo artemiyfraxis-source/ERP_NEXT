@@ -632,6 +632,15 @@ it("equals the board columns the server counted, for every mix it was driven thr
   // Вернувшиеся двумя коробками — две строки, у каждой штуки своей коробки.
   const twice = cases.tasks.find((one) => one.name === "коробки: вернулись двумя коробками")!.id;
   expect(rows.filter((one) => one.taskId === twice).map((one) => [one.state, one.pieces, Boolean(one.waitingBox)])).toEqual([["rechecking", 1, true], ["rechecking", 1, true]]);
+  // Коробка и изделия одного задания: свои строки у обоих, в колонках КБ они сложены (сверено выше).
+  const together = cases.tasks.filter((one) => one.name.startsWith("вместе") && one.on_board).map((one) => new Set(rows.filter((found) => found.taskId === one.id).map((found) => found.kind)));
+  expect(together).toHaveLength(9);
+  expect(together.every((kinds) => kinds.has("box") && kinds.has("item"))).toBe(true);
+  // Коробка решена по изделиям: в списке браков она есть (`by_items`), а строки — сами изделия, каждое один раз.
+  const byItems = cases.rejections.filter((one) => one.by_items);
+  expect(byItems).toHaveLength(1);
+  expect(byItems[0].pieces.scrapped).toBe(2);
+  expect(rows.filter((one) => one.taskId === byItems[0].task_id).map((one) => [one.kind, one.state, one.pieces])).toEqual([["item", "scrapped", 1], ["item", "scrapped", 1]]);
   // Списанные изделия — под «Решено», каждое один раз.
   const items = cases.tasks.find((one) => one.name === "изделия: списано + списано")!.id;
   expect(rows.filter((one) => one.taskId === items).map((one) => [one.kind, one.state])).toEqual([["item", "scrapped"], ["item", "scrapped"]]);

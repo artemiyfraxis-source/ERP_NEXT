@@ -1,5 +1,5 @@
 """Таблица «Брак и доработка» доски ОТК и колонка «На доработке» — одно число (27.12.2026): КАЖДАЯ смесь состояний брака
-коробок и изделий прожита командами сервера, а его же ответы `GET /qc/board` и `GET /qc/rejections` лежат в
+коробок и изделий — порознь и в одном задании — прожита командами сервера, а его же ответы `GET /qc/board` и `GET /qc/rejections` лежат в
 `frontend/src/qcDefects.cases.json`. Тест экрана (`QcRework.test.tsx`) складывает строки таблицы из этих ответов и сверяет
 с колонками, которые посчитал сервер, — ни одно ожидание не написано руками. Правила сервера изменились — файл обновляет
 `ERP_UPDATE_QC_CASES=1 pytest tests/production/test_qc_defects_table_cases.py`."""
@@ -166,13 +166,34 @@ def test_every_mix_of_box_and_item_rejects_gives_the_screen_the_same_cases(file_
     for index, (mix, cancelled) in enumerate([(mix, cancelled) for mix in mixes for cancelled in (False, True)]):
         task = _launched(client, f"{900 + index}К.1", "КБ2", quantity=3, vswr="all")
         _hand(task, 3, minutes=3000 + index)
-        serials = sorted((item for group in _board_of(client)["groups"] if group["task"] and group["task"]["id"] == task["id"] for item in group["items"]),
-                         key=lambda item: item["position"])
+        serials = _task_items(client, task)
         for state, item in zip(mix, serials):
             _item(client, item["serial_id"], state)
         if cancelled:
             _cancel_task(task)
         names[task["id"]] = f"изделия: {' + '.join(mix)}{' · задание отменено' if cancelled else ''}"
+    # Брак коробки и брак изделий в ОДНОМ задании: коробку ОТК принял числом, дальше проверяет по номерам. Коробка R брака
+    # ждёт приёмки рядом с изделиями, и штуки обоих складываются в одни колонки КБ.
+    together = [(box, item) for box in ("решения нет", "на доработке", "одна вернулась") for item in ("брак", "на доработке", "вернулось")]
+    for index, (box, item, cancelled) in enumerate([(*mix, False) for mix in together] + [("на доработке", "брак", True)]):
+        task = _launched(client, f"{960 + index}К.1", "КБ3", quantity=5, vswr="none")
+        inspection = _reject(client, task, 0, 2, minutes=5000 + index * 20)
+        _hand(task, 2, minutes=5005 + index * 20)
+        taken = {piece["serial_id"] for piece in _pieces(client, inspection)["pieces"]}
+        own = next(serial for serial in _task_items(client, task) if serial["serial_id"] not in taken)
+        _item(client, own["serial_id"], item)
+        BOX[box](client, inspection)
+        if cancelled:
+            _cancel_task(task)
+        names[task["id"]] = f"вместе: коробка — {box}, изделие — {item}{' · задание отменено' if cancelled else ''}"
+    # Все изделия коробки решены по номерам: сервер закрывает коробку их решениями (`by_items`) — в списке браков она есть,
+    # а строки таблицы — сами изделия, каждое один раз.
+    task = _launched(client, "980К.1", "КБ4", quantity=2, vswr="all")
+    _hand(task, 2, minutes=6000)
+    for serial in _task_items(client, task):
+        _item(client, serial["serial_id"], "списано")
+    names[task["id"]] = "коробка решена по изделиям"
+
     for cancelled in (False, True):
         shop = _chain(client, operator_id, f"shop-cases-{cancelled}", quantity=5, stages=("Монтаж",))
         _work(client, operator_id, shop, 1, 3, 2)
@@ -185,13 +206,19 @@ def test_every_mix_of_box_and_item_rejects_gives_the_screen_the_same_cases(file_
     # Отменённых заданий на доске проектов нет — на них и расходились число и таблица.
     on_board = {kb["task_id"] for project in board["projects"] for kb in project["kbs"]}
     assert all((task_id in on_board) is False for task_id, name in names.items() if "отменено" in name)
-    assert {row["task_id"] for row in rejections if row["cancelled"]} == {task_id for task_id, name in names.items() if "отменено" in name and "коробки" in name}
+    assert {row["task_id"] for row in rejections if row["cancelled"]} == {task_id for task_id, name in names.items() if "отменено" in name and "короб" in name}
+    assert [names[row["task_id"]] for row in rejections if row["by_items"]] == ["коробка решена по изделиям"]
     assert all(row["inspector"] for row in rejections)
     text = json.dumps(_slim(board, rejections, names), ensure_ascii=False, indent=1) + "\n"
     if os.environ.get("ERP_UPDATE_QC_CASES"):
         CASES.write_text(text, encoding="utf-8", newline="\n")
     assert json.loads(CASES.read_text(encoding="utf-8")) == json.loads(text)
     assert ProductionStatus.CANCELLED.value == "Отменено"
+
+
+def _task_items(client, task):
+    _as(QUALITY)
+    return sorted(_ok(client.get(f"/api/production/qc/tasks/{task['id']}"))["items"], key=lambda item: item["position"])
 
 
 def _board_of(client):
