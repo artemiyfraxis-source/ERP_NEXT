@@ -129,7 +129,7 @@ def test_a_decision_over_two_files_says_what_the_measurement_said(production_api
         rows = [f"{f!r} {start + 0.05 * f / 18e9!r} 0" for f in frequencies]
         return {"end": name, "file_name": f"{name}.s1p", "file_base64": base64.b64encode("\n".join(["# HZ S RI R 50", *rows]).encode()).decode()}
 
-    body = {key: value for key, value in _body(task, instrument, b"").items() if not key.startswith("file_")}
+    body = {key: value for key, value in _body(task, instrument, b"").items() if key not in ("file_name", "file_base64")}
     files = [end("A", GRID, 0.01), end("B", [1e6 + 10999e6 / 400 * i for i in range(401)], 0.02)]
     taken = client.post("/api/production/vswr", json={**body, "files": files})
     assert taken.status_code == 200, taken.text

@@ -69,7 +69,8 @@ it("«Предыдущие замеры» lists the journal rows with the verdic
   expect(await screen.findByText("FRX.1.КБ2.2")).toBeInTheDocument();
   expect(screen.getByText("Годен")).toBeInTheDocument();
   expect(screen.getByText("Не годен")).toBeInTheDocument();
-  expect(screen.getByText("1,19")).toBeInTheDocument();
+  expect(screen.getByText("1,190")).toBeInTheDocument();
+  expect(screen.getAllByText("≤ 1,35")).toHaveLength(2);   // норма — рядом с вердиктом
   history.mockResolvedValue({ rows: [], truncated: false });
   rerender(<RecentMeasures refresh="b" />);
   expect(await screen.findByText(/Других замеров на этом приборе пока нет/)).toBeInTheDocument();
@@ -77,6 +78,14 @@ it("«Предыдущие замеры» lists the journal rows with the verdic
   rerender(<RecentMeasures refresh="c" />);
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("boom"));
   expect(history).toHaveBeenCalledTimes(3);
+});
+
+it("an incomplete sweep is neither red nor «Не годен» in «Предыдущие замеры»", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ rows: [row({ verdict: "fail", max_vswr: 1.21, ...{ incomplete: true } })], truncated: false });
+  const { container } = render(<RecentMeasures refresh="a" />);
+  expect(await screen.findByText("Неполный замер")).toHaveClass("tone-warn");
+  expect(container.querySelector(".tone-danger")).toBeNull();
+  expect(screen.queryByText("Не годен")).toBeNull();
 });
 
 it("leaves out of the journal the pieces listed above it", async () => {

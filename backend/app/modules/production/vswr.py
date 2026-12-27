@@ -191,8 +191,8 @@ class VswrMeasurement:
 
     @property
     def incomplete(self) -> bool:
-        """«Брак» по КСВН, хотя наибольший КСВН в норме: замер не покрыл полосу нормы или конец (QUALITY-04)."""
-        return is_incomplete(self.verdict.value, self.max_vswr, self.norm_vswr_max)
+        """«Брак» по КСВН, хотя выше нормы он не найден: замер не покрыл полосу или конец (QUALITY-04)."""
+        return is_incomplete(self.verdict.value, self.max_vswr, self.norm_vswr_max, manual=self.verdict_manual)
 
 
 # СТО ФРАК-002 (#1151): a КБ measured through a simple adapter whose maker data are unconfirmed (plan «Требуется
@@ -205,8 +205,10 @@ CONFIRMATION_NAME = "Требует подтверждения контролё�
 HELD = VswrVerdict.HELD.value   # stored PASS waiting for the controller (`readiness`); never a stored verdict
 
 
-def is_incomplete(verdict: str, max_vswr, norm_vswr_max) -> bool:
-    return verdict == VswrVerdict.FAIL.value and norm_vswr_max is not None and max_vswr <= norm_vswr_max
+def is_incomplete(verdict: str, max_vswr, norm_vswr_max, *, manual: bool) -> bool:
+    """«Брак», который поставил не человек и который КСВН не доказывает: файл не покрыл полосу или конец. Нормы нет — правило само
+    ставит «брак» только неполному замеру, полный судит контролёр (`manual`)."""
+    return verdict == VswrVerdict.FAIL.value and not manual and (norm_vswr_max is None or max_vswr <= norm_vswr_max)
 
 
 @dataclass(frozen=True)

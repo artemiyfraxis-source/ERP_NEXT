@@ -110,7 +110,8 @@ def _port_order(vna_id, registry, details, stated: StatedPorts | None) -> PortOr
     leaves out — a worn adapter that is taken off — changes no order."""
     if stated is None:
         return PortOrder()
-    cables = [key for key, item in registry.items() if item.parent_id == vna_id and details.get(key, RfDetails()).role == "test_cable"]
+    cables = [key for key, item in registry.items() if item.parent_id == vna_id and in_use(item)
+              and details.get(key, RfDetails()).role == "test_cable"]
     void = cables_in_order(cables, stated)[1] or len(cables) != 2
     children = [(key, item.inventory_number, details.get(key, RfDetails()), in_use(item)) for key, item in registry.items()
                 if item.parent_id in (vna_id, *cables) and key not in cables]

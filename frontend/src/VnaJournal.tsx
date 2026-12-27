@@ -4,6 +4,7 @@ import { EMPTY, formatNumber } from "./format";
 import { formatServerMoment } from "./serverTime";
 import { vnaBenchApi, type VnaHistoryRow } from "./vnaBenchApi";
 import { LEGACY_BORDER, legacyBorderState } from "./vswrLegacyBorder";
+import { isIncomplete } from "./vswrIncomplete";
 import "./VnaJournal.css";
 
 /* «Журнал замеров» карточки ВАЦ (ОТК-4): все замеры КСВН изделий этим прибором, новые сверху. Только чтение:
@@ -23,6 +24,7 @@ const unitKey = (row: VnaHistoryRow) => row.kind === "adhoc" ? `adhoc:${row.run_
  *  плитках. Строка журнала не несёт `repeat_of`, состояние — по строкам того же изделия в журнале: есть более поздняя
  *  попытка — история; перед ней уже был «на границе» — это перемер, ждёт решения контролёра; иначе — нужен новый замер. */
 function rowVerdict(row: VnaHistoryRow, rows: VnaHistoryRow[]): { text: string; tone: string } {
+  if (isIncomplete(row)) return { text: "неполный замер", tone: "tone-warn" };   // полоса не покрыта: не брак, нужен новый
   if (row.verdict !== "border") return VERDICT[row.verdict];
   const same = rows.filter((other) => unitKey(other) === unitKey(row) && other.id !== row.id);
   const repeat = same.some((other) => other.attempt < row.attempt && other.verdict === "border");
@@ -58,7 +60,7 @@ export function VnaJournal() {
     {data && !data.rows.length && <p className="empty">{from || to ? "За этот период замеров нет" : "Этим прибором замеров изделий ещё не снято"}</p>}
     {data && data.rows.length > 0 && <div className="table-wrap"><table className="grid vna-journal-table" aria-label="Замеры прибора">
       <thead><tr><th scope="col">Дата</th><th scope="col">Изделие / заводской номер</th><th scope="col">КБ / проект</th>
-        <th scope="col">Результат</th><th scope="col" className="num">КСВН макс.</th><th scope="col">Контролёр</th></tr></thead>
+        <th scope="col">Результат</th><th scope="col" className="num">КСВН макс.</th><th scope="col" className="num">Норма</th><th scope="col">Контролёр</th></tr></thead>
       <tbody>{data.rows.map((row) => {
         const verdict = rowVerdict(row, data.rows);
         return <tr key={row.id}>
@@ -72,7 +74,9 @@ export function VnaJournal() {
           <td>{row.kind === "adhoc" ? "Своя сборка" : [row.item, row.project].filter(Boolean).join(" · ") || EMPTY}<span className="machine-muted"> · {row.product}</span>
             {row.adapter_note && <span className="tone-warn"> · {row.adapter_note}</span>}</td>
           <td className={verdict.tone}>{verdict.text}</td>
-          <td className="num">{formatNumber(row.max_vswr, { digits: 2, minDigits: 2 })}<span className="machine-muted"> на {formatNumber(row.max_vswr_mhz, { digits: 0 })} МГц</span></td>
+          <td className="num">{formatNumber(row.max_vswr, { digits: 3, minDigits: 3 })}<span className="machine-muted"> на {formatNumber(row.max_vswr_mhz, { digits: 0 })} МГц</span></td>
+          {/* По какой норме судили: у одного изделия рядом «1,597 годен» и «1,564 не годен» — нормы были разные. */}
+          <td className="num">{row.norm_vswr_max == null ? EMPTY : `≤ ${formatNumber(row.norm_vswr_max, { digits: 3, minDigits: 2 })}`}</td>
           <td>{row.operator || EMPTY}</td>
         </tr>;
       })}</tbody>
