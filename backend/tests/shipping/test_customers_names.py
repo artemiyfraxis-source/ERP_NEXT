@@ -588,6 +588,30 @@ def test_a_project_from_a_calculation_stands_at_its_customer_from_the_first_day(
     assert ok(client.get(f"{URL}/{mine['id']}"))["projects"] == client.get(URL).json()["customers"][0]["projects"] == [PROJECT]
 
 
+def test_a_project_held_by_the_archive_stands_at_whose_name_it_is(env):
+    """Так разошлось до этой правки: проект привязан к архивному, а название уже записано за действующим."""
+    client, sessions = env
+    gone = create(client, "ООО «Клевер»")
+    good(client, PROJECT, "Клевер")
+    ok(client.post(f"{URL}/{gone['id']}/archive", json={"version": 1}))
+    assert loose(client)["Клевер"]["reason"] == "archived"
+    mine = create(client, NAME)
+    with sessions() as session:
+        SqlAlchemyCustomerDirectory(session).claim_name(session.get(CustomerRow, UUID(mine["id"])), NOW, "Клевер")
+        session.commit()
+    assert loose(client) == {} and links(sessions) == {PROJECT: gone["id"]}
+    assert ok(client.get(f"{URL}/{mine['id']}"))["projects"] == [PROJECT]
+
+
+def test_many_projects_are_counted_not_listed(env):
+    client, _ = env
+    for number in range(8):
+        good(client, f"9{number}0К.1", "Клевер")
+    ok(edit(client, create(client, "ООО «Клевер»"), name="ООО «Большой Клевер»"))
+    answer = client.post(URL, json={"name": "Клевер"})
+    assert notice(answer).endswith("проектов: 8. Раньше были у заказчика «ООО «Большой Клевер»»: 900К.1, 910К.1, 920К.1, 930К.1, 940К.1 и ещё 3")
+
+
 def test_a_shipment_alone_stands_at_its_customer_too(env):
     """Название есть только на отправке: завели — отправка и вписанное в неё у заказчика, проект остался у своего."""
     client, _ = env

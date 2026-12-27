@@ -258,18 +258,22 @@ class _Reach:
         lines = [f"По названию или ИНН отнесено{' ещё' if source is not None else ''} проектов: {told}"] if told else []
         for (held, owner), projects in moves.items():
             details = {"project": ", ".join(projects), **({"moved_from": held.name} if held is not None else {}), "moved_to": owner.name}
+            shown = ", ".join(projects[:NAMED]) + (f" и ещё {len(projects) - NAMED}" if len(projects) > NAMED else "")
             for side in (held, owner):
                 if side is not None:
                     _audit(self.uow, side.id, "shipping.customer_projects_moved", by, details)
-            lines.append(f"Раньше были у заказчика «{held.name}»: {', '.join(projects)}" if owner.id == customer.id
-                         else f"К заказчику «{owner.name}» перешли проекты: {', '.join(projects)}")
+            lines.append(f"Раньше были у заказчика «{held.name}»: {shown}" if owner.id == customer.id
+                         else f"К заказчику «{owner.name}» перешли проекты: {shown}")
         return len(came), _joined(*lines)
 
     def lost(self) -> str:
         """Проекты, у которых заказчик был, а теперь не определяется (в названии остался прежний ИНН)."""
         directory = self.uow.customers.loaded()
         found = [project for project, name in self.projects.values() if self.owners[name] is not None and _holder(directory, project, name) is None]
-        return f"Больше не у этого заказчика — в «Названиях без заказчика»: {', '.join(found)}" if found else ""
+        return f"Больше не у этого заказчика — в «Названиях без заказчика»: {', '.join(found[:NAMED])}{f' и ещё {len(found) - NAMED}' if len(found) > NAMED else ''}" if found else ""
+
+
+NAMED = 5  # столько проектов называет ответ, остальные — числом: полный список — в журнале
 
 
 def _typed_inn(value: Any) -> str | None:

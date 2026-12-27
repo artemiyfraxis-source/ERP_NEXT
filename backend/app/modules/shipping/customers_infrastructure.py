@@ -725,11 +725,15 @@ class _LoadedDirectory(SqlAlchemyCustomerDirectory):
 
     @cached_property
     def unlinked(self) -> dict[UUID, dict[str, str]]:
-        """Заказчик → его проекты, ещё не привязанные (ключ → проект): название уже за ним, а связь запишет сохранение данных
-        доставки. Проект из расчёта так и стоит у заказчика с первого дня, а не «нигде»."""
+        """Заказчик → его проекты, ещё не привязанные к нему (ключ → проект): название уже за ним, а связи нет — её запишет
+        сохранение данных доставки — или она с тем, кто в архиве либо так не зовётся. Проект из расчёта так и стоит у заказчика с
+        первого дня, а не «нигде»."""
         found: dict[UUID, dict[str, str]] = {}
         for key, (project, name) in self.project_names().items():
-            owner = self.find(name) if key and key not in self._links else None
-            if owner is not None:
+            held = self.for_project(key)
+            if not key or held is not None and held.archived_at is None and self.own_name(held, name):
+                continue
+            owner = self.find(name)
+            if owner is not None and owner is not held:
                 found.setdefault(owner.id, {})[key] = project
         return found
