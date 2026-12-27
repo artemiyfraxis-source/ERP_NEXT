@@ -44,9 +44,23 @@ tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button:hover { color: var
 .cust-note { font-size: 13px; }
 .cust-next-main { margin-top: 12px; }
 .cust-heirs { display: grid; margin-top: 6px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.cust-heirs button { min-height: 40px; padding: 8px 12px; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--foreground); font-size: 13px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.cust-heirs button { height: auto; min-height: 40px; padding: 8px 12px; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--foreground); font-size: 13px; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .cust-heirs button:first-child { border-top: 0; }
 .cust-heirs button.on { background: color-mix(in srgb, var(--primary) 14%, var(--card)); color: var(--primary); font-weight: 600; }
+.cust-heirs button small { display: block; margin-top: 1px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
+.cust-pick-list > * { min-height: max-content; }
+.cust-pick-list .cust-heirs, .cust-pick-list .cust-heirs button { display: block; }
+.cust-pick-list .cust-heirs button { width: 100%; }
+.cust-heirs button:not(.on):hover { background: var(--accent); }
+/* Вопрос «Объединить?»: что, сколько и что именно. */
+.cust-merge { display: grid; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.cust-merge > div { display: grid; grid-template-columns: 200px 44px minmax(0, 1fr); gap: 0 12px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.cust-merge > div:first-child { border-top: 0; }
+.cust-merge [role="rowheader"] { color: var(--muted-foreground); }
+.cust-merge b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.cust-merge span { overflow-wrap: anywhere; }
+.cust-merge small { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
+.cust-merge-stays { color: var(--muted-foreground); font-size: 13px; }
 .cust-chip { background: var(--chip-success-bg); color: var(--chip-success-fg); display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 
 .page-window > .panel.cust-card { display: flex; flex-direction: column; max-height: var(--pw-max-h); padding: 0; }
@@ -136,10 +150,13 @@ tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button:hover { color: var
   .cust-next .primary { width: 100%; }
   .cust-facts > div:nth-child(n + 3) { border-top: 1px solid var(--border); }
   .cust-pair, .cust-fields.two { grid-template-columns: minmax(0, 1fr); }
+  .cust-merge > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .cust-merge > div > :last-child { grid-column: 1 / -1; }
   .cust-foot { flex-wrap: wrap; }
   .cust-foot { gap: 8px; }
-  /* Сверху вниз: «В архив…», итог, счётчики — каждый своей строкой, под ними обе кнопки в одну. */
-  .cust-foot > :is(.link-button, .cust-say) { flex: 1 1 100%; text-align: left; }
+  /* Сверху вниз: «В архив…», итог, счётчики — каждое своей строкой, под ними обе кнопки в одну. */
+  .cust-foot > .cust-say { flex: 1 1 100%; text-align: left; }
+  .cust-foot > .link-button { flex: 0 0 auto; margin-right: 12px; }
   .cust-foot .cust-say:empty, .cust-left:empty { display: none; }
   .cust-foot .cust-left { flex: 1 1 100%; }
   .cust-foot :is(.primary, .secondary) { flex: 1 1 auto; padding-right: 6px; padding-left: 6px; font-size: 13px; white-space: nowrap; }
@@ -156,6 +173,7 @@ tr:not(.cust-ask, .cust-refused) > td .cust-will .link-button:hover { color: var
   .cust-links { gap: 0 16px; }
   /* Общее «28 px у ссылки в ячейке» (styles.css) сильнее строки выше. */
   .cust-card .table-wrap td .link-button { min-height: 40px; }
+  .cust-merge .link-button.cust-inline { display: block; }
   .cust-facts .link-button.cust-inline { margin: -10px 0; }
 }
 /* Карточки строк на телефоне: ширина «по тексту» у таблицы с шириной колонок увела бы длинное название за экран. */

@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
-from app.modules.shipping import application, customers_application, customers_backfill
+from app.modules.shipping import application, customers_application, customers_backfill, customers_merge
 from app.modules.shipping.customers import customer_key
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_infrastructure import (
@@ -903,7 +903,7 @@ def test_history_is_this_customers_directory_events_newest_first(env, monkeypatc
 
 def test_history_reads_every_event_the_directory_writes():
     """Новое событие справочника попадает в историю: перечень сверяется с литералами команд."""
-    source = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (customers_application, application))
+    source = "".join(Path(module.__file__).read_text(encoding="utf-8") for module in (customers_application, customers_merge, application))
     assert set(re.findall(r'"(shipping\.customer_\w+)"', source)) == set(HISTORY_EVENTS)
 
 
