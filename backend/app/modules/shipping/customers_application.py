@@ -501,17 +501,34 @@ def _texts_under_lock(uow: UnitOfWork, pick: Callable[[], list]) -> Callable[[],
     return again
 
 
+def _hides_from(kind: str, terms: DeliveryTerms | None) -> bool:
+    """Карточка или КБ на самовывозе: адрес, который в них с прежних времён остался, никто не видит — и правка адреса в
+    справочнике до него не доходит."""
+    return kind == ADDRESS and terms == DeliveryTerms.PICKUP
+
+
+def _with_hidden(before: Any, after: Any, terms: DeliveryTerms | None) -> Any:
+    """Правка получателя на самовывозе меняет только получателя: спрятанные адрес и перевозчик — ровно как были записаны.
+    Обычная правка карточки или КБ их стирает, но её просит человек, а эту — справочник."""
+    if terms != DeliveryTerms.PICKUP:
+        return after
+    hidden = {key: getattr(before, key) for key in (*PICKUP_HIDES, COLUMN[ADDRESS], MARKS[COLUMN[ADDRESS]])}
+    if hasattr(before, "overridden"):  # у КБ — и отметка, что они свои
+        hidden["overridden"] = after.overridden | before.overridden & set(PICKUP_HIDES)
+    return replace(after, **hidden)
+
+
 def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], by: By) -> tuple[int, str]:
     """Запись исправили — текст, взятый из неё карточками, доставкой КБ и отправками, которые ещё не упакованы, меняется
     вместе с ней, с «было → стало» в их журнале. Карточка — не документ: она идёт за записью и у завершённого проекта.
     Упакованная и всякая с выданным документом или треком остаётся как на бумаге: идущая за карточкой сперва получает
     снимок (`freeze_papers`), ссылка на исправленную запись снята; их называет `notice`. Уехавшие, закрытые и отменённые не
-    трогаются. КБ на самовывозе, у которой с прежних времён лежат спрятанные адрес или перевозчик, пропускается целиком: любая
-    правка доставки КБ их стирает, а правка записи этого не просила. Порядок один: доставка КБ, карточка и за ней её отправки без снимка, затем остальные — каждая читается
-    заново и меняется один раз."""
+    трогаются. На самовывозе карточка и КБ берут из справочника получателя, а спрятанный адрес остаётся как был
+    (`_hides_from`, `_with_hidden`); о пропущенном говорит `notice`. Порядок один: доставка КБ, карточка и за ней её отправки
+    без снимка, затем остальные — каждая читается заново и меняется один раз."""
     column, mark = COLUMN[kind], MARKS[COLUMN[kind]]
     fields = {"shipping_point": row.text} if kind == ADDRESS else {"contact": row.person, "phone": row.phone}
-    changed, kept = 0, []
+    changed, kept, hidden = 0, [], []
 
     def chosen(current: Any) -> dict:
         return {column: row.id, mark: getattr(current, mark)}  # не выбор человека: кто поставил ссылку, остаётся
@@ -529,18 +546,22 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
         where = {"project": text.project}
         if text.place == "item":
             current, card = uow.item_addressees.get(text.project, text.item_index), uow.addressees.get(text.project)
-            if current.terms_under(card.terms if card is not None else None) == DeliveryTerms.PICKUP and any(getattr(current, key) for key in PICKUP_HIDES):
-                continue
-            updated = current.edit(fields, (), chosen(current), card)
-            if differs(current):
+            terms = current.terms_under(card.terms if card is not None else None)
+            if differs(current) and _hides_from(kind, terms):
+                hidden.append(f"{text.item_index} ({text.project})")
+            elif differs(current):
+                updated = _with_hidden(current, current.edit(fields, (), chosen(current), card), terms)
                 updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
                 uow.item_addressees.add(updated)
                 written("item", item_addressee_id(text.project, text.item_index), current, updated, {**where, "item_index": text.item_index})
         elif text.place == "card":
             current = uow.addressees.get(text.project)
-            updated = current.edit(fields, chosen(current))
             if not differs(current):
                 continue
+            if _hides_from(kind, current.terms):
+                hidden.append(f"проекта {text.project}")
+                continue
+            updated = _with_hidden(current, current.edit(fields, chosen(current)), current.terms)
             updated = replace(updated, version=current.version + 1, updated_by=by.actor.name, updated_at=by.now)
             kept.extend(freeze_papers(text.project, current, updated, by.actor, by.now, uow))
             uow.addressees.add(updated)
@@ -566,8 +587,10 @@ def _follow_record(uow: UnitOfWork, kind: str, row: Any, texts: Sequence[Any], b
             updated = current.edit_head(fields, uow.addressees.get(text.project), chosen(current), current.customer_id)
             uow.shipments.add(updated)
             written("shipment", current.id, current, updated, where)
-    return changed, kept_notice(kept, "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался").replace(
-        "Нужна новая — выберите её", "Нужен новый — выберите его")
+    return changed, _joined(
+        f"У {_few(hidden)} под самовывозом сохранён прежний адрес — не изменён" if hidden else "",
+        kept_notice(kept, "Прежний адрес остался" if kind == ADDRESS else "Прежний получатель остался").replace(
+            "Нужна новая — выберите её", "Нужен новый — выберите его"))
 
 
 def _freeze_before_mark(uow: UnitOfWork, text: Any, by: By) -> None:

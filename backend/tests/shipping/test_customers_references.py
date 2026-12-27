@@ -314,41 +314,48 @@ def test_open_texts_follow_their_record_and_papers_do_not(world, status, papers,
 @pytest.mark.parametrize("kind", ["address", "contact"])
 @pytest.mark.parametrize("pickup", ["own", "project"])
 def test_a_record_edit_keeps_what_a_pickup_hides(world, kind, pickup):
-    """КБ на самовывозе хранит с прежних времён спрятанный адрес: правка записи справочника её не трогает вовсе — ни адреса, ни
-    версии. КБ на самовывозе без спрятанного и КБ с доставкой идут за записью."""
+    """На самовывозе с прежних времён лежат спрятанные адрес и ТК — у КБ1, а когда самовывоз у проекта, и у его карточки. Правка
+    получателя до них доходит, а спрятанное остаётся до знака; правка адреса не меняет ничего, и ответ это говорит. КБ2 на
+    самовывозе без спрятанного, КБ3 и карточка проекта с доставкой идут за записью, как всегда."""
     client, sessions, mine, _, _shipment = world
     ids = {"address_id": mine["address_records"][0]["id"], "contact_id": mine["contact_records"][0]["id"]}
     for item in ("КБ2", "КБ3"):
         good(client, item=item)
+    assert save_card(client, version=1, carrier="СДЭК", **ids).status_code == 200
     assert save_item(client, 1, **ids).status_code == 200
     assert save_item(client, item="КБ2", contact_id=ids["contact_id"], terms="САМОВЫВОЗ").status_code == 200
     assert save_item(client, item="КБ3", terms="ДОСТАВКА ТК", **ids).status_code == 200
     with sessions() as session:  # такое записано до того, как самовывоз стал стирать адрес
-        hidden = session.scalar(select(ItemAddresseeRow).where(ItemAddresseeRow.item_index == "КБ1"))
-        hidden.carrier = "СДЭК"
-        hidden.override_fields = ",".join(sorted({*hidden.override_fields.split(","), "carrier", *(["terms"] if pickup == "own" else [])}))
-        if pickup == "own":
-            hidden.terms = "САМОВЫВОЗ"
-        else:
-            session.scalar(select(ProjectAddresseeRow)).terms = "САМОВЫВОЗ"
+        row = session.scalar(select(ItemAddresseeRow).where(ItemAddresseeRow.item_index == "КБ1"))
+        row.carrier = "СДЭК"
+        row.override_fields = ",".join(sorted({*row.override_fields.split(","), "carrier", *(["terms"] if pickup == "own" else [])}))
+        (row if pickup == "own" else session.scalar(select(ProjectAddresseeRow))).terms = "САМОВЫВОЗ"
         session.commit()
 
-    def items():
+    def stored():
         with sessions() as session:
-            return {row.item_index: {column.key: getattr(row, column.key) for column in ItemAddresseeRow.__table__.columns}
-                    for row in session.scalars(select(ItemAddresseeRow))}
+            return {getattr(row, "item_index", "карточка"): {column.key: getattr(row, column.key) for column in table.__table__.columns}
+                    for table in (ItemAddresseeRow, ProjectAddresseeRow) for row in session.scalars(select(table))}
 
-    before, base = items(), f"{URL}/{mine['id']}"
-    assert (before["КБ1"]["shipping_point"], before["КБ2"]["shipping_point"]) == ("г. Тула, ул. Мира, д. 1", "")
-    ok(client.put(f"{base}/addresses/{ids['address_id']}", json={"version": 1, "text": NEW_TEXT}) if kind == "address"
-       else client.put(f"{base}/contacts/{ids['contact_id']}", json={"version": 1, "phone": NEW_PHONE}))
-    after = items()
-    assert after["КБ1"] == before["КБ1"]
+    old, before, base = "г. Тула, ул. Мира, д. 1", stored(), f"{URL}/{mine['id']}"
+    hiding = ["КБ1", *(["карточка"] if pickup == "project" else [])]
+    assert {name: row["shipping_point"] for name, row in before.items()} == {"КБ1": old, "КБ2": "", "КБ3": old, "карточка": old}
+    answer = client.put(f"{base}/addresses/{ids['address_id']}", json={"version": 1, "text": NEW_TEXT}) if kind == "address" \
+        else client.put(f"{base}/contacts/{ids['contact_id']}", json={"version": 1, "person": "Сидоров Сидор", "phone": NEW_PHONE})
+    ok(answer)
+    after = stored()
     if kind == "address":
-        assert after["КБ2"] == before["КБ2"] and after["КБ3"]["shipping_point"] == NEW_TEXT
-    else:
-        assert after["КБ2"]["phone"] == after["КБ3"]["phone"] == NEW_PHONE
-        assert after["КБ3"]["shipping_point"] == before["КБ3"]["shipping_point"]
+        for name, row in before.items():
+            assert after[name] == row if name in (*hiding, "КБ2") else after[name]["shipping_point"] == NEW_TEXT, name
+        where = "КБ1 (901К.1)" + (", проекта 901К.1" if pickup == "project" else "")
+        assert answer.json()["notice"] == f"У {where} под самовывозом сохранён прежний адрес — не изменён"
+        return
+    moved = {"contact", "phone", "version", "updated_at", "updated_by"}
+    for name, row in after.items():
+        assert (row["contact"], row["phone"], row["version"]) == ("Сидоров Сидор", NEW_PHONE, before[name]["version"] + 1), name
+        assert {key: value for key, value in row.items() if key not in moved} == {
+            key: value for key, value in before[name].items() if key not in moved}, name  # адрес, ТК, ссылки, «своё» — до знака
+    assert answer.json()["notice"] is None
 
 
 def test_a_person_puts_the_new_address_into_a_packed_shipment(world):
