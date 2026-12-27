@@ -497,6 +497,8 @@ export interface WarehouseReceipt extends WarehouseReceiptRef, Omit<WarehouseRec
   found?: boolean;
   /** GET /receipts: open (started within 24 h) and not finished — «Продолжить поставку» offers it */
   continuable?: boolean;
+  /** GET /receipts/{id}: the delivery's document is an ЭДО file, not a scan */
+  scan_edo?: boolean;
 }
 
 export interface WarehouseReceiptAccept extends GrnInput {

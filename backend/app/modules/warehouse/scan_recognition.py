@@ -55,6 +55,7 @@ from .infrastructure import StockLotRow, WarehouseReceiptFileRow, WarehouseRecei
 from .receipt_scan import NO_TEXT, RECOGNISED_KINDS, RecognisedUpd, parse_upd_text
 from .reference_fields import item_types
 from .receipts_application import (
+    EDO_KINDS,
     moment,
     scan_file,
     scan_recognition,
@@ -83,6 +84,7 @@ OCR_LINES = "Строки прочитаны со скана ({count}) — св�
 FAILED = "УПД не удалось распознать — заполните вручную"
 SETTLED = "Поставка уже принимается или закрыта — прочитанное в ней не сохранено"
 NOT_A_SCAN = "Заново читается только скан УПД (PDF, JPG, PNG) — загрузите его через «Файл…»"
+EDO_EXACT = "Это файл ЭДО: он прочитан точно, заново читать нечего. Строки правьте в таблице, другой документ — через «Файл…»"
 NO_FILE = "Скан не найден — загрузите его заново"
 BEING_READ = "Этот скан сейчас читается — подождите ответа"
 BROKEN_OFF = "прежние попытки чтения оборвались"  # for the server's log
@@ -348,6 +350,8 @@ def reread(uow: UnitOfWork, file_id: UUID, actor: Actor, now: datetime) -> ScanJ
         ).where(ScanJobRow.file_id == file_id).order_by(ScanJobRow.created_at, ScanJobRow.id)).all()
         known = jobs or kept or session.scalar(select(WarehouseReceiptRow.id).where(
             WarehouseReceiptRow.scan_file == f"{RECEIPT_SCAN_PATH}{file_id}").limit(1))
+        if kind in EDO_KINDS:
+            raise WarehouseValidationError(EDO_EXACT)
         if kind not in RECOGNISED_KINDS or not known or any(job.purpose != "upd" for job in jobs):
             raise WarehouseValidationError(NOT_A_SCAN)
         waiting = [job for job in jobs if job.waits]

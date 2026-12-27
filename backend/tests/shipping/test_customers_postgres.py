@@ -31,9 +31,9 @@ from app.modules.shipping.application import (
 )
 from app.modules.shipping.customers_api import HISTORY_EVENTS
 from app.modules.shipping.customers_application import (
-    ADDRESS, CONTACT, By, add_record, archive_customer, archive_record, claim_customer_name, create_customer, create_from_name,
+    ADDRESS, CONTACT, By, Decision, add_record, archive_customer, archive_record, claim_customer_name, create_customer, create_from_name,
     dismiss_name, edit_customer, edit_record, loose_and_dismissed, names_without_customer, release_customer_name, reopen_name, return_value,
-    set_main_record, sort_value,
+    set_main_record, sort_value, sort_values,
 )
 from app.modules.shipping.customers_infrastructure import (
     CustomerAddressRow, CustomerContactRow, CustomerNameRow, CustomerProjectRow, CustomerRow, CustomerUseRow, DismissedNameRow,
@@ -633,6 +633,51 @@ def test_a_shipment_packed_while_the_claim_is_undone(sessions, undo_first):
     assert _stands(sessions) == ([], ["Приборы"])
 
 
+@pytest.mark.parametrize("save_first", [True, False])
+@pytest.mark.parametrize("known", [True, False])
+def test_a_shipment_packed_while_its_project_is_saved_for_another_customer(sessions, known, save_first):
+    """На проекте уже другой заказчик: карточку просто сохраняют, а отправку в это время упаковывают. Сохранение первым — ссылки нет ни у
+    карточки, ни у отправки; упаковка первой — отправка уже бумага и остаётся как есть. Текст прежний."""
+    mine = UUID(_alone(sessions, create_customer, {"name": "ООО «Ромашка»"}).id)
+    _project(sessions, "Ромашка")
+    _saved()(SqlAlchemyShippingUnitOfWork(sessions))
+    shipment_id = uuid4()
+    with sessions() as session:
+        good = session.scalar(select(FinishedGoodRow))
+        good.accepted = 5
+        session.add(ShipmentRow(**{**SHIPMENT, "id": shipment_id, "number": "ОТГ-1", "customer": "", "contact": "Иванов Иван", "tk_note": ""}))
+        session.flush()
+        session.add(ShipmentLineRow(id=uuid4(), shipment_id=shipment_id, finished_good_id=good.id, position=0, project="901К.1", item_index="КБ1",
+                                    article="A", name="Жгут", requested=1, picked=0, unit="шт"))
+        value = session.scalar(select(CustomerUseRow.id).where(CustomerUseRow.kind == "contact"))
+        session.commit()
+    sort_value(mine, value, 1, "added", BY, SqlAlchemyShippingUnitOfWork(sessions))
+    if known:
+        _alone(sessions, create_customer, {"name": "АО «Василёк»"})
+    with sessions() as session:
+        assert session.get(ShipmentRow, shipment_id).contact_id is not None
+        session.scalar(select(FinishedGoodRow)).customer = "АО «Василёк»"
+        version = session.get(ProjectAddresseeRow, "901К.1").version
+        session.commit()
+
+    def pack(uow):
+        with uow:  # как упаковка: под замком проекта, по прочитанной заново строке
+            uow.lock_projects(["901К.1"])
+            row = uow.session.get(ShipmentRow, shipment_id, populate_existing=True)
+            row.status, row.version = "Упакована", row.version + 1
+            uow.commit()
+
+    def save(uow):
+        return set_project_addressee(SetProjectAddresseeCommand("901К.1", {"note": "комментарий"}, version, BY.actor, NOW), uow)
+
+    results = race(sessions, *((save, pack) if save_first else (pack, save)))
+    assert not any(isinstance(result, HTTPException) for result in results), results
+    with sessions() as session:
+        row, card = session.get(ShipmentRow, shipment_id), session.get(ProjectAddresseeRow, "901К.1")
+        assert (row.status, row.contact, row.customer_id, row.contact_id is None) == ("Упакована", "Иванов Иван", None if save_first else mine, save_first)
+        assert (card.contact, card.contact_id) == ("Иванов Иван", None)
+
+
 def test_two_twins_take_one_project(sessions):
     """Проект подходит двоим, и двое менеджеров отдают его разным: чей первый — тот и держит, второму — отказ с именем."""
     first, second = [UUID(_alone(sessions, create_customer, {"name": "ООО «Ирис»", "inn": inn}).id) for inn in (INN, "7700000023")]
@@ -834,6 +879,59 @@ def test_a_card_retyped_while_its_value_is_sorted(sessions, card_first):
         assert card.shipping_point == "г. Тула, ул. Другая, д. 4" or isinstance(card.address_id, UUID)
         if "Другая" in card.shipping_point:
             assert (card.address_id, card.address_value_id) == (None, None)
+
+
+def _gathered_two(sessions):
+    """Заказчик накопил адрес и получателя одной карточкой: (заказчик, решения «добавить» об обоих)."""
+    owner = UUID(create_customer({"name": "ООО «Ромашка»"}, BY, SqlAlchemyShippingUnitOfWork(sessions)).id)
+    _project(sessions, "Ромашка")
+    set_project_addressee(SetProjectAddresseeCommand("901К.1", {"shipping_point": "г. Тула, ул. Мира, д. 1", "contact": "Иванов Иван"}, 0, BY.actor, NOW),
+                          SqlAlchemyShippingUnitOfWork(sessions))
+    with sessions() as session:
+        values = list(session.scalars(select(CustomerUseRow).order_by(CustomerUseRow.kind)))
+    assert [(row.customer_id, row.kind) for row in values] == [(owner, "address"), (owner, "contact")]
+    return owner, [Decision(row.id, 1, "added", fields={"main": True}) for row in values]
+
+
+def _settled(sessions):
+    with sessions() as session:
+        card = session.get(ProjectAddresseeRow, "901К.1")
+        return (sorted(session.scalars(select(CustomerUseRow.version))), len(list(session.scalars(select(CustomerAddressRow)))),
+                (card.address_id is not None, card.contact_id is not None))
+
+
+def test_two_managers_save_one_sorting(sessions):
+    """Оба прислали весь разбор: записан один, второму — отказ целиком."""
+    owner, decisions = _gathered_two(sessions)
+    first, second = race(sessions, lambda uow: sort_values(owner, decisions, BY, uow), lambda uow: sort_values(owner, decisions, BY, uow))
+    assert not isinstance(first, HTTPException) and isinstance(second, HTTPException) and second.status_code == 409, (first, second)
+    assert _settled(sessions) == ([2, 2], 1, (True, True))
+
+
+@pytest.mark.parametrize("sorting_first", [True, False])
+@pytest.mark.parametrize("other", ["one_value", "card", "archive"])
+def test_a_sorting_meets_another_writer(sessions, other, sorting_first):
+    """Пока сохраняют разбор, одно из значений убирают, карточку переписывают или заказчика убирают в архив: взаимной блокировки нет, а
+    проигравший разбор не записан и наполовину."""
+    owner, decisions = _gathered_two(sessions)
+
+    def settle(uow):
+        return sort_values(owner, decisions, BY, uow)
+
+    def meet(uow):
+        return {"one_value": lambda: sort_value(owner, decisions[1].value_id, 1, "hidden", BY, uow), "archive": lambda: archive_customer(owner, 1, True, BY, uow),
+                "card": lambda: set_project_addressee(SetProjectAddresseeCommand("901К.1", {"shipping_point": "г. Тула, ул. Другая, д. 4"}, 1, BY.actor, NOW), uow)}[other]()
+
+    results = race(sessions, *((settle, meet) if sorting_first else (meet, settle)))
+    assert not isinstance(results[0], HTTPException), results
+    assert not isinstance(results[1], HTTPException) or results[1].status_code == 409, results[1].detail
+    done = not isinstance(results[0 if sorting_first else 1], HTTPException)
+    with sessions() as session:
+        decided = {row.kind: row.decision for row in session.scalars(select(CustomerUseRow)) if row.value != "г. Тула, ул. Другая, д. 4"}
+        records = len(list(session.scalars(select(CustomerAddressRow))))
+        card = session.get(ProjectAddresseeRow, "901К.1")
+        assert "Другая" not in card.shipping_point or card.address_id is None
+    assert (decided["address"], records) == (("added", 1) if done else (None, 0)), (other, results)
 
 
 @pytest.mark.parametrize("head_first", [True, False])

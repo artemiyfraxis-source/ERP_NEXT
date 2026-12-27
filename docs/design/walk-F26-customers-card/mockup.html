@@ -1,0 +1,41 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Карточка заказчика — разбор одним сохранением, 27.12.2026</title>
+<!-- Данные выдуманы. Состояния: #ten — десять накопленных, #empty — пустая карточка, #archive — вопрос об основном. -->
+<link rel="stylesheet" href="../../../frontend/src/styles.css"><link rel="stylesheet" href="../../../frontend/src/customers.css">
+<style>
+body{margin:0;background:var(--background)}.dialog-overlay{position:fixed;inset:0;display:grid;place-items:center}
+.win{width:min(96vw,max(72rem,66vw));max-height:92vh;display:flex;flex-direction:column;background:var(--card);border-radius:12px;overflow:hidden}
+.win .cust-body{overflow:auto}.t{width:100%;border-collapse:collapse;font-size:13px}.fr{border:1px solid var(--border);border-radius:12px;overflow:hidden}
+.t th{text-align:left;font-size:12px;font-weight:600;color:var(--table-head-fg);background:var(--table-head);padding:9px 12px;white-space:nowrap}
+.t td.w,.t th{overflow-wrap:normal}
+.t td{white-space:normal;overflow-wrap:anywhere;min-width:0;padding:4px 12px;border-top:1px solid var(--ln-blue-1);height:32px}.t tr:nth-child(even) td{background:var(--table-zebra)}.t .n{text-align:right;font-variant-numeric:tabular-nums}.t td.w{white-space:nowrap;width:1%}
+.t tr.ask td{background:color-mix(in srgb,var(--chip-warning-bg) 45%,transparent)}
+.dec{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--card)}.dec button{border:0;border-left:1px solid var(--border);background:none;padding:3px 10px;font-size:13px;color:var(--muted-foreground);white-space:nowrap}
+.dec button:first-child{border-left:0}.dec .on{background:color-mix(in srgb,var(--primary) 14%,var(--card));color:var(--primary);font-weight:600}
+.why{color:var(--muted-foreground)}.ask .why{color:var(--chip-warning-fg)}.l{color:var(--primary);white-space:nowrap}
+.cust-foot .sp{flex:1}.p2{display:none}
+@media(max-width:1700px){.c-pr{display:none}.t th,.t td{padding-left:8px;padding-right:8px}}@media(max-width:1300px){.c-n,.c-d{display:none}}
+@media(max-width:640px){.win{width:100vw;height:100vh;max-height:none;border-radius:0}.t thead{display:none}.t,.t tbody{display:block}.t tr{display:grid;gap:6px;padding:10px 12px;border-top:1px solid var(--border)}.t td{display:block;border:0;padding:0;height:auto;width:auto!important;background:none!important}.dec{display:flex}.dec button{flex:1;padding:10px 4px}.t tr.ask{background:color-mix(in srgb,var(--chip-warning-bg) 45%,transparent)}.t .w.e{display:none}.cust-foot .primary,.cust-foot .secondary{flex:1 1 100%}}
+@media(pointer:coarse){.dec button{min-height:40px}}
+</style></head><body><div id="a"></div><script>
+const D=(k,i)=>`<span class="dec">${(k==="ТК"?["По умолчанию","Убрать"]:["Добавить","То же, что","Убрать"]).map((x,n)=>`<button class="${n===i?"on":""}">${x}</button>`).join("")}</span>`;
+const V=[["г. Тула, ул. Примерная, д. 5","Адрес","",4,"24.12.2026","921К.3",0,"станет основным"],
+["Тульская обл., г. Тула, ул. Примерная, д. 5, склад 2, въезд со двора через проходную № 3, пропуск заказывать за сутки","Адрес","",1,"11.12.2026","921К.1",0,""],
+["тула примерная 5","Адрес","",1,"27.10.2026","920К.1",1,"г. Тула, ул. Примерная, д. 5"],
+["г. Тула, ул. Примерная, д. 5, спросить на вахте","Адрес","",1,"02.10.2026","918К.2",-1,"Решите сами: похожий адрес уже есть"],
+["Самовывоз","Адрес","",3,"27.10.2026","920К.1",2,"это способ доставки"],
+["Берёзкин Олег Иванович","Получатель","+7 900 555-20-01",4,"24.12.2026","921К.3",0,"станет основным"],
+["О. Берёзкин","Получатель","+7 900 555-20-01",1,"11.12.2026","921К.1",1,"Берёзкин Олег Иванович — тот же телефон"],
+["Лютикова Анна","Получатель","+7 900 555-20-01",1,"02.10.2026","918К.2",-1,"Решите сами: телефон тот же, имя другое"],
+["СДЭК","ТК","",4,"24.12.2026","921К.3",0,"станет ТК по умолчанию"],["Деловые линии","ТК","",1,"11.12.2026","921К.1",1,"ТК по умолчанию — СДЭК"]];
+const facts=(o)=>`<div class="cust-strip"><dl class="cust-facts">${o.map(([a,b,k])=>`<div><dt>${a}</dt><dd class="${k?"":"dim"}">${b}</dd></div>`).join("")}</dl>${window.next||""}</div>`;
+const tabs=`<div class="seg-tabs"><button class="on">Карточка</button><button>История</button></div>`;
+const head=(n)=>`<header class="cust-head"><div class="cust-title"><h2>${n}</h2><p>Справочники · Заказчики</p></div><button class="secondary">Изменить…</button><button class="cust-x">×</button></header>`;
+const block=(t,n,b,x="")=>`<section class="cust-block"><div class="cust-block-head"><h3>${t}</h3><span class="page-count">${n}</span>${x}</div>${b}</section>`;
+const card=()=>`<div class="win">${head("ООО «Берёзка»")}<div class="cust-body">${facts([["ИНН",'без ИНН <span class="l">Вписать…</span>',0],["КПП","—",0],["Проверка",'не проверен <span class="l">Отметить</span>',0],["Способ доставки","не задан",0],["ТК по умолчанию","не задана",0],["Отправок","6",1],["Последняя отправка","24.12.2026",1]])}${tabs}
+${block("Не разобрано",10,`<div class="fr"><table class="t"><thead><tr><th>Накопленное значение</th><th>Вид</th><th>Телефон</th><th class="n c-n">Раз</th><th class="c-d">Последний раз</th><th class="c-pr">Проект</th><th>Решение</th><th>Что будет</th></tr></thead><tbody>${V.map(v=>`<tr class="${v[6]<0?"ask":""}"><td><b style="font-weight:600">${v[0]}</b></td><td class="w">${v[1]}</td><td class="w ${v[2]?"":"e"}">${v[2]||"—"}</td><td class="w n c-n e">${v[3]}</td><td class="w c-d e">${v[4]}</td><td class="w c-pr l">${v[5]}</td><td class="w">${D(v[1],v[6])}</td><td><span class="why">${v[7]}</span>${v[6]===1&&v[1]!=="ТК"?' <span class="l">Другая…</span>':v[6]===0&&v[1]!=="ТК"?' <span class="l">Исправить…</span>':""}</td></tr>`).join("")}</tbody></table></div>`,'<span class="why" style="font-size:13px">Решения предложены, поправьте, где не так. Записываются кнопкой «Сохранить разбор»</span>')}
+${block("Адреса",0,'<p class="cust-none">Адресов нет: добавьте из накопленного выше или нажмите «+ Адрес»</p>','<button class="secondary small">+ Адрес</button>')}</div>
+<footer class="cust-foot"><button class="link-button cust-inline tone-danger">В архив…</button><span class="sp"></span><span class="why">Без решения: 2 · ещё не разобраны: 31 из 41</span><button class="secondary">Сохранить и следующий →</button><button class="primary">Сохранить разбор · 8</button></footer></div>`;
+const empty=()=>{window.next='<div class="cust-next"><button class="primary">Вписать ИНН…</button></div>';return `<div class="win">${head("ООО «Лютик»")}<div class="cust-body">${facts([["ИНН","без ИНН",0],["КПП","—",0],["Проверка",'не проверен <span class="l">Отметить</span>',0],["Способ доставки","не задан",0],["ТК по умолчанию","не задана",0],["Отправок","0",1],["Последняя отправка","—",0]])}${tabs}${block("Адреса",0,'<p class="cust-none">Адресов нет: нажмите «+ Адрес»</p>','<button class="secondary small">+ Адрес</button>')}${block("Получатели",0,'<p class="cust-none">Получателей нет: нажмите «+ Получатель»</p>','<button class="secondary small">+ Получатель</button>')}</div><footer class="cust-foot"><button class="link-button cust-inline tone-danger">В архив…</button><span class="sp"></span><span class="why">Ещё не разобраны: 32 из 41</span><button class="secondary">Следующий →</button></footer></div>`};
+const archive=()=>`<div class="win" style="width:min(96vw,520px);padding:20px;gap:12px"><h2 style="margin:0;font-size:18px">Убрать основной адрес в архив?</h2><p style="margin:0;font-size:14px">г. Тула, ул. Примерная, д. 5. В новые отправки он больше не предлагается, прежние отправки остаются как есть.</p><div style="font-size:14px"><b>Основным станет</b><div class="cust-pick" style="margin-top:6px"><label><input type="radio" checked> г. Клин, ул. Опытная, д. 14</label><label><input type="radio"> г. Тверь, ул. Новая, д. 9</label></div></div><div class="form-actions" style="display:flex;justify-content:flex-end;gap:8px"><button class="secondary">Отмена</button><button class="primary danger">Убрать в архив</button></div></div>`;
+document.getElementById("a").innerHTML=`<div class="dialog-overlay">${({"#empty":empty,"#archive":archive}[location.hash]||card)()}</div>`;
+</script></body></html>

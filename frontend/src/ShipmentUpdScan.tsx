@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { nextPress } from "./actionOutcomes";
 import { ApiError, failureText, shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
 import { PageWindow } from "./PageWindow";
 import { useCanAct, useCanScan } from "./rights";
 import { ScanDeviceLine } from "./ScanAgent";
 import { ScanReadingLines, useScanReread } from "./scanReread";
 import { NOTHING, ServerSaid, serverWords, type Result } from "./ServerSaid";
+import type { Report } from "./ShipmentCard";
 import { shipmentTitle } from "./shipmentTitle";
-import { layUpdAnswer, StaleShipment } from "./updSheets";
+import { heldWords, laySeenAnswer, seenUpd, StaleShipment, type HeldValue } from "./updSheets";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
 import { HandKey } from "./VnaHandKey";
@@ -19,12 +21,15 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
   /** Отправку изменили на другом ПК: карточка перечитывает её сразу. */
   onStale: () => Promise<void> | void;
   /** Окно закрыли, пока УПД вносилась: чем кончилось, говорит карточка. */
-  onLate: (outcome: { error: string } | Result) => void;
+  onLate: Report;
 }) {
   const title = shipmentTitle(shipment);
   // Каждая страница кладёт документ заново — поверх версии из прошлого ответа.
   const latest = useRef(shipment);
   if (shipment.version > latest.current.version) latest.current = shipment;
+  // С чем открыли сканирование: что с тех пор изменили на другом ПК, без ответа человека не заменяется. Меняет её только
+  // удачная запись — не отказ, не «Отмена» и не следующий лист.
+  const seen = useRef(seenUpd(shipment));
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const [applying, setApplying] = useState(false);
@@ -38,23 +43,31 @@ export function ShipmentUpdScan({ shipment, close, onApplied, onStale, onLate }:
   const ask = (typed: string, found: string) => confirm({ title: `Заменить № УПД на «${found}»?`,
     text: `В отправке записан «${typed}», в документе «${found}». «Отмена» оставит «${typed}».`, action: `Заменить на «${found}»` });
 
+  const askHeld = (changes: HeldValue[]) => confirm({ title: "Заменить то, что внесли, пока вы сканировали?",
+    text: <>{changes.map((change) => <div key={change.field}>{heldWords(change)}</div>)}</>, action: "Заменить", danger: true });
+
   const apply = async (answer: WarehouseReceiptScan) => {
     if (!live.current) return;  // окно закрыли, пока документ читался: отправку не трогаем
     setApplying(true); setError(""); setResult(NOTHING); setWaiting(null); setRefused(false);
+    const press = nextPress();
     try {
       const typed = latest.current.upd_number.trim();
-      const saved = await layUpdAnswer(latest.current, answer, ask, false, () => live.current);
-      if (!saved) return;
+      const saved = await laySeenAnswer(latest.current, answer, seen.current, ask, askHeld, () => live.current);
+      if (!saved) {
+        if (live.current) { setError("Скан не внесён: УПД отправки осталась как есть"); setWaiting(answer); }
+        return;
+      }
       latest.current = saved.shipment;
+      seen.current = seenUpd(saved.shipment);
       onApplied(saved.shipment);
       const done = { done: !saved.found ? "Скан УПД приложен, № в документе не найден — впишите его в карточке" : saved.kept ? `Скан УПД приложен, № оставлен прежний — ${typed || saved.shipment.upd_number}`
         : `УПД № ${saved.found} внесён${saved.invoice ? `, № счёта ${saved.invoice} — в проект` : ""}`, said: serverWords(saved) };
-      if (live.current) setResult(done); else onLate(done);
+      if (live.current) setResult(done); else void onLate(done, press);
     } catch (reason) {
       const stale = reason instanceof StaleShipment || (reason instanceof ApiError && reason.status === 409);
       if (stale) await onStale();
       const words = stale ? new StaleShipment().message : failureText(reason, "Не удалось приложить УПД");
-      if (!live.current) { onLate({ error: `УПД со скана: ${words}` }); return; }
+      if (!live.current) { void onLate({ error: `УПД со скана: ${words}` }, press); return; }
       const byServer = !stale && reason instanceof ApiError && reason.status < 500;
       setError(byServer ? `${words}. Скан не внесён: следующая страница начнёт документ заново` : words);
       if (byServer) setRefused(true); else setWaiting(answer);

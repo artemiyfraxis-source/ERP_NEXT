@@ -4,7 +4,8 @@
   scan_file}` → the receipt + `found` (true — an open delivery of the same supplier, № УПД and date on that warehouse,
   started within 24 h, is returned instead of a second one); `PUT /api/stock/receipts/{id}` the same + `version` → the receipt (409 — stale version);
   `GET /api/stock/receipts?limit=20` → `{receipts}` newest first, each with
-  `continuable` (open — started within 24 h — and not finished: a read УПД scan whose every line is on stock); `GET /api/stock/receipts/{id}` → `{receipt, lots}`.
+  `continuable` (open — started within 24 h — and not finished: a read УПД scan whose every line is on stock); `GET /api/stock/receipts/{id}` → `{receipt, lots}`
+  (`receipt.scan_edo` — its document is an ЭДО file: nothing to read again).
   A receipt: `{id, version, warehouse, supplier, invoice_number, invoice_date, upd_number, upd_date, purpose,
   scan_file, created_at, created_by, lots_count}`; dates ГГГГ-ММ-ДД or null.
 - `POST /api/stock/receipts/{id}/accept` — one line → `{lot, label_job_id, label_error}` (`labels: 0` — no label job,
@@ -63,6 +64,7 @@ from .receipts_application import (
     receipt_with_lots,
     recent_receipts,
     scan_file,
+    scan_is_edo,
     update_receipt,
 )
 
@@ -253,7 +255,7 @@ def receipt(
 ) -> dict:
     found, lots = _checked(lambda: receipt_with_lots(uow_factory(), receipt_id))
     earlier = _checked(lambda: receipt_earlier(uow_factory(), receipt_id))
-    return {"receipt": receipt_dict(found, len(lots)), "lots": [_lot(lot, found) for lot in lots], "earlier": _earlier(earlier)}
+    return {"receipt": {**receipt_dict(found, len(lots)), "scan_edo": scan_is_edo(uow_factory(), found.scan_file)}, "lots": [_lot(lot, found) for lot in lots], "earlier": _earlier(earlier)}
 
 
 @router.post("/receipts/learning-preview")

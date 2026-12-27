@@ -53,9 +53,8 @@ it("слова сервера нигде не склеены в строку", (
   expect(screens.filter(([, text]) => glued(text)).map(([name]) => name)).toEqual([]);
 });
 
-it("молчать о словах при сохранении отправки может только трек в окне упаковки: шапку он не меняет", () => {
-  expect(screens.filter(([, text]) => /\bsaveShipment\([^;]*\(\) => undefined\)/.test(text)).map(([name]) => name)).toEqual(["PackWindow.tsx"]);
-  expect(count(files["PackWindow.tsx"], /saveShipment\(shipment, \{ track_number: track \}, \{\}, \(\) => undefined\)/g)).toBe(1);
+it("молчать о словах при сохранении отправки не может никто", () => {
+  expect(screens.filter(([, text]) => /\bsaveShipment\([^;]*\(\) => undefined\)/.test(text)).map(([name]) => name)).toEqual([]);
 });
 
 it("охрана ловит то, что ловить должна", () => {

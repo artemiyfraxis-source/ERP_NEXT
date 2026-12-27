@@ -118,3 +118,16 @@ def shipment_records(uow: Any, records: Mapping[str, UUID | None], text: Mapping
     kept = {name: records.get(name) if key in rows and rows[key].customer_id == customer_id else None
             for key in KINDS for name in (key, MARKS[key])}
     return kept, customer_id if any(kept[key] for key in KINDS) else None
+
+
+TAKEN = "card_record_ids"  # деталь журнала отправки: {колонка: номер записи}
+
+
+def taken_from_card(uow: Any, shipment: Any, before: Any = None) -> dict:
+    """Для журнала отправки: какие её ссылки те же, что в карточке проекта или доставке её КБ, — взяты оттуда, а не выбраны в
+    самой отправке. `before` — отправка до добавления КБ: в счёт только новые ссылки. Читает `SqlAlchemyCustomerDirectory.taken_from_card`."""
+    held = {key: getattr(shipment, key) for key in KINDS if getattr(shipment, key) not in (None, getattr(before, key, None))}
+    sources = [source for line in shipment.lines for source in (
+        uow.addressees.get(line.project), uow.item_addressees.get(line.project, line.item_index)) if source is not None] if held else []
+    taken = {key: str(record_id) for key, record_id in held.items() if any(getattr(source, key) == record_id for source in sources)}
+    return {TAKEN: taken} if taken else {}

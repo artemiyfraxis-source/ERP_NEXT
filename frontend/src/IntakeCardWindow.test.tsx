@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasUnsaved, useUnsavedGuard } from "./EditSection";
-import { useOutcomes, type Outcomes } from "./actionOutcomes";
+import { nextPress, useOutcomes, type Outcomes } from "./actionOutcomes";
 import { IntakeCardWindow } from "./IntakeCardWindow";
 import { setRightsPrincipal } from "./rights";
 
@@ -597,7 +597,7 @@ const S1 = { id: "s1", title: "900К.1 · КБ2 · PL900К.1-1" };
 
 it("INT-06: отказ и успех действия экрана видны в самой карточке", () => {
   let next: Parameters<Outcomes["tell"]>[2] = { error: "Отгрузка изменилась" };
-  render(<OnPage value={shipment()} tell={({ tell }) => tell("ship:s1", S1, next)} />);
+  render(<OnPage value={shipment()} tell={({ tell }) => tell("ship:s1", S1, next, nextPress())} />);
   const dialog = within(screen.getByRole("dialog"));
   fireEvent.click(screen.getByRole("button", { name: "ответ экрану", hidden: true }));
   expect(dialog.getByRole("alert")).toHaveTextContent("Отгрузить: Отгрузка изменилась");
@@ -610,7 +610,7 @@ it("INT-06: отказ и успех действия экрана видны в
 
 it("INT-06: отказ стоит, пока своё действие не удастся или его не закроют: ни правка на месте, ни чужое действие его не снимают", async () => {
   const packed = shipment({ status: "Упакована", shipped_at: null, track_number: "", missing_ship: ["трек-номер"], missing_ship_codes: ["track_number"], ready_for_track: true });
-  render(<OnPage value={packed} tell={({ tell }) => tell("ship:s1", S1, { error: "Отгрузка изменилась" })} />);
+  render(<OnPage value={packed} tell={({ tell }) => tell("ship:s1", S1, { error: "Отгрузка изменилась" }, nextPress())} />);
   fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input).endsWith("/cancel") ? json({ detail: "Заявку уже отгружают" }, 409) : json({ shipment: { ...packed, version: 6, track_number: "1048822031" } }));
   fireEvent.click(screen.getByRole("button", { name: "ответ экрану", hidden: true }));
   openMenu();
@@ -630,7 +630,7 @@ it("INT-06: отказ стоит, пока своё действие не уд�
 
 it("ожидание отказывает своим действием и чужого отказа не закрывает", async () => {
   fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input).includes("/lines/") ? new Promise<Response>(() => undefined) : json({ shipment: shipment() }));
-  render(<OnPage value={short({ lines: [line({ requested: "15", picked: "5", shortage: "10" })] })} tell={({ tell }) => tell("ship:s1", S1, { error: "Отгрузка изменилась" })} />);
+  render(<OnPage value={short({ lines: [line({ requested: "15", picked: "5", shortage: "10" })] })} tell={({ tell }) => tell("ship:s1", S1, { error: "Отгрузка изменилась" }, nextPress())} />);
   fireEvent.click(screen.getByRole("button", { name: "Изменить: Заказано КБ2" }));
   const input = screen.getByLabelText("Заказано КБ2");
   fireEvent.change(input, { target: { value: "20" } });
