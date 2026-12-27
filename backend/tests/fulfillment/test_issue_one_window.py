@@ -247,8 +247,8 @@ def test_five_of_twenty_then_the_last_fifteen(shop):
 
 
 def test_all_twenty_as_a_portion_and_as_a_whole_write_off_the_same(shop):
-    """«Выдать на N шт» со всеми 20 и «Выдать целиком» списывают одно и то же; в журнале это разные события, и только
-    «КБ выдана» заводит планированию «Задание можно запускать» (`arbiter.RULES`)."""
+    """«Выдать на N шт» со всеми 20 и «Выдать целиком» списывают одно и то же; в журнале это разные события.
+    «Задание можно запускать» заводят оба (`tests/workflows/test_launch_signal.py`)."""
     kit = _portioned(shop)
     twin = shop.copy()
 
