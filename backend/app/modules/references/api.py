@@ -470,6 +470,7 @@ def import_supplymap_technology_snapshot(
             source_sheet=item.source_sheet,
             sort_key=item.sort_key,
             fields=item.fields,
+            sheet_row=item.sheet_row,
         ) for item in snapshot.records),
         actor=principal.actor,
         now=now,

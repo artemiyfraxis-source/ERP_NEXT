@@ -17,7 +17,7 @@ from app.modules.references import application, importers
 from app.modules.references.cable_structure import HookupWire
 from app.modules.references.cables import cable_mark
 from app.modules.references.domain import ReferenceValidationError, TechOperationRecord, TechOperationTab, wire_row_keys
-from app.modules.references.importers import RESPELLED_REASON, import_hookups
+from app.modules.references.importers import import_hookups
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork, WireRecordRow, WireTwinError
 from app.modules.references.load_mirror import ACTOR, MirrorLoadError, default_source, load_mirror
 from tests.references.legacy_rows import plant
@@ -196,12 +196,24 @@ def test_a_mirror_line_whose_wire_the_erp_has_is_passed_over_and_the_rest_loads(
     assert _checked(uow.session_factory) == 2
 
 
-def test_two_lines_of_one_wire_in_the_mirror_stop_the_reload_named_and_nothing_is_lost(tmp_path, uow):  # noqa: F811
+@pytest.mark.parametrize(("lines", "said"), [
+    (("НВ-4 0,20", "НВ-4 0,35", "НВ-4 0.20"), "две строки одной марки и цвета — строка 2: «НВ-4 0,20» и строка 4: «НВ-4 0.20» без цвета"),
+    (("НВ-4 0,20", "-", "НВ-4 0,35", " – - ", "--"), "нет марки — строка 3: «-»; строка 6: «--»"),  # a dash of a text («–») is a sign, not a hyphen
+    (("НВ-4 0,20", "", ""), "две строки одной марки и цвета — строка 3: марка пустая, «монтажный» и строка 4: марка пустая, «монтажный» без цвета"),
+])
+def test_a_bad_line_of_the_mirror_stops_the_reload_named_by_its_row_and_nothing_is_lost(tmp_path, uow, lines, said):  # noqa: F811
     load_mirror(_mirror(tmp_path / "a", prov=_sheet("НВ-4 0,20", "НВ-4 0,35")), uow, dry_run=False, now=NOW)
     before = _stored(uow.session_factory)
-    with pytest.raises(MirrorLoadError, match="«НВ-4 0,20» и «НВ-4 0.20» без цвета"):
-        load_mirror(_mirror(tmp_path / "b", prov=_sheet("НВ-4 0,20", "НВ-4 0.20")), uow, dry_run=False, now=NOW)
+    with pytest.raises(MirrorLoadError) as stopped:
+        load_mirror(_mirror(tmp_path / "b", prov=_sheet(*lines)), uow, dry_run=False, now=NOW)
+    assert str(stopped.value) == f"В таблице проводов {said}. Исправьте таблицу — ничего не загружено"
     assert _stored(uow.session_factory) == before
+
+
+def test_one_line_with_an_empty_mark_loads_as_before(tmp_path, uow):  # noqa: F811
+    """Its first filled cell is its name, as every reader of the base takes it (`cable_mark`)."""
+    load_mirror(_mirror(tmp_path, prov=_sheet("НВ-4 0,20", "")), uow, dry_run=False, now=NOW)
+    assert sorted(mark for _fields, mark, _color in _stored(uow.session_factory).values()) == ["монтажный", "нв40.20"]
 
 
 # --- the file of the база проводов ---
@@ -240,7 +252,7 @@ def test_a_size_the_base_has_under_another_spelling_is_refused_and_the_rest_load
         uow.cable_structure.save_hookup(HookupWire.create(mark="МГТФ 0.5", series="МГТФ", gauge_id=other.id), NOW)
         uow.commit()
     report = import_hookups(uow, _wires_file(("МГТФ 0,5", "20", 0.5), ("МГТФ 0,05", "30", 0.05)), ACTOR, NOW)
-    assert report.created == ["МГТФ 0,05"] and report.refused == [{"key": "МГТФ 0,5", "reason": RESPELLED_REASON}], gauges
+    assert report.created == ["МГТФ 0,05"] and report.refused == [{"key": "МГТФ 0,5", "reason": "в «Монтажных проводах» есть «МГТФ 0.5» — та же марка в другом написании, вторую не создаю"}], gauges
     assert _colours(uow.session_factory) == [("МГТФ 0,05", ""), ("МГТФ 0.5", "")] and _checked(uow.session_factory) == 2
 
 

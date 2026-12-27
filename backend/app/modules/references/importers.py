@@ -608,9 +608,9 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
             if gauge is not None:
                 index.setdefault((series, gauge.id), []).append(record)
         known_keys = {cable_key(cable_mark(record)) for record in records}
-        # mark × colour of every монтажный row, the archived and the ones this load adds among them: the file finds its rows by
+        # mark × colour → the mark as written, of every монтажный row, the archived and the ones this load adds among them: the file finds its rows by
         # series and size, a row it cannot see («АУД 0.5» beside «АУД 0,5») still has its colour — the base takes no second one
-        taken = {wire_twin_key(record.fields, cable_mark(record)) for record in records if record.cable_kind == CableKind.WIRE.value}
+        taken = {wire_twin_key(record.fields, cable_mark(record)): cable_mark(record) for record in records if record.cable_kind == CableKind.WIRE.value}
 
         for series in seed.series:
             for size in series.sizes:
@@ -627,8 +627,8 @@ def import_hookups(uow: UnitOfWork, payload: object, actor: Actor, now: datetime
                     if fill_empty:
                         report.refused.append({"key": size.mark, "reason": FILL_EMPTY_NO_ROW})
                         continue
-                    if cable_twin_key(size.mark) in {mark for mark, _color in taken}:
-                        report.refused.append({"key": size.mark, "reason": RESPELLED_REASON})
+                    if there := next((mark for (key, _color), mark in taken.items() if key == cable_twin_key(size.mark)), ""):
+                        report.refused.append({"key": size.mark, "reason": f"в «Монтажных проводах» есть «{there}» — та же марка в другом написании, вторую не создаю"})
                         continue
                     _create(series, size, gauge, by_id, uow, now, report, taken)
                     continue
@@ -723,7 +723,7 @@ def _archived_colours_follow(record: TechOperationRecord, cells: Mapping[str, st
 
 
 def _create(series: SeedSeries, size: SeedSize, gauge: WireGauge, by_id: Mapping, uow: UnitOfWork, now: datetime,
-            report: ImportReport, taken: set[tuple[str, str]]) -> None:
+            report: ImportReport, taken: dict[tuple[str, str], str]) -> None:
     """A size no БД.ПРОВ row has: a new row (edited in ERP — a mirror reload keeps it) in its list (the rule — a single
     core of a series of the база is монтажный) with that list's columns, and its structure."""
     fields = {"Марка": size.mark, TYPE_FIELD: "монтажный", SECTION_FIELD: shown(size.section_mm2),
@@ -738,7 +738,7 @@ def _create(series: SeedSeries, size: SeedSize, gauge: WireGauge, by_id: Mapping
                                             edited_in_erp=True, cable_kind=kind.value)
         uow.tech_operations.save(record)
         if kind == CableKind.WIRE:
-            taken.add(wire_twin_key(record.fields, size.mark))
+            taken[wire_twin_key(record.fields, size.mark)] = size.mark
     wire = _hookup(size.mark, None, parse_hookup(size.mark, fields, list(by_id.values())), gauge, series, size)
     uow.cable_structure.save_hookup(wire, now)
     report.created.append(size.mark)
@@ -746,12 +746,12 @@ def _create(series: SeedSeries, size: SeedSize, gauge: WireGauge, by_id: Mapping
 
 
 def _color_rows(rows: Sequence[TechOperationRecord], size: SeedSize, uow: UnitOfWork, report: ImportReport,
-                taken: set[tuple[str, str]], archived: Set[str] = frozenset()) -> None:
+                taken: dict[tuple[str, str], str], archived: Set[str] = frozenset()) -> None:
     """The colours the file gives a монтажный mark (`rows` — its rows, each one colour): a colour no row has goes into
     a row without a colour, else into a new row with the mark's values (owner 20.10.2026: «каждый цвет своя строка»).
     No row is deleted or recoloured. `fill_empty` creates no row and picks no colour for a row: the colours the mark
     lacks are only reported (`FILL_EMPTY_COLOR_ROWS`). `archived` — the colours of the mark whose row is in the archive:
-    they are had, no second row. `taken` — mark × colour of the whole base (`wire_twin_key`), kept up to date: a colour a row
+    they are had, no second row. `taken` — mark × colour of the whole base (`wire_twin_key` → the mark), kept up to date: a colour a row
     of another spelling of the mark has is had too."""
     if size.colors is None or not rows:
         return
@@ -766,7 +766,7 @@ def _color_rows(rows: Sequence[TechOperationRecord], size: SeedSize, uow: UnitOf
             report.refused.append({"key": mark, "reason": FILL_EMPTY_COLOR_ROWS})
         return
     for color in missing:
-        taken.add((twin, color_key(color)))
+        taken[(twin, color_key(color))] = mark
         if empty:
             row = empty.pop(0)
             updated = replace(row, fields={**row.fields, WIRE_COLOR_FIELD: color}, edited_in_erp=True)
@@ -783,8 +783,6 @@ def _color_rows(rows: Sequence[TechOperationRecord], size: SeedSize, uow: UnitOf
         uow.tech_operations.save(copy)
         report.changes_of(mark)[f"строка цвета «{color}»"] = ["", "добавлена"]
 
-
-RESPELLED_REASON = "в «Монтажных проводах» есть строка с этой маркой в другом написании — вторую не создаю"
 
 # --- rows into a table: POST /api/references/import/<table> (owner 12.10.2026: «парсить контакты, разъёмы вручную гемор») ---
 

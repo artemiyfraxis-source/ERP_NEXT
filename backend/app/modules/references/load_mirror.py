@@ -95,7 +95,7 @@ def mirror_dir(source: Path) -> Path:
 def _inputs(records) -> list[TechRecordInput]:
     return [TechRecordInput(
         tab=TechOperationTab(item.tab), display_text=item.display_text, search_text=item.search_text,
-        source_sheet=item.source_sheet, sort_key=item.sort_key, fields=item.fields,
+        source_sheet=item.source_sheet, sort_key=item.sort_key, fields=item.fields, sheet_row=item.sheet_row,
     ) for item in records]
 
 

@@ -71,7 +71,7 @@ class TechOperationRepository(Protocol):
     def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def lock_identities(self, scope: str, keys: Sequence[str]) -> None: ...  # the same, several keys in their order
     def part_twins(self, record: TechOperationRecord, *, live: bool) -> dict[UUID, set[str]]: ...  # the other rows, live or archived, of the terminal's parts → the keys shared
-    def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset(), deleted: tuple[TechOperationRecord, ...] = ()) -> SnapshotSkips: ...
+    def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset(), deleted: tuple[TechOperationRecord, ...] = (), sheet_rows: Mapping[UUID, int] = {}) -> SnapshotSkips: ...
     def metadata(self) -> dict | None: ...
 
 
@@ -150,6 +150,7 @@ class TechRecordInput:
     source_sheet: str
     sort_key: str
     fields: dict[str, str]
+    sheet_row: int = 0  # the row of the sheet; 0 — not known
 
 
 @dataclass(frozen=True)
@@ -320,6 +321,8 @@ def replace_snapshot_report(command: ReplaceSnapshotCommand, uow: UnitOfWork, *,
                     source_sheet=item.source_sheet, sort_key=item.sort_key, fields=_wire_fields(kind, fields, uow),
                     mirror_key=key, cable_kind=kind.value,
                 ) for fields in variants)
+        sheet_rows = {record.id: item.sheet_row for index, (item, _key) in enumerate(keyed) if item.sheet_row and isinstance(built[index], tuple)
+                      for record in built[index]}
         records = tuple(record for index in range(len(keyed))
                         for record in (built[index] if isinstance(built[index], tuple) else (built[index],)))
         deleted = uow.tech_operations.deleted_mirror_records(records) if command.preserve_erp_edits else ()
@@ -332,7 +335,7 @@ def replace_snapshot_report(command: ReplaceSnapshotCommand, uow: UnitOfWork, *,
             source_updated_at=command.source_updated_at, imported_at=command.now,
             preserve_erp_edits=command.preserve_erp_edits,
             keep_mirror_keys=frozenset((family_root(record.tab), record.mirror_key) for record in deleted if record.mirror_key),
-            deleted=deleted,
+            deleted=deleted, sheet_rows=sheet_rows,
         ) or SnapshotSkips({})
         details = {"schema_version": command.schema_version, "records": len(records)}
         if command.preserve_erp_edits:

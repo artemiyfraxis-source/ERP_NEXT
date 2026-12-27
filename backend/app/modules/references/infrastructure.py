@@ -7,6 +7,7 @@ from datetime import datetime
 import logging
 from decimal import Decimal
 import re
+from types import MappingProxyType
 from typing import Sequence
 from uuid import UUID, uuid4
 
@@ -345,6 +346,7 @@ class CoaxConnectorRecordRow(_ReferenceRecordRow):
 # Wires and cables (migration 0255): one table per cable base; no card CHECKs of their own (the shared table held none
 # for them — the stored `cable_kind` went in 0165, the kind follows the base). Unrelated to the structured
 # `hookup_wires` / `coax_cables` / `wire_gauges` (0089).
+_LINES_NAMED = 10  # lines of the wires sheet a refused reload names
 WIRE_UNIQUE = "uq_wire_records_mark_color"
 WIRE_KEY_LENGTH = WIRE_KEY_MAX + 40  # a preview's key carries the id of its row (`_wire_keys`)
 
@@ -570,6 +572,20 @@ def _wire_keys(_mapper, _connection, row: WireRecordRow) -> None:
         return
     session = sa_inspect(row).session
     row.mark_twin_key, row.color_key = mark, f"{color}#{row.id}" if session is not None and session.info.get(DRY_RUN) else color
+
+
+def wire_key_drift(session: Session) -> list[tuple[str, tuple[str, str], tuple[str, str]]]:
+    """(the wire's mark, its stored keys, the ones it should have) where they differ: SQL past the ORM has changed «Марка» or
+    «Цвет», and the UNIQUE lets a second row of that wire in — or `domain.wire_row_keys` has changed without a migration that
+    fills the columns anew. Counted in every snapshot of `app.db_integrity`."""
+    found = []
+    for row in session.execute(select(WireRecordRow.fields, WireRecordRow.display_text, WireRecordRow.mark_twin_key, WireRecordRow.color_key)
+                               .order_by(WireRecordRow.id)):
+        fields = row.fields if isinstance(row.fields, dict) else {}
+        mark = str(fields.get("Марка") or row.display_text or "").strip()  # `cables.cable_mark`
+        if (stored := (row.mark_twin_key, row.color_key)) != (wanted := wire_row_keys(fields, mark)):
+            found.append((mark, stored, wanted))
+    return found
 
 
 @event.listens_for(Session, "after_flush")
@@ -1366,8 +1382,9 @@ class SqlAlchemyTechOperationRepository:
             raise WireTwinError(record, error) from error
 
     def replace(self, records, *, schema_version, source_updated_at, imported_at, keep_tabs=(), preserve_erp_edits=False,
-                keep_mirror_keys=frozenset(), deleted=()) -> SnapshotSkips:
-        """`deleted` — the rows of the mirror whose record was deleted in ERP (`deleted_mirror_records`), not among `records`; `keep_mirror_keys` — their keys."""
+                keep_mirror_keys=frozenset(), deleted=(), sheet_rows=MappingProxyType({})) -> SnapshotSkips:
+        """`deleted` — the rows of the mirror whose record was deleted in ERP (`deleted_mirror_records`), not among `records`; `keep_mirror_keys` — their keys;
+        `sheet_rows` — a wire's id → its row of the sheet, to name it."""
         from . import equipment_identity as identity
         # Frozen pre-cutover snapshots must neither be overwritten nor deleted by any mirror.
         records = tuple(record for record in records if record.tab != TechOperationTab.MEASURING
@@ -1418,7 +1435,7 @@ class SqlAlchemyTechOperationRepository:
                 continue
             wanted.append((record, row))
         wanted, stay = self._without_kept_parts(wanted, (*passed, *deleted), rows, protected, of_erp)
-        wanted = self._without_kept_wires(wanted, [row for row in rows if row.id in protected], skipped)
+        wanted = self._without_kept_wires(wanted, [row for row in rows if row.id in protected], skipped, sheet_rows)
         unrefreshed = tuple(sorted({row_article(row.fields or {}) or row.display_text for row in stay}))
         retained = protected | {row.id for _, row in wanted if row is not None}
         gone = {row.id for row in rows if row.id not in retained}
@@ -1473,25 +1490,34 @@ class SqlAlchemyTechOperationRepository:
         return edited, dict(sorted(absent.items()))
 
     @staticmethod
-    def _without_kept_wires(wanted, kept, skipped):
+    def _without_kept_wires(wanted, kept, skipped, sheet_rows):
         """One row per mark × colour, by the key of the UNIQUE. A монтажный wire of the mirror whose mark × colour a row that stays
-        has (edited in ERP, archived) is left out and counted with the lines passed over for the ERP's own record; two of
-        them in the mirror itself stop the reload with both named, before anything is deleted."""
+        has (edited in ERP, archived) is left out and counted with the lines passed over for the ERP's own record. A line whose
+        mark is no mark («-»), or two lines of one mark × colour, stop the reload before anything is deleted, each named by its row."""
+        def named(record) -> str:
+            place = f"строка {sheet_rows[record.id]}: " if record.id in sheet_rows else ""
+            return place + (f"«{cable_mark(record)}»" if str(record.fields.get("Марка") or "").strip() else f"марка пустая, «{record.display_text}»")
+
         taken = {(row.mark_twin_key, row.color_key) for row in kept if isinstance(row, WireRecordRow)}
-        left, seen = [], {}
+        left, seen, nameless, twins = [], {}, {}, []
         for record, row in wanted:
             if record.tab == TechOperationTab.WIRE:
-                mark = cable_mark(record)
-                keys = wire_row_keys(record.fields, mark)
+                keys = wire_row_keys(record.fields, cable_mark(record))
                 if keys in taken:
                     family = family_root(record.tab).value
                     skipped[family] = skipped.get(family, 0) + 1
                     continue
-                if keys in seen:
-                    raise ReferenceValidationError(f"В таблице проводов две строки одной марки и цвета: «{seen[keys]}» и «{mark}» {wire_color_words(record.fields)}"
-                                                   " — оставьте одну, ничего не загружено")
-                seen[keys] = mark
+                if not keys[0]:
+                    nameless[sheet_rows.get(record.id, record.id)] = named(record)  # a line of several colours is named once
+                elif keys in seen:
+                    twins.append(f"{named(seen[keys])} и {named(record)} {wire_color_words(record.fields)}")
+                else:
+                    seen[keys] = record
             left.append((record, row))
+        problems = [f"{words} — {'; '.join(found[:_LINES_NAMED])}" + (f" и ещё {len(found) - _LINES_NAMED}" if len(found) > _LINES_NAMED else "")
+                    for words, found in (("нет марки", list(nameless.values())), ("две строки одной марки и цвета", twins)) if found]
+        if problems:
+            raise ReferenceValidationError(f"В таблице проводов {'; '.join(problems)}. Исправьте таблицу — ничего не загружено")
         return left
 
     @staticmethod

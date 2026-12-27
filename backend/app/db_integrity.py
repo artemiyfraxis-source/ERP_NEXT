@@ -122,10 +122,13 @@ _COUNT_LABELS = {
         "переводы в ГП, где отметка «отменён» не сходится с актом (отменён ⇔ штук акта на складе 0)",
     "terminal_keys_mismatch":
         "терминалы и наконечники, чьи ключи детали не равны ключам их артикулов, и ключи без строки",
+    "wire_keys_mismatch": "монтажные провода, чьи хранимые ключи марки и цвета не равны ключам их «Марки» и «Цвета»",
 }
 
 # «Одна деталь — одна действующая строка» (0276): ключ считает приложение (`technology.part_keys`), SQL его не знает.
 TERMINAL_KEYS = "terminal_article_keys"
+# «Одна марка и цвет — одна строка» (0284): ключи считает приложение (`references.domain.wire_row_keys`).
+WIRES = "wire_records"
 
 # Перевод ошибочного прихода в ГП (0259): Σ партий = штукам перевода (= штукам акта по составному ключу); отменён ⇔ у
 # каждой партии есть возврат.
@@ -375,6 +378,14 @@ def _invariants(connection: Connection, schema: _Schema) -> tuple[dict[str, int]
             details["terminal_keys_mismatch"] = [{"article": article, "stored": stored, "expected": expected} for article, stored, expected in drift[:_NAMED]]
         if pairs:
             details["terminal_archived_pairs"] = [{"archived": article, "other": other, "other_is_live": live} for article, other, live in pairs[:_NAMED]]
+
+    if schema.has(WIRES, "mark_twin_key", "color_key"):
+        from app.modules.references.infrastructure import wire_key_drift
+        with Session(connection) as session:
+            wires = wire_key_drift(session)
+        counts["wire_keys_mismatch"] = len(wires)
+        if wires:
+            details["wire_keys_mismatch"] = [{"mark": mark, "stored": stored, "expected": expected} for mark, stored, expected in wires[:_NAMED]]
 
     orphans = _foreign_key_orphans(connection, schema)
     counts.update(orphans)

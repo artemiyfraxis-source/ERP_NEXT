@@ -232,6 +232,28 @@ def test_the_base_refuses_a_second_row_past_the_application(base):
     assert (keys[one], keys[two], keys[blank]) == (("ауд0.5", "синий"), ("ауд0.5", "белый"), ("ауд0.5", ""))
 
 
+def test_the_integrity_check_counts_the_wires_whose_keys_are_not_their_own(base):
+    """SQL мимо приложения сменил «Цвет» или «Марку» — ключ остался старым, и UNIQUE пустил бы вторую такую строку: снимок
+    `app.db_integrity` (репетиция обновления и ночная сверка) называет её. До 0284 столбцов нет — и счёта нет."""
+    config, engine = base
+    ids = _plant(engine, ("АУД 0,5", "синий"), ("АУД 0,75", "белый"), ("АУД 1,0", None))
+    assert "wire_keys_mismatch" not in take_snapshot(engine)["counts"]
+    command.upgrade(config, AFTER)
+    good = take_snapshot(engine)
+    assert good["counts"]["wire_keys_mismatch"] == 0 and "wire_keys_mismatch" not in good["details"]
+    with engine.begin() as connection:
+        for record_id, fields in zip(ids, ({"Марка": "АУД 0,5", "Цвет": "красный"}, {"Марка": "АУД 0,35", "Цвет": "белый"}, {"Марка": "ауд 1.0", "Поставщик": "Паритет"})):
+            connection.execute(text(f"UPDATE {TABLE} SET fields = :fields WHERE id = :id"),
+                               {"fields": json.dumps(fields, ensure_ascii=False), "id": _id(engine, record_id)})
+    bad = take_snapshot(engine)
+    assert bad["counts"]["wire_keys_mismatch"] == 2  # третья — та же марка в другом написании: ключ прежний
+    named = json.loads(json.dumps(bad, ensure_ascii=False))["details"]["wire_keys_mismatch"]
+    assert sorted(named, key=lambda item: item["mark"]) == [
+        {"mark": "АУД 0,35", "stored": ["ауд0.75", "белый"], "expected": ["ауд0.35", "белый"]},
+        {"mark": "АУД 0,5", "stored": ["ауд0.5", "синий"], "expected": ["ауд0.5", "красный"]}]
+    assert [line for line in compare(good, bad) if "Стало хуже" in line and "монтажные провода" in line]
+
+
 def test_the_schema_is_the_models(base):
     config, engine = base
     old = {check["name"] for check in inspect(engine).get_check_constraints(TABLE)}

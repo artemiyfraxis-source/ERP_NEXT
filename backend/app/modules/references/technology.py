@@ -1317,6 +1317,7 @@ class ImportedTechnologyRecord:
     source_sheet: str
     sort_key: str
     fields: dict[str, str]
+    sheet_row: int = 0  # the row of the sheet, to name a line that cannot be loaded; 0 — not known
 
 
 @dataclass(frozen=True)
@@ -1412,6 +1413,7 @@ def import_sheet_table(tab: str, table: object) -> tuple[ImportedTechnologyRecor
         records.append(ImportedTechnologyRecord(
             tab=tab, display_text=display, search_text="", source_sheet=sheet,
             sort_key=f"{number:05d}" if tab in KAB_TABLES else display, fields=fields,
+            sheet_row=number + 1 if tab in SHEET_TABLES else 0,  # the header is row 1 (`parse_mirror_tsv`)
         ))
     return tuple(records)
 
