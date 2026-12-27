@@ -547,16 +547,22 @@ export function periodLabel(scale: GanttScale, days: string[]) {
 // ── Проекты доски: что к запуску, сколько не назначено, тираж нового задания.
 /** Номер КБ задания как у «Задания» (проект уже в номере — не повторяется). */
 
-/** КБ к запуску: остаток тиража больше нуля (тираж − запущенное не отменёнными заданиями), без тиража — пока заданий нет. */
-export function waitingLaunchable<T extends { project: string; index: string; launched: number; run: string }>(ready: T[], live: ProductionTask[]): T[] {
+/** КБ к запуску: остаток тиража больше нуля, без тиража — пока заданий нет. Остаток считает сервер (`remainder`: без недостач
+ *  и списанного ОТК); задания доски только опережают его, пока он не перечитан: идущие без списанного тираж уже заняли.
+ *  Ответ без остатка — по запущенному не отменёнными заданиями. */
+export function waitingLaunchable<T extends { project: string; index: string; launched: number; run: string; written_off?: number; remainder?: number | null }>(ready: T[], live: ProductionTask[]): T[] {
   const launchedQty = new Map<string, number>();
+  const runningQty = new Map<string, number>();
   for (const task of live) {
     const key = `${task.project.toLowerCase()}|${itemId(task).toUpperCase()}`;
     launchedQty.set(key, (launchedQty.get(key) ?? 0) + task.quantity);
+    if (task.status !== "Выполнено") runningQty.set(key, (runningQty.get(key) ?? 0) + task.quantity);
   }
   return ready.filter((item) => {
-    const launched = Math.max(item.launched, launchedQty.get(`${item.project.toLowerCase()}|${itemId({ project: item.project, item: item.index }).toUpperCase()}`) ?? 0);
+    const key = `${item.project.toLowerCase()}|${itemId({ project: item.project, item: item.index }).toUpperCase()}`;
     const run = Number(item.run);
+    if (item.remainder != null) return Math.min(item.remainder, run - (runningQty.get(key) ?? 0) + (item.written_off ?? 0)) > 0;
+    const launched = Math.max(item.launched, launchedQty.get(key) ?? 0);
     return Number.isInteger(run) && run > 0 ? launched < run : !launched;
   });
 }

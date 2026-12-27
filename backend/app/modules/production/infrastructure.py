@@ -3835,6 +3835,24 @@ class SqlAlchemyQcReviewRepository:
                 result[task_id] = result.get(task_id, 0) + 1
         return result
 
+    def written_off_by_task(self, task_ids) -> dict[UUID, int]:
+        """Изделия заданий, списанные своей проверкой: последняя попытка — «Брак» с решением «Списание», а в журнале брака
+        коробки (0269) изделия нет — там его считает `qc_pieces.count_pieces`. Один запрос на 500 заданий."""
+        later, ids, found = aliased(ProductionQcReviewRow), list(task_ids), {}
+        for start in range(0, len(ids), 500):
+            found.update((task_id, pieces) for task_id, pieces in self.session.execute(
+                select(ProductionSerialRow.task_id, func.count())
+                .join(ProductionQcReviewRow, ProductionQcReviewRow.serial_id == ProductionSerialRow.id)
+                .where(ProductionSerialRow.task_id.in_(ids[start:start + 500]),
+                       ProductionQcReviewRow.state == ReviewState.REJECTED.value,
+                       ProductionQcReviewRow.disposition == DefectDisposition.SCRAP.value,
+                       ~select(later.id).where(later.serial_id == ProductionQcReviewRow.serial_id,
+                                               later.attempt > ProductionQcReviewRow.attempt).exists(),
+                       ~select(ProductionQcRejectedPieceRow.serial_id).where(
+                           ProductionQcRejectedPieceRow.serial_id == ProductionQcReviewRow.serial_id).exists())
+                .group_by(ProductionSerialRow.task_id)))
+        return found
+
     def for_task(self, task_id: UUID) -> list[QcReview]:
         rows = self.session.scalars(self._select().join(
             ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id,
