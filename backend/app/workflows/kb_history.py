@@ -13,8 +13,9 @@ moved goods.
 
 Read in the caller's write transaction, after it has taken the project lock (`lock_project_run`): issuing an ЭТК,
 launching a task, sending a kit, holding a reserve, accepting goods and setting a stage by hand take the same lock, so
-what they commit is either seen here or waits for the caller. A purchase request does not take it: it is seen once
-committed."""
+what they commit is either seen here or waits for the caller. A purchase request and a kit request typed by hand
+(`POST /api/issues`) do not take it: they are seen once committed. One committed between this read and the caller's commit
+leaves what «the caller first, the request after» would: it copies nothing from the card, and the next read sees it."""
 
 from __future__ import annotations
 

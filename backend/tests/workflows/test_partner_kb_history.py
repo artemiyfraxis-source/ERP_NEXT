@@ -619,3 +619,27 @@ def test_an_issue_that_is_being_written_while_the_poll_runs_keeps_its_kb(postgre
     assert after.assembly("КБ2") == before.assembly("КБ2") and [
         row.article for row in after.assembly("КБ3").components if row.per_unit] == ["C9"]
     assert _events(postgres, pp.SKIPPED_EVENT)[0]["why"] == "КБ2: ЭТК выдана"
+
+
+def test_a_kit_request_typed_by_hand_while_the_poll_writes_waits_for_nobody_and_counts_from_the_next_poll(postgres, monkeypatch):
+    """`POST /api/issues` takes no project lock: here it is committed inside the poll's transaction, right after the poll has
+    read the history. What is left is what «the poll first, the request after» leaves — and nothing is changed under it since."""
+    _case(postgres)
+    read, done = pp._guard, []
+
+    def raced(uow, kitset, *rest):
+        found = read(uow, kitset, *rest)
+        if not done:
+            done.append(True)
+            _kit(postgres)  # the same thread: waiting for the poll's lock would end in a lock timeout
+        return found
+
+    monkeypatch.setattr(pp, "_guard", raced)
+    _reconcile(postgres, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    monkeypatch.undo()
+    written = _state(postgres)[0][PROJECT]
+    assert done == [True] and written.assembly("КБ2").name == _sb("205") and _events(postgres, pp.SKIPPED_EVENT) == []
+
+    _reconcile(postgres, _case_feed("v2", {**CHANGED, "КБ2": ("205", "Z2")}), pp.Mode.FULL, now=LATER)
+    assert _state(postgres)[0][PROJECT].assembly("КБ2") == written.assembly("КБ2")
+    assert _events(postgres, pp.SKIPPED_EVENT)[0]["why"] == "КБ2: есть заявка на комплектацию"

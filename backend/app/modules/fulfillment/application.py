@@ -21,7 +21,6 @@ from app.modules.warehouse.domain import (
     WriteOffEntry,
     issue_writeoff_reason,
 )
-from app.shared.advisory_lock import lock_project_run
 from app.shared.article_match import binding_kind
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
@@ -890,15 +889,6 @@ def handout_place(request: FulfillmentRequest, uow: UnitOfWork) -> str:
     return sites.last_handout(sites.site_of(request)) or DEFAULT_HANDOUT_PLACE
 
 
-def _lock_project(uow, purpose: str) -> None:
-    """A kit request takes the project lock before the lots, as the spec's reserve and the partner's poll do: whoever comes
-    second sees what the first has written. No project in НАЗНАЧЕНИЕ, or no database — nothing to lock."""
-    project = (kit_key(purpose) or (project_of(purpose), ""))[0]
-    session = getattr(uow, "session", None)
-    if project and session is not None:
-        lock_project_run(session, project)
-
-
 def create_fulfillment(
     command: CreateFulfillmentCommand,
     uow: UnitOfWork,
@@ -915,7 +905,6 @@ def create_fulfillment(
                     "Idempotency key уже использован для другой заявки"
                 )
             return existing
-        _lock_project(uow, command.purpose)
         kit = kit_key(command.purpose) if command.kind is FulfillmentKind.MAIN else None
         live = uow.fulfillment.live_kit_request(*kit) if kit is not None else None
         if live is not None:
