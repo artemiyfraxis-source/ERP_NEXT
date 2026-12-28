@@ -361,6 +361,8 @@ it("a confirmed colour of a wire says the question, the name and the УПД line
     .toContain("SM-01: цвет провода: спросили «в УПД — зелёный, в заказе — чёрный — проверьте цвет», подтверждено «Провод черный», в УПД «Провод зеленый»");
   expect(auditDetails({ wire_colour: { question: "в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер", name: "Провод НВ-4 0,35", document: "Провод НВ-4 0,20" } }, "x"))
     .toBe("провод: спросили «в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер», подтверждено «Провод НВ-4 0,35», в УПД «Провод НВ-4 0,20»");
+  expect(auditDetails({ wire_colour: { question: "Цвет по УПД: белый, в наименовании — чёрный", name: "Трубка черная", document: "Трубка белая", wire: false } }, "grn.receipt_accepted"))
+    .toBe("цвет: спросили «Цвет по УПД: белый, в наименовании — чёрный», подтверждено «Трубка черная», в УПД «Трубка белая»");
 });
 
 it("names the customers directory events and their details in Russian", () => {

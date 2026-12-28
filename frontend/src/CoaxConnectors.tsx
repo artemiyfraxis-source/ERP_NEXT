@@ -3,7 +3,7 @@ import { PageWindow } from "./PageWindow";
 import { cellContent, DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import type { TechOperationRecord } from "./api";
 import { fieldCellEdit, ownCellEdit } from "./CustomColumn";
-import { coaxShieldKind_ } from "./tcGenLogic";
+import { coaxShieldKind_ } from "./coaxShieldKind";
 import { compareNames, compareNumbers, firstNumber } from "./refSort";
 import { vswrBandsLabel, vswrBandsProblem } from "./coaxCableCard";
 import "./coaxConnectors.css";

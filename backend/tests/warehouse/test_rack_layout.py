@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from app.shared import warehouse_location
 from app.shared.warehouse_location import (
     DEFAULT_RACK_LAYOUT,
     RACK_LAYOUT_ENV,
@@ -17,6 +18,11 @@ from app.shared.warehouse_location import (
 
 @pytest.fixture
 def layout_env(monkeypatch):
+    # Тест про раскладку из окружения: загрузчик из базы и его кэш на 15 с, оставленные соседним тестом того же
+    # процесса (любой, кто поднимал приложение), ответили бы раньше окружения.
+    monkeypatch.setattr(warehouse_location, "_layout_loader", None)
+    monkeypatch.setattr(warehouse_location, "_layout_cache", None)
+
     def set_layout(value: str):
         monkeypatch.setenv(RACK_LAYOUT_ENV, value)
         configured_rack_layout.cache_clear()

@@ -1,4 +1,5 @@
 import type { PhysicalDragMode } from "./physical-editing";
+import { useOwnTimers } from "../../ownTimers";
 import { InfoHint } from "../InfoHint";
 import { HelpLine } from "../HelpLine";
 import type { CoveringDragPart } from "./covering-layout";
@@ -313,12 +314,13 @@ const saveLabels: Readonly<Record<EditorSaveState, string>> = {
   error: "Ошибка сохранения",
 };
 
-function selectEditorTextField(event: FocusEvent<HTMLElement>): void {
+/** Поле под фокусом выделяется целиком — после того, как браузер поставил курсор. `frame` — кадр этого редактора: закрыли — отменён. */
+function selectEditorTextField(event: FocusEvent<HTMLElement>, frame: (run: () => void) => void): void {
   const target = event.target;
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) return;
   if (target instanceof HTMLInputElement && ["checkbox", "color", "file", "range"].includes(target.type)) return;
-  requestAnimationFrame(() => {
-    if (document.activeElement === target) target.select();
+  frame(() => {
+    if (target.ownerDocument.activeElement === target) target.select();
   });
 }
 
@@ -418,6 +420,7 @@ export function HarnessEditorWorkspace({
   realSize,
   onExportPort,
 }: HarnessEditorWorkspaceProps) {
+  const timers = useOwnTimers();
   const realSizeDenominator = realSize?.denominator ?? null;
   const forwardExportPort = useMemo(
     () => onExportPort ? (port: Omit<HarnessExportPort, "realSizeDenominator"> | null) => onExportPort(port ? { ...port, realSizeDenominator } : null) : undefined,
@@ -756,7 +759,7 @@ export function HarnessEditorWorkspace({
   });
 
   return (
-    <section className={phoneView ? "harness-editor he-phone-view" : "harness-editor"} data-harness-id={harnessId} aria-label={`Редактор жгута ${harnessDesignation}`} onFocusCapture={selectEditorTextField}>
+    <section className={phoneView ? "harness-editor he-phone-view" : "harness-editor"} data-harness-id={harnessId} aria-label={`Редактор жгута ${harnessDesignation}`} onFocusCapture={(event) => selectEditorTextField(event, timers.frame)}>
       <header className="he-header">
         {!localCopyControls ? (
           <HarnessSectionNavigation
