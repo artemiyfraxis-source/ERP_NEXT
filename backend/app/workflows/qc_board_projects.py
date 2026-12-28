@@ -195,30 +195,35 @@ def keep_project(row: dict[str, Any], since: datetime) -> bool:
 # --- Сегодня и история партий -----------------------------------------------------------------------------------------
 
 
+def decision_at(item: BoxInspectionRecord) -> datetime:
+    """Когда ОТК решил о коробке: принятая числом — в приёмку, изделия по номерам — последним решением по ним (закрыть её могли
+    позже: сдача, поздний замер, проверка воркера)."""
+    return item.decided_at or item.inspected_at
+
+
 def today_counts(now: datetime, reviews: Iterable[QcReview], inspections: Iterable[BoxInspectionRecord]) -> dict[str, int]:
-    """Решения ОТК за сегодняшнее число цеха (по времени цеха): решённые попытки изделий и приёмки коробок (штуки);
-    «брак» — отрицательные исходы (брак изделия, брак в коробке)."""
+    """Что контролёр решил за сегодняшнее число цеха (по времени цеха): изделие — один раз, по дате своего решения (решили
+    дважды — по последнему); коробка, принятая числом, — её штуки. Закрытие коробки с изделиями, решёнными по номерам, не решение
+    и ничего не прибавляет. «Брак» — брак изделия и брак в коробке, принятой числом."""
     today = shop_day(now)
     start, end = shop_midnight(today), shop_midnight(today + timedelta(days=1))
-    checked = rejected = 0
+    last: dict[UUID, QcReview] = {}
     for review in reviews:
         if review.state is ReviewState.OPEN or review.decided_at is None or not start <= moment(review.decided_at) < end:
             continue
-        checked += 1
-        rejected += review.state is ReviewState.REJECTED
-    for item in inspections:
-        if start <= moment(item.inspected_at) < end:
-            checked += item.accepted + item.rejected
-            rejected += item.rejected
-    return {"checked": checked, "rejected": rejected}
+        if review.serial_id not in last or review.attempt > last[review.serial_id].attempt:
+            last[review.serial_id] = review
+    boxes = [item for item in inspections if item.decided_at is None and start <= moment(item.inspected_at) < end]
+    return {"checked": len(last) + sum(item.accepted + item.rejected for item in boxes),
+            "rejected": sum(review.state is ReviewState.REJECTED for review in last.values()) + sum(item.rejected for item in boxes)}
 
 
 def history_rows(inspections: Iterable[BoxInspectionRecord]) -> list[dict[str, Any]]:
-    """Приёмки коробок партией, свежие первыми."""
-    ordered = sorted(inspections, key=lambda item: (moment(item.inspected_at), str(item.id)), reverse=True)
+    """Приёмки коробок, свежие первыми; у решённых по изделиям дата — последнего решения, а не закрытия (`decision_at`)."""
+    ordered = sorted(inspections, key=lambda item: (moment(decision_at(item)), str(item.id)), reverse=True)
     return [{"task_id": str(item.task_id), "box": item.box, "quantity": item.accepted + item.rejected,
              "accepted": item.accepted, "rejected": item.rejected, "inspector": item.inspector,
-             "inspected_at": item.inspected_at.isoformat(),
+             "inspected_at": decision_at(item).isoformat(),
              "handed_at": _iso(item.handed_at)} for item in ordered]
 
 
@@ -263,7 +268,7 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
     сестёр читаем только им (`keep_project` потом убирает из них те, где ОТК нечего делать)."""
     loaded = _Loaded(tasks=dict(tasks), per_task=dict(per_task), shipped=set(shipped))
     with factory() as uow:
-        loaded.recent = uow.qc.box_inspections(since=since)
+        loaded.recent = [item for item in uow.qc.box_inspections(since=since) if moment(decision_at(item)) >= moment(since)]
         # Брак цеха, ждущий решения: проект остаётся на доске, пока решения нет (Q11).
         loaded.shop = dict(uow.defects.pending_by_task())
         # Брак коробки, по которому ОТК ещё должен (ждёт решения или на доработке, 0269): проект на доске, пока штуки
@@ -323,8 +328,8 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 # Брак коробок — по журналу (0269): ждёт решения, на доработке (КБ не готов), выбыл.
                 counts = counts_for_batch(task.quantity, waiting, accepted, rejects.written_off, rejects.pending,
                                           rework=rejects.rework)
-                last = _latest(item.inspected_at for item in done if item.accepted)
-                handed = handed or _latest(item.inspected_at for item in done)
+                last = _latest(decision_at(item) for item in done if item.accepted)
+                handed = handed or _latest(decision_at(item) for item in done)
             else:
                 queue = task_queue(task_boxes, serials, reviews)
                 queued = {serial.id for serial in (*queue.reviewed, *queue.waiting)} if task_id not in loaded.shipped else set()
@@ -339,9 +344,10 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                     states.append(state)
                 counts = counts_from_states(states, task.quantity)
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]
-                # И приёмка коробкой (коробка R брака, принятая числом): у её штук попыток ОТК нет, а КБ принят недавно.
+                # И приёмка коробкой (коробка R брака, принятая числом): у её штук попыток ОТК нет, а КБ принят недавно. Закрытие
+                # коробки с изделиями, решёнными по номерам, даты не двигает: их решения — выше.
                 last = _latest([*(r.disposed_at or r.decided_at for r in finals),
-                                *(item.inspected_at for item in inspections_by_task.get(task_id, []) if item.accepted)])
+                                *(item.inspected_at for item in inspections_by_task.get(task_id, []) if item.accepted and item.decided_at is None)])
                 handed = handed or _latest(r.opened_at for r in reviews)
             if task_id in loaded.shipped:  # и изделия без заводского номера: их тоже отгрузили
                 shipped_without_qc(counts)

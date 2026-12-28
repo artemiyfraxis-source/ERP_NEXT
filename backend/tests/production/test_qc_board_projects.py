@@ -1,5 +1,6 @@
 """Проекты доски ОТК (владелец 07.12.2026): `projects`, `today`, `batch_history` в `GET /qc/board`."""
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -112,6 +113,23 @@ def test_today_counts_cut_at_the_shop_midnight():
     assert today_counts(late, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=SHOP))], []) == {"checked": 1, "rejected": 0}
     next_day = datetime(2026, 12, 8, 0, 0, tzinfo=SHOP)
     assert today_counts(next_day, [_review(ReviewState.ACCEPTED, datetime(2026, 12, 7, 23, 59, tzinfo=SHOP))], []) == {"checked": 0, "rejected": 0}
+
+
+def test_today_counts_an_item_once_by_its_decision_and_a_box_closing_never():
+    now = datetime(2026, 12, 7, 15, 0, tzinfo=SHOP)
+    morning, noon = datetime(2026, 12, 7, 9, 0, tzinfo=SHOP), datetime(2026, 12, 7, 12, 0, tzinfo=SHOP)
+    closed = replace(_inspection(noon, 1, 0), decided_at=morning)          # коробка изделий, решённых по номерам
+    assert today_counts(now, [_review(ReviewState.ACCEPTED, morning)], [closed]) == {"checked": 1, "rejected": 0}
+    # Решили позавчера, закрыли сегодня (проверка воркера) — сегодня ничего не решали.
+    late = replace(_inspection(noon, 2, 1), decided_at=morning - timedelta(days=2))
+    assert today_counts(now, [_review(ReviewState.ACCEPTED, morning - timedelta(days=2))], [late]) == {"checked": 0, "rejected": 0}
+    # Коробка, принятая числом, — её штуки; брак в ней — один раз.
+    assert today_counts(now, [], [_inspection(noon, 4, 1)]) == {"checked": 5, "rejected": 1}
+    # Одно изделие, два решения за день: считается один раз, по последнему.
+    first = _review(ReviewState.REJECTED, morning)
+    again = replace(first, id=uuid4(), attempt=2, state=ReviewState.ACCEPTED, decided_at=noon)
+    assert today_counts(now, [again, first], []) == {"checked": 1, "rejected": 0}
+    assert today_counts(now, [first, replace(again, state=ReviewState.REJECTED)], []) == {"checked": 1, "rejected": 1}
 
 
 def test_counts_and_done_flag():
