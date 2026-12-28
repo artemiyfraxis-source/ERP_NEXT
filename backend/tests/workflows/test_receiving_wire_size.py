@@ -46,13 +46,14 @@ def reference():
     # the voltage is never compared, however it is written; a temperature, one core
     ("ПуГВ 1,5 450/750 В", "ПуГВ 1х1,5 750 В", False), ("ПуГВ 0,66 кВ 1,5", "ПуГВ 1*1,5", False), ("ПуГВ 1 жила 1,5 мм²", "ПуГВ 1х1,5", False),
     ("ПуГВ 1*1,5", "ПуГВ 1*2,5", True), ("UL1007 80°C 300V 22AWG", "UL1007 22AWG", False), ("UL1007 80°C 300V 22AWG", "UL1007 26AWG", True),
+    ("ПВАМ 0,35 1,5 метра", "ПВАМ 0,35", False), ("UL1007 1х22AWG", "UL1007 22AWG", False), ("UL1007 22AWG*1C 80C", "UL1007 22AWG", False),
     # one wire, other words before it; read from the text or from its row of the base
     ("Силикон 28AWG", "Силиконовый провод 28AWG", False), ("Провод силиконовый 28AWG", "Силиконовый 28AWG", False), ("Кабель МГТФ 0,35", "МГТФ 0,35", False),
     ("Силикон 28AWG", "Силиконовый провод 30AWG", True), ("Кабель МГТФ 0,35", "Провод монтажный МГТФ 0,12", True),
     # gauges and mm² by the table of gauges
     ("UL1007 22AWG", "UL1007 26AWG", True), ("UL1007 22AWG", "UL1007 22 AWG", False), ("UL1007 AWG22", "UL1007 AWG 22", False), ("UL1007 AWG22", "UL1007 26AWG", True),
-    ("UL1007 22AWG", "UL1007 0,35", False), ("UL1007 22AWG", "UL1007 0,5", True), ("UL1007 20AWG", "UL1007 0,5", False), ("UL1007 18AWG", "UL1007 0,75", False),
-    ("UL1007 22AWG 0,33 мм²", "UL1007 0,35", False), ("UL1007 0,33", "UL1007 0,35", False), ("UL1007 0,35", "UL1007 0,5", True),
+    ("UL1007 22AWG", "UL1007 0,35 мм²", False), ("UL1007 22AWG", "UL1007 0,5 мм²", True), ("UL1007 20AWG", "UL1007 0,5 мм²", False), ("UL1007 18AWG", "UL1007 0,75 мм²", False),
+    ("UL1007 22AWG 0,33 мм²", "UL1007 0,35 мм²", False), ("UL1007 0,33 мм²", "UL1007 0,35 мм²", False), ("UL1007 0,35 мм²", "UL1007 0,5 мм²", True),
     ("Силикон 8AWG", "Силикон 8,37 мм²", False), ("Силикон 8AWG", "Силикон 10 мм²", False), ("Силикон 8AWG", "Силикон 16 мм²", True),
     ("Силикон 10 мм²", "Силикон 16 мм²", True), ("ПВАМ 0,33", "ПВАМ 0,35", True),
     ("UL1007 22AWG", "UL1061 22AWG", True), ("ПВАМ 0,35", "МГТФ 0,35", True), ("ПуГВ 1х1,0", "ПуГВ 1,0", False), ("ПуГВ 1х1,0", "ПуГВ 1х1,5", True),
@@ -68,6 +69,10 @@ def test_two_wires(in_upd, ordered, differs):
     "ПуГВ 2х1,0", "ПВАМ 0,35 0,5", "ПВАМ 0,35 черный 0,5", "ПВАМ 0,35 0,5 черный", "ПВАМ 0,35/0,5 мм²", "НВ-4 красный 2 шт", "НВ-4 красный 0,35", "ПВАМ 0,5 м",
     # a bare whole number is never a section, nor a gauge
     "ПуГВ 4", "ПуГВ 1х16", "UL1007 22", "UL1007 80°C 300V 22", "UL1007 22-26AWG", "UL1007 0AWG", "UL1007 1,6мм", "UL1007 22AWG 0,5 мм²", "ПуГВ 3 жилы 1,5 мм²",
+    # a length, a diameter, a multiplier beside the section
+    "ПВАМ 1,5 метра", "ПВАМ 1,5 метр", "ПВАМ 1,5 метров", "ПВАМ 1,5 мтр", "ПВАМ 1,5 пог.м", "UL1007 1,6", "UL1007 0,35", "Силикон 1,6",
+    "UL1007 22AWG*2C", "UL1007 22AWGx2C", "UL1007 22AWG х 2C", "UL1007 22AWG×2", "UL1007 22AWG 2C", "UL1007 AWG22*2C", "UL1007 2х22AWG", "UL1007 2*22 AWG", "UL1007 2 x AWG22",
+    "ПуГВ 1,5*2", "ПуГВ 1,5*2 мм²", "ПуГВ 1,5 мм² х 2", "ПуГВ 3G1,5 мм²",
     "НВМ. ГОСТ 17515-72", "", None])
 def test_what_is_not_read_for_sure_is_not_read(text):
     assert read_wire(text) is None
@@ -158,7 +163,7 @@ def test_a_mark_of_no_series_is_told_by_the_base():
 
 def test_a_gauge_is_not_silently_another_section():
     """Review of #1791: the green row was ticked onto «0,5» — a gauge against mm² was no difference at all."""
-    orders = [order(1, "черный", mark="UL1007 22AWG"), order(2, "зеленый", mark="UL1007 0,5")]
+    orders = [order(1, "черный", mark="UL1007 22AWG"), order(2, "зеленый", mark="UL1007 0,5 мм²")]
     assert laid([printed(0, "зеленый", mark="UL1007 22AWG")], orders) == {"SM-01": (False, [0]), "SM-02": (False, [])}
 
 
@@ -188,11 +193,13 @@ WIRES = [("НВ-4", .2), ("НВ-4", .35), ("НВ-4", .5), ("ПВАМ", .35), ("�
 
 
 def spelled(rnd: Random, wire: tuple[str, float], colour: str = "черный", *, bare: bool = False) -> str:
-    """One of the many ways to write the wire; `bare` — also «ПуГВ 1»: a whole number with no unit, which is not read."""
+    """One of the many ways to write the wire; `bare` — also what is not read: «ПуГВ 1», «UL1007 0,35»."""
     series, size = wire
     volts = ""
     if series in ("UL1007", "силикон"):
         section = rnd.choice((f"{size}AWG", f"{size} AWG", f"AWG{size}", f"AWG {size}", f"{size}awg"))
+        if bare and size == 22 and rnd.random() < .2:
+            section = "0,35"
         volts = rnd.choice(("", "", "", "300V", "80°C 300V", "80°C", "200 °C 600 В"))
     else:
         number = rnd.choice((f"{size:g}", f"{size:.2f}" if size < 1 else f"{size:.1f}"))
@@ -209,7 +216,7 @@ def spelled(rnd: Random, wire: tuple[str, float], colour: str = "черный", 
     text = " ".join(filter(None, [rnd.choice(SERIES[series]), *parts]))
     lead = "" if text.lower().startswith("силиконовый провод") else rnd.choice(("", "Провод ", "Провод монтажный ", "Кабель ", "Пров. "))
     paint = rnd.choice((f" {colour}", f" ({colour})", f", {colour}", " черн."))
-    return lead + text + paint + rnd.choice(("", "", " 100 м", ", бухта 500 м", " ГОСТ 17515-72"))
+    return lead + text + paint + rnd.choice(("", "", " 100 м", " 100 метров", " 1,5 метра", ", бухта 500 м", " ГОСТ 17515-72"))
 
 
 def test_one_wire_in_any_two_spellings_is_no_question(reference):
@@ -259,7 +266,7 @@ def test_no_row_lands_silently_on_another_series_or_section(reference):
 def test_what_the_reader_does_not_read_goes_as_on_main(reference):
     """No size, several cores, two sizes, a mark nobody knows, another item: the frozen copy of the matching to the byte."""
     rnd = Random(7)
-    unread = ("Провод НВ-4", "ПуГВ 4", "ПуГВ 6", "UL1007 22", "UL1007 26", "ПуГВ 2х1,0", "ПуГВ 3х1,5", "ПВАМ 0,35 0,5", "МГТФЭ 0,2", "Провод ПВ-9 1,0", "Наконечник для провода НВ-4 0,5", "Трубка ТУТ 3/1,5", "UL10610 28AWG")
+    unread = ("Провод НВ-4", "ПуГВ 4", "ПуГВ 6", "UL1007 22", "UL1007 26", "UL1007 1,6", "UL1007 22AWG*2C", "UL1007 2х22AWG", "UL1007 26AWGx2C", "ПВАМ 1,5 метра", "ПуГВ 2х1,0", "ПуГВ 3х1,5", "ПВАМ 0,35 0,5", "МГТФЭ 0,2", "Провод ПВ-9 1,0", "Наконечник для провода НВ-4 0,5", "Трубка ТУТ 3/1,5", "UL10610 28AWG")
     for _ in range(1500):
         pool = rnd.choice((unread, (*unread, spelled(rnd, rnd.choice(WIRES)))))  # among them one wire that is read
         orders = [Waiting(line(number, article=rnd.choice(("", text)), name=f"{text} черный", ordered=rnd.choice(("100", "500")), unit="м", arrival=date(2026, 10, number)))

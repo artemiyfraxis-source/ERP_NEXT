@@ -4,7 +4,8 @@ cross-section (28.12.2026, «Принять по УПД»). «НВ-4 600 0,20»,
 
 * a number with its unit («0,35 мм²», «0,5 кв.мм») or a gauge («22AWG», «AWG22», «22 AWG»), wherever it stands;
 * else a number with a fraction right after the series («НВ-4 0,20»), also as «1х0,35» — a voltage may stand between them
-  («600 В», «450/750 В», «0,66 кВ», the bare «600» and «1000» of the НВ wires), it is only taken out of the way.
+  («600 В», «450/750 В», «0,66 кВ», the bare «600» and «1000» of the НВ wires), it is only taken out of the way. Never for a
+  series sold by gauge: «UL1007 1,6» may be the diameter.
 
 A bare whole number is never a section («ПуГВ 4»). No section, two sections, several cores, a text of another item — `None`: it
 says nothing, and the pair goes as if nobody had asked. The voltage and the length are never compared."""
@@ -18,7 +19,7 @@ import re
 from typing import Any
 
 from app.modules.references.cables import hookup_series_rest
-from app.modules.references.technology import _awg_copper
+from app.modules.references.technology import awg_copper
 
 SILICONE = "Силиконовый провод"
 _BY_GAUGE = re.compile(r"^(?:UL\d+|AGR2|Силиконовый провод)$")
@@ -34,11 +35,14 @@ _WITH_UNIT = re.compile(
     rf"|(?P<area>{_NUMBER})\s*(?:кв\.?\s*мм|мм2|мм²|mm2|mm²|мм\s?кв)(?![а-яa-z\d]))")
 # «22-26AWG», «0,35-0,5 мм²»: a range is no section.
 _RANGE = re.compile(rf"(?:awg[\s-]*\d{{1,2}}\s*(?:-|/|…|\.\.)\s*\d{{1,2}}|(?<![\d.])\d{{1,2}}\s*(?:-|/|…|\.\.)\s*\d{{1,2}}\s*awg|\d\.\d+\s*(?:-|/|…)\s*{_NUMBER}\s*(?:кв|мм|mm))")
-_CORES = re.compile(r"(?<![\d.])(\d+)(?=x\d)|(?<![\d.])(\d+)\s*-?\s*(?:х\s*)?жил")
+# «2х1,0», «3G1,5», «3-х жильный»; «22AWG*2C», «1,5 мм² х 2», «1,5x2»; «22AWG 2C»
+_CORES = re.compile(r"(?<![\d.])(\d+)(?=[xgг]\d|\s*[xх*×]\s*awg)|(?<![\d.])(\d+)\s*-?\s*(?:х\s*)?жил|(?:awg|²|мм2|mm2|кв\.?\s*мм|\.\d+)\s*[xх*×]\s*(\d+)"
+                    r"|(?<![\d.])(\d)\s*[cс](?![а-яa-z\d])")
+_LENGTH = r"(?:м|m|км|km|метр(?:а|ов)?|мтр|п\.?\s*м|пог\w*)(?![а-яa-z])"
 _VOLTS = re.compile(rf"(?<![\d.])(?:\d+(?:\s*/\s*\d+)?\s*|{_NUMBER}(?:\s*/\s*{_NUMBER})?\s*[кk])(?:в|v|вольт)(?![а-яa-z\d])")
 _BARE_VOLTS = re.compile(r"(?<![\d.])(?:600|1000)(?![\d.]|\s*[а-яa-z²])")
-_AFTER_SERIES = re.compile(r"^[\s,;:()/-]*(?:1x)?(?P<area>\d+\.\d+)(?P<mm>\s*(?:мм|mm))?(?![а-яa-z\d²]|\s*(?:м|m|км|кг)(?![а-яa-z]))(?P<rest>.*)$")
-_ANOTHER_ONE = re.compile(r"(?:^[\s/-]*|(?<![\d.а-яa-z-]))\d+\.\d+(?![\d.а-яa-z-]|\s*(?:°|(?:мм|mm|м|m|км|кг|а)(?![а-яa-z])))")
+_AFTER_SERIES = re.compile(rf"^[\s,;:()/-]*(?:1x)?(?P<area>\d+\.\d+)(?:\s*(?:мм|mm))?(?![а-яa-z\d²]|\s*{_LENGTH})(?P<rest>.*)$")
+_ANOTHER_ONE = re.compile(rf"(?:^[\s/-]*|(?<![\d.а-яa-z-]))\d+\.\d+(?![\d.а-яa-z-]|\s*(?:°|{_LENGTH}|(?:мм|mm|кг|а)(?![а-яa-z])))")
 _GAUGE_STEP = log(92) / 39  # from one gauge to the next the diameter changes by it, the section twice as much
 
 
@@ -80,7 +84,7 @@ def read_wire(text: object) -> WireRead | None:
     series, rest = found
     rest = re.sub(r"(?<=\d),(?=\d)", ".", rest.casefold())
     rest = re.sub(r"(?<=\d)\s*[xх×*]\s*(?=\d)", "x", rest)
-    if any(int(cores[1] or cores[2]) != 1 for cores in _CORES.finditer(rest)) or _RANGE.search(rest):
+    if any(int(cores[cores.lastindex]) != 1 for cores in _CORES.finditer(rest)) or _RANGE.search(rest):
         return None
     awgs, areas = [], []
     for part in _WITH_UNIT.finditer(rest):
@@ -89,12 +93,13 @@ def read_wire(text: object) -> WireRead | None:
         else:
             areas.append(part["area"])
     if not awgs and not areas:
+        if _BY_GAUGE.match(series):
+            return None
         rest = _VOLTS.sub(" ", rest)
         if series in _BY_VOLTAGE:
             rest = _BARE_VOLTS.sub(" ", rest)
         after = _AFTER_SERIES.match(rest)
-        # «UL1007 1,6мм» is a diameter, «ПВАМ 0,5 м» a length; «ПВАМ 0,35 0,5» names two
-        if after is None or after["mm"] and _BY_GAUGE.match(series) or _ANOTHER_ONE.search(after["rest"]):
+        if after is None or _ANOTHER_ONE.search(after["rest"]):  # «ПВАМ 0,35 0,5»
             return None
         areas.append(after["area"])
     if len(set(awgs)) > 1 or len({float(area) for area in areas}) > 1:
@@ -118,11 +123,11 @@ def read_mark(text: object, rows: Sequence[Any] = ()) -> WireRead | None:
 
 def _of_gauge(awg: int, mm2: float) -> bool:
     """The section is the gauge's own: nearer to it than one gauge («22 AWG» — 0,33 — is «0,35», not «0,5»)."""
-    return abs(log(float(_awg_copper(awg)) / mm2)) < 2 * _GAUGE_STEP
+    return abs(log(float(awg_copper(awg)) / mm2)) < 2 * _GAUGE_STEP
 
 
 def _nearest_gauge(mm2: float) -> int:
-    return min(range(2, 41, 2), key=lambda awg: abs(log(float(_awg_copper(awg)) / mm2)))
+    return min(range(2, 41, 2), key=lambda awg: abs(log(float(awg_copper(awg)) / mm2)))
 
 
 def another_section(one: WireRead, other: WireRead) -> bool:
