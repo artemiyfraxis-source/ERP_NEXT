@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { failureText, operationsApi, type AuditItem, type AuditQuery, type BackgroundGroup, type BackgroundStatus, type OutboxHealth } from "./api";
-import { AUDIT_MODULES, auditActorName, auditDepartmentName, auditDetails, auditEventName, auditModule, errorSummary, eventNameSearch } from "./auditLabels";
+import { AUDIT_MODULES, auditActorName, auditDepartmentName, auditDetails, auditEventName, auditModule, auditRows, errorSummary, eventNameSearch } from "./auditLabels";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel, formatDate, formatMoment } from "./format";
 import { addDays, parseServerTime, shopToday } from "./serverTime";
@@ -12,6 +12,21 @@ const EMPTY_HEALTH: OutboxHealth = { total: 0, published: 0, pending: 0, dead: 0
 
 const eventName = (event: AuditItem) => auditEventName(event.event_type, event.details);
 
+const detailsText = (event: AuditItem) => auditDetails(event.details, event.event_type) || "—";
+
+/** Подробности события; строки состава «было → стало» — списком по КБ: короткий открыт, длинный свёрнут. */
+const ROWS_OPEN = 6;
+function EventDetails({ event }: { event: AuditItem }) {
+  const rows = auditRows(event.details);
+  if (!rows.length) return <>{detailsText(event)}</>;
+  const total = rows.reduce((sum, item) => sum + item.lines.length, 0);
+  return <>{detailsText(event)}
+    <details className="operations-rows" open={total <= ROWS_OPEN}>
+      <summary>{countLabel(total, ["строка", "строки", "строк"])} состава: было → стало</summary>
+      <dl>{rows.map((item) => <div key={item.kb}><dt>{item.kb}</dt><dd><ul>{item.lines.map((line, place) => <li key={place}>{line}</li>)}</ul></dd></div>)}</dl>
+    </details></>;
+}
+
 const COLUMNS: DataColumn<AuditItem>[] = [
   { key: "at", title: "Время", value: (event) => event.occurred_at, render: (event) => formatDate(event.occurred_at) },
   {
@@ -22,7 +37,9 @@ const COLUMNS: DataColumn<AuditItem>[] = [
   { key: "module", title: "Раздел", value: (event) => auditModule(event.event_type), filter: true },
   { key: "actor", title: "Сотрудник", value: (event) => auditActorName(event.actor), filter: true },
   { key: "department", title: "Отдел", value: (event) => auditDepartmentName(event.department), filter: true, hidden: true },
-  { key: "details", title: "Подробности", value: (event) => auditDetails(event.details, event.event_type) || "—", wrap: true, grow: true, minWidth: 220 },
+  { key: "details", title: "Подробности", wrap: true, grow: true, minWidth: 220,
+    value: (event) => [detailsText(event), ...auditRows(event.details).map((item) => `${item.kb}: ${item.lines.join("; ")}`)].join(" · "),
+    render: (event) => <EventDetails event={event} /> },
   { key: "object", title: "Объект", value: (event) => `${event.event_type} ${event.aggregate_id}`, hidden: true },
 ];
 

@@ -1,7 +1,7 @@
 """Return named КБ of one project to the name and composition of an earlier card — a repair command:
 
     python -m app.workflows.kitset_restore --project "777К.2" --kb КБ2 --kb КБ3 --snapshot FILE
-    … --apply --expected-version 8 --actor <e-mail | login | id> --reason "…" [--release-reserves]
+    … --apply --expected-version 8 --actor <e-mail | login | id> --reason "…" [--release-reserves] [--accept-unresolved-reserves]
 
 FILE is the text of `pg_dump --data-only -t techcard_kitsets` — of that ONE table: the `COPY …techcard_kitsets (…)` block with
 its header. Without `--apply` the whole path runs and is rolled back: КБ by КБ it prints every field that changes, the rows
@@ -17,16 +17,20 @@ that appear or go, the kit requests and the reserves, and whether the partner's 
 * Reserves of the NAMED КБ only: the ones the card holds follow the restored rows, and a row with a ГРН but no reserve (the
   feed's change gave it back) takes it again from what the lot has now (`kitset_reserve.retake_reserves`). What this does is
   tried first, under the same lock and before the card is written; when a reserve would go or shrink, or a picked ГРН would
-  leave with its row, `--apply` refuses unless `--release-reserves` is given.
+  leave with its row, `--apply` refuses unless `--release-reserves` is given. A reserve that cannot follow at all (an expired
+  or blocked lot) refuses it too, unless `--accept-unresolved-reserves` is given: a repeat would not help there.
+* A КБ whose whole run is accepted into finished goods gets no reserve and keeps the ones it has: nothing is picked for it any
+  more (`kitset_reserve.made_kbs`). A run accepted in part is reserved whole, as on every save of the card; the report says so.
 * The bridge does not apply the partner version it has already applied: nothing comes back until the partner sends another one,
   and a КБ with a history is not touched even then (`kb_history`). A КБ without one is named here.
 
-One write transaction under the project lock: the card over `--expected-version`, one journal comment per КБ, one audit event
-`techcards.kitset_kb_from_snapshot` with every changed row, before and after. The reserves follow in their own transactions;
-a repeat of the command brings them in line again even when the composition has nothing left to change.
-To undo, run the command with a dump taken before it: that returns names and rows — not the reserves released meanwhile and
-not the «partner:» link. Exit: 0 — done or checked, 1 — refused, nothing written, 2 — wrong arguments, 3 — the card is as asked,
-some reserve did not follow (repeat the command)."""
+The trial locks the rows of the lots it touches for a moment, a check without `--apply` too: do not run the command
+while kits are being picked. One write transaction under the project lock: the card over `--expected-version`, one
+journal comment per КБ, one audit event `techcards.kitset_kb_from_snapshot` with every changed row, before and after.
+The reserves follow in their own transactions; a repeat of the command brings them in line again even when the
+composition has nothing left to change. To undo, run the command with a dump taken before it: that returns names and
+rows — not the reserves released meanwhile and not the «partner:» link. Exit: 0 — done or checked, 1 — refused, nothing
+written, 2 — wrong arguments, 3 — the card is as asked, some reserve did not follow (repeat the command)."""
 
 from __future__ import annotations
 
@@ -51,6 +55,7 @@ from app.modules.fulfillment.domain import FulfillmentKind, FulfillmentStatus, i
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository, SqlAlchemyFulfillmentUnitOfWork
 from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository
 from app.modules.production.plan import PLAN_KINDS, PlanEvent, normalize_project_number
+from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import KitsetRow, SqlAlchemyKitsetRepository
 from app.modules.techcards.kitsets import (
@@ -157,6 +162,7 @@ class KbPlan:
     requests: tuple[str, ...] = ()
     reserves: tuple[str, ...] = ()
     losses: tuple[str, ...] = ()  # a reserve or a picked ГРН the restore gives back to the warehouse
+    made: str = ""  # accepted into finished goods: the whole run — no reserve is touched — or a part of it
 
     @property
     def changed(self) -> bool:
@@ -219,16 +225,21 @@ def _settle(kitset: Kitset, indexes: list[str], actor: Actor, now: datetime, ful
     → (what failed, КБ → what a person must know)."""
     with fulfillment_uow() as uow:
         keys = {(kb, article) for kb, article, _lot, _grn in _held_in(uow, kitset.project, {item_index_key(i) for i in indexes})}
-    errors = reserve_flow.sync_rows(kitset.project, kitset, keys, actor, now, fulfillment_uow, strict=False,
-                                    reference_units=units)
+    wants = reserve_flow.row_wants(kitset, units)
+    errors = []
+    for key in sorted(keys):  # one by one: the words of a failure name the row, the lot is added here
+        lot = wants[key].lot if key in wants else None
+        errors += [f"{text} (ГРН {lot.grn})" if lot is not None else text for text in reserve_flow.sync_rows(
+            kitset.project, kitset, {key}, actor, now, fulfillment_uow, strict=False, reference_units=units)]
     told = reserve_flow.retake_reserves(kitset, indexes, actor, now, fulfillment_uow, reference_units=units)
     return tuple(errors), told
 
 
-def _tried(session, kitset: Kitset, indexes: list[str], actor: Actor, now: datetime, units,
+def _tried(session, kitset: Kitset, indexes: list[str], picked: list[str], actor: Actor, now: datetime, units,
            ) -> tuple[Held, Held, tuple[str, ...], dict[str, str]]:
-    """`_settle` on the command's own session, then undone: the reserves as they are, as they would be, and its words. The
-    command holds the project lock, so nobody writes the project's reserves between this and the real run."""
+    """`_settle` of the КБ `picked` on the command's own session, then undone: the reserves of all named КБ as they are,
+    as they would be, and its words. The command holds the project lock, so nobody writes the project's reserves between
+    this and the real run."""
     kbs = {item_index_key(index) for index in indexes}
 
     def fulfillment():
@@ -241,7 +252,7 @@ def _tried(session, kitset: Kitset, indexes: list[str], actor: Actor, now: datet
     before = held()
     trial = session.begin_nested()
     try:
-        errors, told = _settle(kitset, indexes, actor, now, fulfillment, units)
+        errors, told = _settle(kitset, picked, actor, now, fulfillment, units)
         session.flush()
         after = held()
     finally:
@@ -255,7 +266,7 @@ def _tried(session, kitset: Kitset, indexes: list[str], actor: Actor, now: datet
 def restore_kbs(
     snapshot: Kitset, indexes: Iterable[str], actor: Actor, now: datetime, techcards_uow: Callable[[], Any],
     fulfillment_uow: Callable[[], Any], *, reason: str = "", expected_version: int | None = None, apply: bool = False,
-    release_reserves: bool = False, reference_units: dict[str, str] | None = None,
+    release_reserves: bool = False, accept_unresolved: bool = False, reference_units: dict[str, str] | None = None,
 ) -> RestoreResult:
     """See the module doc. `apply` False — the same transaction, rolled back."""
     reason = re.sub(r"\s+", " ", reason).strip()
@@ -293,11 +304,14 @@ def restore_kbs(
         history = kb_history(uow.session, current.project, updated)
         kits = SqlAlchemyFulfillmentRepository(uow.session).for_project(current.project)
         requests = _requests_of(current, updated, kits, reference_units)
+        goods = SqlAlchemyFinishedGoodsRepository(uow.session).for_project(current.project)
+        whole = reserve_flow.made_kbs(updated, goods)
+        picked = [index for index in after if item_index_key(index) not in whole]
         held, settled, result.reserve_errors, result.retaken = _tried(
-            uow.session, updated, list(after), actor, now, reference_units)
+            uow.session, updated, list(after), picked, actor, now, reference_units)
         for index, assembly in after.items():
             result.plans.append(_plan(index, current.assembly(index), assembly, snapshot.assembly(index).run, history,
-                                      requests, held, settled))
+                                      requests, held, settled, _made_words(assembly, goods, whole)))
         link = uow.partner_projects.by_our_key(project_key(current.project))
         result.partner = link.partner_number if link is not None and link.adopted_at is not None else ""
         losses = [f"{plan.index}: {text}" for plan in result.plans for text in plan.losses]
@@ -305,6 +319,10 @@ def restore_kbs(
             raise KitsetValidationError(
                 "Восстановление вернёт на склад то, что держат эти КБ: " + "; ".join(losses)
                 + ". Ничего не записано. Согласны — та же команда с --release-reserves.")
+        if apply and result.reserve_errors and not accept_unresolved:
+            raise KitsetValidationError(
+                "Резервы не сойдутся с прежним составом, повтор не поможет: " + "; ".join(result.reserve_errors)
+                + ". Ничего не записано. Записать без них — та же команда с --accept-unresolved-reserves.")
         if not result.changed:
             result.applied = apply
         else:
@@ -317,14 +335,22 @@ def restore_kbs(
         try:
             with techcards_uow() as uow:
                 stored = uow.kitsets.get(result.project)
-            result.reserve_errors, result.retaken = _settle(stored, list(after), actor, now, fulfillment_uow, reference_units)
+            result.reserve_errors, result.retaken = _settle(stored, picked, actor, now, fulfillment_uow, reference_units)
         except Exception as error:  # noqa: BLE001 — the card is written; the person repeats the command for the reserves
             result.reserve_errors, result.retaken = (f"{type(error).__name__}: {error}",), {}
     return result
 
 
+def _made_words(assembly: KitAssembly, goods: Iterable[Any], whole: dict[str, Decimal]) -> str:
+    kb = item_index_key(assembly.index)
+    if kb in whole:
+        return "КБ изготовлена — резерв не берётся"
+    accepted = sum((good.accepted for good in goods if item_index_key(good.item_index) == kb), Decimal("0"))
+    return f"на склад ГП принято {_number(accepted)} из {_number(assembly.run)}: резерв берётся на весь тираж" if accepted > 0 else ""
+
+
 def _plan(index: str, before: KitAssembly, after: KitAssembly, run_then: Decimal, history: KbHistory,
-          requests: dict[str, list[str]], held: Held, settled: Held) -> KbPlan:
+          requests: dict[str, list[str]], held: Held, settled: Held, made: str) -> KbPlan:
     kb = item_index_key(index)
     mine = {key: (held.get(key, Decimal("0")), settled.get(key, Decimal("0"))) for key in (*held, *settled) if key[0] == kb}
     reserves = [f"{article} · {grn} · {_number(was)} → {_number(will)}" + (" — ВЕРНЁТСЯ НА СКЛАД" if will < was else "")
@@ -337,7 +363,7 @@ def _plan(index: str, before: KitAssembly, after: KitAssembly, run_then: Decimal
     why = [reason for reason in history.reasons(index) if reason != RESERVE]
     if any(will > 0 for _was, will in mine.values()):
         why.append(RESERVE)
-    return KbPlan(index, before, after, run_then, ", ".join(why), tuple(requests.get(kb, ())), tuple(reserves), tuple(losses))
+    return KbPlan(index, before, after, run_then, ", ".join(why), tuple(requests.get(kb, ())), tuple(reserves), tuple(losses), made)
 
 
 def _write(uow, current: Kitset, updated: Kitset, result: RestoreResult, reason: str, actor: Actor, now: datetime) -> None:
@@ -469,6 +495,8 @@ def format_result(result: RestoreResult) -> str:
             out.append(f"    ТИРАЖ не меняем: сейчас {_number(plan.before.run)}, в снимке {_number(plan.run_then)} — окно «Изменить тираж»")
         out += [f"    заявка {text}" for text in plan.requests] or ["    заявок на комплектацию нет"]
         out += [f"    резерв {text}" for text in plan.reserves] or ["    резервов нет"]
+        if plan.made:
+            out.append(f"    {plan.made}")
         if plan.index in result.retaken:
             out.append(f"    ГРН без резерва: {result.retaken[plan.index]}")
         if plan.history:
@@ -487,14 +515,16 @@ def format_result(result: RestoreResult) -> str:
         if result.reserve_errors:
             out.append(f"РЕЗЕРВЫ НЕ СОЙДУТСЯ: {'; '.join(result.reserve_errors)}")
         out.append(f"Проверка: ничего не записано. Записать — та же команда с --apply --expected-version {result.version} "
-                   "--actor <логин> --reason \"…\"" + (" --release-reserves (на склад вернётся названное выше)" if losses else ""))
+                   "--actor <логин> --reason \"…\"" + (" --release-reserves (на склад вернётся названное выше)" if losses else "")
+                   + (" --accept-unresolved-reserves (эти резервы останутся как есть)" if result.reserve_errors else ""))
     return "\n".join(out)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m app.workflows.kitset_restore",
-        description="Вернуть названные КБ проекта к названию и составу из снимка карточки. Без --apply — только проверка.")
+        description="Вернуть названные КБ проекта к названию и составу из снимка карточки. Без --apply — только проверка. "
+                    "Не запускайте во время набора комплектов: и проверка на миг блокирует партии склада.")
     parser.add_argument("--project", required=True, help="номер проекта, как в карточке")
     parser.add_argument("--kb", action="append", required=True, metavar="КБ", help="индекс КБ; ключ повторяется")
     parser.add_argument("--snapshot", type=Path, required=True, help="текст pg_dump с таблицей techcard_kitsets")
@@ -504,6 +534,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--reason", default="", help="причина — в журнал проекта")
     parser.add_argument("--release-reserves", action="store_true",
                         help="согласие вернуть на склад резервы и ГРН, которым в прежнем составе нет места")
+    parser.add_argument("--accept-unresolved-reserves", action="store_true",
+                        help="записать, даже если резерв нельзя пересчитать (просроченная или заблокированная партия)")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -538,6 +570,7 @@ def main(argv: list[str] | None = None) -> int:
             snapshot, args.kb, actor, shop_now(), lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
             lambda: SqlAlchemyFulfillmentUnitOfWork(sessions), reason=args.reason, expected_version=args.expected_version,
             apply=args.apply, release_reserves=args.release_reserves,
+            accept_unresolved=args.accept_unresolved_reserves,
             reference_units=material_units(reference_records(lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions))))
     except Usage as error:
         print(error, file=sys.stderr)

@@ -11,12 +11,14 @@ import threading
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from sqlalchemy.orm import Session, sessionmaker
 
 import app.main  # noqa: F401 — the whole schema
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.shipping.infrastructure import FinishedGoodRow
+from app.modules.warehouse.domain import StockLot, WarehouseValidationError
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import _component_json
@@ -213,6 +215,12 @@ def _lot(sessions):
         return next(item for item in uow.warehouse.list(limit=10) if item.article == "B1")
 
 
+def _accepted(sessions, kb, quantity):
+    with sessions() as session:
+        session.execute(update(FinishedGoodRow).where(FinishedGoodRow.item_index == kb).values(accepted=D(quantity)))
+        session.commit()
+
+
 def _take(sessions, quantity):
     """Somebody else has taken this much of the lot meanwhile."""
     with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
@@ -238,6 +246,53 @@ def test_a_reserve_the_feed_gave_back_is_taken_again(sessions, monkeypatch, take
     result = _restore(sessions, before, ["КБ2"], apply=True, expected_version=4, reason="сверка")
     assert result.retaken == {"КБ2": said} and "Резервы названных КБ сверены" in restore.format_result(result)
     assert _lot(sessions).reserved == taken + reserved
+
+
+@pytest.mark.parametrize("accepted, reserved, words", [
+    (60, 0, "КБ изготовлена — резерв не берётся"),
+    (75, 0, "КБ изготовлена — резерв не берётся"),
+    (50, 60, "на склад ГП принято 50 из 60: резерв берётся на весь тираж"),
+])
+def test_a_kb_that_is_made_takes_no_reserve_again(sessions, monkeypatch, accepted, reserved, words):
+    before, _ = _damage(sessions, monkeypatch, _with_reserve)
+    _accepted(sessions, "КБ2", accepted)
+    result = _restore(sessions, before, ["КБ2"], apply=True, expected_version=4, reason="сверка")
+    text = restore.format_result(result)
+    assert f"    {words}" in text and ("ГРН без резерва" in text) == bool(reserved)
+    assert _lot(sessions).reserved == reserved and _state(sessions)[0][PROJECT].assembly("КБ2").name == _sb("206")
+
+
+def test_a_made_kb_keeps_the_reserve_it_has(sessions, monkeypatch):
+    before, _ = _damage(sessions, monkeypatch)
+    _reserve(sessions, kb="КБ3")
+    _accepted(sessions, "КБ3", 60)
+    more = replace(before.assembly("КБ3"), components=(KitComponent("B1", "Соед", per_unit=D(5)),))
+    twice = replace(before, assemblies=tuple(more if item.index == "КБ3" else item for item in before.assemblies))
+    result = _restore(sessions, twice, ["КБ3"], apply=True, expected_version=4, reason="сверка")
+    assert _lot(sessions).reserved == 60 and result.reserve_errors == () and "60 → 60" in restore.format_result(result)
+
+
+def test_a_reserve_that_cannot_follow_refuses_the_write_and_names_the_row_and_the_lot(sessions, monkeypatch):
+    before, _ = _damage(sessions, monkeypatch)
+    _reserve(sessions, kb="КБ3")
+    grn = _lot(sessions).grn
+
+    def expired(self, **_when):  # now and on every repeat
+        raise WarehouseValidationError("Срок годности партии истёк")
+
+    monkeypatch.setattr(StockLot, "assert_issuable", expired)
+    more = replace(before.assembly("КБ3"), components=(KitComponent("B1", "Соед", per_unit=D(5)),))
+    twice = replace(before, assemblies=tuple(more if item.index == "КБ3" else item for item in before.assemblies))
+    check = restore.format_result(_restore(sessions, twice, ["КБ3"]))
+    assert "РЕЗЕРВЫ НЕ СОЙДУТСЯ: КБ3 · B1: Срок годности партии истёк (ГРН " + grn + ")" in check
+    assert "--accept-unresolved-reserves (эти резервы" in check
+    state = _state(sessions)
+    with pytest.raises(KitsetValidationError, match=f"КБ3 · B1: .*ГРН {grn}.*--accept-unresolved-reserves"):
+        _restore(sessions, twice, ["КБ3"], apply=True, expected_version=4, reason="сверка")
+    assert _state(sessions) == state
+    result = _restore(sessions, twice, ["КБ3"], apply=True, expected_version=4, reason="сверка", accept_unresolved=True)
+    assert result.applied and result.reserve_errors and _state(sessions)[0][PROJECT].version == 5
+    assert _lot(sessions).reserved == 60
 
 
 def test_a_reserve_that_would_shrink_is_refused_too_and_other_kbs_are_not_touched(sessions, monkeypatch):
@@ -375,7 +430,9 @@ def test_the_command_line_checks_then_writes(tmp_path, on_disk, monkeypatch, cap
     assert restore.main([*base, "--apply", "--expected-version", "3", "--actor", "tech", "--reason", "сверка"]) == 0
     assert "Записано: КБ — 2, карточка версии 4" in capsys.readouterr().out
     monkeypatch.setattr(restore, "_settle", lambda *args: (("КБ2 · B1: партия занята",), {}))
-    assert restore.main([*base, "--apply", "--expected-version", "4", "--actor", "tech", "--reason", "сверка"]) == 3
+    again = [*base, "--apply", "--expected-version", "4", "--actor", "tech", "--reason", "сверка"]
+    assert restore.main(again) == 1 and "партия занята" in capsys.readouterr().err
+    assert restore.main([*again, "--accept-unresolved-reserves"]) == 3
     ours = _state(sessions)[0][PROJECT]
     assert ours.assembly("КБ2").name == _sb("206") and ours.assembly("КБ3").name == _sb("206") and ours.updated_by == "Технолог Т."
 

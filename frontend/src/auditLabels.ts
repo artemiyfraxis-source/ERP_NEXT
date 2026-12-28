@@ -1040,6 +1040,15 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   return parts.join(" · ");
 }
 
+/** «Было → стало» по строкам состава: КБ и её строки (`techcards.kitset_kb_from_snapshot`). Другой вид — нет строк. */
+export function auditRows(details: Record<string, unknown>): Array<{ kb: string; lines: string[] }> {
+  const rows = details.rows;
+  if (!rows || typeof rows !== "object" || Array.isArray(rows)) return [];
+  return Object.entries(rows as Record<string, unknown>)
+    .map(([kb, lines]) => ({ kb, lines: Array.isArray(lines) ? lines.filter((line): line is string => typeof line === "string") : [] }))
+    .filter((item) => item.lines.length > 0);
+}
+
 /** Ошибка фонового задания одной русской строкой; сырой текст остаётся под «Подробнее». */
 export function errorSummary(raw: string | null | undefined): string {
   const text = String(raw ?? "").trim();
