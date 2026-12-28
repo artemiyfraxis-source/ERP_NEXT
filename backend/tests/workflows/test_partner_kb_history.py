@@ -26,19 +26,19 @@ from app.modules.fulfillment.application import (
 from app.modules.fulfillment.domain import FulfillmentLine
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.production.domain import FinishBasis, ProductionOperation, ProductionStatus, ProductionTask
-from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.infrastructure import ProductionTaskDeliveryRow, SqlAlchemyProductionUnitOfWork
 from app.modules.production.plan import KIT_STAGES, PLAN_KINDS, KbProgress, PlanEvent
 from app.modules.shipping.domain import FinishedGood
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
-from app.modules.techcards.kitsets import KitAssembly, KitComponent
+from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot
 from app.modules.techcards.partner_feed import parse_feed, write_from_partner
-from app.modules.techcards.partner_link_infrastructure import PartnerProjectLink, skipped_version
 from app.modules.warehouse.domain import StockLot
 from app.shared.persistence import create_schema
 from app.workflows import kitset_reserve
 from app.workflows import partner_projects as pp
 from tests.factories import Actor
+from tests.workflows.fixtures import partner_merge_as_main as as_main
 from tests.workflows.test_partner_projects import (  # noqa: F401
     LATER, NOW, _events, _issue, _kitset, _project, _reconcile, _row, _state, sessions,
 )
@@ -114,7 +114,10 @@ def test_whatever_the_partner_sends_a_kb_with_a_history_stays_as_it_is_and_the_o
         ours = _random_kitset(rnd)
         partner = _random_feed(rnd, ours)
         worked = {item.index for item in ours.assemblies if rnd.random() < 0.5}
-        plain = write_from_partner(partner, ours, who="П", now=NOW, first_contact=first_contact)
+        plain = as_main.write_from_partner(partner, ours, who="П", now=NOW, first_contact=first_contact)
+        same = write_from_partner(partner, ours, who="П", now=NOW, first_contact=first_contact)
+        assert same.kitset == plain.kitset and not same.skipped  # no history — the merge main had, changes and all
+        assert [vars(item) for item in same.changes] == [vars(item) for item in plain.changes]
         merge = write_from_partner(partner, ours, who="П", now=NOW, first_contact=first_contact,
                                    protected=worked.__contains__)
         assert [item.index for item in merge.kitset.assemblies] == [item.index for item in plain.kitset.assemblies]
@@ -208,6 +211,27 @@ def _task(sessions, status=ProductionStatus.RUNNING, project=PROJECT, kb="КБ2"
         uow.commit()
 
 
+def _reported(sessions):
+    _task(sessions, ProductionStatus.CANCELLED)
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        [task] = uow.production.for_project(PROJECT)
+        uow.session.add(ProductionTaskDeliveryRow(id=uuid4(), task_id=task.id, quantity=1, delivered_at=NOW,
+                                                  delivered_by="Мастер", site="ЖУК"))
+        uow.commit()
+
+
+def _lot(sessions):
+    """A ГРН in a row, nothing held: the lot is gone or taken by another."""
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        card = uow.kitsets.get(PROJECT)
+        kb = card.assembly("КБ2")
+        lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-77")
+        uow.kitsets.save(replace(card, version=card.version + 1, assemblies=tuple(
+            replace(kb, components=(replace(kb.components[0], lot=lot), *kb.components[1:])) if item is kb else item
+            for item in card.assemblies)))
+        uow.commit()
+
+
 def _kit(sessions, cancel=False, project=PROJECT, kb="КБ2"):
     request = create_fulfillment(CreateFulfillmentCommand(
         idempotency_key=f"kit-{project}-{kb}", purpose=f"{project} · {kb} · Жгут", deadline=date(2026, 12, 30), actor=BY, now=NOW,
@@ -270,8 +294,10 @@ def _stage(sessions, *values, project=PROJECT, kb="КБ2", progress=None):
     (lambda s: _issue(s, PROJECT, "КБ2"), "ЭТК выдана"),
     (_task, "есть задание цеха"),
     (lambda s: _task(s, ProductionStatus.DONE), "есть задание цеха"),
+    (lambda s: _reported(s), "есть отменённое задание, по которому работали"),
     (_kit, "есть заявка на комплектацию"),
-    (_reserve, "есть резерв склада"),
+    (_reserve, "в составе выбран ГРН, есть резерв склада"),
+    (lambda s: _lot(s), "в составе выбран ГРН"),
     (lambda s: _good(s, accepted=D(1)), "есть движение готовой продукции"),
     (lambda s: _good(s, accepted=D(2), shipped=D(2), sent=D(2)), "есть движение готовой продукции"),
     *((lambda s, stage=stage: _stage(s, stage), "этап отмечен вручную") for stage in KIT_STAGES[1:]),
@@ -364,18 +390,65 @@ def test_the_dry_run_names_the_kbs_it_would_leave_alone_and_writes_nothing(sessi
     _issue(sessions, PROJECT, "КБ2")
     before = _state(sessions)
     text = _reconcile(sessions, _case_feed(), pp.Mode.FULL, dry_run=True)
-    assert f"(так сделает full): не применено: КБ с историей: {PROJECT} — КБ2 (4)" in text
+    assert f"Не применено: КБ с историей, проектов 1:\n  {PROJECT} — КБ2 (4)" in text
     assert _state(sessions) == before
 
 
-def test_the_mark_of_a_version_not_applied_whole_fits_the_column_and_tells_versions_apart():
-    link = PartnerProjectLink(PROJECT, PROJECT, "v", "", None, None, NOW, NOW, NOW, adopted_at=NOW, our_project_key=PROJECT)
-    long = "v" * 255
-    marked = replace(link, last_applied_version=skipped_version(long))
-    assert len(marked.last_applied_version) <= 255 and marked.has_skipped
-    assert marked.handled(long) and not marked.handled("v") and not link.handled("v") and not link.has_skipped
-    whole = replace(link, last_applied_version="v")
-    assert whole.handled("v") and not whole.has_skipped  # a link written before
+def test_the_release_before_this_rule_applies_nothing_skipped_after_a_rollback(sessions):
+    """`last_applied_version` holds the partner's version itself: that is all the older code compares."""
+    _case(sessions)
+    _issue(sessions, PROJECT, "КБ2")
+    _reconcile(sessions, _case_feed("v" * 255), pp.Mode.FULL)
+    assert _events(sessions, pp.SKIPPED_EVENT) and _state(sessions)[1][PROJECT].last_applied_version == "v" * 255
+
+
+def test_a_kb_the_card_lost_is_not_added_over_its_work(sessions):
+    """Before 26.12.2026 «Обновить из расчёта» dropped a КБ from the card and left its request, ЭТК and goods row."""
+    _case(sessions)
+    _good(sessions, kb="КБ7")
+    _issue(sessions, PROJECT, "КБ7")
+    theirs = {**OURS, "КБ6": ("601", "F1"), "КБ7": ("701", "G1")}
+    _reconcile(sessions, _case_feed(theirs=theirs), pp.Mode.FULL)
+    ours = _state(sessions)[0][PROJECT]
+    assert ours.assembly("КБ6") is not None and ours.assembly("КБ7") is None
+    [event] = _events(sessions, pp.SKIPPED_EVENT)
+    assert event["kbs"] == "КБ7 (1)" and event["why"] == "КБ7: ЭТК выдана" and _sb("701") in event["summary"]
+    with SqlAlchemyShippingUnitOfWork(sessions) as uow:
+        good = next(item for item in uow.goods.for_project(PROJECT) if item.item_index == "КБ7")
+    assert (good.name, good.ordered) == ("Жгут", 60)
+    _reconcile(sessions, _case_feed("v2", theirs), pp.Mode.FULL, now=LATER)
+    assert _state(sessions)[0][PROJECT].assembly("КБ7") is None
+
+
+def test_a_deleted_project_with_work_left_is_not_created_again_and_is_told_once(sessions, caplog):
+    _good(sessions, accepted=D(5))
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        text = _reconcile(sessions, _case_feed(), pp.Mode.FULL)
+        assert f"{PROJECT}: не заведён — по этим КБ у нас уже есть работа: КБ2 (1)" in text
+        _reconcile(sessions, _case_feed(), pp.Mode.FULL, now=LATER)
+    kitsets, links, _ = _state(sessions)
+    assert PROJECT not in kitsets and links[PROJECT].adopted_at is None
+    [event] = _events(sessions, pp.SKIPPED_EVENT)
+    assert event["why"] == "КБ2: есть движение готовой продукции"
+    assert caplog.messages == [f"Не применено: КБ с историей: {PROJECT} — КБ 1: КБ2 (1)"]
+    assert f"  {PROJECT} — КБ2 (1)" in _reconcile(sessions, _case_feed(), pp.Mode.FULL, dry_run=True)
+    _reconcile(sessions, _case_feed("v2"), pp.Mode.FULL, now=LATER)
+    assert len(_events(sessions, pp.SKIPPED_EVENT)) == 2
+
+
+def test_work_of_other_kbs_does_not_hold_a_new_project(sessions):
+    _good(sessions, kb="КБ9", accepted=D(5))
+    _reconcile(sessions, _case_feed(), pp.Mode.FULL)
+    assert PROJECT in _state(sessions)[0]
+
+
+def test_the_worker_log_says_what_was_not_applied_without_the_customer(sessions, caplog):
+    _case(sessions)
+    _issue(sessions, PROJECT, "КБ2")
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        _reconcile(sessions, _case_feed(), pp.Mode.FULL)
+    assert caplog.messages == [f"Не применено: КБ с историей: {PROJECT} — КБ 1: КБ2 (4)"]
+    assert "Заказчик" not in caplog.text
 
 
 # ── two writers ──

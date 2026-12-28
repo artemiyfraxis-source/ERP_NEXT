@@ -1,10 +1,13 @@
 """Which КБ of a project have already been worked on: nobody rewrites them silently (28.12.2026: the partner's feed renamed
 and emptied КБ whose techcards were issued and whose pieces were made and shipped).
 
-A КБ has a history once it has an issued ЭТК or a ТД kit past its draft, a shop task or a kit request that is not cancelled,
-an active techcard reserve, finished goods that were accepted, packed, shipped or named in a shipment or the journal, or a
-stage set by hand past «Новый» — by the stage window, by quantities typed into it, or by an old marker word («ТК готова», «КБ
-набрана», «Распланировано»): a КБ made before the ERP has nothing else. A mark set back to «Новый» or «авто» is no history.
+A КБ has a history once it has an issued ЭТК or a ТД kit past its draft, a shop task that is not cancelled (or cancelled
+with work or measurements on it), a kit request that is not cancelled, an active techcard reserve or a ГРН picked in its
+rows, finished goods that were accepted, packed, shipped or named in a shipment or the journal, or a stage set by hand
+past «Новый» — by the stage window, by quantities typed into it, or by an old marker word («ТК готова», «КБ набрана»,
+«Распланировано»): a КБ made before the ERP has nothing else. A mark set back to «Новый» or «авто» is no history. A КБ
+needs no card for it: «Обновить из расчёта» used to drop КБ from the card with their work left behind, and a deleted
+project leaves its moved goods.
 
 Read in the caller's write transaction, after it has taken the project lock (`lock_project_run`): issuing an ЭТК, launching a
 task, sending a kit, holding a reserve, accepting goods and setting a stage by hand take the same lock, so what they commit is
@@ -21,12 +24,15 @@ from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository,
 from app.modules.production.plan import KIT_STAGES, KitMark, kb_progress_stage, summarize_kit_marks
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
+from app.modules.techcards.kitsets import Kitset
 
 ISSUED = "ЭТК выдана"
 TASK = "есть задание цеха"
+CANCELLED_TASK = "есть отменённое задание, по которому работали"
 KIT = "есть заявка на комплектацию"
 RESERVE = "есть резерв склада"
 GOODS = "есть движение готовой продукции"
+LOT = "в составе выбран ГРН"
 STAGE = "этап отмечен вручную"
 
 
@@ -49,7 +55,8 @@ class KbHistory:
         return ", ".join(self._reasons.get(item_index_key(index), ()))
 
 
-def kb_history(session: Session, project: str) -> KbHistory:
+def kb_history(session: Session, project: str, kitset: Kitset | None = None) -> KbHistory:
+    """`kitset` — the project's card when there is one: a row with a ГРН is somebody's choice even with no reserve left."""
     found: dict[str, list[str]] = {}
 
     def add(index: str | None, reason: str) -> None:
@@ -59,9 +66,18 @@ def kb_history(session: Session, project: str) -> KbHistory:
 
     for index in SqlAlchemyTechcardRepository(session).issued_items(project):
         add(index, ISSUED)
-    for task in SqlAlchemyProductionRepository(session).for_project(project):
+    production = SqlAlchemyProductionRepository(session)
+    tasks = production.for_project(project)
+    cancelled = [task.id for task in tasks if task.status is ProductionStatus.CANCELLED]
+    worked = production.worked(cancelled) | production.evidenced(cancelled) if cancelled else set()
+    for task in tasks:
         if task.status is not ProductionStatus.CANCELLED:
             add(task.item, TASK)
+        elif task.id in worked:
+            add(task.item, CANCELLED_TASK)
+    for assembly in kitset.assemblies if kitset is not None else ():
+        if any(row.lot is not None for row in assembly.components):
+            add(assembly.index, LOT)
     for request in SqlAlchemyFulfillmentRepository(session).for_project(project):
         if request.status is not FulfillmentStatus.CANCELLED and kb_of(request.purpose):
             add(kb_of(request.purpose), KIT)

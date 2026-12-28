@@ -306,7 +306,6 @@ from dataclasses import replace  # noqa: E402
 from decimal import Decimal  # noqa: E402
 
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork  # noqa: E402
-from app.modules.techcards.partner_link_infrastructure import skipped_version  # noqa: E402
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset  # noqa: E402
 
 D = Decimal
@@ -535,13 +534,15 @@ def test_a_kb_with_an_issued_tk_or_a_launched_task_is_left_as_it_is_and_the_rest
     [event] = _events(sessions, pp.SKIPPED_EVENT)  # КБ2: only ours — the first contact asks nothing of it
     assert event["flag"] == pp.NOT_APPLIED and event["kbs"] == "КБ1 (3)" and event["changes"] == "3"
     assert event["why"] == "КБ1: ЭТК выдана" and "C на 1 шт: 1 → 0" in event["summary"]
-    assert "Не применено: КБ с историей: 591К.3 — КБ1 (3)" in text and "применено не целиком: 1 — 591К.3" in text
-    assert links["591К.3"].last_applied_version == skipped_version("v1") and links["708К.1"].last_applied_version == "w1"
+    assert "Не применено: КБ с историей: 591К.3 — КБ1 (3)" in text
+    assert links["591К.3"].last_applied_version == "v1" and links["708К.1"].last_applied_version == "w1"
 
-    # The same version again: nothing is merged, written or journaled twice, but the poll still says it.
+    # The same version again: nothing is merged, written or journaled twice; the check still names what is not applied.
     text = _reconcile(sessions, _feed(), pp.Mode.FULL, now=LATER)
     assert _state(sessions)[0]["591К.3"] == ours and len(_events(sessions, pp.SKIPPED_EVENT)) == 1
-    assert "Не применено: КБ с историей" not in text and "применено не целиком: 1 — 591К.3" in text
+    assert "Не применено" not in text
+    assert "Не применено: КБ с историей, проектов 1:\n  591К.3 — КБ1 (3), КБ2 (2)" in _reconcile(
+        sessions, _feed(), pp.Mode.FULL, dry_run=True)  # КБ2, only ours: the partner's next version would empty it
 
     # Not the first contact now: the partner without КБ2 empties it — not a КБ with a launched task.
     text = _reconcile(sessions, _feed(v591="v2"), pp.Mode.FULL, now=LATER)
@@ -985,15 +986,14 @@ def _with_bound_row(sessions):
 
 
 @pytest.mark.parametrize("mode", [pp.Mode.REPORT, pp.Mode.FULL])
-def test_report_and_dry_run_show_the_first_contact_rows_full_would_zero_and_keep_and_write_nothing(sessions, mode):
+def test_report_and_dry_run_name_the_kb_with_a_picked_grn_full_would_leave_alone_and_write_nothing(sessions, mode):
     _seed(sessions)
     _with_bound_row(sessions)
     before = _state(sessions)
     text = _reconcile(sessions, _feed(), mode, dry_run=True)
     assert _state(sessions) == before and _events(sessions) == []
-    assert "Первый контакт (так сделает full): обнулится строк без ГРН и резерва — 1: 591К.3 КБ1 C" in text
-    assert "Первый контакт (так сделает full): оставлено строк с ГРН или резервом — 1" in text
-    assert "591К.3 КБ1 G: замена: наша строка с ГРН ГРН-77 оставлена" in text
+    assert "Первый контакт (так сделает full): обнулится строк без ГРН и резерва — 0\n" in text
+    assert "Не применено: КБ с историей, проектов 1:\n  591К.3 — КБ1 (3)" in text  # C dropped, E and T added
 
 
 def test_link_mode_shows_the_first_contact_preview_and_merges_nothing(sessions):
@@ -1004,17 +1004,22 @@ def test_link_mode_shows_the_first_contact_preview_and_merges_nothing(sessions):
     assert "обнулится строк без ГРН и резерва — 1: 591К.3 КБ1 C" in text
 
 
-def test_full_first_contact_zeroes_a_free_row_and_keeps_one_bound_to_a_grn(sessions):
+def test_full_first_contact_zeroes_a_free_row_in_its_place(sessions):
+    _seed(sessions)
+    _reconcile(sessions, _feed(), pp.Mode.FULL)
+    ours = _state(sessions)[0]["591К.3"]
+    assert [item.article for item in ours.assembly("КБ1").components] == ["A", "B", "C", "M", "E", "T"]  # places (kit-N) kept
+    assert _per(ours, "КБ1", "C") == 0
+
+
+def test_full_first_contact_leaves_a_kb_with_a_picked_grn_whole(sessions):
     _seed(sessions)
     _with_bound_row(sessions)
-    text = _reconcile(sessions, _feed(), pp.Mode.FULL)
-    ours = _state(sessions)[0]["591К.3"]
-    rows = [item.article for item in ours.assembly("КБ1").components]
-    assert rows.index("C") == 2 and rows.index("G") == 4  # places (kit-N) kept, partner rows after them
-    assert _per(ours, "КБ1", "C") == 0 and _per(ours, "КБ1", "G") == 2
-    assert next(item for item in ours.assembly("КБ1").components if item.article == "G").lot.grn == "ГРН-77"
-    assert "Первый контакт: замена — наша строка с ГРН или резервом оставлена: 1" in text
-    assert "591К.3 КБ1 G: замена: наша строка с ГРН ГРН-77 оставлена" in text
+    before = _state(sessions)[0]["591К.3"].assembly("КБ1")
+    _reconcile(sessions, _feed(), pp.Mode.FULL)
+    assert _state(sessions)[0]["591К.3"].assembly("КБ1") == before
+    [event] = _events(sessions, pp.SKIPPED_EVENT)
+    assert event["why"] == "КБ1: в составе выбран ГРН"
 
 
 def test_full_first_contact_keeps_a_row_holding_a_reserve_without_a_grn(sessions):

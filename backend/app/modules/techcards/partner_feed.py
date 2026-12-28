@@ -632,7 +632,8 @@ class RowChange:
 
 @dataclass(frozen=True)
 class SkippedKb:
-    """A КБ with a history (`write_from_partner(protected=…)`) and what the partner's change would have done to it."""
+    """A КБ with a history (`write_from_partner(protected=…)`), in our card or not any more, and what the partner's change
+    would have done to it."""
 
     index: str
     changes: tuple[RowChange, ...]
@@ -916,10 +917,11 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     reads the fulfillment reserves): then it stays as it is, reported as «замена» (`ROW_KEPT`). The partner's unmatched
     rows are added either way.
 
-    `protected(КБ)` — the КБ has a history (`workflows.kb_history`): it stays exactly as it is, name, rows and run, on any
-    contact, and what the partner would have changed comes back in `skipped`. The КБ index is no identity: the partner may
-    number the same КБ otherwise (28.12.2026). A project with such a КБ keeps its calculation link too: the cut lengths of a
-    КБ that never read them are still behind it."""
+    `protected(КБ)` — the КБ has a history (`workflows.kb_history`): it stays exactly as it is, name, rows and run, on
+    any contact, and what the partner would have changed comes back in `skipped`. The КБ index is no identity: the
+    partner may number the same КБ otherwise (28.12.2026). A КБ the card does not have is not added over a history
+    either. A project with such a КБ keeps its calculation link too: the cut lengths of a КБ that never read them are
+    still behind it."""
     merge = _Merge(first_contact, reserved)
     assemblies: list[KitAssembly] = []
     skipped: list[SkippedKb] = []
@@ -948,6 +950,11 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     have = {_index(assembly.index) for assembly in assemblies}
     for partner in project.assemblies:
         if partner.index in have:
+            continue
+        if protected is not None and protected(partner.index):
+            # The card lost this КБ, its work did not: the partner's КБ of the same index is another one until a person says so.
+            skipped.append(SkippedKb(partner.index, (RowChange(
+                ASSEMBLY_ADDED, partner.index, detail=f"новая КБ партнёра «{partner.name}»"),)))
             continue
         merge.note(ASSEMBLY_ADDED, partner.index, detail=partner.name)
         assemblies.append(KitAssembly(

@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
-import hashlib
 from uuid import UUID, uuid4
 
 from sqlalchemy import CheckConstraint, Date, DateTime, Integer, String, Text, UniqueConstraint, Uuid, select
@@ -36,26 +35,8 @@ class PartnerProjectLink:
     missing_polls: int = 0
     missing_since: datetime | None = None
     adopted_at: datetime | None = None
-    # The partner version the kitset holds. `skipped_version(…)` — that version went over the kitset, but not onto its КБ
-    # with a history: such a value equals no partner version, so the change is still known as not applied.
     last_applied_version: str | None = None
     our_project_key: str | None = None  # OUR project (kitset key) the partner project is linked to; follows a rename
-
-    @property
-    def has_skipped(self) -> bool:
-        return (self.last_applied_version or "").startswith(_SKIPPED)
-
-    def handled(self, version: str) -> bool:
-        """This partner version has already gone over the kitset, whole or without the КБ with a history."""
-        return self.last_applied_version in (version, skipped_version(version))
-
-
-_SKIPPED = "skipped:"
-
-
-def skipped_version(version: str) -> str:
-    """The mark of a partner version applied without some КБ. A digest: the mark fits the column whatever the version is."""
-    return _SKIPPED + hashlib.sha256(version.encode("utf-8")).hexdigest()
 
 
 class PartnerProjectRow(Base):
