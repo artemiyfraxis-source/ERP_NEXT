@@ -12,7 +12,7 @@ import { InlineField } from "./InlineField";
 import { trackWait } from "./intakeBoard";
 import type { DispatchShipment } from "./productionIntakeApi";
 import { DASH, UPD_TYPES, gapCodes, updLabel } from "./ShipmentData";
-import { useUpdReadings } from "./updReadings";
+import { KeptUpds, useUpdReadings } from "./updReadings";
 import { StaleShipment } from "./updSheets";
 import { trackWarning } from "./phone";
 import { GapCell } from "./ShipmentDataTable";
@@ -193,6 +193,7 @@ function ShipmentInfo({ shipment, rights, pl, dn, deliveryButton, onShipment, on
   const any = (keys: DraftKey[]) => keys.some(can);
 
   return <div className="intake-info">
+    <KeptUpds readings={readings} only={shipment.id} />
     {told.length > 0 && <ServerSaid done="Сохранено" said={told} />}
     <div className="intake-panels">
       <EditSection scope={shipment.id} title="Документы" editable={any(docKeys)} values={values(docKeys)} onSave={save}>

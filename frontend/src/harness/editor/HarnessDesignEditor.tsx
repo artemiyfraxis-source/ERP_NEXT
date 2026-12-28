@@ -255,6 +255,9 @@ interface PendingComponentPlacement {
   readonly loadGeneration: number;
 }
 
+/** Сохранения, с которыми редактор закрыли, — по жгуту: пока идёт, документ заново не читают. */
+const leavingSaves = new Map<string, Promise<boolean>>();
+
 interface HarnessEditorErrorBoundaryProps {
   readonly children: ReactNode;
   readonly onRecover: () => void;
@@ -921,7 +924,9 @@ export function HarnessDesignEditor({
     setComponentGraphMessage("");
     setMessage("Загружаем документ жгута…");
     setSaveState("saved");
-    const designRequest = api.get(projectId, harnessId).then((loaded) => {
+    // Редактор закрыли и тут же открыли: сначала дописывается то, с чем его закрыли.
+    const left = leavingSaves.get(`${projectId}:${harnessId}`);
+    const designRequest = (left ? left.then(() => api.get(projectId, harnessId)) : api.get(projectId, harnessId)).then((loaded) => {
       if (generation !== loadGeneration.current) return;
       if (initialReveal?.projectId === projectId && initialReveal.harnessId === harnessId) {
         const found = resolveHarnessSelection(buildHarnessSelectionIndex(loaded.content), [initialReveal.objectId]);
@@ -1003,6 +1008,17 @@ export function HarnessDesignEditor({
     const timer = window.setTimeout(() => void flushSave(), 650);
     return () => window.clearTimeout(timer);
   }, [flushSave, history, readOnly]);
+
+  // Ушли раньше паузы автосохранения (раздел меню, «Назад», закрыли окно) — правка пишется сразу, а не пропадает с таймером.
+  const leave = useRef({ flushSave, key: "" });
+  leave.current = { flushSave, key: `${projectId}:${harnessId}` };
+  useEffect(() => () => {
+    const { flushSave: save, key } = leave.current;
+    const current = historyRef.current;
+    if (readOnlyRef.current || !current || JSON.stringify(current.present) === savedJsonRef.current) return;
+    const saving = save().finally(() => { if (leavingSaves.get(key) === saving) leavingSaves.delete(key); });
+    leavingSaves.set(key, saving);
+  }, []);
 
   useEffect(() => {
     if (!history) return;
@@ -1286,6 +1302,7 @@ export function HarnessDesignEditor({
       if (readOnlyRef.current) return;
       const current = historyRef.current;
       if (!current || JSON.stringify(current.present) === savedJsonRef.current) return;
+      void leave.current.flushSave();  // пока браузер спрашивает, правка уже уходит на сервер
       event.preventDefault();
       event.returnValue = true;
     };

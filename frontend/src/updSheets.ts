@@ -97,6 +97,8 @@ export async function attachUpdSheets(shipment: Shipment, files: File[], ask: As
     job = await api.scanJob(job.id);
   }
   if (owner?.signal.aborted) throw new ReadingDropped();
-  const answer = job.result, edo = shipment.upd_type === "ЭДО", late = owner?.takeOver();
+  const answer = job.result, edo = shipment.upd_type === "ЭДО";
+  owner?.read?.(answer, edo);
+  const late = owner?.takeOver();
   return late ? late.lay(answer, edo) : attachedOf(await layUpdAnswer(shipment, answer, ask, edo), answer);
 }

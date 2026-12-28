@@ -101,8 +101,9 @@ export interface LateUpd {
   /** Не прочиталось: файл прикладывается, № и дата остаются «внести». */
   keep: (file: { name: string; type: string; base64: string }) => Promise<Shipment>;
 }
-/** Хозяин чтения (`updReadings.tsx`): `takeOver` — окна уже нет, дальше ведёт страница; `null` — окно на месте, всё как без неё. */
-export interface ReadingOwner { signal: AbortSignal; takeOver: () => LateUpd | null }
+/** Хозяин чтения (`updReadings.tsx`): `takeOver` — окна уже нет, дальше ведёт страница; `null` — окно на месте, всё как без неё.
+ *  `read` — прочитано: дальше что бы ни случилось, второй раз не читаем. */
+export interface ReadingOwner { signal: AbortSignal; takeOver: () => LateUpd | null; read?: (answer: WarehouseReceiptScan, edo: boolean) => void }
 /** Среди листов документа есть не УПД (`foreign` ответа чтения): № и даты из него не будет, спрашивать о них не о чем. */
 export const hasForeign = (answer: WarehouseReceiptScan) => Boolean((answer as { foreign?: unknown }).foreign);
 /** «Загрузить» файл УПД: читаем, вносим файл, № и дату одним запросом. Другой уже внесённый № молча не затирается:
@@ -119,6 +120,7 @@ export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed:
     const kept = late ? await late.keep(data) : (await shippingApi.uploadUpd(shipment.id, shipment.version, data)).shipment;
     return { shipment: kept, recognised: false, number: "", date: "", fresh: false };
   }
+  owner?.read?.(answer, isEdoFile(file) || shipment.upd_type === "ЭДО");
   const late = owner?.takeOver();
   if (late) return late.lay(answer, isEdoFile(file) || shipment.upd_type === "ЭДО");
   const found = (answer.recognised.upd_number ?? "").trim();

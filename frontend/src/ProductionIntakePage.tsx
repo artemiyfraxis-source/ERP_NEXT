@@ -31,7 +31,7 @@ import { shipmentTitle } from "./shipmentTitle";
 import "./productionIntake.css";
 import "./shipping.css";
 import { parseServerTime } from "./serverTime";
-import { landedWords, UpdReadingsProvider, usePageUpdReadings } from "./updReadings";
+import { KeptUpds, landedWords, UpdReadingsProvider, usePageUpdReadings } from "./updReadings";
 
 /* «Приёмка с производства» — доска по стадиям (владелец 27.11, вариант «В»): Производство → Принято → Упаковано →
    На отгрузку → Отгружено. Карточка — проект или отправка; главная кнопка двигает её дальше теми же запросами и
@@ -266,7 +266,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const reportOf = (key: string, shipment: Shipment): Report => async (told, press) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told, press); await reload(); };
   /** Файлы УПД читает страница: карточку или таблицу закрыли — прочитанное всё равно ложится в отправку, итог — строкой. */
   const [updReadings, updQuestion] = usePageUpdReadings({ onShipment: replaceShipment, report: (shipment, { result, error }, press) =>
-    reportOf("scan", shipment)(result ? { done: landedWords(result), said: [...serverWords(result), ...(result.remark ? [result.remark] : [])] } : { error }, press) });
+    reportOf("upd-file", shipment)(result ? { done: landedWords(result), said: [...serverWords(result), ...(result.remark ? [result.remark] : [])] } : { error }, press) });
   async function rolledBack(message: string, press: number) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }, press); await reload(); }
   async function accepted(pieceCount: number, press: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }, press); await reload(); }
 
@@ -435,7 +435,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
    *  несохранённой правке. */
   const openOverPack = (shipment: Shipment) => {
     const show = () => { setRaised((turn) => turn + 1); setCardOver(true); openShipment(shipment); };
-    if (open) leaveCard(show, open.shipment?.id); else show();
+    if (open) leaveCard(show, open.shipment?.id ?? ""); else show();
   };
   /** Свежая отправка для маленького окна доски: после отказа «изменилась» повторяют поверх неё. */
   const latestOf = (shipment: DispatchShipment) => shipments.find((item) => item.id === shipment.id) ?? shipment;
@@ -466,6 +466,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {/* Пока открыта карточка, итог действия говорит она: под окном его не видно. */}
     {lostLink && <div className="error-banner" role="alert">{lostLink}</div>}
     {!open && <OutcomeLines outcomes={packing ? covered(outcomes) : outcomes} reads={reads} onOpen={(id) => { const made = shipments.find((shipment) => shipment.id === id); if (made) openShipment(made); }} />}
+    {/* Прочитанная и не внесённая УПД: открыта карточка этой отправки — строка в ней. */}
+    <KeptUpds readings={updReadings} except={open?.shipment?.id} />
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
       {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}

@@ -1,24 +1,32 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { nextPress } from "./actionOutcomes";
-import { ApiError, failureText, shippingApi, type Shipment } from "./api";
-import { useUnsavedGuard } from "./EditSection";
+import { ApiError, failureText, shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
+import { useUnsavedGuard, type Loss } from "./EditSection";
+import { formatDate } from "./format";
+import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchShipment } from "./productionIntakeApi";
-import { ReadingDropped, type AttachedUpd, type LateUpd } from "./ShipmentData";
+import { ReadingDropped, updLabel, type AttachedUpd, type LateUpd } from "./ShipmentData";
 import { shipmentTitle } from "./shipmentTitle";
 import { attachedOf, attachUpdSheets, heldWords, laySeenAnswer, seenUpd, StaleShipment, type AskNumber } from "./updSheets";
-import { useConfirm, type ConfirmQuestion } from "./useConfirm";
+import { HandKey } from "./VnaHandKey";
 
 /* Загруженный файл УПД читается до 4 минут, и хозяин чтения — страница, а не окно, из которого его загрузили:
    — карточку или таблицу закрыли — чтение идёт дальше, прочитанное ложится в отправку, а чем кончилось, говорит строка итога;
    — то, что за это время внесли в отправку, без вопроса «было → станет» не заменяется: вопрос задаёт страница и называет отправку;
-   — ушли со страницы — ни вопросов серверу, ни записи: показать итог уже негде. Уйти молча не даёт общий вопрос о несохранённом. */
+     изменили, пока он стоял, — спрашивает заново, уже о новом;
+   — прочитанное платное: не внесли («Отмена», нет связи) — оно ждёт на странице с «Внести ещё раз», пока с неё не ушли;
+   — файл, который не прочитался, прикладывается, только если в отправке не изменилось ничего: спросить тут не о чем;
+   — ушли со страницы — ни вопросов серверу, ни записи: показать итог уже негде. Уйти молча не даёт вопрос о потере. */
 
+/** Прочитанное, которое не легло в отправку: `why` — почему. */
+export interface KeptUpd { id: string; title: string; number: string; why: string; lay: () => void; drop: () => void }
 export interface UpdReadings {
   /** Что с чтением файла этой отправки: «Лист 2 из 3…», «Распознаём…»; пусто — не читается. */
   state: (shipmentId: string) => string;
   /** Файлы → отправка. `open` — на экране ли ещё окно, из которого загрузили: пока да, спрашивает (`ask`) и отвечает оно; `null` —
-   *  окна уже нет, итог сказала страница. */
+   *  окна уже нет (или прочитанное осталось ждать), итог говорит страница. */
   attach: (shipment: Shipment, files: File[], from: { ask: AskNumber; open: () => boolean }) => Promise<AttachedUpd | null>;
+  kept: KeptUpd[];
 }
 const PageReadings = createContext<UpdReadings | null>(null);
 export const UpdReadingsProvider = PageReadings.Provider;
@@ -36,81 +44,181 @@ export function usePageUpdReadings(page: ReadingsPage): [UpdReadings, ReactNode]
 export type Landed = { result: AttachedUpd; error?: undefined } | { result?: undefined; error: string };
 interface ReadingsPage { onShipment: (next: DispatchShipment) => void; report: (shipment: Shipment, landed: Landed, press: number) => Promise<void> | void }
 
+interface LateQuestion { title: string; text: ReactNode; action: string; danger?: boolean; settle: (yes: boolean) => void }
+/** «Отмена» и Esc: прочитанное остаётся ждать, а не пропадает. */
+class NotLaid extends Error {}
+/** Отправку меняют прямо под рукой: столько раз подряд берём свежую сами, без ответа человека между ними. */
+const FRESH_TRIES = 5;
+const isStale = (reason: unknown) => reason instanceof StaleShipment || (reason instanceof ApiError && reason.status === 409);
+/** Сервер отверг сам документ или отправку: повторять то же незачем. */
+const isRefused = (reason: unknown) => reason instanceof ApiError && reason.status >= 400 && reason.status < 500 && ![408, 409, 429].includes(reason.status);
+
+/** Что в отправке стало другим с тех пор, как загрузили файл; пусто — ничего. */
+function changedSince(before: Shipment, now: Shipment): string {
+  if (["Закрыта", "Отменена"].includes(now.status)) return `отправка уже «${now.status}»`;
+  const was = seenUpd(before), is = seenUpd(now);
+  const word = (text: string | null) => text || "пусто";
+  return [now.status !== before.status && `этап стал «${now.status}»`, (was.upd_type ?? "") !== (is.upd_type ?? "") && `тип УПД — ${word(updLabel(is.upd_type))}`,
+    was.upd_number.trim() !== is.upd_number.trim() && `№ — ${word(is.upd_number.trim())}`, (was.upd_date ?? "") !== (is.upd_date ?? "") && `дата — ${word(is.upd_date && formatDate(is.upd_date))}`,
+    was.upd_url !== is.upd_url && (is.upd_url ? "приложен другой файл" : "файл убрали")].filter(Boolean).join(", ");
+}
+
 function useReadings(page?: ReadingsPage): [UpdReadings, ReactNode] {
-  const [running, setRunning] = useState<Record<string, string>>({});
-  const [confirm, question] = useConfirm();
-  const latest = useRef({ page, confirm });
-  latest.current = { page, confirm };
+  /** Читается или вносится: отправка → её имя и что сейчас. */
+  const [running, setRunning] = useState<Record<string, { title: string; text: string }>>({});
+  const [kept, setKept] = useState<KeptUpd[]>([]);
+  /** Поздние вопросы — по одному, остальные ждут: ни один не получает «нет» без человека. */
+  const [questions, setQuestions] = useState<LateQuestion[]>([]);
+  const latest = useRef(page);
+  latest.current = page;
   const life = useRef(new AbortController());
   useEffect(() => {
     if (life.current.signal.aborted) life.current = new AbortController();
     return () => life.current.abort();
   }, []);
-  useUnsavedGuard(Boolean(page) && Object.keys(running).length > 0, "Файл УПД ещё читается", "upd-reading");
+  const names = Object.values(running).map((item) => item.title), waits = kept.map((item) => item.title);
+  const loss: Loss | undefined = names.length ? { title: `Файл УПД по ${names.join(", ")} ещё читается — уйти?`, text: "Чтение прервётся, файл придётся загрузить заново." }
+    : waits.length ? { title: `УПД по ${waits.join(", ")} прочитана, но не внесена — уйти?`, text: "Прочитанное пропадёт, файл придётся загрузить заново." } : undefined;
+  useUnsavedGuard(Boolean(page && loss), "Файл УПД", "upd-reading", loss);
 
   const attach = useMemo(() => {
     const busy = new Set<string>();
-    let asked: Promise<unknown> = Promise.resolve();
-    /** Два поздних вопроса встают в очередь: второй поверх открытого `useConfirm` ответил бы «нет» за человека. */
-    const ask = (next: ConfirmQuestion) => { const answer = asked.then(() => latest.current.confirm(next)); asked = answer; return answer; };
     return async (shipment: Shipment, files: File[], from: { ask: AskNumber; open: () => boolean }): Promise<AttachedUpd | null> => {
       const { id } = shipment, { signal } = life.current, title = shipmentTitle(shipment);
       if (busy.has(id)) throw new Error("Файл УПД этой отправки уже читается — дождитесь ответа");
-      const say = (text: string) => { if (!signal.aborted) setRunning((current) => ({ ...current, [id]: text })); };
-      /** Отправка, какой она стала, пока читали: пишем поверх неё, а заменённое сервер сверит с тем, что было при загрузке. */
-      const now = async () => {
-        const found = await intakeApi.shipments(id).then((answer) => (answer.shipments ?? []).find((item) => item.id === id), () => undefined);
-        if (signal.aborted) throw new ReadingDropped();
-        return found ?? shipment;
+      let press = nextPress();
+      const alive = () => { if (signal.aborted) throw new ReadingDropped(); };
+      const say = (text: string) => { if (!signal.aborted) setRunning((current) => ({ ...current, [id]: { title, text } })); };
+      const forget = () => setKept((current) => current.filter((item) => item.id !== id));
+      /** Вопрос страницы. Ответ — новое нажатие: записанное после него новее всего, что сказано, пока вопрос стоял. */
+      const ask = async (question: Omit<LateQuestion, "settle">) => {
+        const yes = await new Promise<boolean>((resolve, reject) => {
+          if (signal.aborted) { reject(new ReadingDropped()); return; }
+          const gone = () => reject(new ReadingDropped());
+          const next: LateQuestion = { ...question, settle: (answer) => { signal.removeEventListener("abort", gone); setQuestions((current) => current.filter((item) => item !== next)); resolve(answer); } };
+          signal.addEventListener("abort", gone, { once: true });
+          setQuestions((current) => [...current, next]);
+        });
+        press = nextPress();
+        return yes;
       };
-      const askNumber: AskNumber = (typed, found) => ask({ title: `Заменить № УПД на «${found}»?`, text: `${title}. № УПД: ${typed} → ${found}. «Отмена» оставит «${typed}».`, action: `Заменить на «${found}»` });
+      const askNumber: AskNumber = (typed, found) => ask({ title: `Заменить № УПД на «${found}»?`, text: `${title}. № УПД: ${typed} → ${found}. «Отмена» — оставить «${typed}»: прочитанное подождёт на странице.`, action: `Заменить на «${found}»` })
+        .then((yes) => { if (!yes) throw new NotLaid(`в отправке остался № ${typed}`); return yes; });
       /** Вопрос окна: окно закрыли, не ответив, — «нет» сказал не человек, и спрашивает страница; ушли и с неё — не пишем ничего. */
       const askOpen: AskNumber = async (typed, found) => {
         const yes = await from.ask(typed, found);
-        if (signal.aborted) throw new ReadingDropped();
-        if (yes || from.open()) return yes;
-        const said = await askNumber(typed, found);
-        if (signal.aborted) throw new ReadingDropped();
-        return said;
+        alive();
+        return yes || from.open() ? yes : askNumber(typed, found);
       };
+      /** Отправка, какой она стала, пока читали. Не прочиталась — это нет связи, а не «отправку изменили». */
+      const now = async () => {
+        const answer = await intakeApi.shipments(id);
+        alive();
+        const found = (answer.shipments ?? []).find((item) => item.id === id);
+        if (!found) throw new Error("отправка не найдена");
+        return found;
+      };
+      /** Поверх свежей отправки; изменили между чтением и записью — ещё раз, со своими вопросами заново. */
+      const onFresh = async <Done,>(write: (current: Shipment) => Promise<Done>): Promise<Done> => {
+        for (let tries = 1; ; tries += 1) {
+          const current = await now(), before = press;
+          try { const done = await write(current); alive(); return done; }
+          catch (reason) {
+            alive();
+            if (!isStale(reason)) throw reason;
+            if (press !== before) tries = 0;  // между попытками человек отвечал
+            else if (tries >= FRESH_TRIES) throw new Error("отправку всё время меняют");
+          }
+        }
+      };
+      let read: { answer: WarehouseReceiptScan; edo: boolean } | null = null;
+      const lay = (answer: WarehouseReceiptScan, edo: boolean) => onFresh(async (current) => {
+        const laid = await laySeenAnswer(current, answer, seenUpd(shipment), askNumber,
+          (changes) => ask({ title: "Заменить то, что внесли, пока читался файл УПД?", text: <><p>{title}</p>{changes.map((change) => <div key={change.field}>{heldWords(change)}</div>)}<p>«Отмена» — оставить как есть: прочитанное подождёт на странице.</p></>, action: "Заменить", danger: true }),
+          () => !signal.aborted, edo);
+        alive();
+        if (!laid) throw new NotLaid("документы отправки остались как есть");
+        return attachedOf(laid, answer);
+      });
       const late: LateUpd = {
-        lay: async (answer, edo) => {
-          const laid = await laySeenAnswer(await now(), answer, seenUpd(shipment), askNumber,
-            (changes) => ask({ title: "Заменить то, что внесли, пока читался файл УПД?", text: <><p>{title}</p>{changes.map((change) => <div key={change.field}>{heldWords(change)}</div>)}</>, action: "Заменить", danger: true }),
-            () => !signal.aborted, edo);
-          if (signal.aborted) throw new ReadingDropped();
-          if (!laid) throw new Error("УПД из файла не внесена: документы отправки остались как есть");
-          return attachedOf(laid, answer);
-        },
-        keep: async (file) => {
-          const current = await now();
-          if (current.upd_url !== shipment.upd_url) throw new Error("файл УПД не прочитан и не приложен: в отправке уже другой файл");
+        lay,
+        keep: (file) => onFresh(async (current) => {
+          const changed = changedSince(shipment, current);
+          if (changed) throw new Error(`файл не прочитан и не приложен: пока он читался, ${changed}`);
           return (await shippingApi.uploadUpd(id, current.version, file)).shipment;
-        },
+        }),
       };
-      const press = nextPress();
+      const told = async (landed: Landed) => {
+        if (landed.result) { forget(); latest.current?.onShipment(landed.result.shipment as DispatchShipment); }
+        await latest.current?.report(shipment, landed, press);
+      };
+      /** Что осталось, когда не вышло: прочитанное — ждать, остальное — строка отказа. */
+      const failed = async (reason: unknown) => {
+        if (read && !isRefused(reason)) {
+          const { answer, edo } = read;
+          const again = async () => {
+            if (busy.has(id) || signal.aborted) return;
+            press = nextPress(); busy.add(id); say("Вносим…");
+            try { await told({ result: await lay(answer, edo) }); }
+            catch (next) { if (!signal.aborted && !(next instanceof ReadingDropped)) await failed(next); }
+            finally { busy.delete(id); done(); }
+          };
+          const item: KeptUpd = { id, title, number: (answer.recognised.upd_number ?? "").trim(), why: failureText(reason, "не внесена"), lay: () => void again(), drop: forget };
+          setKept((current) => [...current.filter((other) => other.id !== id), item]);
+          return;
+        }
+        if (isRefused(reason)) forget();
+        await told({ error: failureText(reason, "Файл УПД не загружен") });
+      };
+      const done = () => { if (!signal.aborted) setRunning(({ [id]: _gone, ...rest }) => rest); };
       busy.add(id); say("Распознаём…");
       try {
-        const result = await attachUpdSheets(shipment, files, askOpen, (index) => say(index ? `Лист ${index} из ${files.length}…` : "Склеиваем…"), { signal, takeOver: () => (from.open() ? null : late) });
+        let result: AttachedUpd;
+        try {
+          result = await attachUpdSheets(shipment, files, askOpen, (index) => say(index ? `Лист ${index} из ${files.length}…` : "Склеиваем…"),
+            { signal, takeOver: () => (from.open() ? null : late), read: (answer, edo) => { read = { answer, edo }; } });
+        } catch (reason) {
+          // Окно ещё на экране, а отправку изменили, пока читали: прочитанное вносится поверх свежей, а не читается за деньги второй раз.
+          const known = read as { answer: WarehouseReceiptScan; edo: boolean } | null;
+          if (!latest.current || !known || !isStale(reason)) throw reason;
+          alive();
+          result = await lay(known.answer, known.edo);
+        }
         if (signal.aborted) return null;
-        if (from.open()) return result;
-        latest.current.page?.onShipment(result.shipment as DispatchShipment);
-        await latest.current.page?.report(shipment, { result }, press);
+        if (from.open()) { forget(); return result; }
+        await told({ result });
         return null;
       } catch (reason) {
         if (signal.aborted || reason instanceof ReadingDropped) return null;
-        if (from.open()) throw reason;
-        const stale = reason instanceof StaleShipment || (reason instanceof ApiError && reason.status === 409);
-        await latest.current.page?.report(shipment, { error: stale ? "УПД из файла не внесена: отправку изменили — загрузите файл ещё раз" : failureText(reason, "Файл УПД не загружен") }, press);
+        if (from.open() && (!latest.current || !read || isRefused(reason))) throw reason;
+        await failed(reason);
         return null;
-      } finally {
-        busy.delete(id);
-        if (!signal.aborted) setRunning(({ [id]: _done, ...rest }) => rest);
-      }
+      } finally { busy.delete(id); done(); }
     };
   }, []);
-  const readings = useMemo<UpdReadings>(() => ({ state: (id) => running[id] ?? "", attach }), [running, attach]);
-  return [readings, question];
+  const readings = useMemo<UpdReadings>(() => ({ state: (id) => running[id]?.text ?? "", attach, kept }), [running, attach, kept]);
+  return [readings, questions[0] && <Question key={questions[0].title} {...questions[0]} />];
+}
+
+/** Вопрос встаёт сам, пока человек печатает в другом месте: ни одна кнопка не в фокусе, его Enter и Enter сканера ничего не нажмут. */
+function Question({ title, text, action, danger, settle }: LateQuestion) {
+  return <PageWindow label={title} size="confirm" close={() => settle(false)}><div className="panel confirm-panel">
+    <h2>{title}</h2>
+    <div>{text}</div>
+    <div className="form-actions">
+      <button type="button" className="secondary" onClick={() => settle(false)}>Отмена</button>
+      <button type="button" className={danger ? "primary danger" : "primary"} onClick={() => settle(true)}>{action}</button>
+    </div>
+  </div></PageWindow>;
+}
+
+/** Прочитанное и не внесённое: `only` — карточка этой отправки, `except` — страница под ней. */
+export function KeptUpds({ readings, only, except }: { readings: UpdReadings; only?: string; except?: string }) {
+  return <>{readings.kept.filter((item) => only ? item.id === only : item.id !== except).map((item) => <div key={item.id} className="act-refusal upd-kept">
+    <div className="error-banner" role="alert"><strong>{only ? "Загрузить УПД:" : `Загрузить УПД · ${item.title}:`}</strong> {item.number ? `УПД № ${item.number} прочитана` : "файл прочитан"}, но не внесена — {item.why}{" "}
+      <HandKey className="secondary small" disabled={Boolean(readings.state(item.id))} onPress={item.lay}>{readings.state(item.id) || "Внести ещё раз"}</HandKey></div>
+    <button type="button" className="act-refusal-close" aria-label={`Не вносить УПД: ${item.title}`} title="Не вносить: прочитанное пропадёт" onClick={item.drop}>×</button>
+  </div>)}</>;
 }
 
 /** Удача строкой итога: что из файла легло в отправку. */
