@@ -16,8 +16,6 @@ import { canSee } from "./navigation";
 import { useOwnQuestion, useUnsavedGuard } from "./EditSection";
 import "./productionWork.css";
 
-// ЭТК операции для монтажника: выданная карта проекта и изделия, только чтение, открыта на этой операции — в окне поверх
-// списка (владелец 16.10: раскрытая в списке ЭТК сдвигала карточки; правило «правка и карточки — окнами»).
 /** Сообщение монтажнику: карта получила новую ревизию, а задание идёт по своей; нет закреплённой ревизии — почему показана текущая. */
 export function etkRevisionNotice(revision: EtkRevisionNotice | undefined): string {
   if (!revision) return "";

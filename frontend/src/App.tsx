@@ -53,6 +53,7 @@ import { UpdateFailure } from "./UpdateBanner";
 import { hasUnsaved, isAskingItself, useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
 import { lazySection, whenIdle } from "./lazySection";
+import { OperationEtk } from "./operationEtkPart";
 import { HomeToday, myDeeds, sectionCounts, useToday } from "./HomeToday";
 import { equipmentSetupApi } from "./equipmentSetupApi";
 import { NotificationBell } from "./NotificationBell";
@@ -91,8 +92,9 @@ const ComponentLibraryPage = lazySection(() => import("./ComponentLibraryPage"),
 const StaffPage = lazySection(() => import("./StaffPage"), (module) => module.StaffPage);
 const EmployeeCardPage = lazySection(() => import("./EmployeeCardPage"), (module) => module.EmployeeCardPage);
 const AccessPage = lazySection(() => import("./AccessPage"), (module) => module.AccessPage);
-/** Разделы, где ждут скан: тем, у кого они в меню, качаются заранее — открытый раздел слышит сканер сразу. */
-const SCAN_SECTIONS: Partial<Record<Section, { preload: () => Promise<unknown> }>> = { kitting: FulfillmentPage, intake: ProductionIntakePage };
+/** Качается заранее, в простое, тем, у кого пункт в меню: разделы, где ждут скан (открытый слышит сканер сразу), и окно
+ *  «ЭТК» из «Заданий» (первый щелчок после релиза на планшете у стола не ждёт). */
+const AHEAD: Partial<Record<Section, { preload: () => Promise<unknown> }>> = { kitting: FulfillmentPage, intake: ProductionIntakePage, myops: OperationEtk };
 
 /** `user`: with `section=card` — whose card (empty — own); with `section=staff` — whose edit form opens at once.
  *  `tsd`: the ТСД screen (`?section=tsd`) — full screen, its own PIN sign-in. */
@@ -278,10 +280,10 @@ export function App() {
   useEffect(() => {
     // ТСД — свой экран: разделы ему не нужны, а Chrome 70 разбирал бы их впустую.
     if (place.tsd) return;
-    const wanted = visibleNav.flatMap(({ id }) => SCAN_SECTIONS[id] ?? []);
+    const wanted = visibleNav.flatMap(({ id }) => AHEAD[id] ?? []);
     if (!wanted.length) return;
-    // Не скачалось — раздел сам попробует ещё раз и скажет об ошибке, когда его откроют.
-    return whenIdle(() => { for (const section of wanted) section.preload().catch(() => undefined); });
+    // Не скачалось — раздел или окно само попробует ещё раз и скажет об ошибке, когда его откроют.
+    return whenIdle(() => { for (const part of wanted) part.preload().catch(() => undefined); });
   }, [visibleNav, place.tsd]);
   // «Мои дела» for the home screen and the numbers of «Моя работа». The quick part (`/api/today`) is read on every return
   // to the home screen and every two minutes while the tab is in sight (a hidden tab polls nothing and catches up when it

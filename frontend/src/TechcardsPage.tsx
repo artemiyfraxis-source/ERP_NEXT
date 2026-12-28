@@ -29,12 +29,12 @@ import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./Cust
 import { baseLabel, groupModels, operationField } from "./equipmentModel";
 import { CYCLE_COLUMNS, changedFields, cycleTimes, OP_TYPES, opFieldKey, timeByLength, withCycleTimes } from "./opFields";
 
-/** Раздел строки операций: «Раздел» её шаблона, без него — по префиксу кода. */
 // Окно ЭТК (лист и генератор), карточка операции и листы операций — по щелчку: список их не ждёт.
 const TechcardWindow = lazyPart(() => import("./TechcardWindow"), (module) => module.TechcardWindow);
 const OperationCard = lazyPart(() => import("./OperationCard"), (module) => module.OperationCard);
 const TcTemplateSheets = lazyPart(() => import("./TcTemplateSheets"), (module) => module.TcTemplateSheets);
 
+/** Раздел строки операций: «Раздел» её шаблона, без него — по префиксу кода. */
 const entryCategory = (entry: { code: string; template?: { category?: string } }) => recordCategory(entry.code, entry.template?.category ?? "");
 
 /** Порядок строк по умолчанию: разделы как в чипах (`categoryOrder`), внутри — по названию (walk 21.12, TCT-14). */

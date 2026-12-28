@@ -18,9 +18,6 @@ import { taskShortfall, type ShortTask } from "./productionShortApi";
 import { cancelConsequences, staleWarning, type DatedVariant } from "./taskCardApi";
 import { ConfirmWindow } from "./TaskCardWindows";
 
-// Мастер площадки ставит только своих (назначенных раньше оставляем, чтобы были видны); без площадки — всех.
-
-
 function factText(task: ProductionTask, operation: ProductionOperation) {
   const fact = operation.fact;
   const processed = Number(fact?.processed ?? 0);

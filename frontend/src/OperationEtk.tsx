@@ -6,8 +6,10 @@ import { etkRevisionNotice } from "./ProductionWorkForms";
 import { EtkSheet } from "./ProjectEtk";
 import { useNarrow } from "./useNarrow";
 
-// ЭТК операции для монтажника — отдельным куском: лист ЭТК и всё, что он тянет, нужны только в открытом окне.
-
+// Отдельным куском: лист ЭТК и всё, что он тянет, нужны только в открытом окне.
+//
+// ЭТК операции для монтажника: выданная карта проекта и изделия, только чтение, открыта на этой операции — в окне поверх
+// списка (владелец 16.10: раскрытая в списке ЭТК сдвигала карточки; правило «правка и карточки — окнами»).
 export function OperationEtk({ principal, task, operation, title, subtitle, close, allowMachineLoad, children, bench = false, footer, aside, menuExtra }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
   /** Строка под заголовком окна: задание, этап, КБ, ревизия. */
   subtitle?: string;

@@ -9,7 +9,7 @@ import { Ob019SetupPanel } from "./Ob019SetupPanel";
 import { PageWindow } from "./PageWindow";
 import { vnaBenchApi } from "./vnaBenchApi";
 import { drivesBench } from "./analyserBench";
-import { LazyPart, lazyPart, whenIdle } from "./lazySection";
+import { LazyPart, lazyPart } from "./lazySection";
 import "./machines.css";
 
 // Карточки станков и приборов и «Запросы на наладку» — по щелчку: список оборудования их не ждёт.
@@ -309,11 +309,13 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   const opened = equipment ? (sourceReady ? rows.find((row) => row.equipment_id === equipment) ?? null : null)
     : hasSource ? null : open === "bench" ? null : open && (rows.find((row) => row.key === open.key) ?? open);
   const benchOpen = open === "bench" || opened?.vna === "s2vna";
-  // Стенд ВАЦ слушает сканер: есть в списке анализатор — его карточка качается заранее, открытая сразу слышит скан.
-  const hasBench = rows.some((row) => row.vna);
+  // Стенд ВАЦ слушает сканер, а пока качается его код, открытое окно теряет скан молча. Поэтому карточка качается сразу:
+  // по ссылке на стенд (из ОТК — `tab=vna`, `otk_serial`), как только сервер назвал его СИ и когда анализатор есть в
+  // списке — списка оборудования не дожидаясь.
+  const benchWanted = wantsBench.current || Boolean(otkSerial) || Boolean(benchNumber) || rows.some((row) => row.vna);
   useEffect(() => {
-    if (hasBench) return whenIdle(() => { AnalyserCard.preload().catch(() => undefined); });
-  }, [hasBench]);
+    if (benchWanted) AnalyserCard.preload().catch(() => undefined);
+  }, [benchWanted]);
   // Ни одного анализатора (ни S2VNA, ни Arinst) агенты не видят и рабочее место ВАЦ не отвечает; пропадает, когда прибор появился.
   const noAnalyser = analyserLink && !opened && !benchNumber && !rows.some((row) => row.vna);
   useEffect(() => {
