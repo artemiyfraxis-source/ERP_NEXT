@@ -426,13 +426,15 @@ export function ReworkWindow({ kind, entry, close, finish, refreshed }: {
   const pieces = usePieces(entry.row.id, kind !== "replace");   // «Исправить решение» хватает строки доски
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  /** Команда: успех — итог словами и окно закрыто; отказ — слова сервера здесь же, строка и изделия перечитаны. */
-  async function run(action: () => Promise<string>) {
+  /** Команда: успех — итог словами и окно закрыто (null — записано, но окну есть что сказать: доска перечитана, оно остаётся);
+   *  отказ — слова сервера здесь же, строка и изделия перечитаны. */
+  async function run(action: () => Promise<string | null>) {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
-      finish(await action());
+      const message = await action();
+      if (message === null) void refreshed(); else finish(message);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Действие не выполнено");
       if (reason instanceof ApiError) { pieces.reload(); void refreshed(); }
@@ -441,7 +443,7 @@ export function ReworkWindow({ kind, entry, close, finish, refreshed }: {
     }
   }
   const shut = () => { if (!busy) close(); };
-  const props = { entry, pieces: pieces.data, loadError: pieces.loadError, busy, error, close: shut, run };
+  const props = { entry, pieces: pieces.data, loadError: pieces.loadError, busy, error, close: shut, run, finish };
   if (kind === "handin") return <HandInWindow {...props} />;
   if (kind === "cancel") return <CancelWindow {...props} />;
   if (kind === "scrap") return <ScrapWindow {...props} />;
@@ -451,7 +453,8 @@ export function ReworkWindow({ kind, entry, close, finish, refreshed }: {
 
 interface WindowProps {
   entry: ReworkRow; pieces: QcRejectionPieces | null; loadError: string; busy: boolean; error: string; close: () => void;
-  run: (action: () => Promise<string>) => Promise<void>;
+  run: (action: () => Promise<string | null>) => Promise<void>;
+  finish: (message: string) => void;
 }
 
 /** Шапка окна: что делаем и по какому браку, проект и коробка, «×» — на планшете Esc нет. */
@@ -608,7 +611,11 @@ function ScrapWindow({ entry, pieces, loadError, busy, error, close, run }: Wind
   </PageWindow>;
 }
 
-function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
+function ReplaceWindow({ entry, busy, error, close, run, finish }: WindowProps) {
+  // Записано, но по КБ теперь запущено больше тиража: окно остаётся с этим предупреждением, пока его не прочтут.
+  const [saved, setSaved] = useState<{ disposition: QcDisposition; act: string; message: string; warning: string } | null>(null);
+  const warned = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (saved) warned.current?.focus(); }, [saved]);   // не на кнопку: Enter сканера не закроет непрочитанное
   const options = replaceOptions(entry);
   const [choice, setChoice] = useState<QcDisposition | "">("");
   const [act, setAct] = useState("");
@@ -617,6 +624,18 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
   const parts = STATES.filter((state) => counts[state]).map((state) => `${PIECE_WORDS[state][0].toLocaleLowerCase("ru")}${PIECE_WORDS[state].slice(1)} ${counts[state]}`);
   const ready = Boolean(choice && act.trim() && options.some((option) => option.disposition === choice && !option.refused));
   const title = "Исправить решение";
+  const box = entry.row.box_code || entry.row.box_number || "";
+  if (saved) {
+    const read = () => finish(saved.message);
+    return <PageWindow label={`${title} ${label(entry)}`} size="m" close={read} replace>
+      <section className="panel qc-reject qcr-window">
+        <Head title={title} entry={entry} box={box} close={read} busy={false} />
+        <p className="qcr-what">Решение исправлено: <b>{saved.disposition}</b> · акт <b>{saved.act}</b></p>
+        <div className="warning-inline qcr-overrun" role="status" tabIndex={-1} ref={warned}>{saved.warning}</div>
+        <div className="form-actions"><button type="button" className="primary small" onClick={read}>Понятно</button></div>
+      </section>
+    </PageWindow>;
+  }
   return <PageWindow label={`${title} ${label(entry)}`} size="m" close={close} replace>
     <form className="panel qc-reject qcr-window" onSubmit={(event) => {
       event.preventDefault();
@@ -624,10 +643,13 @@ function ReplaceWindow({ entry, busy, error, close, run }: WindowProps) {
       const version = entry.row.version;
       void run(async () => {
         const result = await qualityApi.replaceRejectionDecision(entry.row.id, choice, act.trim(), version);
-        return `Решение по браку ${label(entry)} исправлено: ${choice}` + (result.box ? ` — штуки приняты коробкой ${boxTitle(result.box)}` : "");
+        const message = `Решение по браку ${label(entry)} исправлено: ${choice}` + (result.box ? ` — штуки приняты коробкой ${boxTitle(result.box)}` : "");
+        if (!result.overrun?.text) return message;
+        setSaved({ disposition: choice, act: act.trim(), message, warning: result.overrun.text });
+        return null;
       });
     }}>
-      <Head title={title} entry={entry} box={entry.row.box_code || entry.row.box_number || ""} close={close} busy={busy} />
+      <Head title={title} entry={entry} box={box} close={close} busy={busy} />
       {error && <div className="error-banner" role="alert">{error}</div>}
       {decision && <p className="qcr-fact">Сейчас: <b>{decision.disposition}</b>{decision.act_reference && <> · акт <b>{decision.act_reference}</b></>}
         {decision.decided_by && ` · ${decision.decided_by}`}{decision.decided_at && ` · ${formatMoment(decision.decided_at)}`}</p>}

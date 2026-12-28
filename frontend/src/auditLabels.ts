@@ -646,6 +646,7 @@ const DETAIL_LABELS: Record<string, string> = {
   act_reference: "акт", box: "коробка", scrapped: "списано, шт", before_disposition: "решение было",
   before_act_reference: "акт был", before_decided_by: "решил", before_decided_at: "решено было", pieces: "штук",
   concession_box: "коробка допуска", concession: "допуск по браку", numbers: "номера", handed: "сдано, шт",
+  launched: "запущено, шт", run: "тираж, шт", over_run: "больше тиража на, шт", replacements: "замена списанному",
   rest: "осталось на доработке, шт", handed_in_at: "сдано", after_rework: "после доработки", reserved: "резерв", shortfall: "недобор", lines: "строк", handout_location: "место выдачи",
   finished_good: "ГП", ordered: "заказано", verdict: "вердикт", inventory_number: "инв. №", operator: "монтажник",
   skills: "компетенций", allowed: "допущено", holidays: "праздников", absences: "отсутствий", shift_start: "смена с",
