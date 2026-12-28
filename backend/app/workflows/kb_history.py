@@ -2,12 +2,13 @@
 and emptied КБ whose techcards were issued and whose pieces were made and shipped).
 
 A КБ has a history once it has an issued ЭТК or a ТД kit past its draft, a shop task or a kit request that is not cancelled,
-an active techcard reserve, or finished goods that were accepted, packed, shipped or named in a shipment or the journal.
+an active techcard reserve, finished goods that were accepted, packed, shipped or named in a shipment or the journal, or a
+stage set by hand past «Новый» — by the stage window, by quantities typed into it, or by an old marker word («ТК готова», «КБ
+набрана», «Распланировано»): a КБ made before the ERP has nothing else. A mark set back to «Новый» or «авто» is no history.
 
 Read in the caller's write transaction, after it has taken the project lock (`lock_project_run`): issuing an ЭТК, launching a
-task, sending a kit, holding a reserve and accepting goods take the same lock, so what they commit is either seen here or
-waits for the caller. Two writers do not take it: a kit request typed by hand and a mark of a stage set by hand — the first
-is seen once committed, the second is not a history here."""
+task, sending a kit, holding a reserve, accepting goods and setting a stage by hand take the same lock, so what they commit is
+either seen here or waits for the caller. A kit request typed by hand does not take it: it is seen once committed."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from sqlalchemy.orm import Session
 from app.modules.fulfillment.domain import FulfillmentStatus, item_index_key, kb_of
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository, SqlAlchemyKitReserveRepository
 from app.modules.production.domain import ProductionStatus
-from app.modules.production.infrastructure import SqlAlchemyProductionRepository
+from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository, SqlAlchemyProductionRepository
+from app.modules.production.plan import KIT_STAGES, KitMark, kb_progress_stage, summarize_kit_marks
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 
@@ -25,6 +27,13 @@ TASK = "есть задание цеха"
 KIT = "есть заявка на комплектацию"
 RESERVE = "есть резерв склада"
 GOODS = "есть движение готовой продукции"
+STAGE = "этап отмечен вручную"
+
+
+def _stage_by_hand(mark: KitMark) -> bool:
+    """`summarize_kit_marks` has already read the old words and dropped what «авто» cleared."""
+    return (mark.stage in KIT_STAGES[1:] or mark.tc or mark.kit
+            or (mark.progress is not None and kb_progress_stage(mark.progress) != KIT_STAGES[0]))
 
 
 class KbHistory:
@@ -66,4 +75,8 @@ def kb_history(session: Session, project: str) -> KbHistory:
     for good in goods:
         if good.accepted > 0 or good.shipped > 0 or good.sent > 0 or good.id in named:
             add(good.item_index, GOODS)
+    for key, mark in summarize_kit_marks(SqlAlchemyPlanEventRepository(session).of_project(project)).items():
+        index = key.partition("|")[2]
+        if index and _stage_by_hand(mark):  # a mark without a КБ is ignored by the stage ladder as well
+            add(index, STAGE)
     return KbHistory({key: tuple(reasons) for key, reasons in found.items()})

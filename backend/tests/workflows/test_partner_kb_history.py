@@ -4,8 +4,9 @@ ours by КБ index — issued and shipped КБ took other designations and lost 
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 import os
 import random
 import threading
@@ -20,13 +21,13 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — the whole schema
 from app.modules.fulfillment.application import (
-    CreateFulfillmentCommand, HoldKitReserveCommand, VersionedFulfillmentCommand, cancel_fulfillment, create_fulfillment,
-    hold_kit_reserve,
+    CreateFulfillmentCommand, VersionedFulfillmentCommand, cancel_fulfillment, create_fulfillment,
 )
 from app.modules.fulfillment.domain import FulfillmentLine
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.production.domain import FinishBasis, ProductionOperation, ProductionStatus, ProductionTask
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.plan import KIT_STAGES, PLAN_KINDS, KbProgress, PlanEvent
 from app.modules.shipping.domain import FinishedGood
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
@@ -35,6 +36,7 @@ from app.modules.techcards.partner_feed import parse_feed, write_from_partner
 from app.modules.techcards.partner_link_infrastructure import PartnerProjectLink, skipped_version
 from app.modules.warehouse.domain import StockLot
 from app.shared.persistence import create_schema
+from app.workflows import kitset_reserve
 from app.workflows import partner_projects as pp
 from tests.factories import Actor
 from tests.workflows.test_partner_projects import (  # noqa: F401
@@ -71,7 +73,7 @@ def _random_kitset(rnd):
     return _kitset(PROJECT, "АО «Заказчик»", *assemblies)
 
 
-def _random_feed(rnd, ours):
+def _raw_feed(rnd, ours, number=PROJECT, version="v1"):
     """Our own list as the partner might hold it: КБ reordered, removed, renamed, inserted, rows changed, a run of 0."""
     kbs = [{"name": item.name, "run": int(item.run), "components": [
         _row(row.article, str(row.per_unit), type_=row.type, tolling=row.tolling) for row in item.components]}
@@ -97,9 +99,11 @@ def _random_feed(rnd, ours):
         else:
             for row in kb["components"]:
                 row["tolling"] = not row.get("tolling")
-    feed = {"generated_at": "2026-12-04T09:00:00", "projects": [
-        _project(PROJECT, "v1", [{**kb, "index": f"КБ{place}"} for place, kb in enumerate(kbs, start=1)])]}
-    return parse_feed(feed).projects[0]
+    return _project(number, version, [{**kb, "index": f"КБ{place}"} for place, kb in enumerate(kbs, start=1)])
+
+
+def _random_feed(rnd, ours):
+    return parse_feed({"generated_at": "2026-12-04T09:00:00", "projects": [_raw_feed(rnd, ours)]}).projects[0]
 
 
 @pytest.mark.parametrize("first_contact", [True, False])
@@ -190,9 +194,10 @@ def test_a_feed_that_agrees_with_our_kbs_skips_nothing(sessions):
 # ── what a history is ──
 
 
-def _task(sessions, status=ProductionStatus.RUNNING):
+def _task(sessions, status=ProductionStatus.RUNNING, project=PROJECT, kb="КБ2"):
     task = replace(ProductionTask.create(
-        number="T-1", source_idempotency_key="t1", source_fingerprint="fp", project=PROJECT, item="КБ2", name="Жгут",
+        number=f"T-{project}-{kb}", source_idempotency_key=f"t-{project}-{kb}", source_fingerprint="fp", project=project,
+        item=kb, name="Жгут",
         quantity=4, fulfillment_request_id=None, deadline=None, launched_by="Мастер", created_at=NOW,
         operations=(ProductionOperation.create(position=1, code="OP", stage="Резка", description="", quantity=4,
                                                seconds_per_unit=D(60), setup_seconds=D(0)),),
@@ -203,9 +208,9 @@ def _task(sessions, status=ProductionStatus.RUNNING):
         uow.commit()
 
 
-def _kit(sessions, cancel=False):
+def _kit(sessions, cancel=False, project=PROJECT, kb="КБ2"):
     request = create_fulfillment(CreateFulfillmentCommand(
-        idempotency_key="kit", purpose=f"{PROJECT} · КБ2 · Жгут", deadline=date(2026, 12, 30), actor=BY, now=NOW,
+        idempotency_key=f"kit-{project}-{kb}", purpose=f"{project} · {kb} · Жгут", deadline=date(2026, 12, 30), actor=BY, now=NOW,
         lines=(FulfillmentLine.create(article="B1", name="B1", unit="шт", requirement=D(60)),),
     ), SqlAlchemyFulfillmentUnitOfWork(sessions))
     if cancel:
@@ -213,25 +218,51 @@ def _kit(sessions, cancel=False):
                                                        now=NOW), SqlAlchemyFulfillmentUnitOfWork(sessions))
 
 
-def _reserve(sessions):
-    stock = StockLot.create(
-        warehouse="ЦАР", grn="FRX.26.0000901", package="", name="B1", item_type="Комплектующие", purpose="Склад", unit="шт",
-        quantity=D(100), storage_location="1A1", source_receiving_ids=("r",), article="B1")
-    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
-        uow.warehouse.add(stock)
-        hold_kit_reserve(HoldKitReserveCommand(project=PROJECT, item_index="КБ2", article="B1", lot_id=stock.id,
-                                               quantity=D(10), unit="шт", actor=BY, now=NOW), uow)
+def _reserve(sessions, project=PROJECT, kb="КБ2"):
+    """A technologist picks the ГРН of the first row that takes one: the card and the reserve, as the screen does it."""
+    cards, stock = (lambda: SqlAlchemyTechcardsUnitOfWork(sessions)), (lambda: SqlAlchemyFulfillmentUnitOfWork(sessions))
+    with cards() as uow:
+        rows = uow.kitsets.get(project).assembly(kb).components
+    place = next(place for place, row in enumerate(rows) if _takes_a_lot(rows, place))
+    lot = StockLot.create(
+        warehouse="ЦАР", grn=f"FRX.26.{uuid4().int % 10**7:07d}", package="", name="Партия", item_type="Комплектующие",
+        purpose="Склад", unit=rows[place].unit, quantity=D(100000), storage_location="1A1", source_receiving_ids=("r",),
+        article=rows[place].article)
+    with stock() as uow:
+        uow.warehouse.add(lot)
         uow.commit()
+    kitset_reserve.save_rows(project, [{
+        "index": kb, "art": rows[place].article, "pos": place, "lot": {"lot_id": str(lot.id), "warehouse": "ЦАР", "grn": lot.grn},
+    }], BY, NOW, cards, stock)
+    with stock() as uow:
+        assert [item.item_index for item in uow.kit_reserves.for_project(project) if item.active and item.grn == lot.grn] == [kb]
 
 
-def _good(sessions, **moved):
-    good = FinishedGood.create(project=PROJECT, item_index="КБ2", customer="АО", article="A", name="Жгут", ordered=D(60),
+def _takes_a_lot(rows, place):
+    first = next(at for at, row in enumerate(rows) if row.article == rows[place].article)
+    return place == first and rows[place].per_unit > 0 and not rows[place].tolling
+
+
+def _good(sessions, project=PROJECT, kb="КБ2", **moved):
+    good = FinishedGood.create(project=project, item_index=kb, customer="АО", article=project + kb, name="Жгут", ordered=D(60),
                                unit="шт")
     with SqlAlchemyShippingUnitOfWork(sessions) as uow:
         uow.goods.add(good)
         if moved:
             uow.session.flush()
-            uow.session.execute(update(FinishedGoodRow).values(**moved))
+            uow.session.execute(update(FinishedGoodRow).where(FinishedGoodRow.id == good.id).values(**moved))
+        uow.commit()
+
+
+def _stage(sessions, *values, project=PROJECT, kb="КБ2", progress=None):
+    """The project journal as the stage window (and the import of the shop's old plan) writes it."""
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        for minute, value in enumerate(values):
+            uow.plan_events.add(PlanEvent(project=project, occurred_at=NOW + timedelta(minutes=minute), who="Мастер",
+                                          kind=PLAN_KINDS["stage"], item_index=kb, value=value, text=value))
+        if progress is not None:
+            uow.plan_events.add(PlanEvent(project=project, occurred_at=NOW, who="Мастер", kind=PLAN_KINDS["progress"],
+                                          item_index=kb, progress=progress, text="Количество"))
         uow.commit()
 
 
@@ -243,6 +274,8 @@ def _good(sessions, **moved):
     (_reserve, "есть резерв склада"),
     (lambda s: _good(s, accepted=D(1)), "есть движение готовой продукции"),
     (lambda s: _good(s, accepted=D(2), shipped=D(2), sent=D(2)), "есть движение готовой продукции"),
+    *((lambda s, stage=stage: _stage(s, stage), "этап отмечен вручную") for stage in KIT_STAGES[1:]),
+    (lambda s: _stage(s, progress=KbProgress(run=60, started=5)), "этап отмечен вручную"),
 ])
 def test_every_kind_of_work_keeps_the_kb(sessions, work, why):
     _case(sessions)
@@ -257,13 +290,62 @@ def test_every_kind_of_work_keeps_the_kb(sessions, work, why):
 
 
 @pytest.mark.parametrize("work", [
-    lambda s: _task(s, ProductionStatus.CANCELLED), lambda s: _kit(s, cancel=True), _good, lambda s: None])
-def test_cancelled_work_and_an_untouched_goods_row_are_no_history(sessions, work):
+    lambda s: _task(s, ProductionStatus.CANCELLED), lambda s: _kit(s, cancel=True), _good, lambda s: None,
+    lambda s: _stage(s, "Новый"), lambda s: _stage(s, "Отгружено", "авто"), lambda s: _stage(s, "В работе", "Новый"),
+    lambda s: _stage(s, "Отгружено", kb="КБ3"), lambda s: _stage(s, "Отгружено", kb=""),
+    lambda s: _stage(s, progress=KbProgress(run=60, started=0))])
+def test_cancelled_work_a_cleared_stage_and_an_untouched_goods_row_are_no_history(sessions, work):
     _case(sessions)
     work(sessions)
     _reconcile(sessions, _case_feed(), pp.Mode.FULL)
     assert _state(sessions)[0][PROJECT].assembly("КБ2").name == _sb("205")
-    assert _events(sessions, pp.SKIPPED_EVENT) == []
+    assert not [event for event in _events(sessions, pp.SKIPPED_EVENT) if "КБ2" in event["kbs"]]
+
+
+WORK = {
+    "issue": lambda s, project, kb: _issue(s, project, kb),
+    "task": lambda s, project, kb: _task(s, project=project, kb=kb),
+    "kit": lambda s, project, kb: _kit(s, project=project, kb=kb),
+    "reserve": lambda s, project, kb: _reserve(s, project=project, kb=kb),
+    "goods": lambda s, project, kb: _good(s, project=project, kb=kb, accepted=D(1)),
+    "stage": lambda s, project, kb: _stage(s, random.Random(project + kb).choice(KIT_STAGES[1:]), project=project, kb=kb),
+}
+
+
+def test_poll_after_poll_no_kb_with_any_kind_of_history_changes(sessions):
+    """The whole way, database included: random projects, a random kind of work on random КБ, four random versions of each
+    project one after another — the first contact and the later ones."""
+    rnd = random.Random(28122026)
+    worked: dict[str, dict[str, object]] = {}
+    kinds = {}
+    for number in range(40):
+        project = f"{700 + number}К.1"
+        kitset = replace(_random_kitset(rnd), project=project)
+        with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+            uow.kitsets.save(kitset)
+            uow.commit()
+        worked[project] = {}
+        for assembly in kitset.assemblies:
+            if rnd.random() < 0.5:
+                kind = rnd.choice(list(WORK))
+                if kind == "reserve" and not any(map(partial(_takes_a_lot, assembly.components), range(len(assembly.components)))):
+                    kind = "issue"
+                WORK[kind](sessions, project, assembly.index)
+                worked[project][assembly.index] = _state(sessions)[0][project].assembly(assembly.index)
+                kinds[project, assembly.index] = kind
+    assert set(kinds.values()) == set(WORK)
+    changed = 0
+    for poll in range(1, 5):
+        before = _state(sessions)[0]
+        projects = [_raw_feed(rnd, before[project], project, f"v{poll}") for project in worked]
+        _reconcile(sessions, {"generated_at": "2026-12-04T09:00:00", "projects": projects}, pp.Mode.FULL,
+                   now=NOW + timedelta(minutes=5 * poll))
+        after = _state(sessions)[0]
+        for project, assemblies in worked.items():
+            for index, assembly in assemblies.items():
+                assert after[project].assembly(index) == assembly, (poll, project, index, kinds[project, index])
+            changed += after[project].assemblies != before[project].assemblies
+    assert changed > 40 and len(_events(sessions, pp.SKIPPED_EVENT)) > 40
 
 
 def test_a_kb_taken_off_the_order_does_not_return_with_the_partners_change(sessions):
