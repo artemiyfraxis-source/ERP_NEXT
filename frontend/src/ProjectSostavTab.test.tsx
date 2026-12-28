@@ -144,14 +144,20 @@ it("an excluded КБ and a reader open the КД but cannot add to it", () => {
   expect(within(screen.getByRole("dialog", { name: "КД КБ1" })).getByRole("link", { name: "Открыть КД КБ1" })).toBeInTheDocument();
 });
 
-it("the window says what went into the one file and why the rest did not", async () => {
-  vi.spyOn(kitsetsApi, "kdFiles").mockResolvedValue({ files: [
-    { id: "d0", name: "СБ.pdf", pages: 2, reason: "" }, { id: "d1", name: "модель.step", pages: 0, reason: "формат STEP не переводится в страницы" }] });
-  show([assembly("КБ1", { kd: kd(["КБ1 — СБ.pdf"], ["КБ1 — модель.step"]) })]);
+it("the window names only what will certainly stay out of the one file, and why", async () => {
+  const files = vi.spyOn(kitsetsApi, "kdFiles").mockResolvedValue({ files: [{ id: "d0", reason: "" }, { id: "d1", reason: "формат STEP не переводится в страницы" }] });
+  const { unmount } = show([assembly("КБ1", { kd: kd(["КБ1 — СБ.pdf"], ["КБ1 — модель.step"]) })]);
   fireEvent.click(screen.getByRole("button", { name: /КД КБ1: 2\sфайла/ }));
-  expect(await screen.findByRole("cell", { name: "нет: формат STEP не переводится в страницы" })).toBeInTheDocument();
-  expect(screen.getByRole("cell", { name: /^2\sлиста$/ })).toBeInTheDocument();
+  expect(await screen.findByRole("columnheader", { name: "Не войдёт в общий файл" })).toBeInTheDocument();
+  expect(screen.getByRole("cell", { name: "формат STEP не переводится в страницы" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "СБ.pdf" }).closest("tr")!.querySelector(".kd-left-out")).toBeEmptyDOMElement();
   expect(screen.getByRole("link", { name: "модель.step" })).toHaveAttribute("href", expect.stringContaining("/documents/d1"));
+  unmount();
+  files.mockResolvedValue({ files: [{ id: "d0", reason: "" }] });
+  show([assembly("КБ1", { kd: kd(["КБ1 — СБ.pdf"]) })]);
+  fireEvent.click(screen.getByRole("button", { name: /КД КБ1: 1\sфайл/ }));
+  await act(async () => undefined);
+  expect(screen.queryByRole("columnheader", { name: "Не войдёт в общий файл" })).toBeNull();
 });
 
 it("no answer about the one file (an older server) leaves the window as it was; a late answer never lands on another list", async () => {
@@ -162,9 +168,9 @@ it("no answer about the one file (an older server) leaves the window as it was; 
   const { rerender } = render(<KdFilesWindow {...props} assembly={assembly("КБ1", { kd: kd(["КБ1 — a.pdf"]) })} />);
   rerender(<KdFilesWindow {...props} assembly={assembly("КБ1", { kd: kd(["КБ1 — a.pdf"], ["КБ1 — b.dwg"]) })} />);
   await waitFor(() => expect(waiting).toHaveLength(2));
-  await act(async () => waiting[0].done({ files: [{ id: "d0", name: "a.pdf", pages: 7, reason: "" }] }));
-  expect(screen.queryByText(/7\sлистов/)).toBeNull();
+  await act(async () => waiting[0].done({ files: [{ id: "d0", reason: "поздний ответ" }] }));
+  expect(screen.queryByText("поздний ответ")).toBeNull();
   await act(async () => waiting[1].fail(new Error("404")));
-  expect(screen.queryByRole("columnheader", { name: "В общем файле" })).toBeNull();
+  expect(screen.queryByRole("columnheader", { name: "Не войдёт в общий файл" })).toBeNull();
   expect(screen.getByRole("link", { name: "b.dwg" })).toBeInTheDocument();
 });

@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { formatDate, formatMoment, formatNumber, NBSP, toNumber } from "./format";
 import { KD_ACCEPT } from "./kdFiles";
-import { KdFilesWindow, kdCount, kdCountLabel, kdFileName, kdHasDrawingToo, kdOpens, OpenKdButton } from "./KdFilesWindow";
+import { KdFilesWindow, kdCount, kdCountLabel, kdFileName, kdHasDrawingToo, kdOpens, KD_WORD, OpenKdButton } from "./KdFilesWindow";
 import { ReviewDefectsWindow, RunChangeWindow } from "./ProjectEditWindows";
 import type { ProjectNow, ProjectNowKb, RunSaved } from "./projectsApi";
 import { focusFirstMenuItem, menuArrowKeys } from "./ProjectStatus";
@@ -264,7 +264,7 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
   const kdCell = (assembly: KitsetAssembly) => {
     const files = kdCount(assembly);
     if (!files) return editable(assembly)
-      ? <button type="button" className="secondary small kd-open" aria-label={`Добавить КД ${assembly.index}`} title="Выбрать файл КД" onClick={() => pickFile(assembly.index)}>Добавить КД</button>
+      ? <button type="button" className="secondary small kd-open" aria-label={`Добавить КД ${assembly.index}`} title="Выбрать файл КД" onClick={() => pickFile(assembly.index)}>Добавить{KD_WORD}</button>
       : <span className="muted">нет</span>;
     const words = kdCountLabel(assembly);
     return <span className="now-cell-act now-kd-cell">

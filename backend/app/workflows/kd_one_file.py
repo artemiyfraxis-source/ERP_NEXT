@@ -4,9 +4,10 @@
 - `GET /api/techcards/kitsets/{project}/kd/{index}` — PDF в новую вкладку: файлы КБ подряд в том порядке, в каком их
   приложили; PDF — страницами как есть, картинка — листом А4 (многостраничный TIFF — листом на страницу). Собирается при
   каждом открытии: исходные файлы лежат как лежали, «Отвязать» один файл работает по-прежнему. Единственный PDF отдаётся
-  своими байтами.
-- `GET …/kd/{index}/files` — `{files: [{id, name, pages, reason}]}` в порядке общего файла: `reason` — почему не вошёл
-  (для окна «Файлы КД»).
+  своими байтами без разбора: браузер открывает и то, чего сборка не читает. Одновременно собирается не больше BUILDS_MAX
+  файлов, остальные ждут WAIT_SECONDS, потом 503 «повторите».
+- `GET …/kd/{index}/files` — `{files: [{id, reason}]}` в порядке общего файла: `reason` — почему точно не войдёт. Ничего
+  не собирает: тип — по первым байтам, размер — из реестра; повреждённый и запароленный PDF называет только сам общий файл.
 
 Что страницей не становится (DWG, STEP, архив, повреждённый или запароленный PDF, файл только на Диске, чертёж жгута из
 редактора — его рисует браузер), не пропадает молча: последним листом идёт «Не вошли в общий файл» с именем и причиной.
@@ -15,7 +16,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -36,6 +39,10 @@ BYTES_MAX = 100 * 1024 * 1024  # исходных файлов в одном о�
 PAGES_MAX = 500
 PICTURE_PIXELS_MAX = 80_000_000  # лист А1 при 300 dpi — 70 Мпикс; размер читается до распаковки
 PIXELS_MAX = 300_000_000  # всех картинок общего файла
+HEAD_BYTES = 1024
+BUILDS_MAX = 2  # общих файлов собирается разом в одном процессе API
+WAIT_SECONDS = 15.0
+BUSY = "Общий файл КД соберётся через несколько секунд — обновите страницу."
 PICTURES = ("PNG", "JPEG", "TIFF", "BMP", "GIF", "WEBP")
 MARGIN_MM = 5.0
 _TURN = {3: 180, 6: 90, 8: 270}  # EXIF: как снимок лежит в файле → поворот листа
@@ -51,10 +58,30 @@ class NotAPage(ValueError):
     """Файл не становится страницами общего PDF; текст — причина по-русски."""
 
 
+class Busy(Exception):
+    """Все места сборки заняты дольше WAIT_SECONDS."""
+
+
+_builds = threading.BoundedSemaphore(BUILDS_MAX)
+
+
+@contextmanager
+def build_slot() -> Iterator[None]:
+    """Место на сборку: общий файл держит в памяти до BYTES_MAX исходных и картинку целиком."""
+    if not _builds.acquire(timeout=WAIT_SECONDS):
+        raise Busy
+    try:
+        yield
+    finally:
+        _builds.release()
+
+
 @dataclass(frozen=True)
 class Source:
+    """Файл КБ; `reason` — почему он точно не войдёт (видно без чтения файла)."""
+
     document: KitDocument
-    content: bytes | None = None
+    is_pdf: bool = False
     reason: str = ""
 
     @property
@@ -71,40 +98,57 @@ class Placed:
     reason: str = ""
 
 
+@dataclass
+class Pixels:
+    """Сколько пикселей картинок ещё можно распаковать; потраченное не возвращается и у файла, который не вошёл."""
+
+    left: int
+
+
+Load = Callable[[KitDocument], bytes | None]
+
+
 def _natural(value: str) -> list:
-    return [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", value)]
+    return [(0, int(part), "") if part.isdecimal() else (1, 0, part.casefold()) for part in re.split(r"(\d+)", value)]
 
 
-def sources(request: Request, project: str, index: str) -> tuple[str, str, list[Source]]:
-    """(номер проекта, КБ, файлы по порядку с содержимым). Чертёж жгута первым, дальше — как прикладывали; приложенные
-    разом («Подтянуть из папки») — по имени."""
+def _factory(request: Request):
     factory = getattr(request.app.state, "techcards_uow_factory", None)
     if not callable(factory):
         raise HTTPException(status_code=503, detail="База ERP не настроена")
+    return factory
+
+
+def sources(request: Request, project: str, index: str) -> tuple[str, str, list[Source]]:
+    """(номер проекта, КБ, файлы по порядку). Чертёж жгута первым, дальше — как прикладывали; приложенные разом («Подтянуть
+    из папки») — по имени. Из файлов читаются только первые байты."""
     key = index_key(index)
-    with factory() as uow:
+    with _factory(request)() as uow:
         kitset = uow.kitsets.get(project)
         if kitset is None:
             raise HTTPException(status_code=404, detail={"message": f"Проекта «{project}» в ERP нет", "gone": True})
         documents = [item for item in uow.kitsets.documents(kitset.project)
                      if index_key(item.item_index) == key and document_kind(item) != "harness_unlinked"]
-        documents.sort(key=lambda item: (document_kind(item) != "harness", item.uploaded_at, _natural(item.file_name), str(item.id)))
-        found: list[Source] = []
-        left = BYTES_MAX
-        for document in documents:
-            if document_kind(document) == "harness":
-                found.append(Source(document, reason=ONLY_IN_EDITOR))
-            elif not document.stored:
-                found.append(Source(document, reason=ONLY_ON_DRIVE))
-            elif (document.size or 0) > left:
-                found.append(Source(document, reason=TOO_BIG))
-            else:
-                held = uow.kitsets.document_content(kitset.project, document.id)
-                content = held[1] if held else b""
-                left -= len(content)
-                found.append(Source(document, content, "" if content else BROKEN))
-    if not found:
+        heads = uow.kitsets.document_heads(
+            kitset.project, [item.id for item in documents if document_kind(item) == "file"], HEAD_BYTES)
+    if not documents:
         raise HTTPException(status_code=404, detail=f"У {key} проекта {kitset.project} файлов КД нет")
+    documents.sort(key=lambda item: (document_kind(item) != "harness", item.uploaded_at, _natural(item.file_name), str(item.id)))
+    found: list[Source] = []
+    left = BYTES_MAX
+    for document in documents:
+        head = heads.get(document.id)
+        if document_kind(document) == "harness":
+            found.append(Source(document, reason=ONLY_IN_EDITOR))
+        elif head is None:
+            found.append(Source(document, reason=ONLY_ON_DRIVE))
+        elif not (is_pdf := not _is_picture(head) and b"%PDF-" in head) and not _is_picture(head):
+            found.append(Source(document, reason=_format_reason(document.file_name)))
+        elif (document.size or 0) > left:
+            found.append(Source(document, is_pdf, TOO_BIG))
+        else:
+            left -= document.size or 0
+            found.append(Source(document, is_pdf))
     return kitset.project, key, found
 
 
@@ -112,6 +156,7 @@ def _pdf_reader(content: bytes, pages_left: int):
     """PdfReader файла, чьи страницы точно собираются: пробная запись отдельно от общего файла — сбой на середине не
     оставляет в нём половину чертежа."""
     from pypdf import PdfReader, PdfWriter
+    from pypdf.errors import DependencyError
 
     try:
         reader = PdfReader(BytesIO(content))
@@ -131,13 +176,16 @@ def _pdf_reader(content: bytes, pages_left: int):
         trial.write(BytesIO())
     except NotAPage:
         raise
+    except DependencyError as error:  # AES: шифр, для которого в сборке нет библиотеки, — файл цел, но закрыт
+        raise NotAPage(LOCKED) from error
     except Exception as error:  # noqa: BLE001 — pypdf raises many types on damaged files
         raise NotAPage(BROKEN) from error
     return reader
 
 
-def _picture_pages(content: bytes, pages_left: int, pixels_left: int) -> tuple[bytes, int]:
-    """(PDF, пикселей) картинки: лист А4 по её длинной стороне, поля 5 мм; снимок JPEG кладётся своими байтами."""
+def _picture_pages(content: bytes, pages_left: int, pixels: Pixels) -> bytes:
+    """PDF картинки: лист А4 по её длинной стороне, поля 5 мм; снимок JPEG кладётся своими байтами. Размеры всех листов читаются
+    до распаковки первого: файл, который не поместится, не распаковывается вовсе."""
     from fpdf import FPDF
     from PIL import Image, ImageSequence
     from pypdf import PdfReader, PdfWriter
@@ -145,17 +193,22 @@ def _picture_pages(content: bytes, pages_left: int, pixels_left: int) -> tuple[b
     pdf = FPDF(unit="mm", format="A4")
     pdf.set_auto_page_break(False)
     turns: list[int] = []
-    used = 0
     try:
         with Image.open(BytesIO(content), formats=PICTURES) as picture:
             single = picture.format != "TIFF"  # у GIF и WEBP кадры — анимация, а не листы
+            needed = 0
+            for number, frame in enumerate(ImageSequence.Iterator(picture)):
+                size = frame.size[0] * frame.size[1]
+                needed += size
+                if size > PICTURE_PIXELS_MAX or needed > pixels.left:
+                    raise NotAPage(TOO_BIG)
+                if number >= pages_left:
+                    raise NotAPage(f"в общем файле больше {PAGES_MAX} страниц не помещается")
+                if single:
+                    break
             for frame in ImageSequence.Iterator(picture):
                 width, height = frame.size
-                used += width * height
-                if width * height > PICTURE_PIXELS_MAX or used > pixels_left:
-                    raise NotAPage(TOO_BIG)
-                if len(turns) >= pages_left:
-                    raise NotAPage(f"в общем файле больше {PAGES_MAX} страниц не помещается")
+                pixels.left -= width * height
                 frame.load()
                 pdf.add_page(orientation="L" if width > height else "P")
                 scale = min((pdf.w - 2 * MARGIN_MM) / width, (pdf.h - 2 * MARGIN_MM) / height)
@@ -179,7 +232,7 @@ def _picture_pages(content: bytes, pages_left: int, pixels_left: int) -> tuple[b
         out = BytesIO()
         writer.write(out)
         made = out.getvalue()
-    return made, used
+    return made
 
 
 def _is_picture(content: bytes) -> bool:
@@ -192,29 +245,30 @@ def _format_reason(name: str) -> str:
     return f"формат {extension} не переводится в страницы" if extension and len(extension) <= 10 else "формат не переводится в страницы"
 
 
-def _keep_layers(writer, readers: Iterable) -> None:
-    """Слои чертежа (AutoCAD): выключенный в исходном PDF слой остаётся выключенным и в общем."""
-    from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+def _layers(reader, writer) -> tuple[list, list]:
+    """(слои, выключенные слои) файла, уже вошедшего в `writer`: выключенный в исходном чертеже (AutoCAD) слой остаётся
+    выключенным и в общем. Испорченный список слоёв листам не мешает — файл идёт без него."""
+    from pypdf.generic import DictionaryObject, IndirectObject
 
-    groups, off = ArrayObject(), ArrayObject()
-    for reader in readers:
+    def names(value: object) -> list:
+        items = value.get_object() if value is not None else []
+        return [item for item in items if isinstance(item, IndirectObject) and isinstance(item.get_object(), DictionaryObject)]
+
+    try:
         layers = reader.root_object.get("/OCProperties")
-        if layers is None:
-            continue
-        layers = layers.get_object().clone(writer)
-        mine = layers.get("/OCGs", ArrayObject()).get_object()
-        config = layers.get("/D", DictionaryObject()).get_object()
-        groups.extend(mine)
+        layers = layers.get_object() if layers is not None else None
+        if not isinstance(layers, DictionaryObject):
+            return [], []
+        groups = names(layers.get("/OCGs"))
+        config = layers["/D"]
         if config.get("/BaseState") == "/OFF":
-            shown = list(config.get("/ON", ArrayObject()).get_object())
-            off.extend(item for item in mine if item not in shown)
+            shown = names(config.get("/ON"))
+            off = [item for item in groups if item not in shown]
         else:
-            off.extend(config.get("/OFF", ArrayObject()).get_object())
-    if groups:
-        writer.root_object[NameObject("/OCProperties")] = DictionaryObject({
-            NameObject("/OCGs"): groups,
-            NameObject("/D"): DictionaryObject({NameObject("/OFF"): off, NameObject("/Order"): ArrayObject(groups)}),
-        })
+            off = [item for item in names(config.get("/OFF")) if item in groups]
+        return [item.clone(writer) for item in groups], [item.clone(writer) for item in off]
+    except Exception:  # noqa: BLE001 — pypdf raises many types on damaged files
+        return [], []
 
 
 def _missing_page(title: str, missing: list[Placed]) -> bytes:
@@ -251,41 +305,47 @@ def _missing_page(title: str, missing: list[Placed]) -> bytes:
     return bytes(pdf.output())
 
 
-def one_file(title: str, items: list[Source]) -> tuple[bytes, list[Placed]]:
-    """Общий PDF и что в нём с каждым файлом. Ни один файл не роняет сборку и не пропадает молча."""
+def one_file(title: str, items: list[Source], load: Load) -> tuple[bytes, list[Placed]]:
+    """Общий PDF и что в нём с каждым файлом. Ни один файл не роняет сборку и не пропадает молча; `load` вернул None — файл
+    отвязали, пока собирали, и в КД его уже нет."""
     from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject
 
     writer = PdfWriter()
     placed: list[Placed] = []
-    readers = []
-    pixels_left = PIXELS_MAX
+    groups: list = []
+    off: list = []
+    pixels = Pixels(PIXELS_MAX)
     for item in items:
-        reason, content = item.reason, item.content or b""
-        if not reason:
-            try:
-                pages_left = PAGES_MAX - len(writer.pages)
-                if b"%PDF-" in content[:1024]:
-                    reader = _pdf_reader(content, pages_left)
-                elif _is_picture(content):
-                    made, used = _picture_pages(content, pages_left, pixels_left)
-                    pixels_left -= used
-                    reader = PdfReader(BytesIO(made))
-                else:
-                    raise NotAPage(_format_reason(item.name))
-                before = len(writer.pages)
-                writer.append(reader, outline_item=item.name, import_outline=False)
-                readers.append(reader)
-                placed.append(Placed(item, pages=len(writer.pages) - before))
-                continue
-            except NotAPage as refused:
-                reason = str(refused)
-        placed.append(Placed(item, reason=reason))
-    if len(items) == 1 and placed[0].pages and b"%PDF-" in (items[0].content or b"")[:1024]:
-        return items[0].content or b"", placed
+        if item.reason:
+            placed.append(Placed(item, reason=item.reason))
+            continue
+        content = load(item.document)
+        if content is None:
+            continue
+        before = len(writer.pages)
+        try:
+            pages_left = PAGES_MAX - before
+            reader = (_pdf_reader(content, pages_left) if item.is_pdf
+                      else PdfReader(BytesIO(_picture_pages(content, pages_left, pixels))))
+        except NotAPage as refused:
+            placed.append(Placed(item, reason=str(refused)))
+            continue
+        writer.append(reader, outline_item=item.name, import_outline=False)
+        mine, hidden = _layers(reader, writer)
+        groups += mine
+        off += hidden
+        placed.append(Placed(item, pages=len(writer.pages) - before))
+    if not placed:
+        raise HTTPException(status_code=404, detail="Файлов КД у этой КБ уже нет")
     missing = [item for item in placed if item.reason]
     if missing:
         writer.append(PdfReader(BytesIO(_missing_page(title, missing))), outline_item="Не вошли в общий файл", import_outline=False)
-    _keep_layers(writer, readers)
+    if groups:
+        writer.root_object[NameObject("/OCProperties")] = DictionaryObject({
+            NameObject("/OCGs"): ArrayObject(groups),
+            NameObject("/D"): DictionaryObject({NameObject("/OFF"): ArrayObject(off), NameObject("/Order"): ArrayObject(groups)}),
+        })
     writer.add_metadata({"/Title": title, "/Creator": "Fraxis ERP Next"})
     out = BytesIO()
     writer.write(out)
@@ -296,7 +356,24 @@ def one_file(title: str, items: list[Source]) -> tuple[bytes, list[Placed]]:
 def open_kd(project: str, index: str, request: Request, _principal: Reader) -> Response:
     number, kb, items = sources(request, project, index)
     title = f"КД {number} {kb}"
-    content, _placed = one_file(title, items)
+
+    def load(document: KitDocument) -> bytes | None:
+        with _factory(request)() as uow:
+            held = uow.kitsets.document_content(number, document.id)
+        return held[1] if held else None
+
+    files = [item for item in items if item.reason != ONLY_IN_EDITOR]
+    only_pdf = files[0] if len(files) == 1 and files[0].is_pdf else None
+    content = load(only_pdf.document) if only_pdf and len(items) == 1 else None
+    if content is None:
+        try:
+            with build_slot():
+                content, placed = one_file(title, items, load)
+        except Busy:
+            return Response(BUSY, status_code=503, media_type="text/plain", headers={"Retry-After": "5"})
+        if only_pdf and not any(item.pages for item in placed):
+            # Рядом только чертёж жгута (у него своя кнопка), а PDF сборка не читает: браузер, может быть, откроет.
+            content = load(only_pdf.document) or content
     response = file_response(content, f"{title}.pdf")
     response.headers["Cache-Control"] = "private, no-store"  # приложили или отвязали файл — открывается уже новый
     return response
@@ -304,7 +381,6 @@ def open_kd(project: str, index: str, request: Request, _principal: Reader) -> R
 
 @router.get("/{project}/kd/{index}/files")
 def kd_files(project: str, index: str, request: Request, _principal: Reader) -> dict:
-    number, kb, items = sources(request, project, index)
-    _content, placed = one_file(f"КД {number} {kb}", items)
-    return {"files": [{"id": str(item.source.document.id), "name": item.source.name, "pages": item.pages,
-                       "reason": item.reason} for item in placed]}
+    _number, _kb, items = sources(request, project, index)
+    alone = len(items) == 1 and items[0].is_pdf  # единственный PDF отдаётся как есть
+    return {"files": [{"id": str(item.document.id), "reason": "" if alone else item.reason} for item in items]}

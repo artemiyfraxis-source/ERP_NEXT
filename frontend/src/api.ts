@@ -6274,8 +6274,8 @@ export interface KitsetDocument {
   kind?: "harness" | "harness_unlinked" | "file";
 }
 
-/** Файл КД в общем PDF «Открыть КД»: сколько в нём листов или почему он туда не вошёл. */
-export interface KdFileInOne { id: string; name: string; pages: number; reason: string }
+/** Файл КД для общего PDF «Открыть КД»: `reason` — почему точно не войдёт; пусто — войдёт, если файл читается. */
+export interface KdFileInOne { id: string; reason: string }
 
 /** Чертёж жгута позиции (документ TECHMAP-GRAPHER, schemaVersion 1) — строка КД с текущим чертежом и история версий.
  *  `revision` — номер версии, с которым сохранять: чужое сохранение после него даёт 409. Чертежа нет — всё null.

@@ -5,6 +5,7 @@ are kept read-only for rows attached while КД lived on Drive."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -318,6 +319,17 @@ class SqlAlchemyKitsetRepository:
         if row is None or row.project != project or row.content is None:
             return None
         return self._document(row), row.content
+
+    def document_heads(self, project: str, document_ids: Sequence[UUID], size: int) -> dict[UUID, bytes]:
+        """The first `size` bytes of the project's files, to tell their type without reading them whole; a row without
+        bytes (Drive-only) is left out."""
+        if not document_ids:
+            return {}
+        rows = self.session.execute(
+            select(KitDocumentRow.id, func.substr(KitDocumentRow.content, 1, size, type_=LargeBinary))
+            .where(KitDocumentRow.project == project, KitDocumentRow.id.in_(document_ids), KitDocumentRow.content.is_not(None))
+        )
+        return {document_id: bytes(head) for document_id, head in rows}
 
     def drive_only_documents(self) -> list[KitDocument]:
         """Historical rows with a Drive file id and no bytes yet — what the one-time import brings over."""

@@ -158,7 +158,7 @@ a.kd-open { display: inline-flex; align-items: center; justify-content: center; 
   .now-kbs.table-wrap .grid tbody td.now-name { min-width: 174px; }
   .now-kbs .now-roomy { display: none; }
   /* Тесно: число файлов уходит в «⋯», кнопки остаются. */
-  .now-kbs .kd-count { display: none; }
+  .now-kbs .kd-count, .now-kbs .kd-word { display: none; }
   .now-kbs .kd-open { padding: 0 6px; }
   .now-kbs .kit-run-edit .now-pen { display: none; }
   .now-kbs .kit-run-edit { color: var(--primary); }
@@ -169,7 +169,6 @@ a.kd-open { display: inline-flex; align-items: center; justify-content: center; 
   .now-kbs .status-chip { padding: 0 6px; }
   .now-kbs.table-wrap .grid tbody td.now-name { min-width: 158px; }
   .now-kbs .now-kd-cell { gap: 2px; }
-  .now-kbs .kd-open { padding: 0 4px; }
 }
 @media (min-width: 721px) and (max-width: 1100px) {
   .now-kbs .now-kd { display: none; }
@@ -185,7 +184,6 @@ a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-deco
 .kd-list td, .kd-list th { white-space: nowrap; }
 .kd-list td.num, .kd-list th { text-align: left; }
 .kd-list .kd-unlinked td { color: var(--muted-foreground); }
-.kd-list td.kd-in-one { font-variant-numeric: tabular-nums; }
 .table-wrap .grid.kd-list tbody td.kd-left-out { min-width: 160px; white-space: normal; color: var(--tone-warn); }
 /* Выбор КБ над вкладкой «ТК» / «Чертёж» / «Маршрут». */
 .kb-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 8px 0; }
@@ -216,9 +214,10 @@ a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-deco
   .table-wrap .grid.kd-list, .kd-list tbody { display: block; }
   .kd-list tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
   .pw-body .table-wrap .grid.kd-list tbody tr:nth-child(n):not(.detail) > td { padding: 2px 0; border: 0; height: auto; min-width: 0; background: none; white-space: normal; overflow-wrap: anywhere; }
-  .kd-list tbody td.kd-in-one::before { content: "В общем файле — "; }
+  .kd-list tbody td.kd-left-out:empty { display: none; }
+  .kd-list tbody td.kd-left-out::before { content: "Не войдёт в общий файл: "; }
   .kd-list tbody td.kb-act { grid-column: 2; grid-row: 1; }
-  .kd-list tbody td:is(.num, .kd-in-one) { grid-column: 1 / -1; font-size: 13px; }
+  .kd-list tbody td:is(.num, .kd-left-out) { grid-column: 1 / -1; font-size: 13px; }
   .now-kbs .now-cell-act { justify-content: flex-start; flex-wrap: wrap; }
   .now-kbs.kit-sostav > table.grid > tbody > tr:nth-child(n) > td.now-kd { grid-column: 1 / -1; }
   .now-kbs .now-kd-cell { gap: 8px; }
