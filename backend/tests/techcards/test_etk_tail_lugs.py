@@ -14,7 +14,7 @@ from typing import Any
 
 from app.modules.techcards.etk_builder import build_etk
 from app.modules.techcards.operation_cards import parse_operation_library
-from app.modules.techcards.project_cards import ProjectTechcard
+from app.modules.techcards.project_cards import ProjectTechcard, operation_key
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +79,34 @@ def test_each_lug_kind_has_its_own_strip_and_every_operation_its_own_etk_key():
     card = ProjectTechcard.create(project="999", item_index="К.1 КБ1", product_name="Жгут НВ4", source_calculation="",
                                   deadline=None, now=now)
     card.rebuild(document, now)  # not refused: «Операции ЭТК должны иметь уникальные код и сторону»
+
+
+def two_lengths(**first: Any) -> dict[str, Any]:
+    """Ferrules of two lengths: the stripper has one setting, the generator sends a strip per length, the shorter first."""
+    split = config()
+    long, crimp, *others = split["ops"][1:]
+    short = {**long, "tutCount": 2, "strip": {**long["strip"], "lenB": "8"}, "lugArts": ["НШВИ 0.25-6"], **first}
+    split["ops"][1:] = [short, {**long, "opKey": "stripLugF2", "lugArts": ["НШВИ 0.5-8"]}, crimp, *others]
+    return split
+
+
+def test_lugs_of_two_lengths_are_two_strips_and_each_sheet_says_whose_ends_they_are():
+    document = build_etk(two_lengths(), CARDS)
+    strips = [op_by_key(document, key) for key in ("stripLugF", "stripLugF2")]
+    assert [(op["connector"], op["fields"]["strip"]["lenB"]) for op in strips] == [
+        ("свободные концы под втулочные наконечники НШВИ 0.25-6", "8"), ("свободные концы под втулочные наконечники НШВИ 0.5-8", "10")]
+    assert all(op["result"][0]["name"].endswith("; свободные концы разделаны") for op in strips)
+    assert len({operation_key(op) for op in document["operations"]}) == len(document["operations"])
+    # The other kind of the same card has one length: its strip is the sheet it was.
+    assert op_by_key(document, "stripLugL")["connector"] == "свободные концы под кабельные наконечники"
+
+
+def test_a_third_length_is_known_too_and_a_foreign_key_is_not():
+    third = two_lengths()
+    third["ops"][2]["opKey"] = "stripLugF3"
+    assert op_by_key(build_etk(third, CARDS), "stripLugF3")["connector"].startswith("свободные концы под втулочные наконечники")
+    third["ops"][2].update(opKey="stripLugX2", lugArts=["НШВИ 0.5-8"])
+    assert "наконечники" not in op_by_key(build_etk(third, CARDS), "stripLugX2")["connector"]
 
 
 def test_the_lug_crimp_takes_its_applicator_and_norms_from_the_lug_record_like_a_contact():
