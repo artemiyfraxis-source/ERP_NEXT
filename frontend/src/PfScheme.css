@@ -15,7 +15,7 @@
 .pfs-zoom button:hover:not(:disabled) { background: var(--accent); }
 .pfs-zoom button:disabled { color: var(--muted-foreground); cursor: default; opacity: .5; }
 .pfs-zoom button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.pfs-zoom-now { display: inline-grid; place-items: center; min-width: 56px; padding: 0 8px; border-inline: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.pfs-zoom-now { display: inline-grid; place-items: center; box-sizing: border-box; width: 68px; padding: 0 8px; border-inline: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .pfs-zoom .pfs-fit { border-left: 1px solid var(--border); color: var(--bg-teal-17); font-weight: 600; }
 
 .pfs-canvas { position: relative; isolation: isolate; flex: none; height: var(--pf-auto-h, 420px); min-height: 280px; overflow: hidden; outline: none; cursor: grab; touch-action: pan-y;
@@ -122,6 +122,7 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-art small { color: var(--muted-foreground); font-size: 11px; }
 .pfs-switch { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 30px; color: var(--foreground); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .pfs-tiny { flex: none; min-height: 30px; padding: 4px 0; border: 0; background: none; color: var(--bg-teal-17); font-size: 13px; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.pfs-tiny.off { visibility: hidden; }
 .pfs-tiny:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
 /* Эскиз в блоке («Эскизы»): по ширине блока, не выше PF_ART_MAX (PfScheme.tsx) — высота блока известна без загрузки картинок. */
 .pfs-bart { margin: 0 10px 6px; padding: 3px; border: 1px solid var(--sheet-line); border-radius: 6px; background: #fff; }

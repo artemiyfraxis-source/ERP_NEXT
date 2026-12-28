@@ -257,14 +257,19 @@ describe("«Эскизы» — the sketch in every block", () => {
     expect(scale()).toBeLessThanOrEqual(fitted);
     fireEvent.click(screen.getByRole("button", { name: "Схема крупнее" }));
     expect(scale()).toBeGreaterThan(fitted);
+    expect(screen.getByRole("button", { name: "Эскизы мелкие — выключить" })).not.toHaveClass("off");
     fireEvent.click(screen.getByRole("button", { name: "Эскизы мелкие — выключить" }));
     expect(choose).toHaveBeenCalledWith(false);
   });
 
-  it("no such line while the sketches read or switched themselves on", () => {
+  it("the line is not shown while the sketches read, but keeps its place: appearing, it would wrap the tools and change the scale", () => {
     high(1300);
-    render(sheet(PF_REAL_10, { choice: true }));
-    expect(screen.queryByRole("button", { name: /Эскизы мелкие/ })).toBeNull();
+    const { rerender } = render(sheet(PF_REAL_10, { choice: true }));
+    expect(screen.getByText("Эскизы мелкие — выключить")).toHaveClass("off");
+    expect(rulesOf("visibility: hidden")).toContain(".pfs-tiny.off");
+    // Включились сами — выключать нечего.
+    rerender(sheet(PF_REAL_10, { choice: null }));
+    expect(screen.queryByText("Эскизы мелкие — выключить")).toBeNull();
   });
 
   it("outside the ТК sheet a remembered large zoom stays as it was left", () => {

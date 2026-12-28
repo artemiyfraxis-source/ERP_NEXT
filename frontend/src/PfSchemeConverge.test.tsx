@@ -1,0 +1,191 @@
+import { act, render } from "@testing-library/react";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { EtkRoute } from "./api";
+// @ts-ignore — типы node в проекте не подключены, таблица стилей читается напрямую из src
+import { readFileSync } from "node:fs";
+import { PfScheme } from "./PfScheme";
+
+/* Замер → вид → замер сходится всегда. 28.12.2026 одна и та же ошибка (React #185, вместо схемы красная плашка) нашлась
+   трижды: высоту схемы меняла вкладка, растянутая самой схемой; легенда полных блоков выше легенды свёрнутых; строка
+   «Эскизы мелкие», которая появлялась от масштаба. Правило: ничто вне окна схемы не меняет свою высоту от того, что схема
+   показывает. Здесь — сетка высот, ширин, мест, эскизов и карточек на модели раскладки: высоты строки инструментов и легенды
+   считаются из того, что сейчас в разметке, как их сложил бы браузер (jsdom не верстает). */
+
+declare const process: { env: Record<string, string | undefined> };
+/** Полная сетка (шаг 1 px, несколько минут): PF_GRID=full npx vitest run src/PfSchemeConverge.test.tsx. Обычный прогон — каждая
+ *  двенадцатая высота, у разных карточек и режимов со сдвигом. */
+const FULL = process.env.PF_GRID === "full", STEP = FULL ? 1 : 12;
+
+/** page — вкладка карточки проекта, window — окно листа, task — задание монтажника; short — оно же, когда содержимое ниже окна. */
+type Host = "page" | "window" | "task" | "short";
+type Sketches = "off" | "on" | "auto";
+
+const css = (readFileSync("src/PfScheme.css", "utf8") as string).replace(/\/\*[\s\S]*?\*\//g, "");
+const ZOOM_NOW = Number(/\.pfs-zoom-now \{[^}]*width: (\d+)px/.exec(css)?.[1] ?? 0);
+
+let host: Host = "window", high = 600, wide = 1272;
+let watchers: Array<() => void> = [];
+/** Разные высоты окна схемы, которые она перебрала после одной перемены размера. */
+let passes: string[] = [];
+/** Сколько точек сетки пройдено — чтобы пустой прогон не был зелёным. */
+let points = 0;
+
+/** Строк во flex-wrap: сколько рядов займут элементы такой ширины. */
+function rows(widths: number[], room: number, gap: number): number {
+  let count = 1, used = 0;
+  widths.forEach((width) => { if (used > 0 && used + gap + width > room) { count += 1; used = width; } else used += (used > 0 ? gap : 0) + width; });
+  return count;
+}
+const textWidth = (node: Element, size: number) => (node.textContent ?? "").trim().length * size;
+function toolsHigh(tools: Element): number {
+  const widths = [...tools.children].flatMap((child) => {
+    if (child.classList.contains("pfs-sp")) return [];
+    if (child.classList.contains("pfs-zoom")) return [128 + Math.max(ZOOM_NOW, 16 + (child.querySelector(".pfs-zoom-now")?.textContent?.length ?? 0) * 8.4)];
+    if (child.classList.contains("pfs-actions")) return [112];
+    return [textWidth(child, 6.6) + (child.classList.contains("pfs-switch") ? 26 : 0)];
+  });
+  return 19 + rows(widths, wide - 24, 12) * 30 + (rows(widths, wide - 24, 12) - 1) * 8;
+}
+function footHigh(foot: Element): number {
+  const legend = [...(foot.querySelector(".pfs-legend")?.children ?? [])].map((span) => textWidth(span, 6) + (span.querySelector("i") ? 26 : 0));
+  const hint = foot.querySelector(".pfs-hint"), room = wide - 24;
+  const own = legend.reduce((sum, width) => sum + width + 16, -16), side = hint ? textWidth(hint, 6) : 0;
+  const lines = rows(legend, room, 16);
+  return 13 + (hint && (lines > 1 || own + 16 + side > room) ? lines + 1 : lines) * 16;
+}
+const blockHigh = (block: Element) => (block.classList.contains("pfs-compact") ? 32
+  : 38 + ((block.querySelector(".pfs-bname")?.textContent?.length ?? 0) > 17 ? 18 : 0) + (block.querySelector(".pfs-bsub") ? 18 : 0)
+    + block.querySelectorAll(".pfs-bops li").length * (host === "task" || host === "short" ? 36 : 21) + (block.querySelector(".pfs-bart") ? 86 : 0));
+
+const px = (node: HTMLElement | null, name: string) => parseFloat(node?.style.getPropertyValue(name) ?? "") || 0;
+const canvasNow = () => document.querySelector<HTMLElement>(".pfs-canvas");
+function canvasHigh(): number {
+  const node = canvasNow(), avail = px(node, "--pf-avail-h");
+  if (host === "window") return Math.max(avail || 430, px(node, "--pf-need-h"));
+  if (host === "task" || host === "short") return avail || 300;
+  return px(node, "--pf-auto-h") || 420;
+}
+const ABOVE = 34.6;
+const canvasTop = () => ABOVE + 1 + toolsHigh(document.querySelector(".pfs-tools")!);
+
+// React в сборке для разработки снимает стек вызова на каждый элемент — в сетке из десятков тысяч перерисовок это почти всё время.
+const stackLimit = (Error as unknown as { stackTraceLimit: number }).stackTraceLimit;
+beforeAll(() => { Object.defineProperty(Error, "stackTraceLimit", { configurable: true, get: () => 0, set: () => undefined }); });
+afterAll(() => { Object.defineProperty(Error, "stackTraceLimit", { configurable: true, writable: true, value: stackLimit }); });
+
+beforeEach(() => {
+  watchers = [];
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("pfs-canvas") ? wide : 0; });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) { return this.dataset.pf ? parseFloat(this.style.width) : wide; });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this.classList.contains("pfs-canvas")) return Math.round(canvasHigh());
+    const frame = this.classList.contains("page-window") || this.classList.contains("etk-scheme-panel");
+    if (!frame) return 0;
+    const now = canvasNow()?.style.getPropertyValue("--pf-avail-h") ?? "";
+    if (passes[passes.length - 1] !== now) passes.push(now);
+    // Под схемой в окне задания — ещё немного содержимого; окно не выше своего предела.
+    if (host === "short") return Math.min(high, Math.round(canvasTop() + canvasHigh() + (document.querySelector(".pfs-foot") ? footHigh(document.querySelector(".pfs-foot")!) : 0) + 96 + 20));
+    return host === "page" ? Math.round(canvasTop() + canvasHigh() + footHigh(document.querySelector(".pfs-foot")!) + 1) : high;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.pf) return blockHigh(this);
+    return this.classList.contains("pfs-foot") ? footHigh(this) : this.classList.contains("pfs-tools") ? toolsHigh(this) : this.classList.contains("pfs-pin") ? 96 : 0;
+  });
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const top = this.classList.contains("pfs-canvas") ? canvasTop() : 0;
+    return { x: 0, y: top, top, left: 0, right: 0, bottom: top, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
+  });
+  vi.stubGlobal("ResizeObserver", class {
+    run: () => void;
+    constructor(callback: () => void) { this.run = callback; watchers.push(callback); }
+    observe() {}
+    unobserve() {}
+    disconnect() { watchers = watchers.filter((item) => item !== this.run); }
+  });
+});
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); document.body.innerHTML = ""; });
+
+/** Жгут: `kits` комплектов → ветви → сборка → изделие; подписи и «×N» — только у стрелок комплектов (у свёрнутых блоков их нет). */
+function harness(kits: number): { route: EtkRoute; list: Array<{ position: number; title: string }> } {
+  const branches = Math.max(1, Math.round(kits / 2)), list: Array<{ position: number; title: string }> = [];
+  const ops = (count: number) => Array.from({ length: count }, () => { list.push({ position: list.length + 1, title: `Операция ${list.length + 1}` }); return list.length; });
+  const block = (key: string, name: string, count: number, extra: object = {}) => ({ key, name, ops: ops(count), final: false, minutes: 10, unit_minutes: 1, rolled_minutes: 1, rolled_ops: count, ...extra });
+  const blocks = [
+    ...Array.from({ length: kits }, (_, at) => block(`k${at}`, `Комплект ${at + 1}`, 1, { kit: true })),
+    ...Array.from({ length: branches }, (_, at) => block(`b${at}`, `Ветвь X${at + 1}`, 2 + (at % 2))),
+    block("s", "Пайка и усадка трубок", 3), block("final", "Жгут", 2, { final: true, inputs: 1 }),
+  ];
+  const edges = [
+    ...Array.from({ length: kits }, (_, at) => ({ from: `k${at}`, to: `b${at % branches}`, per_unit: 1, item: `детали ${at + 1}` })),
+    ...Array.from({ length: branches }, (_, at) => ({ from: `b${at}`, to: "s", per_unit: 1 })), { from: "s", to: "final", per_unit: 1 },
+  ];
+  return { route: { source: "generated", final: "final", blocks, edges } as unknown as EtkRoute, list };
+}
+
+const art = () => ({ main: { svg: '<svg viewBox="0 0 700 218"></svg>' }, layers: "" });
+const choose = () => undefined;
+const title = (op: { title: string }) => op.title;
+const pick = () => undefined;
+
+function scheme(card: ReturnType<typeof harness>, sketches: Sketches) {
+  const task = host === "task" || host === "short";
+  const body = <PfScheme route={card.route} list={card.list} batch={10} title={title} art={art} onPick={task ? undefined : pick}
+    headNote={`Задание ПЗ-0003: сделано 2 из 6 ПФ${card.route.blocks.length > 10 ? " · в работе 1 · ждёт 3" : ""}`} actions={<button type="button">Править схему</button>}
+    {...(task ? { mine: "b0", fitVisible: true, minScale: 0.8, footer: <div>Получить … Сдать …</div>, wheelZoom: false }
+      : { sketches: { choice: sketches === "auto" ? null : sketches === "on", choose } })} />;
+  if (task) return <div className="page-window" style={{ maxHeight: high }}>{body}</div>;
+  const panel = <div className="etk-scheme-panel">{body}</div>;
+  return host === "window" ? <div className="page-window">{panel}</div> : panel;
+}
+
+/** Все высоты подряд, вверх и вниз (вид помнит прошлый): точки, где схема упала или перебрала больше трёх высот. */
+function sweep(kits: number, sketches: Sketches, from: number, to: number, step = STEP): string[] {
+  const card = harness(kits), bad: string[] = [];
+  let view = null as ReturnType<typeof render> | null;
+  const at = (value: number) => {
+    if (bad.length > 7) return; // схема уже не сходится — дальше только долго
+    high = value; passes = []; points += 1;
+    vi.stubGlobal("innerHeight", value);
+    try {
+      if (!view) view = render(scheme(card, sketches));
+      else if (host === "short") view.rerender(scheme(card, sketches));
+      act(() => { window.dispatchEvent(new Event("resize")); [...watchers].forEach((run) => run()); });
+      if (passes.length > 4) bad.push(`${host} ${wide} ${sketches} комплектов ${kits} высота ${value}: ${passes.join(" → ")}`);
+    } catch (reason) {
+      bad.push(`${host} ${wide} ${sketches} комплектов ${kits} высота ${value}: ${String(reason).slice(0, 40)}`);
+      view = null; watchers = []; document.body.innerHTML = "";
+    }
+  };
+  // Вид помнит прошлый (запас у порогов): вверх — подряд, назад — скачками, как меняют размер окна.
+  for (let value = from + (step === 1 ? 0 : (kits * 5 + sketches.length * 3) % step); value <= to; value += step) at(value);
+  for (let value = to; value >= from; value -= step === 1 ? 7 : 37) at(value);
+  (view as ReturnType<typeof render> | null)?.unmount();
+  return bad;
+}
+
+const WIDTHS: Record<Host, number[]> = { page: [986, 1056, 1610], window: [950, 1100, 1146, 1190, 1272, 1786], task: [660, 840, 950, 1040], short: [840, 950] };
+
+describe("measuring the scheme reaches a fixed point at every size", () => {
+  it.each((["window", "page", "task", "short"] as Host[]).flatMap((place) => WIDTHS[place].map((width) => [place, width] as const)))("%s, canvas %i px wide", (place, width) => {
+    host = place; wide = width; points = 0;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const bad: string[] = [];
+    (place === "task" || place === "short" ? ["off"] as Sketches[] : ["off", "on", "auto"] as Sketches[]).forEach((sketches) => {
+      for (let kits = 2; kits <= 8; kits += 1) bad.push(...sweep(kits, sketches, 300, 900));
+    });
+    if (bad.length) throw new Error(`${bad.length} точек не сходятся:\n${bad.slice(0, 12).join("\n")}`);
+    expect(points).toBeGreaterThan(200);
+  }, FULL ? 1_800_000 : 180_000);
+
+  // Узкие места, где схема падала: каждая высота подряд и в обычном прогоне.
+  it.each([
+    ["window", 1146, "on", 4, 650, 700], // «Эскизы мелкие» переносила строку инструментов: 69 % ↔ 70 %, комплекты в одну ↔ две подколонки
+    ["window", 1100, "off", 4, 420, 640], // легенда полных блоков выше легенды свёрнутых
+    ["task", 840, "off", 4, 380, 430], // слева направо ↔ сверху вниз: без легенды и с замером чужого вида
+    ["short", 840, "off", 4, 1260, 1300], // окно задания ниже предела: его высоту задавала сама схема
+  ] as const)("%s, canvas %i px, sketches %s, %i kits: every height from %i to %i", (place, width, sketches, kits, from, to) => {
+    host = place; wide = width;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(sweep(kits, sketches, from, to, 1)).toEqual([]);
+  });
+});

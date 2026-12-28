@@ -228,7 +228,7 @@ export function pfMinutes(minutes: number, unknown = 0): string {
 
 const times = (value: number) => `×${String(Math.round(value * 1000) / 1000).replace(".", ",")}`;
 
-type Sizes = { cls: string; map: Map<string, { width: number; height: number }> };
+type BlockSizes = ReadonlyMap<string, { width: number; height: number }>;
 
 /** Ширина подписи стрелки шрифтом экрана (11,5 px, поля 4 + 4); без canvas (тесты) — оценка раскладки. */
 function labelMeasure(): ((text: string) => number) | undefined {
@@ -284,10 +284,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const touch = useRef(false);
   const [zoom, setZoomState] = useState<Zoom>(() => ({ scale: zoomKey ? readPfZoom(zoomKey) : null, dx: 0, dy: 0 }));
   const saving = useRef<{ key: string; value: number; timer: number } | null>(null);
-  const [fullSizes, setFullSizes] = useState<Sizes>({ cls: "", map: new Map() });
-  const [compactSizes, setCompactSizes] = useState<Sizes>({ cls: "", map: new Map() });
-  const [mixedSizes, setMixedSizes] = useState<Sizes>({ cls: "", map: new Map() });
-  const [sketchSizes, setSketchSizes] = useState<Sizes>({ cls: "", map: new Map() });
+  // Замеренные блоки каждого вида («wide|f» — полные, «narrow|c» — свёрнутые, «|m» — свой полный, «|s» — с эскизами). Замер
+  // одного вида не стирает другой: иначе вид выбирался бы то по замеру, то по оценке — и так по кругу (React #185).
+  const [sizesOf, setSizesOf] = useState<ReadonlyMap<string, BlockSizes>>(() => new Map());
   const [autoHeight, setAutoHeight] = useState(0);
   // Видимая высота под окно схемы в листе ТК (вкладка «Схема ПФ»): низ окна листа минус верх окна схемы и строка легенды —
   // схема вписывается в неё, а не в CSS-высоту, которую плашка предупреждений и свёрнутая «Схема связей» уводят за экран.
@@ -318,10 +317,17 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     return () => watcher.disconnect();
   }, []);
 
-  // Строка легенды: у полных блоков она длиннее, чем у свёрнутых, на узком окне — на строку-две выше. Вид схемы выбирается
-  // по высоте над легендой, поэтому отнимается самая высокая легенда при этой ширине окна: иначе полные ↔ свёрнутые
-  // меняли бы высоту друг другу без конца (React #185). Ширина — вместе с полосой прокрутки: она вид не сбрасывает.
+  // ПРАВИЛО: ничто вне окна схемы не меняет свою высоту от того, что схема показывает (масштаб, свёрнутые блоки, стрелки).
+  // Высота окна схемы — это место минус всё вокруг; меняйся вокруг от вида — вид и высота меняли бы друг друга без конца
+  // (React #185, трижды 28.12). Строка инструментов: всё, что зависит от масштаба, всегда на месте и своей ширины. Легенда:
+  // у полных блоков она выше, чем у свёрнутых, а сверху вниз её нет — отнимается самая высокая при этой ширине рамки (ширина
+  // — вместе с полосой прокрутки). Тест — PfSchemeConverge.test.tsx.
   const footSeen = useRef({ width: 0, height: 0 });
+  const footHigh = (section: HTMLElement, width: number) => {
+    const foot = section.querySelector<HTMLElement>(".pfs-foot")?.offsetHeight ?? 0;
+    footSeen.current = { width, height: footSeen.current.width === width ? Math.max(footSeen.current.height, foot) : foot };
+    return footSeen.current.height;
+  };
   // Видимая высота: панель вкладки листа в окне — прокручиваемая рамка своей высоты; верх окна схемы считается внутри неё
   // (не зависит от прокрутки).
   const measureAvail = useCallback(() => {
@@ -331,18 +337,18 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       const win = node?.closest<HTMLElement>(".page-window");
       if (!node || !section || !win || win.clientHeight <= 0) return 0;
       const top = node.getBoundingClientRect().top - win.getBoundingClientRect().top + win.scrollTop;
-      const below = [...section.children].filter((child) => child !== node && !child.classList.contains("pfs-tools")).reduce((sum, child) => sum + (child as HTMLElement).offsetHeight, 0);
+      const below = [...section.children].filter((child) => child !== node && !child.classList.contains("pfs-tools") && !child.classList.contains("pfs-foot")).reduce((sum, child) => sum + (child as HTMLElement).offsetHeight, 0)
+        + footHigh(section, win.offsetWidth);
       const bench = win.querySelector<HTMLElement>(".etk-bench-foot")?.offsetHeight ?? 0;
       section.style.setProperty("--pf-bench-h", `${bench}px`);
-      return Math.max(PF_AVAIL_FIT_MIN, Math.floor(win.clientHeight - top - below - bench - 2));
+      // Окно ниже своего предела — его высоту задаёт содержимое, то есть и сама схема: место считается до предела (`max-height`).
+      const frame = Math.max(win.clientHeight, parseFloat(getComputedStyle(win).maxHeight) || 0);
+      return Math.max(PF_AVAIL_FIT_MIN, Math.floor(frame - top - below - bench - 2));
     }
     const panel = section?.parentElement;
     if (!node || !section || !panel || !panel.classList.contains("etk-scheme-panel") || !panel.closest(".page-window") || panel.clientHeight <= 0) return 0;
     const top = node.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
-    const foot = section.querySelector<HTMLElement>(".pfs-foot")?.offsetHeight ?? 0;
-    const width = panel.offsetWidth;
-    footSeen.current = { width, height: footSeen.current.width === width ? Math.max(footSeen.current.height, foot) : foot };
-    return Math.max(PF_AVAIL_MIN, Math.floor(panel.clientHeight - top - footSeen.current.height - 2));
+    return Math.max(PF_AVAIL_MIN, Math.floor(panel.clientHeight - top - footHigh(section, panel.offsetWidth) - 2));
   }, [fitVisible]);
   useLayoutEffect(() => {
     const panel = canvas.current?.parentElement?.parentElement;
@@ -441,8 +447,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const plan = (orientation: PfOrientation) => {
       const size = sizeFor(orientation);
       const sizes = (compact: boolean) => {
-        const measured = compact ? compactSizes : fullSizes;
-        if (measured.cls === `${size}|${compact ? "c" : "f"}`) return measured.map;
+        const measured = sizesOf.get(`${size}|${compact ? "c" : "f"}`);
+        if (measured) return measured;
         // Свёрнутые блоки со второй строкой до замера: оценка выше на строку.
         if (compact && compactFooter) {
           const base = PF_BLOCK[size === "phone" ? "phone" : "compact"];
@@ -461,8 +467,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       if (mixedOk && view.width > 0 && chosen.compact && minScale !== undefined) {
         const metrics = size === "phone" ? PF_BLOCK.phone : PF_BLOCK.compact;
         const cls = `${size}|m`;
-        const sizesMixed = () => (mixedSizes.cls === cls ? mixedSizes.map
-          : new Map(graph.nodes.map((node) => [node.key, pfBlockSize(node, metrics, node.key !== mine)])));
+        const sizesMixed = () => (sizesOf.get(cls)
+          ?? new Map(graph.nodes.map((node) => [node.key, pfBlockSize(node, metrics, node.key !== mine)])));
         const mixed = pfSchemeChoose(graph, view.width > 0 ? fitView : { width: 0, height: 0 }, {
           orientation, size, compact: true, fit: fitOptions, sizes: sizesMixed, measure, previous: lastMode.current, heightFloor: avail > 0, readable: minScale,
         });
@@ -474,7 +480,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       const size = sizeFor(baseOrientation), cls = `${size}|s`;
       // В окне листа — целиком в видимую высоту; на странице — в экран, но не мельче читаемого: окно схемы растёт за ней.
       const chosen = pfSchemeChoose(graph, sketchRoom, {
-        orientation: baseOrientation, size, compact: false, bigger: true, sizes: sketchSizes.cls === cls ? sketchSizes.map : sketchGuess, measure, heightFloor: onPage,
+        orientation: baseOrientation, size, compact: false, bigger: true, sizes: () => sizesOf.get(cls) ?? sketchGuess, measure, heightFloor: onPage,
         previous: lastSketchSplit.current === undefined ? undefined : { compact: false, split: lastSketchSplit.current },
         fit: { ...(size === "phone" ? FIT_PHONE : FIT), min: PF_ART_MIN_SCALE, max: onPage ? 1 : view.width >= 1800 ? 1.4 : 1.15 },
       });
@@ -493,7 +499,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (view.width > 0) { lastMode.current = { compact: result.compact, split: result.layout.split }; lastOrientation.current = result.orientation; }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graph, baseOrientation, orientationProp, minScale, compactProp, fullSizes, compactSizes, mixedSizes, mine, fitVisible, view.width, view.height, avail, onPage, measure, sketchesOn, sketchGuess, sketchSizes, sketchRoom.height]);
+  }, [graph, baseOrientation, orientationProp, minScale, compactProp, sizesOf, mine, fitVisible, view.width, view.height, avail, onPage, measure, sketchesOn, sketchGuess, sketchRoom.height]);
   const { layout, fit, compact, orientation, size, mixed } = scheme;
 
   // Масштаб и сдвиг: выбранный (кнопки, колесо; помнится) или «вписать»; сдвиг — рукой, от центра схемы.
@@ -565,9 +571,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       if (element.offsetHeight > 0) map.set(element.dataset.pf || "", { width: element.offsetWidth, height: element.offsetHeight });
     });
     if (!map.size) return;
-    const target = sketchesOn ? sketchSizes : mixed ? mixedSizes : compact ? compactSizes : fullSizes;
-    if (target.cls === scheme.cls && pfSizesSame(target.map, map)) return;
-    (sketchesOn ? setSketchSizes : mixed ? setMixedSizes : compact ? setCompactSizes : setFullSizes)({ cls: scheme.cls, map });
+    const known = sizesOf.get(scheme.cls);
+    if (known && pfSizesSame(known, map)) return;
+    setSizesOf((all) => new Map(all).set(scheme.cls, map));
   });
 
   // Высота окна схемы вне листа ТК (генератор, задание): по схеме, но не ниже 320 и не ниже края экрана.
@@ -921,6 +927,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
           {batch > 0 && !timeNotSet(totals.minutes, totals.unknown) && <> · {formatTimeTotal(totals.minutes * batch)} на тираж</>}</> : null}</span>}
       {headNote && <span className="pfs-note">{headNote}</span>}
       <span className="pfs-sp" />
+      {/* Всегда на месте, пока эскизы выбраны рукой: появляясь от масштаба, строка переносила бы инструменты и меняла масштаб. */}
+      {sketches?.choice && sketchesOn && <button type="button" className={`pfs-tiny${fit.scale < PF_READABLE_SCALE - PF_MODE_HYSTERESIS ? "" : " off"}`} onClick={() => { sketches.choose(false); setScale(null); }}>
+        Эскизы мелкие — выключить</button>}
       <span className="pfs-zoom" role="group" aria-label="Масштаб схемы">
         <button type="button" aria-label="Схема мельче" title="Мельче" disabled={scale <= lowest + 0.001} onClick={() => zoomBy(-1)}>−</button>
         <span className="pfs-zoom-now" aria-live="polite">{Math.round(scale * 100)} %</span>
@@ -929,8 +938,6 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       </span>
       {sketches && pictures.size > 0 && <label className="pfs-switch" title="Рисунок полуфабриката в каждом блоке">
         <input type="checkbox" role="switch" checked={sketchesOn} onChange={(event) => { sketches.choose(event.target.checked); setScale(null); }} />Эскизы</label>}
-      {sketches?.choice && sketchesOn && fit.scale < PF_READABLE_SCALE - PF_MODE_HYSTERESIS && <button type="button" className="pfs-tiny" onClick={() => { sketches.choose(false); setScale(null); }}>
-        Эскизы мелкие — выключить</button>}
       {actions && <span className="pfs-actions">{actions}</span>}
     </div>
     <div className="pfs-canvas" ref={canvas} tabIndex={0} role="group"

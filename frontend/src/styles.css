@@ -1427,6 +1427,7 @@ table.ship-lines td:first-child { width: 1%; }
 .tr-block textarea { width: 100%; }
 .tr-sec { display: grid; gap: 4px; margin-bottom: 6px; }
 .tr-tool { display: flex; gap: 8px; font-size: 12px; }
+.tr-norm { margin-left: auto; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
 .tr-tool small { display: block; color: var(--muted-foreground); }
 .tr-n { min-width: 18px; color: var(--primary); font-weight: 700; }
 .tr-inv { margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--bg-teal-12); color: var(--fg-teal-5); font-size: 11px; }
@@ -5270,17 +5271,6 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .etk-kv dd > span { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
 .etk-time-list { flex: 1 0 100%; margin: 0; padding: 6px 0 0; list-style: none; border-top: 1px solid var(--border); display: grid; gap: 3px; font-size: 12px; max-width: 520px; }
 .etk-time-list li { display: flex; justify-content: space-between; gap: 8px; }
-.etk-pick { width: max-content; min-width: min(100%, 640px); max-width: 100%; justify-self: start; border-collapse: collapse; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; font-size: 13px; }
-.etk-pick th.num { text-align: right; }
-.etk-pick th { padding: 5px 12px; text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-foreground); background: var(--accent); white-space: nowrap; }
-.etk-pick td { padding: 5px 12px; border-top: 1px solid var(--border); vertical-align: top; }
-.etk-pick td > b { display: block; font-weight: 600; }
-.etk-pick td > small { display: block; font-size: 11px; color: var(--muted-foreground); }
-.etk-pick td.num { text-align: right; width: 1%; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 14px; }
-.etk-pick-from { color: var(--muted-foreground); white-space: nowrap; }
-.etk-pick .etk-pick-name { max-width: min(62vw, 640px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.etk-pick-src { display: block; }
-.etk-pick-semi td { background: color-mix(in srgb, var(--primary) 6%, transparent); }
 
 /* Параметры операции в шапке ЭТК: Сторона А | Общие | Сторона В. Значения читаются с руки у станка. */
 /* Значение по сечениям партии — строка на сечение: сечение мелко слева, значение крупно справа. */

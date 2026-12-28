@@ -162,6 +162,49 @@ def test_a_stored_value_is_checked_only_when_a_write_changes_it():
     assert number_field_problems("op", {"Время Операции": "3,50"}, {"Время Операции": "3,50", "Название": "x"}) == []
 
 
+OB_COST, OB_POWER, OB_SHARE, OB_SECONDS = "Стоимость", "Потребление,вват/ч", "Коэффициент", "Кол-во сек. работы в мес."
+
+
+@pytest.mark.parametrize(("field", "value", "refused"), [
+    (OB_COST, "abc", "Стоимость"), (OB_COST, "-5", "Стоимость"), ("Стоимость, руб.", "дорого", "Стоимость"), (OB_POWER, "два", "Потребление"), (OB_POWER, "400, abc", "Потребление"),
+    (OB_POWER, "~-5", "Потребление"), (OB_SHARE, "1,0x", "Коэффициент"), (OB_SECONDS, "много", "Кол-во сек. работы"),
+    (OB_COST, "900\u00a0000,00", None), (OB_COST, "0", None), (OB_COST, "", None), (OB_POWER, "~1000", None), (OB_POWER, "400, 750", None), (OB_SHARE, "1.5", None), (OB_SECONDS, "514 800", None),
+    ("Стоимость 1 сек. эксплуатации без НДС", "—", None), ("Описание", "abc", None)])
+@pytest.mark.parametrize("tab", ["ob", "ob_measuring", "ob_support", "ob_applicators", "ob_dies", "ob_tools"])
+def test_the_economy_of_an_equipment_card_is_numbers(tab, field, value, refused):
+    """REF-W19: «abc» was written as the cost of ОБ.001. A number stays as it is typed — the sheet's «900 000,00» keeps its digit groups."""
+    from app.modules.references.technology import checked_numbers
+
+    fields, problems = checked_numbers(tab, {}, {field: value})
+    assert fields == {field: value}
+    assert problems == ([f"{refused}: укажите число не меньше нуля (дробь — через запятую или точку) или оставьте пустым, а не «{value}»"] if refused else [])
+    assert checked_numbers(tab, {field: value}, {field: value, "Описание": "другое"})[1] == []  # a stored value is not checked
+
+
+def test_the_server_refuses_letters_in_the_cost_of_a_unit_and_writes_nothing(references_api):  # noqa: F811
+    unit = {"Тип": "Оборудование", "Инв. номер": "ОБ.901", "Наменование": "Пресс", "Артикул": "П-1"}
+    bad = references_api.post(URL, json={"tab": "ob", "fields": {**unit, OB_COST: "abc"}})
+    assert bad.status_code == 422 and bad.json()["detail"].startswith("Стоимость: укажите число") and _records(references_api, "ob") == []
+    made = references_api.post(URL, json={"tab": "ob", "fields": {**unit, OB_COST: "900 000,00", OB_POWER: "~1000"}})
+    assert made.status_code == 201, made.text
+    patch = lambda value: references_api.patch(f"{URL}/{made.json()['id']}", json={"edits": [{"field": OB_COST, "old": "900 000,00", "value": value}]})  # noqa: E731
+    refused = patch("-5")
+    assert refused.status_code == 422 and "«-5»" in refused.json()["detail"]
+    assert _records(references_api, "ob")[0]["fields"][OB_COST] == "900 000,00"
+    assert patch("950 000,00").status_code == 200 and _records(references_api, "ob")[0]["fields"][OB_COST] == "950 000,00"
+
+
+def test_every_equipment_number_of_the_mirror_reads():
+    from app.modules.references.domain import EQUIPMENT_TABS
+    from app.modules.references.load_mirror import BUNDLED_MIRROR
+    from app.modules.references.technology import _EQUIPMENT_TABS, checked_numbers, parse_mirror_rows
+
+    assert {tab.value for tab in EQUIPMENT_TABS} == _EQUIPMENT_TABS
+    [_title, headers, *rows] = parse_mirror_rows((BUNDLED_MIRROR / "БД.ОБ.tsv").read_text(encoding="utf-8-sig"))
+    assert {OB_COST, OB_POWER, OB_SHARE, OB_SECONDS} <= set(headers) and len(rows) > 150
+    assert [problem for row in rows for problem in checked_numbers("ob", {}, dict(zip(headers, row)))[1]] == []
+
+
 # --- REFA-01: duplicates ---
 
 def test_a_second_record_of_the_same_article_is_refused(references_api):  # noqa: F811

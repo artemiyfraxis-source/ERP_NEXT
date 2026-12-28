@@ -68,7 +68,7 @@ def _spelled(mark: str) -> tuple[str, ...]:
 
 def _left(resolution: TerminalResolution) -> list[tuple[str, object]]:
     """All that is not empty in what leaves `technology`, but the wire, the tool and the reason."""
-    of_wires = [(name, value) for item in resolution.by_section for name, value in asdict(item).items() if value and name not in ("section", "applicator", "gap")]
+    of_wires = [(name, value) for item in resolution.by_section for name, value in asdict(item).items() if value and name not in ("section", "applicator", "gap", "outside")]
     return of_wires + [(name, value) for name in ("crimp_height", "pull_force") if (value := getattr(resolution, name))]
 
 
@@ -103,7 +103,7 @@ def test_an_entry_for_several_wires_is_not_for_one_and_does_not_close_the_cell()
         assert cell_gap(f"20 AWG: 1,20; {label}: 1,10") != "", label
     for cell in ("1,10; 22+20 AWG: 1,20", "22 AWG: 1,10; 22+20 AWG: 1,20; 20+22 AWG: 1,30", "22 AWG: 1,10; 22+20 AWG"):  # a value of nobody, the same wires twice, no value
         assert cell_gap(cell) == FOR_SEVERAL, cell
-    [thin] = resolve_terminal((replace(ROW, awg_from="22", awg_to="20", crimp_height="22 AWG: 1,00; 22+22 AWG: 1,30; 20 AWG: 1,10"), LENDER), "T-1", (OUTSIDE[0],)).by_section
+    [thin] = resolve_terminal((replace(ROW, awg_from="22", awg_to="20", crimp_height="22 AWG: 1,00; 22+22 AWG: 1,30; 20 AWG: 1,10"), LENDER), "T-1", (wire_section("UL1007 18AWG"),)).by_section
     assert (thin.crimp_height, thin.height_from) == ("1,21", "20 AWG")  # a norm is calculated from the entries of one wire
 
 
@@ -185,9 +185,9 @@ def test_a_norm_is_never_calculated_from_a_row_that_is_not_for_one_wire(turned):
 
 def test_a_norm_is_not_calculated_when_another_row_of_the_contact_is_no_list_by_gauge():
     """One height for every wire of the row, or a list by mm²: where the table of the contact ends is not known (review of #1382)."""
-    listed = replace(ROW, awg_from="24", awg_to="22", mm2_from="", mm2_to="", crimp_height="24 AWG: 0,80; 22 AWG: 0,90")
-    ask = lambda other: resolve_terminal((listed, replace(listed, awg_from="20", awg_to="20", crimp_height=other), LENDER), "T-1", (OUTSIDE[0],)).by_section[0]  # noqa: E731
-    assert [ask(other).crimp_height for other in ("", "20 AWG: 1,00", "1,20", "0,5 мм2: 1,20")] == ["0,99", "1,10", "", ""]
+    listed = replace(ROW, awg_from="18", awg_to="16", mm2_from="", mm2_to="", crimp_height="18 AWG: 0,80; 16 AWG: 0,90")
+    ask = lambda other: resolve_terminal((listed, replace(listed, awg_from="14", awg_to="14", crimp_height=other), LENDER), "T-1", (wire_section("UL1007 12AWG"),)).by_section[0]  # noqa: E731
+    assert [ask(other).crimp_height for other in ("", "14 AWG: 1,00", "1,20", "2 мм2: 1,20")] == ["0,99", "1,10", "", ""]
 
 
 UPPER = "24 AWG: 35; 22 AWG: 40"
@@ -225,7 +225,7 @@ def test_an_upper_force_that_is_not_for_one_wire_closes_the_norm_with_its_reason
 @pytest.mark.parametrize("place", ["crimp_height", "pull_force_min", "pull_force_max"])
 def test_with_a_reason_a_wire_has_no_number_from_either_cell(place):
     """Both cells filled: the force is not printed beside the reason of the height, nor the height beside that of the force."""
-    clean = replace(ROW, crimp_height="28 AWG: 7,000; 24 AWG: 7,111; 22 AWG: 7,222; 20 AWG: 7,333", pull_force_min="24 AWG: 7,444; 22 AWG: 7,555; 20 AWG: 7,666", pull_force_max="24 AWG: 9,777")
+    clean = replace(ROW, crimp_height="28 AWG: 7,000; 24 AWG: 7,111; 22 AWG: 7,222; 20 AWG: 7,333; 16 AWG: 7,888", pull_force_min="24 AWG: 7,444; 22 AWG: 7,555; 20 AWG: 7,666", pull_force_max="24 AWG: 9,777")
     assert all(resolve_terminal((clean, LENDER), "T-1", (wire,)).crimp_height and resolve_terminal((clean, LENDER), "T-1", (wire,)).pull_force for wire in (*WIRES, *OUTSIDE))
     for mark, wire in product([*SPELLINGS, *OTHER_WORDS], (*WIRES[:2], *OUTSIDE, NOBODY)):
         resolution = resolve_terminal((replace(clean, **{place: f"22 AWG {mark}: 7,222\n24 AWG: 7,444"}), LENDER), "T-1", (wire,))
@@ -391,25 +391,28 @@ def _taken(entries: list[Entry], wire: WireSection) -> Entry | None:
     return next(entry for entry in in_mm2 if entry.value == near[0][2]) if near else None
 
 
-def _calculated(heights: list[Entry], forces: list[Entry], wire: WireSection) -> tuple[str, str]:
-    """(height, force) of a wire outside the row, by the words of the owner's rule (10.12.2026) and the coordinator's (17.12.2026): the thickest entry by gauge +10 %; the thinnest one
-    −10 % for a wire of 0,7 of its copper at least, with the smaller of its own force and that of other contacts. A list by mm², one value for all — nothing is calculated."""
+def _calculated(heights: list[Entry], forces: list[Entry], wire: WireSection) -> tuple[str, str, bool]:
+    """(height, force, the wire is too thick for the «+10 %») of a wire outside the row, by the words of the owner's rule (10.12.2026) and the coordinator's (17.12.2026): the thickest entry by gauge +10 %; the thinnest one
+    −10 % for a wire of 0,7 of its copper at least, with the smaller of its own force and that of other contacts. A list by mm², one value for all — nothing is calculated. Owner 28.12.2026: thicker by «не более 2 шагов
+    по авг у больших и не больше 1 шага у маленьких»."""
     if not all(entry.awg for entry in heights):
-        return "", ""
+        return "", "", False
     thickest, thinnest = min(entry.awg[1] for entry in heights), max(entry.awg[0] for entry in heights)
     thinner, edge = wire.awg > thinnest, thinnest if wire.awg > thinnest else thickest
     if not thinner and wire.awg >= thickest:
-        return "", ""
+        return "", "", False
     values = {entry.value for entry in heights if entry.awg[0 if thinner else 1] == edge} - {""}
     copper = min([entry.mm2[0] for entry in heights if entry.awg[0] == edge and entry.mm2] or [WIRE_AWG_MM2.get(edge, Decimal(0))])
     if len(values) != 1 or thinner and (not copper or wire.mm2 / copper < Decimal("0.7")):
-        return "", ""
+        return "", "", False
     height = scaled_crimp_height(values.pop(), Decimal("0.90") if thinner else Decimal("1.10"))
     if not height:
-        return "", ""
+        return "", "", False
+    if not thinner and wire.awg < thickest - (4 if thickest <= 18 else 2):
+        return "", "", True
     lent = {30: "8,111", 14: "8,555"}[wire.awg]
     own = [text for entry, text in (*((entry, entry.value) for entry in forces), *((entry, entry.force) for entry in heights)) if entry.awg == (edge, edge) and re.fullmatch(r"[\d,]+", text)]
-    return height, format(number(own[0]).normalize(), "f").replace(".", ",") if thinner and own and number(own[0]) <= number(lent) else lent
+    return height, format(number(own[0]).normalize(), "f").replace(".", ",") if thinner and own and number(own[0]) <= number(lent) else lent, False
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -454,8 +457,10 @@ def test_a_wire_takes_its_own_entry_and_one_unknown_piece_takes_every_number_awa
         for wire in OUTSIDE:
             resolution = resolve_terminal((clean, LENDER), "T-1", (wire,))
             [item] = resolution.by_section
-            expected = _calculated(heights, forces, wire)
-            assert (item.crimp_height, item.pull_force, item.found, item.gap) == (*expected, False, ""), (height, force, wire)
+            *expected, too_thick = _calculated(heights, forces, wire)
+            assert (item.crimp_height, item.pull_force, item.found, item.gap.startswith("провод толще последнего в таблице контакта")) == (*expected, False, too_thick), (height, force, wire)
+            assert bool(item.gap) == too_thick
+            seen["too thick"] += too_thick
             assert resolution.crimp_height == (expected[0] or (height if not (heights[0].awg or heights[0].mm2) else "")), (height, wire)  # one value for all is still shown, as on main
             seen["calculated"] += bool(expected[0])
         spoiled = [cells.spoiled(cell) if at in ((turn % 3,), (0, 1), (0, 2), (1, 2))[turn % 4] else cell for at, cell in enumerate((height, force, cells.known(True)[0]))]
@@ -473,7 +478,7 @@ def test_a_wire_takes_its_own_entry_and_one_unknown_piece_takes_every_number_awa
             assert reason and _left(resolution) == [], (spoiled, wire, resolution)
             reasons[reason] += 1
     # neither a refusal of everything nor one reason for all
-    assert seen["a norm"] > 1500 and seen["as on main"] > 400 and seen["with an upper force"] > 100 and seen["calculated"] > 200 and min(reasons[reason] for reason in (FOR_SEVERAL, UNKNOWN_WORDS, UNREAD)) > 100, (seen, reasons)
+    assert seen["a norm"] > 1500 and seen["as on main"] > 400 and seen["with an upper force"] > 100 and min(seen["calculated"], seen["too thick"]) > 100 and min(reasons[reason] for reason in (FOR_SEVERAL, UNKNOWN_WORDS, UNREAD)) > 100, (seen, reasons)
 
 
 def test_a_cell_of_any_length_is_read_at_once():

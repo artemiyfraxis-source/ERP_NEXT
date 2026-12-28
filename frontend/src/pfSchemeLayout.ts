@@ -719,7 +719,7 @@ export interface PfSchemeViewOptions {
   compact?: boolean;
   fit?: PfFitOptions;
   /** Свои размеры блоков (измерены на экране); иначе `pfBlockSize`. Функция — размеры для полных или свёрнутых блоков. */
-  sizes?: Map<string, { width: number; height: number }> | ((compact: boolean) => Map<string, { width: number; height: number }> | undefined);
+  sizes?: ReadonlyMap<string, { width: number; height: number }> | ((compact: boolean) => ReadonlyMap<string, { width: number; height: number }> | undefined);
   /** Ширина подписи стрелки (экран меряет шрифтом); иначе pfTextWidth. */
   measure?: (text: string) => number;
   /** Вид, выбранный в прошлый раз: держится, пока масштаб не ушёл от порога дальше PF_MODE_HYSTERESIS — окно, дрогнувшее

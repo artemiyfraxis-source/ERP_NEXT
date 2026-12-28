@@ -73,13 +73,13 @@ export function useEtkChoice(name: string): [boolean | null, (value: boolean) =>
 }
 
 /** `<details>` ЭТК, закрытый по умолчанию и помнящий своё состояние. `lazy` — содержимое строится только открытым
- *  (тяжёлая схема жгута грузится по щелчку). */
-export function EtkFold({ block, summary, className, label, lazy = false, children }: {
-  block: string; summary: ReactNode; className?: string; label?: string; lazy?: boolean; children: ReactNode;
+ *  (тяжёлая схема жгута грузится по щелчку). `openSummary` — строка раскрытого блока: то, что стало видно ниже, она не повторяет. */
+export function EtkFold({ block, summary, openSummary, className, label, lazy = false, children }: {
+  block: string; summary: ReactNode; openSummary?: ReactNode; className?: string; label?: string; lazy?: boolean; children: ReactNode;
 }) {
   const { open, onToggle } = useEtkFold(block);
   return <details className={className} open={open} onToggle={onToggle} aria-label={label}>
-    <summary>{summary}</summary>
+    <summary>{open && openSummary !== undefined ? openSummary : summary}</summary>
     {(!lazy || open) && children}
   </details>;
 }

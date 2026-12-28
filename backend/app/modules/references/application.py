@@ -1464,18 +1464,44 @@ def save_column_view(command: SaveColumnViewCommand, uow: UnitOfWork) -> list[di
     if columns and not any(item.visible for item in columns):
         raise ReferenceValidationError("Оставьте в таблице хотя бы один столбец")
     with uow:
-        kept = tuple(entry for entry in uow.references.list()
-                     if not (entry.kind == ReferenceKind.COLUMN_VIEW and entry.key.partition("|")[0] == command.view))
-        fresh = tuple(ReferenceEntry.create(ReferenceKind.COLUMN_VIEW, f"{command.view}|{item.key}", "1" if item.visible else "0", position)
-                      for position, item in enumerate(columns))
-        entries = kept + fresh
-        validate_entries(entries)
-        uow.references.replace(entries)
-        _audit("references.column_view_saved", command.actor, command.now, {
-            "view": command.view, "shown": [item.key for item in columns if item.visible],
-            "hidden": [item.key for item in columns if not item.visible]}, uow)
+        _write_column_view(command.view, columns, command.actor, command.now, uow)
         uow.commit()
     return [{"key": item.key, "visible": item.visible} for item in columns]
+
+
+def _write_column_view(view: str, columns: Sequence[ViewColumn], actor: Actor, now: datetime, uow: UnitOfWork) -> None:
+    """The shared set of one table and its journal line, inside an open unit of work; the other tables' sets stay."""
+    kept = tuple(entry for entry in uow.references.list()
+                 if not (entry.kind == ReferenceKind.COLUMN_VIEW and entry.key.partition("|")[0] == view))
+    fresh = tuple(ReferenceEntry.create(ReferenceKind.COLUMN_VIEW, f"{view}|{item.key}", "1" if item.visible else "0", position)
+                  for position, item in enumerate(columns))
+    entries = kept + fresh
+    validate_entries(entries)
+    uow.references.replace(entries)
+    _audit("references.column_view_saved", actor, now, {
+        "view": view, "shown": [item.key for item in columns if item.visible],
+        "hidden": [item.key for item in columns if not item.visible]}, uow)
+
+
+def move_view_columns_first(view: str, columns: Sequence[Sequence[str]], actor: Actor, now: datetime, uow: UnitOfWork,
+                            dry_run: bool = True) -> tuple[list[dict], list[dict]]:
+    """`columns` go to the front of a table's shared set in the order given (each — the names it may have, the first one the
+    set knows); the order of the others and what is shown or hidden stay. The first column is needed, the next ones go when
+    the set has them. Returns the set (before, after); equal ones — nothing is written: the table has no shared set, or the
+    columns stand there already."""
+    with uow:
+        before = column_views(uow).get(view, [])
+        if not before:
+            return [], []
+        found = [next((item for name in names for item in before if item["key"].casefold() == name.casefold()), None) for names in columns]
+        if found[0] is None:
+            raise ReferenceValidationError(f"В общем виде «{view}» нет столбца: {', '.join(columns[0])}")
+        front = [item for item in found if item is not None]
+        after = [*front, *(item for item in before if not any(item is moved for moved in front))]
+        if after != before and not dry_run:
+            _write_column_view(view, [ViewColumn(item["key"], item["visible"]) for item in after], actor, now, uow)
+            uow.commit()
+    return before, after
 
 
 @dataclass(frozen=True)
