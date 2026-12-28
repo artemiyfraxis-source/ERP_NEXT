@@ -9,6 +9,7 @@
 
 import { ETK_NOT_SET } from "./etkDraw";
 import { etkOperationTitle } from "./etkOpHead";
+import type { WiringGaps } from "./tcGenLogic";
 import TERMINAL_NORM from "./terminalNormWarnings.json";
 
 /** Слова предупреждений сервера о норме терминала — общие с ЭТК-сборщиком (контрактный тест бэкенда читает этот JSON). */
@@ -66,6 +67,39 @@ export const opWithoutCardWarning = (label: string) =>
   `${OP_WITHOUT_CARD}: «${label}» не войдёт в ЭТК — заведите карточку операции (${NOT_ACCEPTABLE})`;
 const OP_WITHOUT_CARD_TEXT = new RegExp(`^${OP_WITHOUT_CARD}:\\s*(.+?)\\s*\\(${NOT_ACCEPTABLE}\\)\\s*$`);
 
+/** Провод схемы, который никуда не идёт, и двойной обжим с одним проводом (обход 26.12, PRJ-03): предупреждения — выпуск ждёт исправления или принятия с причиной. Текст пишется в ЭТК
+ *  (`formWarnings`), чтобы и лист не выпустил её молча; начало текста — название строки. */
+const NOT_CONNECTED = ["Провод не подключён", "Провода не подключены"];
+const WITH_ONE_WIRE = "с одним проводом";
+const WIRING_TEXT = new RegExp(`^(${NOT_CONNECTED.join("|")}|(?:Двойной|Групповой) обжим(?: по \\d+)? ${WITH_ONE_WIRE}):\\s*(.+)$`);
+/** Сервер хранит до 1000 знаков предупреждения: длинный перечень — с «ещё N». */
+const listed = (items: Array<string | number>, max = 8) => (items.length > max ? `${items.slice(0, max).join(", ")} и ещё ${items.length - max}` : items.join(", "));
+
+/** Предупреждения о разводке (`Gen.wiringGaps_`) — готовым текстом и с разъёмом, к которому вести. `firstEnd` — разъём для провода без контакта. */
+export function wiringWarnings(gaps: WiringGaps, firstEnd?: string): Array<{ text: string; id?: string }> {
+  const count = gaps.loose.reduce((sum, row) => sum + row.nums.length, 0);
+  const rows = gaps.loose.slice(0, 6).map((row) => `№ ${listed(row.nums)}${row.name ? ` ${row.name.slice(0, 60)}` : ""}`);
+  if (gaps.loose.length > rows.length) rows.push(`и ещё строк «Кабели»: ${gaps.loose.length - rows.length}`);
+  return [
+    ...(count ? [{ text: checkId(`${NOT_CONNECTED[count > 1 ? 1 : 0]}: ${rows.join("; ")} — на схеме нет контакта ни на одном разъёме`), ...(firstEnd ? { id: firstEnd } : {}) }] : []),
+    ...gaps.singles.map((end) => {
+      const title = `${end.per > 2 ? `Групповой обжим по ${end.per}` : "Двойной обжим"} ${WITH_ONE_WIRE}`;
+      // Два провода только в части контактов: отметка на весь разъём лишняя — двойным отмечают сам контакт на схеме (так — только по два).
+      const mark = end.paired && end.per === 2 ? ` или отметьте двойным только ${end.paired > 1 ? "нужные контакты" : "нужный контакт"} на схеме` : "";
+      const where = `${end.end}${end.conn ? ` (${end.conn.slice(0, 60)})` : ""}`;
+      return { id: end.epId, text: checkId(`${title}: ${end.contacts.length
+        ? `${where}, ${end.contacts.length > 1 ? "контакты" : "контакт"} ${listed(end.contacts)} — подключите второй провод${mark ? "," : " или"} снимите ${end.per > 2 ? "групповой" : "двойной"} обжим${mark}`
+        : `${where} — проводов ${end.wires}, по ${end.per} в терминал: в одном терминале останется один провод`}`) };
+    }),
+  ];
+}
+
+/** Строка о разводке по её тексту — в «Проверке» и на листе ЭТК одинаково; номер провода («1.2») — не десятичная дробь. */
+function wiringItem(text: string, id?: string): CheckItem | null {
+  const found = WIRING_TEXT.exec(checkId(text));
+  return found && { id: checkId(text), level: "warn", title: found[1], text: `${found[2]}.`, stored: checkId(text), ...(id ? { target: { kind: "pinout", id } as CheckTarget, fixLabel: "К распиновке" } : {}) };
+}
+
 /** Принятое как есть: ключ строки → причина (пишется в снимок формы сборки). */
 export type Accepted = Record<string, string>;
 
@@ -81,6 +115,8 @@ export interface CheckInput {
   /** Отказ «ЭТК изменилась после того, как вы открыли форму» — ведёт к свежей ЭТК. */
   conflict?: string;
   pinout?: Array<{ id: string; key: string; conn: string }>;
+  /** Провода без контакта и двойной обжим с одним проводом (`wiringWarnings`). */
+  wiring?: Array<{ text: string; id?: string }>;
   unusedKit?: string[];
   canRemoveKit?: boolean;
   warnings?: string[];
@@ -210,6 +246,7 @@ export function collectChecks(input: CheckInput): CheckItem[] {
       title: "Распиновка не проверена", text: `${pinout.map((end) => `${end.key}${end.conn ? ` ${end.conn}` : ""}`).join(", ")} — проверьте контакты на схеме, даже если порядок прямой.`,
       target: { kind: "pinout", id: pinout[0].id }, fixLabel: "Проверить распиновку" });
   }
+  (input.wiring || []).forEach((row) => { const item = wiringItem(row.text, row.id); if (item) items.push(item); });
   (input.unusedKit || []).forEach((line) => items.push({
     id: checkId(`Состав вне операций: ${line}`), level: "warn", title: "Состав не вошёл в операции",
     text: `${line} — монтажник его не получит.`,
@@ -345,7 +382,7 @@ export function openDocumentWarnings(document: unknown): CheckItem[] {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     // Проверка экрана генератора, записанная в ЭТК (провод вне диапазона контакта) — так же, как в «Проверке».
-    const item = /вне диапазона терминала/.test(text) ? formWarning(text) : serverWarning(text, labels);
+    const item = wiringItem(text) ?? (/вне диапазона терминала/.test(text) ? formWarning(text) : serverWarning(text, labels));
     // Неснимаемое принятием — открыто, даже если в ЭТК записано «принято» (сервер его так же не снимает).
     if (accepted[key] && !item.noAccept) continue;
     items.push({ id: key, level: "warn", title: item.title, text: item.text, ...(item.noAccept ? { noAccept: true } : {}) });

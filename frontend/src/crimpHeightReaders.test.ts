@@ -63,7 +63,11 @@ const READERS: Record<string, Array<[code: string, why: string]>> = {
     ["height: entry.crimpHeight ? crimpText(entry.crimpHeight) : \"\", note: entry.crimpHeightNote", WITH_ITS_MARK],
     ["key === \"crimp_height_mm\" ? required?.crimpHeight :", "«Требуется»: пометку у числа ставит `markOf` — в строке таблицы, в подсказке и в журнале"],
   ],
-  "./TcGenerator.tsx": [["withMark(item.crimp_height || \"—\", item.note)", SHOWN]],
+  "./TcGenerator.tsx": [
+    ["withMark(item.crimp_height || \"—\", item.note)", SHOWN],
+    ["if (item.crimp_height && !item.gap)", COMPARES],
+    ["withMark(item.crimp_height, item.note || \"расчётная: нет в таблице производителя\")", SHOWN],
+  ],
   "./TerminalCard.tsx": [["crimp_height: string;", TYPE], ["profileLines(card.crimp_height)", CELL]],
 };
 /** «мм» после высоты мимо `crimpContact.ts`: две — из списка выше, остальные — не нормы, а показание пресса, его пределы и отклонение от нормы. */
