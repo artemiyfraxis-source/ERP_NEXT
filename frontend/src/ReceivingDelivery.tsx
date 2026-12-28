@@ -20,7 +20,7 @@ import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
 import {
-  CONFIDENCE, doubtful, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
+  CONFIDENCE, colorQuestion, sizeQuestion, wireQuestion, doubtful, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
 } from "./receivingByUpdLogic";
 
 /** Артикул · наименование; without a design article the order carries the name in both — show it once. */
@@ -165,6 +165,14 @@ interface DeliveryRow extends GrnInput {
   shares?: UpdShare[];
   confidence?: string;
   warnings?: string[];
+  /** a hookup wire: its colours and the answer about them — `receivingByUpdLogic` */
+  wire?: boolean;
+  colors?: string[];
+  says?: Array<[string, string[]]>;
+  ticks?: boolean;
+  mark?: string;
+  another_wire?: Record<string, string>;
+  color_checked?: boolean;
 }
 
 /** Количества строки, как их примет сервер (владелец 05.10.2026): по УПД — введённое, иначе заказанное; факт — введённый,
@@ -301,6 +309,9 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
 
   const unknown = chosen.filter(noQuantity);
   const unchecked = unknown.filter((row) => toCheck(row) !== null);
+  // a question on an unticked line does not hold the others back, but the foot names it: without an answer it stays awaited
+  const asked = done ? [] : rows.filter((row) => wireQuestion(row));
+  const uncolored = asked.filter((row) => row.ticked);
   const uncategorised = chosen.filter((row) => !grnOf(row, common).grn_category);
   const show = (selector: string) => {
     const field = form.current?.querySelector<HTMLElement>(selector);
@@ -310,7 +321,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || done || !chosen.length || unknown.length) return;
+    if (busy || done || !chosen.length || unknown.length || uncolored.length) return;
     setTried(true);
     setBadLine("");
     if (uncategorised.length) {
@@ -340,6 +351,10 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
           version: row.line.version,
           document_quantity: documentOf(row),
           fact_quantity: factOf(row),
+          ...(upd ? { upd_rows: (row.shares ?? []).flatMap((share) => share.printed ? [share.printed] : []) } : {}),
+          // each answer only to what the screen asked
+          ...(row.color_checked && colorQuestion({ ...row, color_checked: false }) ? { confirm_color: true } : {}),
+          ...(row.wire || row.shares?.some((share) => share.wire) ? { confirm_size: Boolean(row.color_checked && sizeQuestion({ ...row, color_checked: false })) } : {}),
           ...(read !== null ? { read_quantity: read } : {}), // for the journal: what was read beside what is accepted
           ...(place ? { storage_location: place } : {}),
           ...(row.deviation !== "none" ? { deviation: row.deviation } : {}),
@@ -386,6 +401,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       {[
         unknown.length > unchecked.length && <span key="quantity" className="rcv-bad">не указано количество у <b>{unknown.length - unchecked.length}</b></span>,
         unchecked.length > 0 && <span key="check" className="rcv-warn">проверьте количество по документу у <b>{unchecked.length}</b></span>,
+        asked.length > 0 && <span key="color" className="rcv-warn">проверьте {asked.some(sizeQuestion) ? "провод" : "цвет провода"} у <b>{asked.length}</b></span>,
         uncategorised.length > 0 && <span key="category" className="rcv-warn">не задана категория у <b>{uncategorised.length}</b></span>,
         asOrdered > 0 && <span key="order">факт как в заказе у <b>{asOrdered}</b></span>,
         asDocument > 0 && <span key="document">факт как в УПД у <b>{asDocument}</b></span>,
@@ -400,7 +416,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       ].filter(Boolean).flatMap((part, index) => index ? [" · ", part] : [part])}
     </p>
     <button type="button" className="secondary" data-window-close="" disabled={busy} onClick={onClose}>Отмена</button>
-    <button type="submit" className="primary" aria-describedby="rcv-delivery-note" disabled={busy || !chosen.length || unknown.length > 0}>{busy ? "Проводим…" : `Принять ${chosen.length} поз.`}</button>
+    <button type="submit" className="primary" aria-describedby="rcv-delivery-note" disabled={busy || !chosen.length || unknown.length > 0 || uncolored.length > 0}>{busy ? "Проводим…" : `Принять ${chosen.length} поз.`}</button>
   </>;
   const columns = 11 + (upd ? 1 : 0) + (done ? 1 : 0);
   return (
@@ -449,12 +465,13 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
               const confidence = row.confidence ? CONFIDENCE[row.confidence as keyof typeof CONFIDENCE] : undefined;
               const check = deliveryCheck(row);
               const doubt = row.ticked && !done ? toCheck(row) : null;
+              const colour = done ? "" : wireQuestion(row);
               const grn = grnOf(row, common);
               const fields = row.ticked && !done && (needsFields(row.grn_category) || (opened.has(id) && Boolean(grn.grn_category)));
               const place = row.place.trim() || commonPlace.trim();
               return (
                 <Fragment key={id}>
-                  <tr className={[row.ticked ? "" : "off", id === highlight ? "hit" : "", id === badLine ? "bad" : ""].filter(Boolean).join(" ") || undefined}>
+                  <tr className={[row.ticked || colour ? "" : "off", id === highlight ? "hit" : "", id === badLine ? "bad" : ""].filter(Boolean).join(" ") || undefined}>
                     <td className="pick"><input type="checkbox" aria-label={`Пришло: ${title}`} checked={row.ticked} disabled={lockedForm} onChange={(event) => edit(id, { ticked: event.target.checked })} /></td>
                     <td className="name"><span>{title}</span></td>
                     <td className="nowrap" data-label="Заказ">{row.line.order_number ?? ""}</td>
@@ -476,10 +493,15 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                         ? <PrefilledQuantity label={`Факт: ${title}`} describedBy={`check-${id}`} zeroHint={NOT_ARRIVED} value={row.fact} fallback={documentOf(row)} check={doubt === null ? undefined : ""} disabled={locked} onChange={(fact) => edit(id, { fact })} />
                         : <input type="number" className="qty" aria-label={`Факт: ${title}`} value="" readOnly disabled />}</td>
                     </>}
-                    <td id={`check-${id}`} data-label="Сверка" className={doubt !== null ? "mark rcv-check" : row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>{doubt !== null ? <>
+                    <td id={`check-${id}`} data-label="Сверка" className={doubt !== null || colour ? "mark rcv-check" : row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>
+                      {colour ? <WireQuestion row={row} title={title} question={colour} disabled={lockedForm}
+                        onConfirm={() => edit(id, { color_checked: true, ...(row.ticks ? { ticked: true } : {}) })} />
+                        : row.color_checked && row.deviation !== "peresort" && !done && <><span className="muted">провод — как в заказе</span>{" "}
+                          <button type="button" className="link-button" disabled={lockedForm} onClick={() => edit(id, { color_checked: false })}>изменить{" "}<span className="visually-hidden-text">провод: {title}</span></button>{" "}</>}
+                      {doubt !== null ? <>
                       <span>проверьте количество по документу</span>
                       {doubt && <ConfirmQuantity text={`${formatNumber(doubt)} ${row.line.unit}`} label={`Верно, ${doubt} ${row.line.unit}: ${title}`} disabled={locked} onConfirm={() => edit(id, { document: doubt })} />}
-                    </> : !row.ticked ? (toCheck(row) === "" ? "кол-во не прочитано" : "не пришло") : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
+                    </> : !row.ticked ? colour ? null : (toCheck(row) === "" ? "кол-во не прочитано" : "не пришло") : check.parts.length ? <CheckParts parts={check.parts} /> : check.note}</td>
                     {done ? <><td data-label="Категория">{row.ticked ? grn.grn_category : ""}</td><td data-label="Место">{row.ticked ? result?.storage_location || (result?.status === "Принято" ? "не разложено" : "") : ""}</td></> : <>
                       <td className="cat" data-label="Категория">
                         <select data-category={id} className={grn.grn_category ? undefined : "unset"} aria-label={`Категория ГРН: ${title}`} title={grn.grn_category ? undefined : "Задайте «Категорию для всех» выше или свою — здесь"} aria-invalid={tried && row.ticked && !grn.grn_category ? true : undefined} value={row.grn_category ?? ""} disabled={locked}
@@ -491,10 +513,12 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                       <td data-label="Место"><input className="place" autoComplete="off" spellCheck={false} placeholder={commonPlace || "1F4"} aria-label={`Место: ${title}`} value={row.place} disabled={locked} onChange={(event) => edit(id, { place: event.target.value })} /></td>
                     </>}
                     <td className="deviation" data-label="Отклонение">{done ? DEVIATIONS.find((item) => item.value === row.deviation)?.label : <>
-                      <select aria-label={`Отклонение: ${title}`} value={row.deviation} disabled={locked} onChange={(event) => {
+                      <select aria-label={`Отклонение: ${title}`} value={row.deviation} disabled={locked && (lockedForm || !colour)} onChange={(event) => {
                         const deviation = event.target.value as DeliveryDeviation;
                         // Брак — по умолчанию вся строка (факт); приёмщик уменьшает до числа бракованных.
-                        edit(id, deviation === "brak" && !row.deviationQuantity.trim() ? { deviation, deviationQuantity: isQuantity(factOf(row)) ? factOf(row) : "" } : { deviation });
+                        // the way out of the question about the colour: the reel came, it is another one and goes back
+                        if (deviation === "peresort" && (colour || row.color_checked)) edit(id, { deviation, ticked: true, color_checked: false });
+                        else edit(id, deviation === "brak" && !row.deviationQuantity.trim() ? { deviation, deviationQuantity: isQuantity(factOf(row)) ? factOf(row) : "" } : { deviation });
                       }}>
                         {DEVIATIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
                       </select>
@@ -560,6 +584,27 @@ function UpdRowsTable({ rows, lines, disabled, foreign, onAssign }: {
       </div>
     </section>
   );
+}
+
+/** The question about a wire — its colour, its series and size: one press says the ordered one came, the lot is called as the
+ *  order calls it. Another one came — the line goes back by «Пересорт», or its УПД row is taken off it. Only a hand presses the button, not
+ *  the end of a scan (HandKey). An unticked line is asked too: the answer ticks it, unless something else holds the tick back. */
+function WireQuestion({ row, title, question, disabled, onConfirm }: {
+  row: DeliveryRow; title: string; question: string; disabled: boolean; onConfirm: () => void;
+}) {
+  const lot = (row.line.document_name ?? "").trim(); // the lot is called by the invoice's name, the row above shows the order's
+  const [size, colour] = [sizeQuestion(row), colorQuestion(row)];
+  const nameless = colour && !row.colors?.length;
+  const came = size && !colour && row.mark ? `Пришёл ${row.mark} — верно` : !size && row.colors?.length === 1 ? `Пришёл ${row.colors[0]} — верно`
+    : nameless ? "Принять без цвета в названии" : "Верно: как в заказе";
+  return <>
+    <span>{question}</span>{" "}
+    {lot && lot !== row.line.name.trim() && <small className="muted">партия: {lot}</small>}
+    <HandKey className="secondary small" disabled={disabled} onPress={onConfirm}>
+      {came}<span className="visually-hidden-text">: {title}</span></HandKey>
+    <small className="muted">{!nameless ? `Пришёл ${size ? "другой провод" : "другой цвет"} — отметьте «Пересорт» или примите через «Склад → Поставка»`
+      : "Чтобы цвет остался в названии, примите строку во «Входном контроле»: «Паспорт и масса» → «Наименование по УПД»"}</small>
+  </>;
 }
 
 /** «Принято N позиций, ГРН присвоены; недовоз → дозавоз: …»; не принятые (брак, возврат) называются отдельно;

@@ -873,7 +873,8 @@ function wireColour(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
   const { question, name, document, wire } = value as Record<string, unknown>;
   const said = [question, name, document].map((item) => typeof item === "string" ? item.trim() : "");
-  return said[1] ? `${wire === false ? "цвет" : "цвет провода"}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
+  const about = wire === false ? "цвет" : /проверьте (размер|марку)/.test(said[0]) ? "провод" : "цвет провода";
+  return said[1] ? `${about}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
 }
 
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */
@@ -1022,7 +1023,7 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   }
   if (Array.isArray(details.lines)) for (const line of details.lines as unknown[]) {
     const item = line && typeof line === "object" ? line as Record<string, unknown> : {};
-    const text = quantityAnswer(item.reading);
+    const text = [quantityAnswer(item.reading), wireColour(item.wire_colour)].filter(Boolean).join(", ");
     if (text) parts.push([shown(item.legacy_id), text].filter(Boolean).join(": "));
   }
   if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);

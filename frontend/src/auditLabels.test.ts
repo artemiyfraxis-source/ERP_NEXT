@@ -356,6 +356,11 @@ it("the storekeeper's answer about a doubtful УПД quantity is a phrase in bot
 it("a confirmed colour of a wire says the question, the name and the УПД line", () => {
   expect(auditDetails({ label_error: "", wire_colour: { question: "Цвет по УПД: чёрный, в наименовании — зелёный", name: "Провод зеленый", document: "Провод черный" } },
     "grn.receipt_accepted")).toBe("цвет провода: спросили «Цвет по УПД: чёрный, в наименовании — зелёный», подтверждено «Провод зеленый», в УПД «Провод черный»");
+  expect(auditDetails({ document_number: "771", lines: [{ id: "x", legacy_id: "SM-01", wire_colour: { question: "в УПД — зелёный, в заказе — чёрный — проверьте цвет",
+    name: "Провод черный", document: "Провод зеленый" } }, { id: "y", legacy_id: "SM-02" }] }, "receiving.delivery_accepted"))
+    .toContain("SM-01: цвет провода: спросили «в УПД — зелёный, в заказе — чёрный — проверьте цвет», подтверждено «Провод черный», в УПД «Провод зеленый»");
+  expect(auditDetails({ wire_colour: { question: "в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер", name: "Провод НВ-4 0,35", document: "Провод НВ-4 0,20" } }, "x"))
+    .toBe("провод: спросили «в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер», подтверждено «Провод НВ-4 0,35», в УПД «Провод НВ-4 0,20»");
   expect(auditDetails({ wire_colour: { question: "Цвет по УПД: белый, в наименовании — чёрный", name: "Трубка черная", document: "Трубка белая", wire: false } }, "grn.receipt_accepted"))
     .toBe("цвет: спросили «Цвет по УПД: белый, в наименовании — чёрный», подтверждено «Трубка черная», в УПД «Трубка белая»");
 });

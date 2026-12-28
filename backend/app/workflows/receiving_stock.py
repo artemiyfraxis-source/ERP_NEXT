@@ -52,6 +52,7 @@ def receiving_command_identity(command, kind):
     body.pop("actor", None)
     body.pop("quality_authorized", None)
     body.pop("readings", None)
+    body.pop("wire_colours", None)
     for inspection in ([body["inspection"]] if "inspection" in body else body.get("batches", [])):
         inspection.pop("inspection_date", None)
         inspection.pop("quality_authorized", None)
