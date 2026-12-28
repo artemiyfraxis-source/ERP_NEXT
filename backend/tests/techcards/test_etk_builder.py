@@ -29,7 +29,8 @@ def test_welded_splice_tubes_have_their_own_sheet_suffixes():
 
 
 def kit(name: str) -> dict:
-    return FIXTURES["files"][f"kit-{name}.json"]["payload"]
+    """A copy: tests edit the config they get, and FIXTURES is read once for the whole process."""
+    return deepcopy(FIXTURES["files"][f"kit-{name}.json"]["payload"])
 
 
 def build(name: str) -> dict:
