@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+import controlSteps from "./__fixtures__/etkControlSteps.json";
+import type { ProjectTechcard } from "./api";
+import { etkStationDocumentHtml } from "./etkPrintStation";
+import { etkCheckRows, etkSheetCheckRows } from "./etkSheetModel";
+import { etkCheckNorm, etkHeadChips, etkStationNumbers } from "./etkStationData";
+import { withStripFacts } from "./etkStripTolerance";
+import { etkRefDocs } from "./test/etkMainRenders";
+
+/* Допуск зачистки по умолчанию (владелец 28.12.2026): простой конец — ±1 мм («1»); конец под контакт — ±0,2 мм («там +-0.2 но все зависит от
+   размера контакта»), а у контакта со своим диапазоном в БД.ТЕР норма — этот диапазон. Карта о длине говорит сама или маршрут не знает, что
+   с концом будет, — число карты. */
+
+type Row = Record<string, unknown>;
+const step = (text: string, tolerance = "", kind = "Контроль") => ({ kind, text, tolerance });
+const MEASURE = step("Проверить длину зачистки сторон А и В штангенциркулем.", "по КД");
+const wire = (name = "НВ4 0,5 красный", length = 216): Row => ({ name, art: name, length, qty: 1 });
+
+function cut(over: Row = {}, strip: Row = {}, steps: Row[] = [], defects = ""): Row {
+  return { position: 1, type: "cutWireStrip", code: "CUT_WIRE+2strip", title: "Резка с разделкой", components: [], semis: [],
+    fields: { cutTolerance: "±3 мм", lengthKd: "216 мм", wires: [wire()], strip: { a: true, b: true, lenA: "3,2", lenB: "3,2", ...strip } },
+    card: { name: "Резка с разделкой", defects, tooling: [], steps: [step("Отрезать и зачистить 2–3 пробных образца (тестовый рез).", "±3 мм", "Операция"), ...steps, MEASURE] }, ...over };
+}
+const press = (over: Row = {}, entry: Row = {}): Row => ({ position: 2, type: "prsTerm", code: "PRS_TERMINAL_auto", side: "A", components: [], semis: [], card: { name: "Опрессовка", steps: [], tooling: [] },
+  fields: { wires: [wire()], crimpEnds: [{ ends: ["A"], art: "T-1", wire: "НВ4 0,5", crimpHeight: "0,9", pullForce: "40", strip: "", ...entry }] }, ...over });
+
+/** Карта из операций; `norms` — строки терминала сборки (`terminalNorm`) по номеру операции. */
+const doc = (operations: Row[], norms: Record<number, Row> = {}, config: Row = {}): Row =>
+  ({ operations, build_config: { tab: "inter", ops: operations.map((item, index) => ({ type: item.type, side: item.side, terminalNorm: norms[index + 1] ?? null })), ...config } });
+const known = (document: Row, at = 0) => withStripFacts((document.operations as Row[])[at], document);
+const rows = (document: Row, at = 0) => etkSheetCheckRows(known(document, at)).map((row) => [row.what, row.norm]);
+const chips = (document: Row, at = 0) => etkHeadChips(known(document, at)).flatMap((group) => group.chips.filter((chip) => /^зачистка/.test(chip.label)).map((chip) => `${group.end}: ${chip.value}`));
+const contact = (strip: string, wires?: string[]): Row => ({ bySection: [{ strip, ...(wires ? { wires } : {}) }] });
+
+const NONE = [["Зачистка концов А и В", "3,2 мм"]], PLAIN = [["Зачистка концов А и В", "3,2 ±1 мм"]];
+const ends = (a: string, b: string) => [["Зачистка конца А", a], ["Зачистка конца В", b]];
+
+describe("что будет с концом — по маршруту карты", () => {
+  it("свободный, под пайку и в сросток без карты PRS_ — ±1 мм", () => {
+    expect(rows(doc([cut()]))).toEqual(PLAIN);
+    expect(rows(doc([cut(), { position: 2, type: "splice", code: "SDR_W_W", fields: {} }, { position: 3, type: "solderConn", code: "SDR_CONN", side: "A", fields: { wires: [wire()] } }]))).toEqual(PLAIN);
+  });
+
+  it("обжимают следующей операцией — ±0,2 мм; у другого конца с тем же числом — ±1 мм; строки, чипы, «Числа» и печать — одинаково", () => {
+    const document = doc([cut(), press()]);
+    expect(rows(document)).toEqual(ends("3,2 ±0,2 мм", "3,2 ±1 мм"));
+    expect(chips(document)).toEqual(["А: 3,2 ±0,2 мм", "В: 3,2 ±1 мм"]);
+    expect(etkStationNumbers(known(document)).rows.filter((row) => row.what === "Зачистка").map((row) => [row.where, row.value])).toEqual([["А", "3,2 ±0,2 мм"], ["В", "3,2 ±1 мм"]]);
+    const printed = etkStationDocumentHtml("ТК", { id: "t", project: "999К.1", item_index: "КБ1", product_name: "Жгут", revision: 1, document: { kit: { part_quantity: "10" }, ...document } } as unknown as ProjectTechcard)
+      .split('<section class="op">')[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(printed).toContain("Зачистка А 3,2 ±0,2 мм Зачистка В 3,2 ±1 мм");
+    expect(printed).toMatch(/Зачистка конца А 3,2 ±0,2 мм .*Зачистка конца В 3,2 ±1 мм/);
+  });
+
+  it("обжимает сама операция: свой конец — ±0,2 мм; лужёный — без допуска", () => {
+    expect(rows(doc([cut({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp", side: "B" })]))).toEqual(ends("3,2 ±1 мм", "3,2 ±0,2 мм"));
+    expect(rows(doc([cut({ type: "cutWireCrimp", code: "CUT_WIRE+2crimp" })]))).toEqual([["Зачистка концов А и В", "3,2 ±0,2 мм"]]);
+    expect(rows(doc([cut({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp+tin", side: "A" })]))).toEqual(ends("3,2 ±0,2 мм", "3,2 мм"));
+    expect(rows(doc([cut({ code: "CUT_WIRE+2strip+tin" })]))).toEqual(ends("3,2 ±1 мм", "3,2 мм"));
+  });
+
+  it("лужение и сросток гильзой (PRS_НШВИ, PRS_COPPER) конца не называют — допуска нет", () => {
+    expect(rows(doc([cut(), { position: 2, type: "tin", code: "TIN", fields: { wires: [wire()] } }]))).toEqual(NONE);
+    for (const code of ["PRS_НШВИ", "PRS_COPPER"]) expect(rows(doc([cut(), { position: 2, type: "splice", code, fields: {} }])), code).toEqual(NONE);
+  });
+
+  it("маршрут не знает — число карты: нет сборки или операции в карте, провод обжима не назван или не нашёлся, их два одинаковых, сборка по схеме, у проводов по-разному", () => {
+    expect(rows({ operations: [cut()] })).toEqual(NONE);
+    expect(etkSheetCheckRows(withStripFacts(cut(), doc([press()]))).map((row) => [row.what, row.norm])).toEqual(NONE);
+    expect(etkSheetCheckRows(cut()).map((row) => [row.what, row.norm])).toEqual(NONE);
+    expect(rows(doc([cut(), press({ fields: { crimpEnds: [{ ends: ["A"], art: "T-1", strip: "" }] } })]))).toEqual(ends("3,2 мм", "3,2 ±1 мм"));
+    expect(rows(doc([cut(), press({ fields: { ...(press().fields as Row), wires: [wire("ПВС 3×1")] } })]))).toEqual(ends("3,2 мм", "3,2 ±1 мм"));
+    expect(rows(doc([cut(), { ...cut(), position: 3 }, press()]))).toEqual(ends("3,2 мм", "3,2 ±1 мм"));
+    expect(rows(doc([cut(), press()], {}, { tab: "complex" }))).toEqual(NONE);
+    expect(rows(doc([cut({ fields: { ...(cut().fields as Row), wires: [wire(), wire("НВ4 0,5 синий")] } }), press()]))).toEqual(ends("3,2 мм", "3,2 ±1 мм"));
+    // «НВ4 0,2» — не «НВ4 0,25»; другая длина того же провода — другой провод.
+    expect(rows(doc([cut(), { ...cut({ fields: { ...(cut().fields as Row), wires: [wire("НВ4 0,5 красный", 400)] } }), position: 3 }, press({ fields: { ...(press().fields as Row), wires: [wire("НВ4 0,5 красный", 400)] } })]))).toEqual(PLAIN);
+  });
+});
+
+describe("под контактом всё зависит от контакта", () => {
+  const WIRE = ["НВ4 0,5 красный"];
+  it("диапазон контакта из БД.ТЕР — норма, пока число карты в нём; чип — число карты", () => {
+    expect(rows(doc([cut(), press()], { 2: contact("3,00 - 3,50", WIRE) }))).toEqual(ends("3,00–3,50 мм", "3,2 ±1 мм"));
+    expect(chips(doc([cut(), press()], { 2: contact("3,00 - 3,50", WIRE) }))).toEqual(["А: 3,2 мм", "В: 3,2 ±1 мм"]);
+    expect(rows(doc([cut(), press({}, { strip: "3,00 - 3,50" })]))).toEqual(ends("3,00–3,50 мм", "3,2 ±1 мм"));
+  });
+  it("число карты вне диапазона контакта или диапазонов два — число карты; у контакта одно число или ничего — ±0,2 мм", () => {
+    expect(rows(doc([cut(), press()], { 2: contact("4,0 - 4,5", WIRE) }))).toEqual(ends("3,2 мм", "3,2 ±1 мм"));
+    expect(rows(doc([cut(), press()], { 2: { bySection: [{ strip: "3,0 - 3,5" }, { strip: "3,1 - 4,0" }] } }))).toEqual(ends("3,2 мм", "3,2 ±1 мм"));
+    expect(rows(doc([cut(), press()], { 2: contact("3,0", WIRE) }))).toEqual(ends("3,2 ±0,2 мм", "3,2 ±1 мм"));
+    // Чужое сечение того же контакта — не наш диапазон.
+    expect(rows(doc([cut(), press()], { 2: contact("3,0 - 3,5", ["НВ4 0,2 белый"]) }))).toEqual(ends("3,2 ±0,2 мм", "3,2 ±1 мм"));
+  });
+  it("строки сборки у обжима нет — диапазон контакта неизвестен, допуска нет", () => {
+    expect(rows(doc([cut(), press()], {}, { ops: [] }))).toEqual(ends("3,2 мм", "3,2 ±1 мм"));
+  });
+});
+
+describe("карта говорит сама — допуска по умолчанию нет", () => {
+  const said = (steps: Row[], defects = "", strip: Row = {}) => rows(doc([cut({}, strip, steps, defects), press()]));
+  it.each([
+    ["диапазон", step("Задать длину зачистки.", "2–4 мм", "Операция")],
+    ["«не более»", step("Задать длину зачистки не более 5 мм.", "", "Операция")],
+    ["«не более» с числом карты", step("Задать длину зачистки: не более 3,2 мм.", "", "Операция")],
+    ["«не должна превышать»", step("Длина зачистки не должна превышать 4 мм.")],
+    ["«+0,5/−0»", step("Измерить длину зачистки.", "+0,5/−0 мм")],
+    ["«±0,5 мм»", step("Измерить длину зачистки.", "±0,5 мм")],
+    ["предел отдельным предложением", step("Измерить длину зачистки. Отклонение — до 0,4 мм.")],
+    ["конец назван после числа", step("Длина зачистки: 5–6 мм для стороны А.")],
+    ["зазор у шага о длине зачистки", step("Погрузить конец на длину зачистки.", "Зазор: 0,5–1,5 мм", "Операция")],
+    ["сторона в другом шаге", step("Настроить нож.", "Сторона А: не более 4 мм", "Операция")],
+  ])("%s", (_name, item) => expect(said([item]).flat().join(" ")).not.toMatch(/±1 мм|±0,2 мм/));
+
+  it("предел в дефектах", () => {
+    expect(said([], "Зачищенный конец длиннее 4 мм.")).toEqual(NONE);
+    expect(said([], "Чрезмерный вылет жил. Допустимый вылет: от 0,10 до 0,50 мм.")).toEqual(ends("3,2 ±0,2 мм", "3,2 ±1 мм")); // вылет — мера обжима
+  });
+  it("свои числа карты и допуск тестового реза пределом не считаются", () => {
+    expect(said([step("Задать длину реза 216 мм, длину зачистки А 3,2 мм, В 3,2 мм.", "", "Операция")])).toEqual(ends("3,2 ±0,2 мм", "3,2 ±1 мм"));
+  });
+  it("свой допуск или диапазон поля сильнее и не удваивается", () => {
+    expect(said([], "", { lenA: "3,2 ±0,2", lenB: "3–4" })).toEqual(ends("3,2 ±0,2 мм", "3–4 мм"));
+  });
+  it("диапазон, названный для конца прямо, — норма, только пока число карты в нём; из шага о высоте обжима не берётся", () => {
+    expect(said([step("Ввести длину зачистки стороны А и стороны В.", "Сторона В: 3–4 мм", "Операция")])).toEqual(ends("3,2 мм", "3–4 мм"));
+    expect(said([step("Ввести длину зачистки стороны В.", "Сторона В: 2–3 мм", "Операция")])).toEqual(NONE);
+    expect(said([step("Задать длину зачистки и высоту обжима.", "Сторона А: 3–4 мм", "Операция")])).toEqual(NONE);
+  });
+});
+
+describe("ни лужению, ни оболочке, ни ступеням", () => {
+  it("кабель: у оболочки — число карты, у жил — ±1 мм; коаксиал — без допуска", () => {
+    const cable = doc([cut({ code: "CUT_CABLE+2strip" }, { lenA: "20", lenB: "25", coreA: "3,5", coreB: "3–4" })]);
+    expect(rows(cable)).toEqual([["Снятие оболочки конца А", "20 мм"], ["Снятие оболочки конца В", "25 мм"], ["Зачистка жил конца А", "3,5 ±1 мм"], ["Зачистка жил конца В", "3–4 мм"]]);
+    const coax = doc([cut({ code: "CUT_COAX+2strip" }, { lenA: "15", lenB: "15", braidA: "8", braidB: "8", coreA: "3", coreB: "3" })]);
+    expect(rows(coax).flat().join(" ")).not.toMatch(/±/);
+  });
+});
+
+/* Предохранитель: по всем картам эталона и всем шагам «Контроль» шаблонов цеха — на маршрутах с известным исходом у каждого конца. */
+describe("допуск по умолчанию не спорит с картой", () => {
+  const FATES: Array<[string, Row, Record<"A" | "B", string>]> = [
+    ["оба простые", doc([cut({}, { lenB: "6" })]), { A: "±1 мм", B: "±1 мм" }],
+    ["А под контакт, В простой", doc([cut({}, { lenB: "6" }), press()]), { A: "±0,2 мм", B: "±1 мм" }],
+    ["оба под контакт", doc([cut({ type: "cutWireCrimp", code: "CUT_WIRE+2crimp" }, { lenB: "6" })]), { A: "±0,2 мм", B: "±0,2 мм" }],
+    ["В лудят", doc([cut({ code: "CUT_WIRE+2strip+tin" }, { lenB: "6" })]), { A: "±1 мм", B: "" }],
+    ["кабель, только оболочка", doc([cut({ code: "CUT_CABLE+2strip" }, { lenB: "6" })]), { A: "", B: "" }],
+    ["маршрута нет", { operations: [cut({}, { lenB: "6" })] }, { A: "", B: "" }],
+  ];
+  const VALUE = { A: "3,2", B: "6" };
+  // Проверка текста — своя, без правил модуля: шаг о длине зачистки с любым числом в мм, кроме чисел карты, со знаком или словом предела.
+  const states = (text: string) => /длин[а-яё]*(?:,| и)?\s+зачистк|L зачистк/i.test(text)
+    && (/±|\+\/-|не более|не менее|превыш|≤|≥/i.test(text) && /\d\s*мм/.test(text) || [...text.matchAll(/(\d+(?:,\d+)?)\s*мм(?!²)/g)].some((found) => !["3,2", "6", "216"].includes(found[1])));
+
+  it.each(FATES)("%s: каждый конец — только свой допуск; карта назвала предел — никакого", (_name, document, fate) => {
+    const wrong: string[] = [];
+    for (const [text, tolerance] of controlSteps as string[][]) {
+      const operations = document.operations as Row[], own = operations[0], operation = { ...own, card: { ...(own.card as Row), steps: [step(text, tolerance), MEASURE] } };
+      const card = { ...document, operations: [operation, ...operations.slice(1)] }, shown = etkSheetCheckRows(known(card)), said = states(`${text} ${tolerance}`);
+      const lines = [...shown.map((row) => `${row.what} ${row.norm}`), ...etkStationNumbers(known(card)).rows.map((row) => `${row.what} ${row.where} ${row.value}`)];
+      for (const line of lines) {
+        for (const end of ["A", "B"] as const) for (const other of ["±1 мм", "±0,2 мм"]) if (line.includes(`${VALUE[end]} ${other}`) && (said || fate[end] !== other)) wrong.push(`${text} | ${tolerance} → ${line}`);
+        if (/оболочк|лужени/i.test(line.split(/;/)[0]) && !/зачистка/i.test(line) && /±(?:1|0,2) мм/.test(line)) wrong.push(`не зачистка: ${line}`);
+      }
+      // Прежняя строка печати, где лист ничего не разводит, — слово в слово.
+      etkCheckRows(operation).forEach((row) => { if (!etkCheckNorm(row).gap && /^L зачистки — /.test(row.norm) && !shown.some((item) => item.norm.includes(row.norm))) wrong.push(`слова карты потеряны: ${row.norm}`); });
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it("карты эталона: допуск — у известных концов, диапазон — где число в нём, остальное — числа карты", () => {
+    const shown = Object.entries(etkRefDocs()).flatMap(([name, document]) => ((document.operations ?? []) as Row[]).filter((item) => item.card).flatMap((item) =>
+      etkSheetCheckRows(withStripFacts(item, document)).filter((row) => /^Зачистка кон/.test(row.what)).map((row) => `${name} ${String(item.position)}: ${row.what} · ${row.norm}`)));
+    expect(shown).toEqual([
+      "713К.4 1: Зачистка конца А · 2,5 ±0,2 мм", "713К.4 1: Зачистка конца В · 5 ±1 мм", "713К.4 2: Зачистка конца А · 5 ±1 мм", "713К.4 2: Зачистка конца В · 2,5 ±0,2 мм",
+      "713К.4 3: Зачистка конца А · 5 мм", "713К.4 3: Зачистка конца В · 2–3 мм", "713К.4 4: Зачистка конца А · 2,5 ±0,2 мм", "713К.4 4: Зачистка конца В · 5 ±1 мм", "713К.4 5: Зачистка концов А и В · 2,5 ±0,2 мм"]);
+  });
+});

@@ -19,6 +19,7 @@ import {
   ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinkInfo, etkSolderLayoutNote, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
 } from "./etkStationData";
+import { withStripFacts } from "./etkStripTolerance";
 import { formatDateTime, formatDay } from "./format";
 import { shopToday } from "./serverTime";
 import { openPrintHtml } from "./print";
@@ -46,8 +47,8 @@ function valueHtml(value: string, kind: ValueKind): string {
   return `${esc(value)}${kind === "typical" ? ` <span class="typ">(типовое)</span>` : ""}`;
 }
 
-function numbersHtml(operation: Row): string {
-  const { rows, matrix } = etkStationNumbers(operation);
+function numbersHtml(operation: Row, document: Row): string {
+  const { rows, matrix } = etkStationNumbers(withStripFacts(operation, document));
   if (!rows.length && !matrix) return "";
   const placed = rows.some((row) => row.where);
   const line = (row: NumberRow) => `<tr><th scope="row">${esc(row.what)}</th>${placed ? `<td>${esc(row.where)}</td>` : ""}<td class="v">${valueHtml(row.value, row.kind)}</td></tr>`;
@@ -105,7 +106,7 @@ function stepsHtml(operation: Row, document: Row): string {
 
 function checksHtml(operation: Row, document: Row): string {
   // Те же строки, что на экране «У станка» (etkSheetCheckRows): своих правил у печати нет, только вёрстка.
-  const rows = etkSheetCheckRows(operation, undefined, etkConfigOp(document)(operation));
+  const rows = etkSheetCheckRows(withStripFacts(operation, document), undefined, etkConfigOp(document)(operation));
   if (!rows.length) return "";
   const body = rows.map((row) => {
     const norm = etkCheckNorm(row);
@@ -204,7 +205,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
   const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document))) || options.pfArt?.(number) || "";
   const own = sketchHtml(options.sketches?.[operationKeyOf(operation)]);
   const handoff = etkHandoff(operation, document);
-  const numbers = numbersHtml(operation), pins = pinsHtml(operation, document);
+  const numbers = numbersHtml(operation, document), pins = pinsHtml(operation, document);
   // Шапка и подвал — как в макете TC-MOCK 06: «Лист операции · ЭТК проект КБ «изделие» · ред.» слева, «ПФ · тираж» справа;
   // внизу обозначение документа, куда смотреть за полным текстом, дата печати.
   const product = str(kit.name).trim(), project = [str(kit.project).trim(), str(kit.index).trim()].filter(Boolean).join(" ");
