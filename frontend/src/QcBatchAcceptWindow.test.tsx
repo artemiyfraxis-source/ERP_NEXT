@@ -301,19 +301,20 @@ it("says before the press who is accepted and who stays waiting, and sends exact
   expect(screen.queryByText(/принять нельзя: FRX\.831К\.КБ4\.2/)).not.toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.5" })).not.toBeChecked();
   expect(screen.getByText(/Останутся в партии/)).toHaveTextContent(
-    "Останутся в партии — ждут замера: FRX.831К.КБ4.2, .4; ждёт подтверждения замера: FRX.831К.КБ4.5. Их примете следующим разом, после замера.");
+    "Останутся в партии — ждут замера: FRX.831К.КБ4.2, .4; ждёт подтверждения замера: FRX.831К.КБ4.5. Их примете следующим разом, после замера. Коробки закроются, когда ждущих не останется.");
   expect(screen.getByText("Ждут замера", { selector: ".l" }).nextElementSibling).toHaveTextContent("3");
   expect(screen.getByText("Принять", { selector: ".l" }).nextElementSibling).toHaveTextContent("1");
   expect(within(screen.getByRole("row", { name: /КБ4\.4/ })).getByText("ждёт замера")).toBeInTheDocument();
   expect(screen.getAllByText("годен")).toHaveLength(1);
   expect(screen.getByText(/Отсеяно автоматически/)).not.toHaveTextContent("КБ4.5");
-  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 0, unmeasured: 0, defect_numbers: [], passport: "", waiting: 3 });
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 0, unmeasured: 0, defect_numbers: [], passport: "waiting", waiting: 3 });
   fireEvent.click(submit);
   await waitFor(() => expect(post).toHaveBeenCalledWith("t4", 7, [expect.objectContaining({ serial_id: "s3" })], ["s1", "m2", "m4", "h5", "s3"], ["m2", "m4", "h5"]));
   const done = await screen.findByRole("status");
   expect(done).toHaveTextContent("Измеренные приняты");
   expect(done).not.toHaveTextContent("Партия принята");
-  expect(done).toHaveTextContent("Ждут замера: 3 шт. — остались в партии");
+  expect(done).toHaveTextContent("Остались в партии: 3 ждут замера. Коробки закроются, когда ждущих не останется");
+  expect(done).toHaveTextContent("Паспорт партии — после приёмки остальных");
 });
 
 it("lets a waiting item be sifted by hand with the server's hint, and takes it back", async () => {
@@ -333,7 +334,7 @@ it("has nothing to press when every item waits for its measurement, and only sif
   show(card);
   const submit = await screen.findByRole("button", { name: "Принять 0 шт · 2 ждут замера" });
   expect(submit).toBeDisabled();
-  expect(screen.getByText("принимать нечего: все сданные изделия ждут замера")).toBeInTheDocument();
+  expect(screen.getByText("принимать нечего: 2 ждут замера")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" }));
   fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
   fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.2"), { target: { value: "конец Б" } });
@@ -353,9 +354,19 @@ it("sends no waiting list to a server that does not leave items waiting, whateve
 });
 
 it.each([
-  [{ accept: 12, own: true, waiting: 5, rework: 0, reject: 0 }, "Принять 12 измеренных · 5 ждут замера"],
-  [{ accept: 21, own: true, waiting: 1, rework: 0, reject: 0 }, "Принять 21 измеренное · 1 ждёт замера"],
-  [{ accept: 9, own: false, waiting: 11, rework: 0, reject: 0 }, "Принять 9 шт · 11 ждут замера"],   // партия по образцу
-  [{ accept: 9, own: true, waiting: 0, rework: 1, reject: 2 }, "Принять 9 шт · доработка 1 · брак 2"],
-  [{ accept: 0, own: true, waiting: 0, rework: 1, reject: 2 }, "Отсеять 3 шт · доработка 1 · брак 2"],
+  [{ accept: 12, own: true, waiting: "5 ждут замера", rework: 0, reject: 0 }, "Принять 12 измеренных · 5 ждут замера"],
+  [{ accept: 21, own: true, waiting: "1 ждёт замера", rework: 0, reject: 0 }, "Принять 21 измеренное · 1 ждёт замера"],
+  [{ accept: 9, own: false, waiting: "11 ждут замера", rework: 0, reject: 0 }, "Принять 9 шт · 11 ждут замера"],   // партия по образцу
+  [{ accept: 9, own: true, waiting: "", rework: 1, reject: 2 }, "Принять 9 шт · доработка 1 · брак 2"],
+  [{ accept: 0, own: true, waiting: "", rework: 1, reject: 2 }, "Отсеять 3 шт · доработка 1 · брак 2"],
 ])("names in numbers what the button will do: %o", (state, label) => { expect(acceptLabel(state)).toBe(label); });
+
+it("keeps an item with a size nobody marked in the batch, in its own words, and says what to do", async () => {
+  const card = waitingCard();
+  card.items = [card.items[0], card.items[1], { ...card.items[0], serial_id: "z6", number: "FRX.831К.КБ4.6", position: 6, blocked: "«Размеры»: 500 мм без отметки — отметьте «Годно» или «Не годно»", waits: "Ждёт отметки размера" }];
+  show(card);
+  expect(await screen.findByRole("button", { name: "Принять 1 измеренное · 1 ждёт замера, 1 ждёт отметки размера" })).toBeEnabled();
+  expect(screen.getByText(/Останутся в партии/)).toHaveTextContent("ждёт отметки размера: FRX.831К.КБ4.6 — поставьте в карточке изделия «Годно» или «Не годно». Их примете следующим разом, после замера или отметки.");
+  expect(screen.getByText("Ждут замера или отметки", { selector: ".l" }).nextElementSibling).toHaveTextContent("2");
+  expect(screen.getByText("ждёт отметки размера", { selector: ".qcb-tag" })).toHaveAttribute("title", "«Размеры»: 500 мм без отметки — отметьте «Годно» или «Не годно»");
+});

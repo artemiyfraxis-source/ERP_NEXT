@@ -20,7 +20,7 @@
 .qca-wait { margin: 0; padding: 6px 12px; border: 1px solid color-mix(in srgb, var(--tone-info) 30%, var(--border)); border-radius: 8px;
   background: color-mix(in srgb, var(--tone-info) 8%, var(--card)); font-size: 13px; line-height: 1.4; }
 .qca-table .qcb-tag { max-width: 100%; box-sizing: border-box; border-radius: 10px; white-space: normal; }
-@media (min-width: 641px) { .qca .qca-foot button { flex: none; white-space: nowrap; } }
+@media (min-width: 1181px) { .qca .qca-foot button { flex: none; white-space: nowrap; } }
 /* «Где и что именно» — измеренное и требование целиком: место есть, а поле его не занимало. */
 /* «ждёт подтверждения замера» — одной строкой, где место есть. */
 @media (min-width: 1181px) { .qca .qca-table th.c-loc { width: 290px; } .qca .qca-table th.c-dec { width: 216px; } }

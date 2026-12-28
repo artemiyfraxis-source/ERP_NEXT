@@ -49,7 +49,9 @@ from app.modules.production.qc_items import (
     accepted_by_sample,
     conceded,
     covering_sample,
+    hand_in_waits,
     latest_reviews,
+    left_waiting,
     task_complete,
     vswr_witnesses,
 )
@@ -811,6 +813,19 @@ def print_batch_when_complete(task, actor: Actor, now: datetime, factory, techca
         log.exception("Паспорт на партию %s не собран для печати", task.number)
         return "print_failed"
     return "printed" if job else "print_off"
+
+
+def print_after_waiting(task, actor: Actor, now: datetime, factory, techcards, refs, warehouse) -> str:
+    """Партию приняли, часть осталась ждать замера (`left_waiting`) и теперь решена последняя — решением по изделию,
+    автоприёмкой по замеру или отсевом: паспорт партии печатается сейчас, один раз (ключ — версия паспорта)."""
+    if warehouse is None:
+        return "no_printer"
+    with factory() as uow:
+        if not any(map(left_waiting, latest_reviews(list(uow.qc_reviews.for_task(task.id))).values())):
+            return "not_batch"
+        if hand_in_waits(uow, uow.production.get(task.id)):
+            return "incomplete"
+    return print_batch_when_complete(task, actor, now, factory, techcards, refs, warehouse, by_batch=True)
 
 
 # --- маршруты --------------------------------------------------------------------------------------------------------

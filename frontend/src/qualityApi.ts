@@ -24,7 +24,7 @@ export interface QcBoardItem {
   short: string;
   state: QcItemState;
   state_name: string;
-  /** «Ждёт замера» / «Ждёт подтверждения замера» — то же, что `state_name`; ключа нет — замера не ждёт (или старый сервер). */
+  /** «Ждёт замера» / «Ждёт подтверждения замера» / «Ждёт отметки размера» — то же, что `state_name`; ключа нет — не ждёт (или старый сервер). */
   waits?: string;
   attempt: number;
   /** Версия открытой попытки (0 — попытки ещё нет): её шлёт запись проверки и решения. */
@@ -251,8 +251,15 @@ export interface QcBatchAcceptItem {
   missing: string[];
   /** Почему изделие не принять по КСВН (нет годного замера, которого требует ЭТК); null — можно. Измерить или отсеять. */
   vswr_gap?: string | null;
-  /** «Ждёт замера» / «Ждёт подтверждения замера»: партией не принимается и остаётся в ней; "" — решается сейчас. */
+  /** «Ждёт замера» / «Ждёт подтверждения замера» / «Ждёт отметки размера»: партией не принимается и остаётся в ней; "" — решается сейчас. */
   waits?: string;
+}
+export const WAIT_SIZE = "Ждёт отметки размера";
+/** «3 ждут замера, 1 ждёт отметки размера» — сколько изделий чего ждёт, словами сервера (`waits`). */
+export function waitCounts(items: Array<{ waits?: string }>, unit = ""): string {
+  const size = items.filter((item) => item.waits === WAIT_SIZE).length;
+  const say = (count: number, what: string) => (count ? `${count}${unit} ${count % 10 === 1 && count % 100 !== 11 ? "ждёт" : "ждут"} ${what}` : "");
+  return [say(items.length - size, "замера"), say(size, "отметки размера")].filter(Boolean).join(", ");
 }
 export interface QcBatchAcceptDefect { code: string; name: string; class: string; action: string; decision: "rework" | "reject"; quick: boolean }
 export interface QcBatchAcceptCard {
@@ -273,7 +280,7 @@ export interface QcBatchAcceptSifted {
 }
 export interface QcDecisionDefect { code: string | null; name?: string; location: string }
 export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; unmeasured: number; defect_numbers: string[]; passport: string;
-  /** Остались в партии ждать замера; старый сервер не шлёт. */
+  /** Остались в партии ждать; старый сервер не шлёт. `passport: "waiting"` — паспорт партии напечатается, когда решены и они. */
   waiting?: number }
 
 /** Состояние изделия брака коробки (журнал 0269, `qc_pieces.piece_word`): ждёт решения, на доработке, сдано после

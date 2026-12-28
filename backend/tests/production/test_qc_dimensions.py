@@ -85,6 +85,7 @@ def test_the_tolerance_is_read_only_from_unambiguous_forms(criterion, limits):
 
 @pytest.mark.parametrize("criterion", [
     "Длина ±5 мм", "Длина жгута", "Размер 1 ± 0,1; другой 2 ± 0,1", "по СТО ФРАК-002-2026, длина 5000 мм", "10 +0,2 -0,5",
+    "Вылет жилы 10 +0,2 -0,5 мм", "10 + 0,2 − 0,5 мм", "10 +0,2-0,5 мм",
     "5 ±10 %", "не более 5", "≥ 29,4 Н", "зачистка 3,2 мм на длине 320 мм", "СТО ФРАК-002-2026 мм", "10 ±1 или 20 ±1"])
 def test_anything_else_has_no_tolerance_and_so_no_verdict(criterion):
     assert tolerance_range(criterion) is None
@@ -222,9 +223,11 @@ def test_the_card_has_one_row_per_toleranced_point_and_bad_values_are_refused(pr
         response = _record(client, serial, rows[0], version, result="ok", value=junk, instrument_id=ruler)
         assert response.status_code == 422 and response.json()["detail"] == DIMENSION_REFUSAL, junk
     assert _card(client, serial)["item"]["version"] == version   # отказ ничего не записал
-    assert _record(client, serial, rows[0], version, result="ok", value="505,1", instrument_id=ruler).status_code == 200
+    beyond = _record(client, serial, rows[0], version, result="ok", value="505,1", instrument_id=ruler)
+    assert beyond.status_code == 422 and "505,1 мм вне допуска" in beyond.json()["detail"]
+    assert _record(client, serial, rows[0], version, result="fail", value="505,1", instrument_id=ruler).status_code == 200
     saved = _dim_rows(_card(client, serial))
-    assert (saved[0]["value"], saved[0]["out_of_tolerance"], saved[0]["result"]) == ("505,1", True, "ok")
+    assert (saved[0]["value"], saved[0]["out_of_tolerance"], saved[0]["result"]) == ("505,1", True, "fail")
     assert saved[1]["value"] == "" and saved[1]["out_of_tolerance"] is None
 
 
@@ -246,7 +249,7 @@ def test_dot_and_comma_are_stored_in_one_form_and_an_in_tolerance_value_is_not_f
     ({"result": "ok", "value": "498", "tool": True}, ("ok", "498", True)),
     ({"result": None, "value": "507"}, (None, "507", False)),                          # вне допуска решает контролёр
     ({"result": "fail", "value": "507"}, ("fail", "507", False)),
-    ({"result": "ok", "value": "507", "tool": True}, ("ok", "507", True)),             # как и раньше: с прибором и пометкой «вне допуска»
+    ({"result": "fail", "value": "507", "tool": True}, ("fail", "507", True)),
 ])
 def test_a_size_is_recorded_by_a_number_or_by_the_mark_with_the_instrument_as_given(production_api, body, stored):  # noqa: F811
     client, _ = production_api
@@ -271,9 +274,10 @@ def test_neither_a_number_nor_an_instrument_is_not_a_check_of_the_size(productio
     row, version = _dim_rows(card)[0], card["item"]["version"]
     empty = _record(client, serial, row, version, result="ok", value="")
     assert empty.status_code == 422 and "впишите размер или выберите СИ" in empty.json()["detail"]
-    # Число вне допуска «годным» само не бывает: нужен прибор, которым проверено, — или «не годно».
-    beyond = _record(client, serial, row, version, result="ok", value="507")
-    assert beyond.status_code == 422 and "507 мм вне допуска" in beyond.json()["detail"]
+    # Число вне допуска «годным» не бывает никогда — и с прибором.
+    for tool in ({}, {"instrument_id": _control(client)["id"]}):
+        beyond = _record(client, serial, row, version, result="ok", value="507", **tool)
+        assert beyond.status_code == 422 and "507 мм вне допуска — отметьте «Не годно» или исправьте размер" in beyond.json()["detail"]
     # Прибор назван — его поверка проверяется, как раньше, есть число или нет.
     created = client.post("/api/production/instruments", json={"inventory_number": "СИ-011", "name": "Штангенциркуль",
                                                                "instrument_type": "Штангенциркуль", "status": "Поверка не подтверждена"})

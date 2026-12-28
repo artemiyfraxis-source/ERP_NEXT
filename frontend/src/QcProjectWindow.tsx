@@ -8,7 +8,7 @@ import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
 import { QcBatchFilesWindow, etkHref, vswrFilesRefusal } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
 import { fullControlText } from "./QcRework";
-import { qualityApi, type QcBatchAcceptCard, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcRejectionRow, type QcTaskCard } from "./qualityApi";
+import { qualityApi, waitCounts, type QcBatchAcceptCard, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcRejectionRow, type QcTaskCard } from "./qualityApi";
 import { scanText } from "./vnaScan";
 
 type SerialRow = QcTaskCard["items"][number];
@@ -91,7 +91,7 @@ export function batchOffer(card: QcBatchAcceptCard): { n: number; m: number; why
   const n = rest.length - blocked.length - gaps;
   // Окно не открыть — причины здесь же, словами сервера; иначе они стоят в окне у каждого изделия.
   if (closed) return { n, m, closed, why: m ? `принимать нечего: ${[...new Set(blocked.map((item) => item.blocked))].join("; ")}` : "" };
-  const left = waits.length ? `${waits.length} шт ${plural(waits.length, ["ждёт", "ждут", "ждут"])} замера` : "";
+  const left = waitCounts(waits, " шт");
   if (waits.length === m) return { n, m, closed, why: `принимать нечего: ${left}` };
   const why = [left ? `${left} — ${plural(waits.length, ["останется", "останутся", "останутся"])} в партии` : "",
     gaps ? `${gaps} шт без годного замера КСВН — измерьте или отсейте` : "",

@@ -172,7 +172,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
     setPrinting(true); setError(""); setIssued("");
     try {
       const { job } = await qualityApi.printBatchPassport(card.task.id, crypto.randomUUID());
-      setIssued(`Паспорт ${card.batch_passport.number} отправлен на принтер «${job.printer}»`);
+      setIssued(`Паспорт ${card.batch_passport.number} отправлен на принтер «${job.printer}»${acceptedOf ? ` — ${acceptedOf}` : ""}`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Паспорт на партию не отправлен на печать");
     } finally {
@@ -228,6 +228,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const batchPassport = card?.batch_passport ?? null;
   const acceptCount = card?.accept_batch_count ?? 0;
   const accepted = card?.items_mode ? card.items.filter((item) => item.state === "accepted").length : 0;
+  /** Паспорт партии, пока кто-то ждёт ОТК, — не на всю партию: «принято 4 из 8». */
+  const acceptedOf = card && accepted > 0 && card.items.some((item) => item.state === "waiting" || item.state === "open") ? `принято ${accepted} из ${card.items.length}` : "";
   async function openUpload(item: TaskItem, capture: boolean) {
     if (!card) return;
     setError("");
@@ -275,7 +277,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
             {accepting ? "Принимаю…" : otkMode?.mode === "none" ? `Принять партию без проверки · ${acceptCount} шт` : `Принять по выборке · ${acceptCount} шт`}</button>}
           {batchPassport?.available && <span className="qc-print-all">
             <b className="tabular">Паспорт на партию {batchPassport.number}</b>
-            <span className="muted">{batchPassport.quantity} шт</span>
+            <span className="muted">{batchPassport.quantity} шт{acceptedOf && ` · ${acceptedOf}`}</span>
             {batchPassport.pdf_url && <a className="link-button" href={batchPassport.pdf_url} target="_blank" rel="noopener">Открыть PDF</a>}
             {canPrint && <button type="button" className="secondary small" disabled={printing} onClick={() => void printBatchPassport()}>
               {printing ? "Отправляю…" : "Печать на принтер ОТК"}</button>}

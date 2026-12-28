@@ -44,6 +44,8 @@ from app.modules.production.qc_items import (
     NotTaskMember,
     VswrMissing,
     VswrRule,
+    WAIT_CONFIRM,
+    WAIT_MEASURE,
     accepted_by_batch,
     accepted_by_sample,
     coverable,
@@ -98,9 +100,9 @@ from app.shared.http_auth import (
 
 from .coax_passport_archive import otk_accepted_status
 from .coax_vswr_api import _task, coax_config, etk_control, loss_norm_result
-from .batch_passport import batch_summary, print_batch_when_complete
+from .batch_passport import batch_summary, print_after_waiting, print_batch_when_complete
 from .otk_passport_print import auto_accept_notes, print_after_accept
-from .otk_sample import (ETK_UNREAD, ETK_UNREAD_REFUSAL, ETK_UNREAD_TEXT, UNREAD_REASON, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state,
+from .otk_sample import (ETK_UNREAD, ETK_UNREAD_REFUSAL, ETK_UNREAD_TEXT, UNREAD_REASON, OtkState, TaskEtk, accept_covered, context_vswr_rule, etk_unread, otk_state, otk_state_in,
                          box_vswr_guard, contained, read_task_etk)
 from .qc_batch_accept import BatchDefectInput, ReadFactory, box_use_as_is_refusal, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
@@ -452,16 +454,34 @@ def _withheld_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: di
     """`withheld_serials` для нужных изделий (`only`) многих заданий — числом запросов, не растущим с заданиями: задания,
     изделия, «у задания есть замеры», образцы групп, попытки ОТК и замеры — по одному запросу на всё (куски по 500 id), ЭТК —
     раз на ЭТК (`etk_cache`). Правило и ответ — те же, что у `_withheld_by_task` (тест сравнивает)."""
+    witnesses, unread, _reviews = _witness_batch(factory, techcards, task_ids, only, etk_cache)
+    return {**{serial_id: UNREAD_REASON for serial_id in unread},
+            **{serial_id: item.gap or "" for serial_id, item in witnesses.items() if item is not None and not item.passes}}
+
+
+def open_state_names(factory, techcards, serials: Mapping[UUID, UUID], etk_cache: dict[tuple, Any] | None = None) -> dict[UUID, str]:
+    """{изделие: слова} начатой проверки ({изделие: задание} — открытые попытки): «Ждёт замера» и прочее ожидание (`measure_wait`)
+    или «Проверяется» — те же слова, что на доске и в окне изделия, для «Реестра изделий». Правило замера — приёмки (`witness`)."""
+    witnesses, unread, latest = _witness_batch(factory, techcards, set(serials.values()), set(serials),
+                                               {} if etk_cache is None else etk_cache, accepting=True)
+    return {serial_id: ("" if serial_id in unread else measure_wait(latest.get(serial_id), witnesses.get(serial_id)))
+            or STATE_TEXT["open"] for serial_id in serials}
+
+
+def _witness_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: dict[tuple, Any], accepting: bool = False,
+                   ) -> tuple[dict[UUID, Any], set[UUID], dict[UUID, QcReview]]:
+    """Свидетели замера нужных изделий многих заданий (`_withheld_batch`) → (изделие → свидетель, изделия заданий с непрочитанной
+    ЭТК, последние попытки). `accepting` — правило приёмки (с учётом сплошного контроля), иначе — по плану ЭТК."""
     from app.modules.production.infrastructure import ProductionQcReviewRow, ProductionVswrMeasurementRow
 
     task_ids = list(dict.fromkeys(task_ids))
     wanted = list(only)
     if not task_ids or not wanted:
-        return {}
+        return {}, set(), {}
     serial_row, measure_row = ProductionSerialRow, ProductionVswrMeasurementRow
     columns = (serial_row.id, serial_row.position, serial_row.factory_number, serial_row.serial_number, serial_row.status,
                serial_row.current_box_id, serial_row.task_id)
-    held: dict[UUID, str] = {}
+    pick = (lambda rule: rule.witness) if accepting else (lambda rule: rule.planned)
     with factory() as uow:
         session = uow.session
         tasks = {row.id: SimpleNamespace(**row._asdict()) for row in session.execute(select(
@@ -485,12 +505,12 @@ def _withheld_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: di
             if read.unread:
                 unread.add(task_id)
                 continue
-            rules[task_id] = read.rule(task_id in measured_tasks)
+            rules[task_id] = read.rule(task_id in measured_tasks, otk_state_in(uow, task_id, read.document) if accepting else None)
         # Образцы групп (выборка): изделия на позициях свидетелей, которых среди нужных нет, — одним запросом.
         positions: dict[UUID, set[int]] = {}
         for task_id, rule in rules.items():
             have = {serial.position for serial in by_task[task_id].values()}
-            extra = {at for serial in by_task[task_id].values() if (at := rule.planned(serial)) is not None} - have
+            extra = {at for serial in by_task[task_id].values() if (at := pick(rule)(serial)) is not None} - have
             if extra:
                 positions[task_id] = extra
         if positions:
@@ -514,15 +534,13 @@ def _withheld_batch(factory, techcards, task_ids, only: set[UUID], etk_cache: di
                 reviews_by[task_of[review.serial_id]].append(review)
             for outcome in uow.vswr.outcomes(serial_ids=chunk):
                 outcomes_by[task_of[outcome.serial_id]].append(outcome)
-    for task_id in tasks:
-        serials = [serial for serial in by_task[task_id].values() if serial.id in only]
-        if task_id in unread:
-            held.update({serial.id: UNREAD_REASON for serial in serials})
-            continue
-        found = vswr_witnesses(list(by_task[task_id].values()), reviews_by[task_id], outcomes_by[task_id], rules[task_id].planned)
-        held.update({serial_id: item.gap or "" for serial_id, item in found.items()
-                     if item is not None and not item.passes and serial_id in only})
-    return held
+    witnesses: dict[UUID, Any] = {}
+    latest: dict[UUID, QcReview] = {}
+    for task_id, rule in rules.items():
+        found = vswr_witnesses(list(by_task[task_id].values()), reviews_by[task_id], outcomes_by[task_id], pick(rule))
+        witnesses.update({serial_id: item for serial_id, item in found.items() if serial_id in only})
+        latest.update(latest_reviews(reviews_by[task_id]))
+    return witnesses, {serial_id for task_id in unread for serial_id in by_task[task_id]}, latest
 
 
 def _withheld_by_task(factory, techcards, task_ids, only: set[UUID] | None = None) -> dict[UUID, str]:
@@ -703,7 +721,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         for item in items:
             serial_id = UUID(item["serial_id"])
             _wait_for_measure(item, latest.get(serial_id), witnesses.get(serial_id))
-        to_measure[task_id] = sum("waits" in item for item in items)
+        to_measure[task_id] = sum(item.get("waits") in (WAIT_MEASURE, WAIT_CONFIRM) for item in items)
 
     groups: list[dict[str, Any]] = []
     for task_id, (task_boxes, serials, reviews, verdicts) in per_task.items():
@@ -1170,6 +1188,7 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
         passport = (print_after_accept(task, serial.position, f"accept:{review.id}", principal.actor, now, factory,
                                        techcards, refs, warehouse)
                     if review.state is ReviewState.ACCEPTED and warehouse is not None else "")
+        print_after_waiting(task, principal.actor, now, factory, techcards, refs, warehouse)
     return {"state": review.state.value, "state_name": STATE_NAMES[review.state], "defect_number": review.defect_number,
             "attempt": review.attempt, "passport": passport, "accepted_by_sample": len(covered)}
 
