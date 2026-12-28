@@ -157,6 +157,15 @@ it("says which КБ kept its composition against the partner's change, and why",
     .toBe("проект: 777К.2 · КБ и число изменений: КБ2 (4) · почему: КБ2: ЭТК выдана · партнёр хотел: КБ2 B1 на 1 шт: 1 → 0");
 });
 
+it("says what was decided about the partner's change of a КБ", () => {
+  const details = { project: "777К.2", item_index: "КБ2", partner: "777К.2", question: "5b7c1d2e-0000-4000-8000-000000000001", why: "ЭТК выдана",
+    name: "Сборка 206 → Сборка 205", rows: ["B1: 1 → 0", "Z1: нет → 1"] };
+  expect(auditEventName("techcards.partner_change_accepted")).toBe("Принят вариант КБ из ERP партнёра");
+  expect(auditDetails(details, "techcards.partner_change_accepted"))
+    .toBe("проект: 777К.2 · КБ: КБ2 · название: Сборка 206 → Сборка 205 · состав: B1: 1 → 0; Z1: нет → 1 · почему спрашивали: ЭТК выдана");
+  expect(auditDetails(details, "techcards.partner_change_kept")).toContain("партнёр предлагал: B1: 1 → 0; Z1: нет → 1");
+});
+
 it("never prints a value stored under pin, password, token, secret or hash", () => {
   expect(auditDetails({ pin: "123456", password: "Hunter2!", api_token: "abc.def", client_secret: "s3", key_hash: "ff00" }))
     .toBe("PIN: задан · пароль: изменён");

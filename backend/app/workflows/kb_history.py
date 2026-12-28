@@ -5,13 +5,16 @@ A КБ has a history once it has an issued ЭТК or a ТД kit past its draft, 
 with work, measurements or issued marks on it), a kit request that is not cancelled, an active techcard reserve or a ГРН
 picked in its rows, finished goods that were accepted, packed, shipped or named in a shipment or the journal, or a stage
 set by hand past «Новый» — by the stage window, by quantities typed into it, or by an old marker word («ТК готова», «КБ
-набрана», «Распланировано»): a КБ made before the ERP has nothing else. A mark set back to «Новый» or «авто» is no
-history. A КБ needs no card for it: «Обновить из расчёта» used to drop КБ from the card with their work left behind, and
-a deleted project leaves its moved goods.
+набрана», «Распланировано»): a КБ made before the ERP has nothing else. A purchase is made for the project, not for a
+КБ: every КБ whose composition asks for an article ordered for the project counts — changing it leaves bought material
+without a use and orders the new one anew. A mark set back to «Новый» or «авто» is no history. A КБ needs no card for
+it: «Обновить из расчёта» used to drop КБ from the card with their work left behind, and a deleted project leaves its
+moved goods.
 
-Read in the caller's write transaction, after it has taken the project lock (`lock_project_run`): issuing an ЭТК, launching a
-task, sending a kit, holding a reserve, accepting goods and setting a stage by hand take the same lock, so what they commit is
-either seen here or waits for the caller. A kit request typed by hand does not take it: it is seen once committed."""
+Read in the caller's write transaction, after it has taken the project lock (`lock_project_run`): issuing an ЭТК,
+launching a task, sending a kit, holding a reserve, accepting goods and setting a stage by hand take the same lock, so
+what they commit is either seen here or waits for the caller. A purchase request does not take it: it is seen once
+committed."""
 
 from __future__ import annotations
 
@@ -22,9 +25,12 @@ from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentReposito
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository, SqlAlchemyProductionRepository
 from app.modules.production.plan import KIT_STAGES, KitMark, kb_progress_stage, summarize_kit_marks
+from app.modules.requests.domain import RequestStatus
+from app.modules.requests.infrastructure import SqlAlchemyRequestRepository
 from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitsets import Kitset
+from app.modules.techcards.partner_feed import kb_index
 
 ISSUED = "ЭТК выдана"
 TASK = "есть задание цеха"
@@ -34,13 +40,22 @@ KIT = "есть заявка на комплектацию"
 RESERVE = "есть резерв склада"
 GOODS = "есть движение готовой продукции"
 LOT = "в составе выбран ГРН"
+ORDERED = "материал заказан"
 STAGE = "этап отмечен вручную"
+
+
+def _article(value: str | None) -> str:
+    return " ".join(str(value or "").split()).casefold()
 
 
 def _stage_by_hand(mark: KitMark) -> bool:
     """`summarize_kit_marks` has already read the old words and dropped what «авто» cleared."""
     return (mark.stage in KIT_STAGES[1:] or mark.tc or mark.kit
             or (mark.progress is not None and kb_progress_stage(mark.progress) != KIT_STAGES[0]))
+
+
+def _key(index: str | None) -> str:
+    return item_index_key(kb_index(index))  # «KБ5» typed with a Latin letter is our «КБ5»
 
 
 class KbHistory:
@@ -50,7 +65,7 @@ class KbHistory:
         self._reasons = reasons
 
     def has(self, index: str) -> bool:
-        return item_index_key(index) in self._reasons
+        return _key(index) in self._reasons
 
     def why(self, index: str) -> str:
         return ", ".join(self._reasons.get(item_index_key(index), ()))
@@ -61,7 +76,7 @@ def kb_history(session: Session, project: str, kitset: Kitset | None = None) -> 
     found: dict[str, list[str]] = {}
 
     def add(index: str | None, reason: str) -> None:
-        reasons = found.setdefault(item_index_key(index), [])
+        reasons = found.setdefault(_key(index), [])
         if reason not in reasons:
             reasons.append(reason)
 
@@ -82,6 +97,13 @@ def kb_history(session: Session, project: str, kitset: Kitset | None = None) -> 
     for assembly in kitset.assemblies if kitset is not None else ():
         if any(row.lot is not None for row in assembly.components):
             add(assembly.index, LOT)
+    ordered = {
+        _article(request.design_article) for request in SqlAlchemyRequestRepository(session).for_project(project)
+        if request.status is not RequestStatus.CANCELLED
+    } - {""}
+    for assembly in kitset.assemblies if kitset is not None and ordered else ():
+        if any(row.per_unit > 0 and _article(row.article) in ordered for row in assembly.components):
+            add(assembly.index, ORDERED)
     for request in SqlAlchemyFulfillmentRepository(session).for_project(project):
         if request.status is not FulfillmentStatus.CANCELLED and kb_of(request.purpose):
             add(kb_of(request.purpose), KIT)
