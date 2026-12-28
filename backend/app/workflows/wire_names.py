@@ -93,7 +93,7 @@ def worth_reading(article: object, *names: object, item_type: object = "") -> bo
     enough, whatever the thing is called: the rows of the mark decide then. A known wire without a colour is read too, to ask
     for it; an item no text of which names a colour, and which no word calls a wire, reads nothing."""
     texts = (article, *names)
-    return any(name_colours(text) for text in texts) or any(is_wire(name, item_type, article) for name in names or ("",))
+    return any(item_colours(text) for text in texts) or any(is_wire(name, item_type, article) for name in names or ("",))
 
 
 def said_colours(rows: Sequence[WireRow], *texts: object) -> tuple[str, ...]:
@@ -204,10 +204,13 @@ def name_problem(article: object, document: object, name: object, item_type: obj
     """The question «Принять» asks about the colour of a line nobody looked at; '' — the name keeps the invariant. `offers` —
     the lots of the article. The window knows the text by its last sentence (`colorRefusal`)."""
     if not is_wire_line(article, document, name, item_type, rows, offers):
-        if not other_colour(name, article, document):
+        # Asked only about a colour the line does not name; one it names and the name leaves out is no other thing («корпус белый,
+        # контакт золото» — «Корпус XH белый»), though such a name is not PUT instead of the document's text (`other_colour`).
+        said, named = own_colours(article, document), item_colours(name)
+        if not said or set(named) <= set(said):
             return ""
         where = "УПД" if item_colours(document) else "артикулу"
-        return f"Цвет по {where}: {', '.join(own_colours(article, document))}, в наименовании — {', '.join(item_colours(name))}. {ASK}"
+        return f"Цвет по {where}: {', '.join(said)}, в наименовании — {', '.join(named)}. {ASK}"
     said, named, base = said_colours(rows, article, document), said_colours(rows, name), _of_the_mark(rows)
     written = " ".join(str(document or "").split())
     if len(said) == 1 and named != said:

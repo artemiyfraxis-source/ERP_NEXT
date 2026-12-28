@@ -211,7 +211,9 @@ def test_only_a_wire_reads_the_wire_base_and_once(wires, monkeypatch):
     add("чёрный", "зелёный")
     _statements(sessions, lambda: _accept(client, receipt, upd_name="Разъём"))  # the first acceptance also fills dictionaries
     _accept(client, receipt, article="M12-5", name="M12 вилка 5pin, панельная, провода 0,5 м", upd_name="Вилка M12 с проводом")
-    for action, wire in ((lambda: _info(client, "Разъём", "CON-001"), False), (lambda: _info(client, "Вилка M12 с проводом", "M12-5"), False), (lambda: _accept(client, receipt, upd_name="Разъём"), False),
+    for action, wire in ((lambda: _info(client, "Разъём", "CON-001"), False), (lambda: _info(client, "Вилка M12 с проводом", "M12-5"), False),
+                         (lambda: _info(client, "Разъём XH 4pin роз.", "XHP-4"), False),
+                         (lambda: _accept(client, receipt, article="XHP-4", name="Разъём XH 4pin роз.", upd_name="Разъём XH 4pin роз."), False), (lambda: _accept(client, receipt, upd_name="Разъём"), False),
                          (lambda: _info(client, PHOTO["черный"]), True),
                          (lambda: _accept(client, receipt, **WIRE, name=PHOTO["черный"], upd_name=PHOTO["черный"]), True)):
         reads.clear()

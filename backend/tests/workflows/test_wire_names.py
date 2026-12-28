@@ -315,10 +315,10 @@ def test_no_item_is_named_by_colours_its_document_does_not_say(article, title, k
             assert name == lots[0].name  # nothing speaks against it
         elif len(line) == 1 and of_older == line:
             assert name == lots[1].name
-        assert name == document and colours[name] != line or name_problem(own, document, name, kind, (), lots) == ""
+        assert name_problem(own, document, name, kind, (), lots) == ""  # what was put is not asked about
         for brought in lots:  # a request that skips the screen
             asked = name_problem(own, document, brought.name, kind, (), lots)
-            assert bool(asked) == bool(line and colours[brought.name] and colours[brought.name] != line), (document, brought.name)
+            assert bool(asked) == bool(line and colours[brought.name] - line), (document, brought.name)  # a colour the line does not name
         checked += 1
     assert checked == len(TEXTS) ** 3 * 3 * 2
 
@@ -344,6 +344,25 @@ def test_a_lot_of_another_size_stands_in_for_nobody():
     assert choose(MARK, (f"Провод {MARK} зеленый",), (), offers[:2]).source == DOCUMENT
 
 
+def test_a_lot_spelled_with_another_punctuation_is_still_of_the_article():
+    """Review of #1787: «НВ-4 600, 0,20» in the calculation, «НВ-4 600 0,20» on the lot — the colour of one lot was put
+    without the mark, for the lot was found by the loose key only."""
+    stock, link = StockNames(_lots("зеленый")), "https://shop.example/x"
+    for stored in ("", "Провод НВ-4 600, 0,20 купить"):
+        shown = resolve_name("НВ-4 600, 0,20", stored, link, ReferenceNames(), stock)
+        assert not name_colours(shown.name) and shown.hint.endswith(". В спецификации цвет не указан — проверьте"), shown
+    green = resolve_name("НВ-4 600, 0,20", "Провод НВ-4 600, 0,20 зеленый", link, ReferenceNames(), stock)
+    assert (green.name, green.source) == ("Провод НВ-4 600, 0,20, зеленый", STOCK)
+
+
+def test_a_name_that_leaves_a_colour_out_is_put_never_and_asked_never():
+    document, name = "Корпус белый, контакт золото", "Корпус XH белый"
+    assert name_problem("XHP-4", document, name, "Соединитель", ()) == ""
+    assert of_its_colour("XHP-4", document, name, [Offer(name)]).name == document
+    assert name_problem("XHP-4", document, "Корпус XH чёрный", "Соединитель", ()) != ""
+
+
 def test_a_socket_is_not_pink_and_a_wire_is():
+    assert not worth_reading("XHP-4", "Разъём XH 4pin роз.", item_type="Соединитель") and worth_reading("ПВАМ 0,35", "ПВАМ 0,35 роз.")
     assert name_problem("XHP-4", "Разъём XH 4pin роз.", "Разъём XH 4pin чёрный", "Соединитель", ()) == ""
     assert name_colours("Провод ПВАМ 0,35 роз.") == ("розовый",)
