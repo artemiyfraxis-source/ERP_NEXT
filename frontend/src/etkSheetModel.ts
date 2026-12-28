@@ -659,6 +659,10 @@ export type EtkCheckRow = {
   /** Пометки расчётных норм величин шага («расчётная: …») данными — чтобы экран выделил предупреждение; нет — пусто.
    *  Когда показанная `norm` и есть расчётное значение, этот текст в ней уже стоит: второй раз его не печатать. */
   note: string;
+  /** Только экран, шаг-повтор: ссылка карты рядом с числами («по КД, ДИ контакта» — про обжим, которого в числах нет). */
+  also?: string;
+  /** Только экран, шаг-повтор: величины, которые шаг называет, а чисел в карте нет («зачистка») — каждая красной строкой «нет в карте». */
+  gaps?: string[];
 };
 
 type Quantity = { test: (text: string) => boolean; what: string; tool: RegExp | null; norm: (operation: Row, gen: Row) => EtkNorm };
@@ -830,6 +834,173 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card), ge
       note,
     };
   });
+}
+
+/* ── Экран «У станка»: «Проверить» и «Текст карты» (28.12.2026) ───────────────────────────────────────────────── */
+
+/** Шаг-повтор в ходе партии («Контролировать исполнителем длину, зачистку через каждые 50 шт., после замены бухты…»). */
+const REPEAT = /(?:через\s+кажд|не\s+реже|кажд\S*\s+(?:\d|десят|пят)|после\s+(?:замены|смены|регулировк))/iu;
+/** Повтор, у которого «что» и «когда» стоят порознь: «… длину, зачистку» | «через каждые 50 шт., после замены бухты». */
+const REPEAT_SPLIT = /^([^:;—–]+?)[\s,]+(через\s+кажд.+)$/iu;
+/** Длина изделия, а не длина зачистки, лужения или ступени разделки. */
+const OWN_LENGTH = /длин[а-яё]*(?![а-яё])(?!\s+(?:зачистк|лужени|сняти|экран|разделк))/iu;
+/** «длину зачистки», «длину, зачистку», «длину и зачистку» — длина зачистки или она рядом с длиной; «качество зачистки» — нет. */
+const STRIP_TOO = /длин[а-яё]*(?:\s*,|\s+и)\s+зачистк/iu;
+/** «обжим», «геометрию обжатия» — обжим терминала; «обжатая гильза», «размер по граням (HEX)» — другая величина. */
+const CRIMP_TOO = /обжим[ау]?(?!\p{L})|обжати[яюеи](?!\p{L})/iu;
+const END_NAMED = /(?:сторон|кон[её]?ц)\p{L}*\s+[АAВBБ](?![\p{L}\d])/iu;
+const END_LETTER = /(?<![\p{L}\d])[АAВBБ](?![\p{L}\d])/gu;
+const ALL_ENDS = /кажд|обе|обо|друг|втор|противополож/iu;
+/** Ступени кабеля и коакса: `lenA`/`lenB` у них — оболочка, а не зачистка жилы. */
+const JACKET_TEXT = /оболочк|экран|опл[её]тк|диэлектрик/iu;
+
+const isCutting = (operation: Row) => etkOpKind(operation) === "cut" || /^(?:cut|coaxCut)/i.test(str(operation.type));
+
+/** Единственный конец, о котором шаг говорит («зачистки стороны В»). Названы оба, второй упомянут иначе или буквы нет — пусто: шаг про
+ *  все концы. Считаются все буквы конца в тексте, лишняя («В» — предлог) только оставит обе строки. */
+function onlyEnd(text: string): "A" | "B" | "" {
+  if (!END_NAMED.test(text) || ALL_ENDS.test(text)) return "";
+  const ends = new Set((text.match(END_LETTER) ?? []).map((letter) => (/[АA]/.test(letter) ? "A" : "B")));
+  return ends.size === 1 ? [...ends][0] as "A" | "B" : "";
+}
+
+/** Записи обжима, у которых величины нет («2×22 AWG»): число другой записи без подписи читалось бы нормой и для них. */
+function crimpGaps(operation: Row, what: string): { missing: string[]; shown: string[] } {
+  const entries = etkCrimpEnds(obj(operation.fields)), labels = entryLabels(entries, operation);
+  const has = entries.map((entry) => Boolean(known(what === "отрыв" ? entry.pullForce : entry.crimpHeight)));
+  return { missing: labels.filter((_, at) => !has[at]), shown: labels.filter((_, at) => has[at]) };
+}
+
+/** Концы, которые карта зачищает, а длины у них нет: пробел карты, даже когда у другого конца число есть. */
+function stripGapEnds(operation: Row): Array<"A" | "B"> {
+  const fields = obj(operation.fields), strip = obj(fields.strip), crimped = etkCrimpEnds(fields).filter((entry) => stripValue(entry.strip)).flatMap((entry) => entry.ends);
+  return (["A", "B"] as const).filter((end) => strip[end === "B" ? "b" : "a"] === true && !crimped.includes(end) && !stripValue(strip[end === "B" ? "lenB" : "lenA"]));
+}
+
+/** Зачистка по концам — у каждого конца своя строка и своя норма («Зачистка конца А» · «4 мм»); одинаковая длина — одна строка
+ *  «концов А и В». `own` — допуск шага «±0,5 мм» к каждой длине. Уверенности нет (в полях оболочка кабеля, допуск другого вида) —
+ *  пусто: строка остаётся одной, со всеми концами, как её даёт `etkCheckRows`. */
+function stripRows(operation: Row, text: string, own: string): Array<Pick<EtkCheckRow, "what" | "norm" | "measured">> {
+  const fields = obj(operation.fields), strip = obj(fields.strip);
+  if (str(operation.type) === "stripCable" || ["coreA", "coreB", "braidA", "braidB"].some((key) => key in strip) || JACKET_TEXT.test(text)) return [];
+  if (own && !(/^±\s?\d/.test(own) && /мм$/.test(own))) return [];
+  const all = stripItems(etkCrimpEnds(fields), ["A", "B"], (end) => (strip[end === "B" ? "b" : "a"] ? strip[end === "B" ? "lenB" : "lenA"] : ""));
+  if (!all.length || (own && all.some((item) => !/^\d+(?:[.,]\d+)?(?:\s*мм)?$/.test(item.value)))) return [];
+  const only = onlyEnd(text);
+  const items = only ? all.filter((item) => item.ends.includes(only)).map((item) => ({ ...item, ends: [only as string] })) : all;
+  if (!items.length) {
+    // Шаг про один конец, а число есть только у другого: чужую норму не ставим. «Если зачищается», и карта конец не зачищает — так и сказано.
+    const end = endName(operation, only);
+    return /если/i.test(text) && strip[only === "B" ? "b" : "a"] === false
+      ? [{ what: sentenceCase(text.replace(/[.!]$/, "")), norm: `конец ${end} не зачищается`, measured: false }]
+      : [{ what: `Зачистка конца ${end}`, norm: "", measured: false }];
+  }
+  const missing = stripGapEnds(operation).filter((end) => !only || end === only).map((end) => ({ what: `Зачистка конца ${endName(operation, end)}`, norm: "", measured: false }));
+  return [...items.map((item) => ({
+    what: `Зачистка ${item.ends.length > 1 ? "концов" : "конца"} ${item.ends.map((end) => endName(operation, end)).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""}`,
+    norm: own ? `${item.value.replace(/\s*мм$/, "")} ${own.replace(/^±\s+/, "±")}` : mmText(item.value), measured: true,
+  })), ...missing];
+}
+
+/** «Проверить» на экране — те же проверки, что `etkCheckRows` (их же печатает лист операции), но одна проверка — одна строка со
+ *  своей нормой: величины одного шага и концы А и Б разведены; шаг-повтор («через каждые 50 шт.») назван своими словами с
+ *  условием, а не второй такой же «Зачисткой»; длина отрезка резки берёт длину реза этой операции. Где развести уверенно нельзя, строка
+ *  остаётся прежней: экран не показывает меньше карты. Строки сливаются, только когда шаг повторён слово в слово; те же величина и
+ *  норма у шагов с разными словами — две строки, под каждой слова её шага. `number` — номер шага карты, как в «Тексте карты».
+ *  Сохранённые карты не меняются: правило только показа. */
+export function etkScreenCheckRows(operation: Row, card: Row = obj(operation.card), gen: Row = {}): EtkCheckRow[] {
+  const steps = list(card.steps).map((step, index) => ({ step, number: str(step.number).trim() || String(index + 1) })).filter(({ step }) => str(step.kind).trim() === "Контроль");
+  const tools = list(card.tooling).filter((tool) => str(tool.section).trim() === "Инструмент" && str(tool.name).trim());
+  const toolOf = (pattern: RegExp | null, fallback: string) => (pattern && tools.filter((row) => pattern.test(str(row.name))).map(toolName).join("; ")) || fallback;
+  const strip = QUANTITIES.find((quantity) => quantity.what === "Зачистка")!, height = QUANTITIES.find((quantity) => quantity.what === "Высота обжима")!, length = QUANTITIES[0];
+  const composed = etkShortSteps(operation, gen).composed;
+  const cutNorm = isCutting(operation) ? cutLengthText(obj(operation.fields)) : "";
+  const normOf = (quantity: Quantity): EtkNorm => {
+    const norm = quantity.norm(operation, gen);
+    return !norm.text && (quantity === length || quantity.what === "Длина отрезка") ? plain(cutNorm) : norm;
+  };
+
+  function repeatRow(row: EtkCheckRow, text: string, own: string, found: Quantity[]): EtkCheckRow {
+    const whole = text.replace(/[.!]$/, ""), split = whole.match(REPEAT_SPLIT);
+    const base = { ...row, what: sentenceCase(split ? split[1] : whole), rest: split ? split[2] : "" };
+    // Своя норма шага — как есть; усилие отрыва — минимум, знак «≥» дальше ставят по названию величины, а здесь слова шага.
+    if (own) return { ...base, norm: found.some((quantity) => quantity.what === "Отрыв") && /^\d+(?:[.,]\d+)?\s*Н$/.test(row.norm.trim()) ? `≥ ${row.norm.trim()}` : row.norm };
+    // Шаг называет: длину изделия (у резки), зачистку, прочие величины; «обжим» — ещё и высоту, если число в карте есть.
+    const named = QUANTITIES.filter((quantity) => found.includes(quantity) || (quantity === length && isCutting(operation) && OWN_LENGTH.test(text)) || (quantity === strip && STRIP_TOO.test(text))
+      || (quantity === height && CRIMP_TOO.test(text) && !/гильз|HEX/i.test(text) && Boolean(normOf(height).text) && !crimpGaps(operation, "высота обжима").missing.length));
+    // Пробелом — то, что назвал сам шаг; «длину» у трубок и меток, чисел реза не несущих, пробелом реза не считаем.
+    const wireCut = etkOpKind(operation) === "cut" || str(operation.type) === "coaxCut";
+    const values = named.map((quantity) => ({ label: quantity.what.toLocaleLowerCase("ru-RU"), tool: quantity.tool, ...normOf(quantity) }))
+      .filter((value, at) => value.text || found.includes(named[at]) || wireCut);
+    if (!values.length) return base;
+    // Число есть не у всех проводов: подпись — у каждого своя, остальные — пробелом.
+    const partial = values.flatMap((value) => {
+      const state = value.text && /^(?:высота обжима|отрыв)$/.test(value.label) ? crimpGaps(operation, value.label) : null;
+      if (!state?.missing.length) return [];
+      if (state.shown.length === 1) value.text = `${state.shown[0]}: ${value.text}`;
+      return state.missing.map((name) => `${value.label} ${name}`.trim());
+    });
+    const present = values.filter((value) => value.text), reference = etkBenchText(row.reference);
+    return { ...base, norm: present.map((value) => `${value.label} ${value.text}`).join("; "), note: present.map((value) => value.note).filter(Boolean).join("; "),
+      gaps: [...values.filter((value) => !value.text).map((value) => value.label), ...partial,
+        ...(present.some((value) => value.label === "зачистка") ? stripGapEnds(operation).map((end) => `зачистка конца ${endName(operation, end)}`) : [])], ...(reference ? { also: reference } : {}), measured: present.length > 0,
+      tool: [...new Set(values.flatMap((value) => toolOf(value.tool, "").split("; ")).filter(Boolean))].join("; ") || row.tool };
+  }
+
+  function screenRows(row: EtkCheckRow, text: string, own: string): EtkCheckRow[] {
+    const found = QUANTITIES.filter((quantity) => quantity.test(text));
+    if (REPEAT.test(text)) return [repeatRow(row, text, own, found)];
+    if (!row.norm && cutNorm && found.length === 1 && found[0].what === "Длина отрезка") return [{ ...row, what: length.what, norm: cutNorm, measured: true }];
+    if (!found.includes(strip) && found.length < 2) return [row];
+    const norms = found.map((quantity) => quantity.norm(operation, gen));
+    // Допуск шага — на одну величину; у нескольких величин развести его нечем, и строка остаётся одной.
+    if (found.length > 1 && (own || norms.some((norm) => !norm.text))) return [row];
+    return found.flatMap((quantity, at): EtkCheckRow[] => {
+      const base = { ...row, tool: found.length > 1 ? toolOf(quantity.tool, row.tool) : row.tool, note: found.length > 1 ? norms[at].note : row.note, rest: at ? "" : row.rest };
+      const ends = quantity === strip ? stripRows(operation, text, own) : [];
+      if (ends.length) return ends.map((end, n) => ({ ...base, ...end, rest: n ? "" : base.rest }));
+      return [found.length > 1 ? { ...base, what: quantity.what, norm: norms[at].text, measured: true } : base];
+    });
+  }
+
+  const same = (a: EtkCheckRow, b: EtkCheckRow) => a.what === b.what && a.norm === b.norm && a.rest === b.rest && a.kind === b.kind;
+  const groups: Array<{ said: string; number: string; rows: EtkCheckRow[] }> = [];
+  etkCheckRows(operation, card, gen).forEach((row, index) => {
+    const { step, number } = steps[index];
+    const said = checkHead(checkText(operation, str(step.text).trim(), composed)).body;
+    const rows = screenRows(row, said, etkSplitTolerance(step.tolerance).tolerance);
+    // Шаг, повторённый слово в слово с тем же допуском, — одна проверка с двумя номерами.
+    const twin = groups.find((group) => group.said === said && group.rows.length === rows.length && group.rows.every((other, at) => same(other, rows[at])));
+    if (twin) twin.number = `${twin.number}, ${number}`;
+    else groups.push({ said, number, rows });
+  });
+  // Одинаковые на вид строки разных шагов различают слова шага — под первой строкой каждого.
+  const alike = (group: typeof groups[number]) => groups.some((other) => other !== group && other.rows.some((row) => group.rows.some((own) => same(row, own))));
+  return groups.flatMap((group) => {
+    const words = alike(group) ? group.said.replace(/[.!]$/, "") : "";
+    return group.rows.map((row, at) => ({ ...row, number: group.number, rest: at || !words || words === row.what ? row.rest : [words, row.rest].filter(Boolean).join("; ") }));
+  });
+}
+
+/** Строка «Текста карты»: шаг со своим номером карты либо ссылка на шаги, ушедшие в «Проверить» («5–7»). */
+export type EtkCardLine = { number: string; text: string; tolerance: string; lifted: boolean };
+
+/** Текст карты целиком и по порядку: номера — карты (на них ссылаются шаги), шаги «Контроль» стоят на своих местах короткой
+ *  ссылкой, подряд — одной строкой. `steps` — сколько шагов карты этим перечислено, `lifted` — сколько из них в «Проверить». */
+export function etkCardLines(operation: Row): { lines: EtkCardLine[]; steps: number; lifted: number } {
+  const lines: Array<EtkCardLine & { first: string }> = [];
+  let steps = 0, lifted = 0;
+  list(obj(operation.card).steps).forEach((step, index) => {
+    const text = str(step.text).trim(), number = str(step.number).trim() || String(index + 1);
+    if (!text) return;
+    steps += 1;
+    if (str(step.kind).trim() !== "Контроль") { lines.push({ number, first: number, text, tolerance: str(step.tolerance).trim(), lifted: false }); return; }
+    lifted += 1;
+    const last = lines[lines.length - 1];
+    if (last?.lifted) last.number = `${last.first}–${number}`;
+    else lines.push({ number, first: number, text: "", tolerance: "", lifted: true });
+  });
+  return { lines: lines.map(({ first: _first, ...line }) => line), steps, lifted };
 }
 
 /* ── Название операции ───────────────────────────────────────────────────────────────────────────────────────── */

@@ -74,27 +74,99 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-steps { display: grid; gap: 4px; margin: 0; padding-left: 28px; font-size: 16px; line-height: 1.45; }
 .etk-st-steps li { padding: 3px 6px; white-space: pre-line; }
 .etk-st-steps li::marker { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-.etk-st-tol { display: block; margin-top: 2px; font-size: 14px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.etk-st-tol { font-size: 14px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.etk-st-tol::before { content: "· "; color: var(--muted-foreground); }
 .etk-st-ref { color: var(--muted-foreground); }
 
+/* «Проверить»: число нормы — крупно, ссылка на стандарт и пояснения — вторым планом; КОНТРОЛЬ — полоса и пометка. */
 .etk-st-checks { table-layout: fixed; }
-.etk-st-checks thead th:nth-child(1) { width: 40%; }
-.etk-st-checks thead th:nth-child(2) { width: 30%; }
+.etk-st-checks thead th:nth-child(1) { width: 37%; }
+.etk-st-checks thead th:nth-child(2) { width: 32%; }
 .etk-st-checks-2 thead th:nth-child(1) { width: 62%; }
 .etk-st-checks-2 thead th:nth-child(2) { width: 38%; }
+.etk-st-checks-n thead th:nth-child(1) { width: 48px; }
+.etk-st-checks .etk-st-step { text-align: right; white-space: nowrap; }
+.etk-st-checks td.etk-st-step { color: var(--muted-foreground); font-size: 13px; }
+.etk-st-checks-n thead th:nth-child(2) { width: 36%; }
+.etk-st-checks-n:not(.etk-st-checks-2) thead th:nth-child(3) { width: 30%; }
+.etk-st-checks-2.etk-st-checks-n thead th:nth-child(2) { width: 58%; }
 .etk-st-checks tbody th { color: var(--foreground); }
-.etk-st-checks .etk-st-norm { font-weight: 600; }
-.etk-st-measure > th { box-shadow: inset 3px 0 0 var(--ctl-line); }
-.etk-st-kind, .etk-st-rest { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
-.etk-st-rest { font-weight: 400; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.etk-st-card-steps { display: grid; gap: 4px; margin: 0; padding-left: 24px; font-size: 14px; line-height: 1.45; }
-.etk-st-card-steps li { white-space: pre-line; }
+.etk-st-checks .etk-st-norm { font-size: 16px; font-weight: 700; }
+.etk-st-checks td.etk-st-ref { font-size: 13px; line-height: 1.4; }
+.etk-st-measure > :first-child { box-shadow: inset 3px 0 0 var(--ctl-line); }
+.etk-st-line { display: block; }
+.etk-st-kind, .etk-st-rest { display: block; max-width: 90ch; margin-top: 2px; color: var(--muted-foreground); font-size: 13px; font-weight: 400; line-height: 1.4; }
+/* «Текст карты»: строка не длиннее ~96 знаков; широкий блок — две колонки, шаг не рвётся между ними. */
+.etk-st-card-box { container-type: inline-size; }
+.etk-st-card-steps { margin: 0; padding: 0; list-style: none; font-size: 14px; line-height: 1.45; }
+.etk-st-card-steps li { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 0 10px; max-width: 96ch; padding: 4px 0; break-inside: avoid; white-space: pre-line; }
+.etk-st-card-n { text-align: right; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+@container (min-width: 1000px) { .etk-st-card-steps { columns: 2; column-gap: 32px; } }
+
+/* «Вход»: таблица во всю ширину блока, запас ширины — тексту; числа — справа, моноширинными цифрами. */
+.etk-pick-box { container-type: inline-size; min-width: 0; }
+.etk-pick { width: 100%; min-width: 0; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.etk-pick th { padding: 4px 12px; border-bottom: 1px solid var(--border); background: none; color: var(--muted-foreground); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
+.etk-pick td { padding: 6px 12px; border-bottom: 1px solid var(--sheet-line); vertical-align: baseline; white-space: normal; overflow-wrap: anywhere; }
+.etk-pick tbody tr:last-child td { border-bottom: 0; }
+.etk-pick th:first-child, .etk-pick td:first-child { padding-left: 0; }
+.etk-pick th:last-child, .etk-pick td:last-child { padding-right: 0; }
+.etk-pick b { font-weight: 600; }
+.etk-pick th.num, .etk-pick td.num { width: 1%; text-align: right; white-space: nowrap; }
+.etk-pick td.num { font-size: 15px; font-weight: 600; }
+.etk-pick-grn > span { display: block; white-space: nowrap; }
+.etk-pick-from, .etk-pick-none { color: var(--muted-foreground); }
+.etk-pick-src, .etk-pick .etk-spec { display: block; }
+.etk-pick-pf { display: inline-block; margin-right: 4px; padding: 0 6px; border-radius: 4px; background: var(--bg-teal-12); color: var(--fg-teal-5); font-size: 12px; font-weight: 700; text-decoration: none; cursor: help; }
+@container (min-width: 820px) { .etk-pick th:last-child { width: 306px; } }
+/* Телефон: строка — карточка: что взять и сколько первой строкой, остальное под ней с подписями; пустого поля нет. */
+@container (max-width: 560px) {
+  .etk-pick, .etk-pick tbody { display: block; }
+  .etk-pick thead { display: none; }
+  .etk-pick tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; padding: 7px 0; border-top: 1px solid var(--sheet-line); }
+  .etk-pick tbody tr:first-child { padding-top: 0; border-top: 0; }
+  .etk-pick tbody tr:last-child { padding-bottom: 0; }
+  .etk-pick tr[data-source]::before { content: attr(data-source); order: -3; flex: 1 0 100%; margin-bottom: 2px; color: var(--muted-foreground); font-size: 13px; }
+  .etk-pick td { padding: 0; border: 0; font-size: 15px; line-height: 1.35; }
+  .etk-pick td.etk-pick-what { order: -2; flex: 1 0 calc(100% - 104px); max-width: calc(100% - 104px); }
+  .etk-pick td.num { order: -1; flex: 1 0 auto; width: auto; min-width: 92px; font-size: 16px; }
+  .etk-pick td.etk-pick-from { flex: 1 0 100%; }
+  .etk-pick td.etk-pick-same { display: none; }
+  .etk-pick td[data-label] { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+  .etk-pick td[data-label]::before { content: attr(data-label); color: var(--muted-foreground); font-size: 13px; }
+  .etk-pick td.etk-pick-none { display: none; }
+}
+
+/* «Оснастка» листа: три раздела колонками; уже 860 px — Инструмент слева, Оборудование и Расходники справа; телефон — подряд.
+   Пустой раздел — одной строкой «Расходники нет». */
+.etk-st-tools { container-type: inline-size; min-width: 0; }
+.etk-st-tools .tr-tooling { display: grid; gap: 8px 0; }
+.etk-st-tools .tr-sec { align-content: start; gap: 2px; min-width: 0; margin: 0; }
+.etk-st-tools .tr-sec-none { display: flex; align-items: baseline; gap: 8px; }
+.etk-st-tools .tr-none { font-size: 13px; }
+.etk-st-tools .tr-tool { gap: 6px; padding: 2px 0; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.etk-st-tools .tr-tool > span:nth-child(2) { min-width: 0; }
+.etk-st-tools .tr-tool small { font-size: 13px; }
+.etk-st-tools .tr-norm { padding-left: 12px; }
+@container (min-width: 600px) {
+  .etk-st-tools .tr-tooling { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .etk-st-tools .tr-sec:nth-child(1) { grid-row: span 2; padding-right: 20px; border-right: 1px solid var(--sheet-line); }
+  .etk-st-tools .tr-sec:nth-child(2), .etk-st-tools .tr-sec:nth-child(3) { padding-left: 20px; }
+}
+@container (min-width: 860px) {
+  .etk-st-tools .tr-tooling { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .etk-st-tools .tr-sec:nth-child(1) { grid-row: auto; }
+  .etk-st-tools .tr-sec:nth-child(2) { padding-right: 20px; border-right: 1px solid var(--sheet-line); }
+}
 .etk-st-figure:empty { display: none; }
 .etk-st-ctl { display: inline-block; margin-right: 8px; padding: 0 6px; border-radius: 4px; background: var(--chip-danger-bg); color: var(--ctl-text); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px; }
 
 .etk-st-hand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--primary) 7%, var(--card)); font-size: 15px; font-weight: 600; }
 .etk-st-hand-label { color: var(--primary); }
-.etk-st-solder { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; font-size: 14px; }
+.etk-st-solder { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; font-size: 14px; }
+.etk-st-solder > span { color: var(--muted-foreground); }
+.etk-st-solder b:not(.etk-st-warn) { color: var(--foreground); }
+.etk-st-fold > .etk-st-solder + .etk-st-tools { padding-top: 10px; border-top: 1px solid var(--sheet-line); }
 
 .etk-st-fold { border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .etk-st-fold > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 14px; cursor: pointer; font-weight: 600; font-size: 14px; }
@@ -152,7 +224,19 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st-steps { font-size: 16px; padding-left: 24px; }
   .etk-st-tol, .etk-st-safety, .etk-st-card-steps, .etk-st-solder, .etk-st-fold > summary { font-size: 15px; }
   .etk-st-hand { font-size: 16px; }
-  .etk-st-kind, .etk-st-rest { font-size: 13px; }
+  /* «Проверить» на телефоне: что → норма крупно → чем; строки не жмутся в три узкие колонки. */
+  .etk-st-checks, .etk-st-checks tbody { display: block; }
+  .etk-st-checks thead { display: none; }
+  .etk-st-checks tr { display: grid; gap: 2px; padding: 8px 0 8px 10px; border-bottom: 1px solid var(--sheet-line); }
+  .etk-st-checks tr.etk-st-measure { box-shadow: inset 3px 0 0 var(--ctl-line); }
+  .etk-st-checks tbody th, .etk-st-checks tbody td { padding: 0; border: 0; box-shadow: none; }
+  .etk-st-checks tr.etk-st-measure > td.etk-st-step { box-shadow: none; }
+  .etk-st-checks tbody td.etk-st-step { width: auto; text-align: left; font-size: 13px; }
+  .etk-st-checks tbody td.etk-st-step::before { content: "шаг "; }
+  .etk-st-checks .etk-st-norm { order: 1; font-size: 17px; }
+  .etk-st-checks .etk-st-tool { order: 2; color: var(--muted-foreground); font-size: 14px; }
+  .etk-st-checks .etk-st-tool:empty { display: none; }
+  .etk-st-checks td.etk-st-ref { order: 3; }
   .etk-st-pair { grid-template-columns: minmax(0, 1fr); }
   /* Макет 05: «Числа этого изделия» и «Присоединения» двумя узкими колонками; подпись над значением, не в таблице на три колонки. */
   .etk-st-pair-side { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 8px; }

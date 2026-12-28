@@ -12,3 +12,12 @@
 /* Системный журнал: название события переносится по словам и не вытесняет «Подробности» (раньше .audit-event был nowrap). */
 .operations-event { white-space: normal; overflow-wrap: break-word; font-weight: 500; }
 .operations-more { margin-top: 0; }
+/* Строки состава «было → стало» под подробностями: КБ слева, её строки списком. */
+.operations-rows { margin-top: 2px; font-size: 12px; text-align: left; }
+.operations-rows summary { width: fit-content; padding: 2px 0; color: var(--muted-foreground); cursor: pointer; }
+.operations-rows dl { display: grid; gap: 4px; margin: 2px 0 4px; }
+.operations-rows dl > div { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 8px; }
+.operations-rows dt { font-weight: 600; }
+.operations-rows dd { margin: 0; }
+.operations-rows ul { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) { .operations-rows summary { padding: 11px 0; } }
