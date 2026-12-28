@@ -103,7 +103,7 @@ def base(seeded, monkeypatch):
     engine.dispose()
 
 
-def _plant(engine, *rows: tuple[str, dict], archived: tuple[int, ...] = ()) -> list[UUID]:
+def _plant(engine, *rows: tuple[str, dict], archived: tuple[int, ...] = (), part_keys_of=MIGRATION._part_keys_0276) -> list[UUID]:
     """(таблица, поля) → строки справочника с ключами 0276, как их держит прежняя ревизия; `archived` — какие из них в архиве."""
     ids = [uuid4() for _row in rows]
     of = str if engine.dialect.name == "postgresql" else lambda record_id: record_id.hex
@@ -113,7 +113,7 @@ def _plant(engine, *rows: tuple[str, dict], archived: tuple[int, ...] = ()) -> l
             connection.execute(text(
                 f"INSERT INTO {'lug_records' if tab == 'lug' else 'terminal_records'} (id, tab, display_text, normalized_search, source_sheet, sort_key, fields)"
                 " VALUES (:id, :tab, 'x', 'x', '', 'x', :fields)"), {"id": of(record_id), "tab": tab, "fields": json.dumps(fields, ensure_ascii=False)})
-            for key in {key for article in MIGRATION._articles(fields) for key in MIGRATION._part_keys_0276(article)}:
+            for key in {key for article in MIGRATION._articles(fields) for key in part_keys_of(article)}:
                 connection.execute(text(f"INSERT INTO {TABLE} (record_id, key, live) VALUES (:id, :key, :live)"), {"id": of(record_id), "key": key, "live": place not in archived})
             if place in archived:
                 connection.execute(text("INSERT INTO reference_entries (id, kind, key, normalized_key, value, position) VALUES (:id, 'record_archive', :key, :key, 'дубль', 0)"),
@@ -233,16 +233,69 @@ def test_ten_pairs_are_named_and_the_rest_counted(base):
     assert str(stopped.value).count(" и «QPR") == 10 and " и ещё 3. " in str(stopped.value)
 
 
-def test_a_reel_and_a_bag_article_of_one_key_are_one_row_of_the_table(base):
-    """The one way the table gets shorter: the integrity check of the update reads that as lost rows, `terminal_key_check` says so beforehand."""
+@pytest.mark.parametrize(("rows", "archived", "named"), [
+    ((("ter", {"terArticle": "QMM-3", "terArticleBag": "QMM—3"}),), (), "«QMM-3» (Терминалы): REEL и BAG «QMM—3» — один артикул"),
+    ((("lug", {"terArticle": "QСМ-3", "Артикул контакта (BAG)": "QCM-3"}),), (), "«QСМ-3» (Наконечники; русские буквы «СМ»): REEL и BAG «QCM-3» — один артикул"),
+    ((("ter", {"terArticle": "Q–9"}),), (), "«Q–9» (Терминалы; тире не дефис): у «Q–9» ключ короче трёх знаков"),
+    ((("ter", {"terArticle": "QMM-3", "terArticleBag": "Q–9"}),), (0,), "«QMM-3» (Терминалы, архив): у «Q–9» ключ короче трёх знаков"),
+], ids=["REEL и BAG", "REEL и BAG, буквы", "короткий", "короткий BAG в архиве"])
+def test_fewer_keys_than_there_are_stop_it_with_the_row_named_and_nothing_written(base, rows, archived, named):
+    """The integrity check of the update would read the fall as lost rows, after the migration and with no row named: the migration says it first."""
     config, engine = base
-    [one, short] = _plant(engine, ("ter", {"terArticle": "QMM-3", "terArticleBag": "QMM—3"}), ("ter", {"terArticle": "Q–9"}))
+    [one] = _plant(engine, *rows, archived=archived)
+    _plant(engine, *ROWS[3:])
+    was, total = _stored(engine), len(_stored(engine)[TABLE])
+    with pytest.raises(RuntimeError, match="0286: строк ключей стало бы меньше") as stopped:
+        command.upgrade(config, AFTER)
+    said = str(stopped.value)
+    assert f"({total} → {total - 1}) — {named}." in said and "НВИ" not in said and "повторите обновление; ничего не изменено" in said
+    assert _stored(engine) == was
+    # the cell is put right, as the application would keep its keys: the update passes, no row of keys is lost
+    of = str(one) if engine.dialect.name == "postgresql" else one.hex
+    with engine.begin() as connection:
+        connection.execute(text(f"DELETE FROM {TABLE} WHERE record_id = :id"), {"id": of})
+        connection.execute(text(f"UPDATE {'lug_records' if rows[0][0] == 'lug' else 'terminal_records'} SET fields = '{{}}' WHERE id = :id"), {"id": of})
     before = take_snapshot(engine)
     command.upgrade(config, AFTER)
-    keys, after = _keys(engine), take_snapshot(engine)
-    assert keys[one] == {"qmm3": True} and short not in keys and _drift(engine) == []
-    assert before["tables"][TABLE] - after["tables"][TABLE] == 2
-    assert [line for line in compare(before, after) if f"Таблица {TABLE} потеряла строки" in line]
+    assert [line for line in compare(before, take_snapshot(engine)) if "а последняя миграция" not in line] == []
+
+
+def test_keys_that_no_row_or_another_article_left_are_named_too(base):
+    """A terminal deleted or renamed by SQL past the ERP: its old keys are in the count."""
+    config, engine = base
+    gone, renamed = _plant(engine, ("ter", {"terArticle": "QTX-1"}), ("lug", {"terArticle": "НВИ 2,5-4"}))
+    of = str if engine.dialect.name == "postgresql" else lambda record_id: record_id.hex
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM terminal_records WHERE id = :id"), {"id": of(gone)})
+        connection.execute(text("UPDATE lug_records SET fields = :fields WHERE id = :id"), {"id": of(renamed), "fields": json.dumps({"terArticle": "QRS-20"})})
+    was = _stored(engine)
+    with pytest.raises(RuntimeError) as stopped:
+        command.upgrade(config, AFTER)
+    assert f"— «QRS-20» (Наконечники): ключи записаны мимо ERP; ключи без строки {gone}." in str(stopped.value) and _stored(engine) == was
+
+
+def test_ten_rows_of_fewer_keys_are_named_beside_the_pairs(base):
+    config, engine = base
+    _plant(engine, *(("ter", {"terArticle": f"QPR-{number}", "terArticleBag": f"QPR–{number}"}) for number in range(10, 22)), ("ter", {"terArticle": "QZZ-1"}), ("lug", {"terArticle": "QZZ–1"}))
+    was = _stored(engine)
+    with pytest.raises(RuntimeError) as stopped:
+        command.upgrade(config, AFTER)
+    said = str(stopped.value)
+    assert said.count("— один артикул") == 10 and " и ещё 2. " in said and "«QZZ-1» (Терминалы) и «QZZ–1» (Наконечники; тире не дефис). Перенесите" in said
+    assert _stored(engine) == was
+
+
+def test_the_way_back_stops_at_two_rows_that_have_a_key_only_there(base):
+    """«Q–9» and «Q–9/» have no key under 0286, so the base takes both; the rule of 0276 gives them one."""
+    config, engine = base
+    command.upgrade(config, AFTER)
+    _plant(engine, ("ter", {"terArticle": "Q–9"}), ("lug", {"terArticle": "Q–9/"}), part_keys_of=MIGRATION._part_keys)
+    assert _drift(engine) == []
+    was = _stored(engine)
+    with pytest.raises(RuntimeError, match="0286: у одной детали несколько действующих строк") as stopped:
+        command.downgrade(config, BEFORE)
+    assert "«Q–9» (Терминалы; тире не дефис) и «Q–9/» (Наконечники; тире не дефис)" in str(stopped.value) and "повторите откат; ничего не изменено" in str(stopped.value)
+    assert _stored(engine) == was
 
 
 def test_the_index_and_the_schema_are_the_ones_of_0276(base):

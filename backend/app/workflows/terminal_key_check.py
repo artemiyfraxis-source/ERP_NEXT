@@ -3,8 +3,8 @@
     python -m app.workflows.terminal_key_check [--names FILE] [--database-url URL]        (else ERP_DATABASE_URL)
 
 Meant for a production copy. One read-only transaction; prints counts only. `--names` writes the articles behind them to a new file outside any repository
-(the repository is public). Exit code 1 — the update to 0286 would stop: two live rows of one part, or fewer key rows than there are (`db_integrity.compare`
-reads that as lost rows); 0 — it would pass; 2 — nothing was counted.
+(the repository is public). Exit code 1 — 0286 would stop before it writes: two live rows of one part, or fewer key rows than there are; 0 — it would pass;
+2 — nothing was counted.
 
 «Before» is the key of 0276: `technology.part_keys` without `one_spelling`. «After» is the key of the application as it is now."""
 
@@ -99,7 +99,7 @@ class Report:
 
     @property
     def lost(self) -> int:
-        """How many rows of the table `db_integrity.compare` would miss after the refill."""
+        """How many rows the table would lose to the refill: 0286 refuses that, for `db_integrity.compare` reads it as lost rows."""
         return max(self.stored - self.after, 0)
 
     @property
@@ -219,7 +219,7 @@ def lines(report: Report) -> list[str]:
     if report.stored != report.before:
         said.append("  таблица не равна правилу 0276: база уже обновлена или строки правили мимо ERP")
     if report.lost:
-        said.append(f"  !!! СТРОК КЛЮЧЕЙ СТАНЕТ МЕНЬШЕ НА {report.lost}: db_integrity.compare прочтёт это как потерю строк и остановит обновление сервера")
+        said.append(f"  !!! СТРОК КЛЮЧЕЙ СТАНЕТ МЕНЬШЕ НА {report.lost}: миграция 0286 остановится; технолог правит эти артикулы до обновления")
     beside = Counter(cause for cause, _pair in report.beside_live)
     fresh = len(report.beside_live) - beside[ALREADY]
     said += [f"4. Архивных строк встанет рядом с действующей (пар): {fresh}; уже стоят: {beside[ALREADY]}",

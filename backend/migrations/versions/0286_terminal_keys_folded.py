@@ -14,10 +14,14 @@
 изменив. Выбирать, объединять или убирать в архив она не может: лишнюю строку переносит в архив технолог и повторяет обновление. Подсчёт
 заранее — `python -m app.workflows.terminal_key_check` на копии базы.
 
-Печатает сверку: ключей до и после, у скольких строк они другие, сколько архивных строк стоит рядом с действующей под одним ключом. Ключей
-может стать меньше, строк справочников — нет: REEL и BAG одной строки, разные только тире, — теперь один ключ, а ключ короче трёх знаков не хранится.
+Так же, до записи, она останавливается, если строк в `terminal_article_keys` стало бы меньше: REEL и BAG одной строки, разные только тире или
+буквами, — теперь один ключ, а ключ короче трёх знаков («Q–9» → «q9») не хранится. Иначе убыль нашла бы уже после миграции сверка обновления
+(`app.db_integrity compare`), не назвав ни строки. Технолог правит названные артикулы и повторяет обновление.
 
-DESTRUCTIVE = False. Откат заполняет таблицу по правилу 0276 (новое правило ключи только объединяет, поэтому пары он дать не может).
+Печатает сверку: ключей до и после, у скольких строк они другие, сколько архивных строк стоит рядом с действующей под одним ключом.
+
+DESTRUCTIVE = False. Откат заполняет таблицу по правилу 0276. Пару действующих строк он дать может: у «Q–9» и «Q–9/» по новому правилу ключа нет,
+и база пускает обе, а по правилу 0276 ключ у них один. Тогда и откат называет их и останавливается до записи.
 """
 
 from __future__ import annotations
@@ -95,8 +99,22 @@ def _shown(article: str, title: str) -> str:
     return f"«{article}» ({title}{'; ' if marks else ''}{', '.join(marks)})"
 
 
-def _refill(part_keys) -> None:
-    """Every key of `terminal_article_keys` anew by `part_keys`: read and checked first, written then."""
+def _why_fewer(articles: list[str]) -> str:
+    """Why a row has fewer keys than are stored for it."""
+    if short := [article for article in articles if len(_part_keys(article)) < len(_part_keys_0276(article))]:
+        return f"у «{short[0]}» ключ короче трёх знаков"
+    if len(articles) == 2 and _part_keys(articles[0]) & _part_keys(articles[1]):
+        return f"REEL и BAG «{articles[1]}» — один артикул"
+    return "ключи записаны мимо ERP"
+
+
+def _named(problems: list[str]) -> str:
+    return "; ".join(problems[:SHOWN]) + (f" и ещё {len(problems) - SHOWN}" if len(problems) > SHOWN else "")
+
+
+def _refill(part_keys, again: str, keep_count: bool) -> None:
+    """Every key of `terminal_article_keys` anew by `part_keys`: read and checked first, written then. `again` — what to repeat after a refusal;
+    `keep_count` — refuse to leave fewer rows of keys than there are."""
     bind = op.get_bind()
     if bind.dialect.name == "postgresql":  # nobody adds, edits or archives a terminal between the reading and the writing
         bind.exec_driver_sql(f"LOCK TABLE terminal_records, lug_records, reference_entries, {TABLE} IN SHARE ROW EXCLUSIVE MODE")
@@ -107,35 +125,45 @@ def _refill(part_keys) -> None:
     stored: dict[UUID, set[str]] = defaultdict(set)
     for row in bind.execute(sa.select(target.c.record_id, target.c.key)):
         stored[row.record_id].add(row.key)
+    before = sum(map(len, stored.values()))
     rows: list[dict] = []
-    changed = 0
+    changed, fewer = 0, []
     owners: dict[str, dict[UUID, tuple[str, str]]] = defaultdict(dict)  # key → the live rows that have it: the article and the table of each
     for name, title in SOURCES.items():
         source = table(name, ("id", sa.Uuid(as_uuid=True)), ("fields", sa.JSON()))
         for record in bind.execute(sa.select(source.c.id, source.c.fields).order_by(source.c.id)).all():
             live = record.id not in archived
-            keys = {key: article for article in reversed(_articles(record.fields or {})) for key in part_keys(article)}
-            changed += set(keys) != stored.get(record.id, set())
+            articles, had = _articles(record.fields or {}), stored.pop(record.id, set())
+            keys = {key: article for article in reversed(articles) for key in part_keys(article)}
+            changed += set(keys) != had
+            if len(keys) < len(had):
+                fewer.append(f"{_shown(articles[0] if articles else 'без артикула', title if live else f'{title}, архив')}: {_why_fewer(articles)}")
             rows += [{"record_id": record.id, "key": key, "live": live} for key in sorted(keys)]
             if live:
                 for key, article in keys.items():
                     owners[key][record.id] = article, title
+    fewer = [*sorted(fewer), *(f"ключи без строки {record_id}" for record_id in stored)]  # what is left of `stored` has no row
     twins = sorted({tuple(sorted(named.values())) for named in owners.values() if len(named) > 1})
+    problems = []
     if twins:
-        shown = "; ".join(" и ".join(_shown(article, title) for article, title in named) for named in twins[:SHOWN])
-        raise RuntimeError(f"0286: у одной детали несколько действующих строк — {shown}" + (f" и ещё {len(twins) - SHOWN}" if len(twins) > SHOWN else "")
-                           + ". Перенесите лишнюю строку в архив («База данных» → «Терминалы» / «Наконечники») и повторите обновление; ничего не изменено")
+        problems.append(f"у одной детали несколько действующих строк — {_named([' и '.join(_shown(article, title) for article, title in named) for named in twins])}."
+                        " Перенесите лишнюю строку в архив")
+    if keep_count and len(rows) < before:
+        problems.append(f"строк ключей стало бы меньше ({before} → {len(rows)}) — {_named(fewer)}."
+                        " Уберите повтор из ячейки BAG, а короткий артикул запишите через дефис (строку из архива сначала верните)")
+    if problems:
+        raise RuntimeError(f"0286: {'. '.join(problems)} («База данных» → «Терминалы» / «Наконечники») и повторите {again}; ничего не изменено")
     bind.execute(sa.delete(target))
     if rows:
         bind.execute(target.insert(), rows)
     beside = {row["record_id"] for row in rows if not row["live"] and row["key"] in owners}
-    print(f"0286: ключей было {sum(map(len, stored.values()))}, стало {len(rows)} (действующих {sum(row['live'] for row in rows)}, в архиве {sum(not row['live'] for row in rows)});"
+    print(f"0286: ключей было {before}, стало {len(rows)} (действующих {sum(row['live'] for row in rows)}, в архиве {sum(not row['live'] for row in rows)});"
           f" строк с другими ключами: {changed}; архивных строк рядом с действующей под одним ключом: {len(beside)}")
 
 
 def upgrade() -> None:
-    _refill(_part_keys)
+    _refill(_part_keys, "обновление", keep_count=True)
 
 
 def downgrade() -> None:
-    _refill(_part_keys_0276)
+    _refill(_part_keys_0276, "откат", keep_count=False)
