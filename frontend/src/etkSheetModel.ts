@@ -6,7 +6,7 @@ import { heightText, marksByLine, withMark } from "./crimpContact";
 import { etkConfigOp } from "./etkPfArt";
 import { crimpText, etkBraidContacts, etkCrimpEnds, etkCutEnds, etkCutLengths, etkIsCoaxBraidCut, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, etkMeasuresText, etkTubePieces, type EtkCrimpEnd } from "./etkDraw";
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
-import { BARE_UNIT, etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
+import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
 import { etkBothEnds, etkConnectorShown, etkEndLetter } from "./etkEndLetter";
 import { etkStripKind } from "./etkStrip";
@@ -107,6 +107,9 @@ export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
 /** Ссылка, которая у станка ничего не говорит, — «по КД», «Согласно КД», «по КД / ЭТК», «по ДИ», «по шапке карты»: куда
  *  смотреть, она не называет. Для «Полного по СТО» ссылка остаётся в `reference` как есть. */
 const VAGUE_REFERENCE = /^(?:(?:по|согласно)\s+)?(?:КД|ДИ|ЭТК|шапке карты|документации изготовителя|чертежу(?:\s+(?:и|или)\s+документации\s+изготовителя(?:\s+\p{Ll}+)?)?)(?:\s*(?:\/|,|или|и)\s*(?:КД|ДИ|ЭТК|документации изготовителя))*\.?$/iu;
+
+/** Единица без числа («Н» в допуске испытания на разрыв): ни нормы, ни ссылки. */
+const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?C|°\s?С|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
 
 /** Текст нормы для листа «У станка»: части через «; » без пустых ссылок («по КД») и единиц без числа; ничего не
  *  осталось — пусто. */
@@ -883,6 +886,9 @@ const ALL_ENDS = /кажд|обе|обо|друг|втор|противопол�
 const isCutting = (operation: Row) => etkOpKind(operation) === "cut" || /^(?:cut|coaxCut)/i.test(str(operation.type));
 const endKey = (letter: string): "A" | "B" => (/[АA]/.test(letter) ? "A" : "B");
 
+/** Весь допуск шага — «Н» без числа: усилия отрыва в карте нет, и сборщик написал одну единицу. */
+const BARE_FORCE = /^\s*[НH]\s*$/;
+
 /** Единственный конец, о зачистке которого шаг говорит («зачистки стороны В»). Буква берётся только при самой зачистке: «зачистки концов;
  *  со стороны А — без подреза» — про оба. Зачистка названа ещё раз без конца, назван и другой конец, «с каждой стороны» — пусто: шаг про все. */
 function onlyEnd(text: string): "A" | "B" | "" {
@@ -905,7 +911,8 @@ type SheetPart = Pick<EtkCheckRow, "what" | "norm" | "measured">;
 const endsOf = (operation: Row, ends: string[]) => `${ends.length > 1 ? "концов" : "конца"} ${ends.map((end) => endName(operation, end)).join(" и ")}`;
 
 /** Разделка по слоям и концам — у каждого своя строка со своей нормой («Зачистка конца А» · «4 мм», «Снятие оболочки конца А» · «20 мм»);
- *  одинаковая длина — одна строка «концов А и В». `own` — допуск шага «±0,5 мм» к каждой длине. Длины нет, а конец
+ *  одинаковая длина — одна строка «концов А и В». `own` — допуск шага «±0,5 мм»: к зачистке провода и жил, а к оболочке и
+ *  ступеням — только когда шаг их называет. Длины нет, а конец
  *  зачищают, — строка-пробел. Развести нечего — пусто: строка остаётся одной. */
 function stripRows(operation: Row, text: string, own: string): SheetPart[] {
   const layers = stripLayers(operation);
@@ -915,11 +922,14 @@ function stripRows(operation: Row, text: string, own: string): SheetPart[] {
   const number = (value: string) => value.match(/^(\d+(?:[.,]\d+)?) мм$/)?.[1];
   // У длины свой допуск («3,2 ±0,2 мм») — он сильнее допуска шага; диапазон с допуском шага не сложить.
   if (own && layers.some((layer) => layer.items.some((item) => !number(item.value) && !item.value.includes("±")))) return [];
+  // «длину зачистки жил ±0,5 мм» — не допуск оболочки: её строка остаётся с числом карты. Слоя, о котором шаг говорит, нет — строка прежняя.
+  const mine = (label: string) => /^Зачистка/.test(label) || (/оболочк/i.test(text) && /оболочк/i.test(label)) || (/опл[её]тк|экран/i.test(text) && /^Оплётка/.test(label)) || (/диэлектрик/i.test(text) && /^Диэлектрик/.test(label));
+  if (own && !layers.some((layer) => layer.items.length > 0 && mine(layer.label))) return [];
   const only = onlyEnd(text), keep = (ends: string[]) => (only ? ends.filter((end) => end === only) : ends);
   const rows = layers.flatMap((layer) => [
     ...layer.items.map((item) => ({ ...item, ends: keep(item.ends) })).filter((item) => item.ends.length).map((item): SheetPart => ({
       what: `${layer.label} ${endsOf(operation, item.ends)}${item.labels.length ? ` (${item.labels.join(", ")})` : ""}`,
-      norm: own && number(item.value) ? `${number(item.value)} ${own.replace(/^±\s+/, "±")}` : item.value, measured: true })),
+      norm: own && mine(layer.label) && number(item.value) ? `${number(item.value)} ${own.replace(/^±\s+/, "±")}` : item.value, measured: true })),
     ...keep(layer.missing).map((end): SheetPart => ({ what: `${layer.label} ${endsOf(operation, [end])}`, norm: "", measured: false })),
   ]);
   // Шаг ручной разделки называет жилы, а карта — только оболочку: зачистка жил — пробел, а не длина оболочки.
@@ -1008,10 +1018,12 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
 
   const same = (a: EtkCheckRow, b: EtkCheckRow) => a.what === b.what && a.norm === b.norm && a.rest === b.rest && a.kind === b.kind;
   const groups: Array<{ said: string; number: string; rows: EtkCheckRow[] }> = [];
-  etkCheckRows(operation, card, gen).forEach((row, index) => {
-    const { step, number } = steps[index];
+  etkCheckRows(operation, card, gen).forEach((base, index) => {
+    const { step, number } = steps[index], force = BARE_FORCE.test(str(step.tolerance));
+    const row = force && BARE_FORCE.test(base.norm) ? { ...base, norm: "" } : base;
     const said = checkHead(checkText(operation, str(step.text).trim(), composed)).body;
-    const rows = sheetRows(row, said, etkSplitTolerance(step.tolerance).tolerance);
+    const rows = sheetRows(row, said, etkSplitTolerance(step.tolerance).tolerance)
+      .map((item) => (force && !item.norm && !item.gaps?.length && !/^Отрыв/.test(item.what) ? { ...item, gaps: ["усилие"] } : item));
     // Шаг, повторённый слово в слово с тем же допуском, — одна проверка с двумя номерами.
     const twin = groups.find((group) => group.said === said && group.rows.length === rows.length && group.rows.every((other, at) => same(other, rows[at])));
     if (twin) twin.number = `${twin.number}, ${number}`;

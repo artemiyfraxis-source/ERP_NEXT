@@ -5,7 +5,7 @@ import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkDrawHarness, etkFigure, etkParams, type EtkTopologyData } from "./etkDraw";
 import { etkLinkScheme, etkLinkSchemeMarkup } from "./etkLinkScheme";
 import { equipmentPool, poolToolLabel } from "./equipmentPool";
-import { etkToleranceText } from "./etkOperation";
+import { etkToleranceLines } from "./etkOperation";
 import { etkOperationTitle, operationKeyOf } from "./etkPrint";
 import { unitLabel } from "./format";
 import { tdOpGrade, type StoNorm, type TdOpGrade, type TdPrintModel, type TdSignatory, type TdStoRef } from "./tdTypes";
@@ -382,7 +382,7 @@ function operationCardSheets(model: TdPrintModel, ops: Op[], okTk: string): stri
       { cells: ["А", "", `Операция ${op.number}. ${op.name}`, "", ""], cls: "sym-a" },
       { cells: ["Б", "", `Оборудование: ${op.equipment.length ? op.equipment.join("; ") : "—"}`, "", ""] },
       ...steps.map((step, index): TRow => ({
-        cells: ["О", String(index + 1), text(step.text), etkToleranceText(step.tolerance), ""],
+        cells: ["О", String(index + 1), text(step.text), etkToleranceLines(step.tolerance).map((line) => (line.label ? `${line.label}: ${line.value}` : line.value)).join("\n"), ""],
       })),
       ...op.tooling.map((tool): TRow => {
         const label = poolToolLabel(text(tool.name), text(tool.inventory_number));
@@ -429,7 +429,7 @@ function controlSheets(model: TdPrintModel, ops: Op[]): string[] {
   const withControl = ops.filter((op) => op.steps.some(isControl));
   const lastKey = withControl[withControl.length - 1]?.key;
   const body: TRow[] = withControl.flatMap((op) => op.steps.filter(isControl).map((step): TRow => ({
-    cells: [op.number, text(step.text), etkToleranceText(step.tolerance) || "по КД",
+    cells: [op.number, text(step.text), etkToleranceLines(step.tolerance).map((line) => (line.label ? `${line.label}: ${line.value}` : line.value)).join("\n") || "по КД",
       measuringTool(op, text(step.text)), "100 %", op.key === lastKey ? "ОТК, ВП" : "ОТК"],
   })));
   void model;

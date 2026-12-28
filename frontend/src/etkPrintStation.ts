@@ -110,7 +110,7 @@ function checksHtml(operation: Row, document: Row): string {
   const body = rows.map((row) => {
     const norm = etkCheckNorm(row);
     const cell = norm.gap ? GAP : [esc(norm.text), ...(row.gaps ?? []).map((name) => `${esc(name)} — ${GAP}`), row.also ? `<small>${esc(row.also)}</small>` : ""].filter(Boolean).join("; ");
-    return `<tr class="${row.measured ? "m" : ""}"><th scope="row">${row.measured ? `<span class="ctl">Контроль</span> ` : ""}${esc(row.what)}${row.rest ? ` <small>${esc(row.rest)}</small>` : ""}${row.kind && !row.measured ? ` <small>${esc(row.kind)}</small>` : ""}</th>` +
+    return `<tr class="${row.measured ? "m" : ""}"><th scope="row">${row.measured ? `<span class="ctl">Контроль</span> ` : ""}${esc(row.what)}${row.number.includes(",") ? ` <small>шаги ${esc(row.number)}</small>` : ""}${row.rest ? ` <small>${esc(row.rest)}</small>` : ""}${row.kind && !row.measured ? ` <small>${esc(row.kind)}</small>` : ""}</th>` +
       `<td>${esc(row.tool)}</td><td class="${row.measured ? "norm" : ""}">${cell}</td></tr>`;
   }).join("");
   return `<section class="box"><h2>Проверить</h2><table class="t checks"><thead><tr><th>Что проверить</th><th>Чем</th><th>Норма</th></tr></thead><tbody>${body}</tbody></table></section>`;

@@ -1,7 +1,7 @@
 import { normMark } from "./crimpContact";
 import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, etkSolderEnd, etkSolderPinout, type EtkParam } from "./etkDraw";
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
-import { ETK_GAP, etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
+import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
 import { exactSecondsText, minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
@@ -26,7 +26,8 @@ export function list(value: unknown): Row[] {
 
 export const str = (value: unknown) => (value == null ? "" : String(value));
 
-export { ETK_GAP };
+/** Пробел в карте — так и называется; это пробел технолога, а не «не задано — проверить». */
+export const ETK_GAP = "нет в карте";
 
 
 export type ValueKind = "ok" | "gap" | "typical";

@@ -330,17 +330,6 @@ export function etkToleranceLines(raw: unknown): ToleranceLine[] {
     });
 }
 
-/** Пробел в карте — так и называется; это пробел технолога, а не «не задано — проверить». */
-export const ETK_GAP = "нет в карте";
-
-/** Единица без числа («Н» у испытания на разрыв, когда усилия в карте нет): ни нормы, ни ссылки. */
-export const BARE_UNIT = /^(?:[НH]|кгс|мм|мкм|°\s?[CС]|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
-
-/** Допуск шага для печати (комплект ЭТК, листы ТД): значение на строку; единица без числа — «нет в карте», как у станка, а не голое «Н». */
-export function etkToleranceText(raw: unknown): string {
-  return etkToleranceLines(raw).map(({ label, value }) => { const shown = BARE_UNIT.test(value) ? ETK_GAP : value; return label ? `${label}: ${shown}` : shown; }).join("\n");
-}
-
 /** Ссылка на стандарт или КД («IPC/WHMA-A-620F (Раздел 13)», «ГОСТ 23592-96», «Согласно КД») — не размер: цифры в
  *  ней не выделяются. */
 export function etkToleranceIsReference(value: string): boolean {

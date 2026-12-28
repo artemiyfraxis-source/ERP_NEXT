@@ -202,7 +202,7 @@ describe("«Проверить»: одна проверка — одна стр�
     const rows = (operation: Row) => etkSheetCheckRows(operation).map((row) => [row.what, row.norm]);
     const byHand = { type: "stripCable", code: "STRIP_CABLE" };
 
-    it("ручная разделка: оболочка и жилы — разными строками; мм только у жил", () => {
+    it("ручная разделка: оболочка и жилы — разными строками, числа — как в карте", () => {
       expect(rows(cable({ ...byHand, fields: { strip: { a: true, b: true, lenA: "20", lenB: "25", coreA: "3,5", coreB: "3–4" } } }, [measure]))).toEqual([
         ["Снятие оболочки конца А", "20 мм"], ["Снятие оболочки конца В", "25 мм"], ["Зачистка жил конца А", "3,5 мм"], ["Зачистка жил конца В", "3–4 мм"]]);
       // Оболочку снимает другая операция — её длины здесь и не ждут; длины жил карта не несёт — пробел, а не длина оболочки.
@@ -221,13 +221,20 @@ describe("«Проверить»: одна проверка — одна стр�
         ["Снятие оболочки конца А", "15 мм"], ["Снятие оболочки конца В", "10 мм"]]);
     });
 
+    it("допуск, названный для жил, к оболочке не относится; назвал шаг и её — относится; у одной оболочки «зачистка ±» — строка как была", () => {
+      const fields = { strip: { a: true, b: false, lenA: "20", lenB: "", coreA: "3,5" } };
+      expect(rows(cable({ ...byHand, fields }, [step(1, "Контроль", "Измерить длину зачистки жил.", "±0,5 мм")]))).toEqual([["Снятие оболочки конца А", "20 мм"], ["Зачистка жил конца А", "3,5 ±0,5 мм"]]);
+      expect(rows(cable({ ...byHand, fields }, [step(1, "Контроль", "Измерить штангенциркулем длину снятия оболочки и длину зачистки жил.", "±0,5 мм")]))).toEqual([["Снятие оболочки конца А", "20 ±0,5 мм"], ["Зачистка жил конца А", "3,5 ±0,5 мм"]]);
+      expect(rows(cable({ code: "CUT_COAX+1strip", type: "cutWireStrip", fields: { strip: { a: true, b: false, lenA: "15", lenB: "" } } }, [step(1, "Контроль", "Измерить длину зачистки.", "±0,5 мм")]))).toEqual([["Зачистка", "±0,5 мм"]]);
+    });
+
     it("карта, собранная с 12.12: длины уже стоят в допуске шага — одна строка со словами шага и всеми нормами под своими именами", () => {
       const built = step(4, "Контроль", "Измерить штангенциркулем длину снятия оболочки, длину экрана и длину зачистки жил пробных образцов.", "L разделки — 20 мм (эскиз операции)");
       expect(rows(cable({ ...byHand, fields: { strip: { a: true, b: false, lenA: "20", lenB: "", coreA: "3,5" } } }, [built]))).toEqual([
         ["Измерить штангенциркулем длину снятия оболочки, длину экрана и длину зачистки жил пробных образцов", "L разделки — 20 мм (эскиз операции); снятие оболочки А 20 мм; зачистка жил А 3,5 мм"]]);
     });
 
-    it("чипы и числа листа: «Разделка оболочки» без допуска по умолчанию, жилы — с ним", () => {
+    it("чипы и числа листа: «Разделка оболочки» и «Зачистка жил», шаги — «Снять оболочку» и «Зачистить жилы»", () => {
       const operation = cable({ code: "CUT_CABLE+1strip", type: "cutWireStrip", fields: { ...(cut().fields as Row), strip: { a: true, b: false, lenA: "20", lenB: "", coreA: "3" } } }, []);
       expect(etkStationNumbers(operation).rows.slice(0, 2).map((row) => [row.what, row.value])).toEqual([["Разделка оболочки", "20 мм"], ["Зачистка жил", "3 мм"]]);
       expect(etkShortSteps(operation).steps.map((item) => item.text)).toEqual(expect.arrayContaining(["Снять оболочку с конца А на 20 мм", "Зачистить жилы конца А на 3 мм"]));
@@ -290,6 +297,27 @@ describe("«Проверить»: одна проверка — одна стр�
     expect(other.map((row) => [row.number, row.what, row.norm, row.rest])).toEqual([
       ["7", "Зачистка конца А", "4 мм", "Проверить длину зачистки сторон А и В штангенциркулем"], ["7", "Зачистка конца В", "6 мм", ""],
       ["8", "Зачистка конца А", "4 мм", "Измерить длину зачистки на готовой партии"], ["8", "Зачистка конца В", "6 мм", ""]]);
+  });
+
+  it("усилия отрыва в карте нет, в допуске одно «Н»: на листе и в его печати — «нет в карте»; прочие слова допуска не трогаются", () => {
+    const pull = (text: string, tolerance: string) => ({ ...cut({ type: "prsTerm", code: "PRS", fields: { pullForce: "" } }), card: { name: "Обжим", tooling: [], steps: [step(1, "Контроль", text, tolerance)] } });
+    const printed = (operation: Row) => etkStationDocumentHtml("ТК", card(operation)).split("<h2>Проверить</h2>")[1].split("</section>")[0].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    for (const unit of ["Н", "H", " Н "]) for (const text of ["Проверить усилие отрыва.", "Pull-test образцов."]) {
+      const [row] = etkSheetCheckRows(pull(text, unit));
+      expect(etkCheckNorm(row).gap || row.gaps?.length, `${text} «${unit}»`).toBeTruthy();
+      expect(printed(pull(text, unit))).toMatch(/нет в карте/);
+      expect(printed(pull(text, unit))).not.toMatch(/ [НH] /);
+    }
+    expect(printed(pull("Проверить усилие отрыва.", "40 Н"))).toContain("≥ 40 Н");
+    expect(printed(pull("Осмотреть конец.", "Конец: В"))).toContain("Конец: В");
+    expect(printed(pull("Осмотреть конец.", "Класс: С"))).not.toContain("нет в карте");
+  });
+
+  it("шаг, повторённый слово в слово: на печати одна строка с номерами обоих шагов", () => {
+    const operation = { ...cut(), card: { ...(cut().card as Row), steps: [CUT_STEPS[6], { ...CUT_STEPS[6], number: "8" }, CUT_STEPS[8]] } };
+    const printed = etkStationDocumentHtml("ТК", card(operation)).split("<h2>Проверить</h2>")[1].split("</section>")[0].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(printed).toContain("Зачистка конца А шаги 7, 8");
+    expect(printed.match(/шаги/g)).toHaveLength(2); // у шага 9 — свой номер, не печатается
   });
 
   it("две величины одного шага — две строки, каждая со своим прибором", () => {
