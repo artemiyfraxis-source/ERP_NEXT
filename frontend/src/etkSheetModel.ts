@@ -9,7 +9,7 @@ import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
 import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
 import { etkBothEnds, etkConnectorShown, etkEndLetter } from "./etkEndLetter";
-import { etkStripKind, withStripTolerance } from "./etkStrip";
+import { etkStripKind, stripNormOf } from "./etkStrip";
 import { formatQty, plural, unitLabel } from "./format";
 
 type Row = Record<string, unknown>;
@@ -242,21 +242,22 @@ function entryNorm(entries: EtkCrimpEnd[], pick: (entry: EtkCrimpEnd) => { value
 type StripItem = { ends: string[]; labels: string[]; value: string };
 
 /** Зачистка концов `ends`: у каждой записи обжима своя (концы и сечения — как crimpDrafts), конец без записи — `fallback`;
- *  одинаковые длины сливаются в одну строку, подпись сечения — только когда у конца несколько разных длин. */
-function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: string) => unknown): StripItem[] {
+ *  одинаковые длины сливаются в одну строку, подпись сечения — только когда у конца несколько разных длин. `show` — вид длины конца
+ *  (допуск), до слияния: у концов с одним числом и разным допуском — разные строки. */
+function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: string) => unknown, show: (value: string, end: string) => string = (value) => value): StripItem[] {
   const items: StripItem[] = [], covered = new Set<string>();
   entries.filter((entry) => entry.ends.some((end) => ends.includes(end))).forEach((entry) => {
     const value = stripValue(entry.strip);
     if (!value) return;
     const label = entry.section?.trim() || entry.wire?.trim() || "";
     entry.ends.filter((end) => ends.includes(end)).forEach((end) => {
-      items.push({ ends: [end], labels: label ? [label] : [], value });
+      items.push({ ends: [end], labels: label ? [label] : [], value: show(value, end) });
       covered.add(end);
     });
   });
   ends.filter((end) => !covered.has(end)).forEach((end) => {
     const value = stripValue(fallback(end));
-    if (value) items.push({ ends: [end], labels: [], value });
+    if (value) items.push({ ends: [end], labels: [], value: show(value, end) });
   });
   const merged: StripItem[] = [];
   items.forEach((item) => {
@@ -689,15 +690,16 @@ function pullNorm(operation: Row): EtkNorm {
 
 /** Длины разделки операции по слоям, каждая под своим именем (etkStrip.ts): у провода — «Зачистка»; у кабеля — «Снятие оболочки» и
  *  «Зачистка жил»; у коаксиала под пайку — ступени L3–L1. `missing` — концы, где операция слой снимает, а длины в карте нет. Допуск по
- *  умолчанию — только у зачистки (провода и жил). */
+ *  умолчанию — только у зачистки (провода и жил) (etkStrip.stripNormOf). */
 type StripLayer = { label: string; items: StripItem[]; missing: string[] };
 
-function stripLayers(operation: Row): StripLayer[] {
+function stripLayers(operation: Row, facts = true): StripLayer[] {
   const fields = obj(operation.fields), strip = obj(fields.strip), entries = etkCrimpEnds(fields), kind = etkStripKind(operation);
   const on = (end: string) => strip[end === "B" ? "b" : "a"] === true;
   const layer = (label: string, key: "len" | "core" | "braid", own: EtkCrimpEnd[], tolerance: boolean, gap: (end: string) => boolean): StripLayer => {
     const value = (end: string) => (on(end) ? strip[`${key}${end}`] : "");
-    const items = stripItems(own, ["A", "B"], value).map((item) => ({ ...item, value: mmText(tolerance ? withStripTolerance(item.value) : item.value) }));
+    const items = stripItems(own, ["A", "B"], value, (text, end) => (tolerance && facts ? stripNormOf(operation, end === "B" ? "B" : "A", text) : text))
+      .map((item) => ({ ...item, value: /мм\)?$/.test(item.value) ? item.value : mmText(item.value) }));
     const covered = items.flatMap((item) => item.ends);
     return { label, items, missing: ["A", "B"].filter((end) => on(end) && !covered.includes(end) && gap(end)) };
   };
@@ -710,20 +712,14 @@ function stripLayers(operation: Row): StripLayer[] {
 const itemText = (operation: Row, item: StripItem) => `${item.ends.map((end) => endName(operation, end)).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} ${item.value}`;
 const layerText = (operation: Row, layer: StripLayer) => layer.items.map((item) => itemText(operation, item)).join(", ");
 
-/** Норма «Зачистки» одной строкой: у провода «А 4 ±1 мм, В 6 ±1 мм», у кабеля и коаксиала — каждый слой со своим именем. */
-function stripNorm(operation: Row): EtkNorm {
-  const layers = stripLayers(operation).filter((layer) => layer.items.length);
+/** Норма «Зачистки» одной строкой: у провода «А 4 ±1 мм, В 6 ±1 мм», у кабеля и коаксиала — каждый слой со своим именем.
+ *  Без `facts` — одни числа карты: такой остаётся строка, которую лист развести не берётся. */
+function stripNorm(operation: Row, facts = false): EtkNorm {
+  const layers = stripLayers(operation, facts).filter((layer) => layer.items.length);
   return plain(etkStripKind(operation) === "wire" ? layers.map((layer) => layerText(operation, layer)).join("; ")
     : layers.map((layer) => `${layerName(layer.label)} ${layerText(operation, layer)}`).join("; "));
 }
 const layerName = (label: string) => label[0].toLocaleLowerCase("ru-RU") + label.slice(1);
-
-/** Длина лужения свободного конца резки: станок лудит зачищенное, длина та же. Конца под лужение у операции нет — пусто. */
-function tinItems(operation: Row): StripItem[] {
-  if (etkOpKind(operation) !== "cut") return [];
-  const ends = etkCutEnds(operation);
-  return stripItems([], ["A", "B"], (end) => { const own = ends[end === "B" ? "b" : "a"]; return own.kind === "tin" ? own.len : ""; }).map((item) => ({ ...item, value: mmText(withStripTolerance(item.value)) }));
-}
 
 function pitchNorm(operation: Row): EtkNorm {
   const pitch = known(obj(obj(operation.fields).twist).pitch);
@@ -748,7 +744,7 @@ function sleeveLengthNorm(_operation: Row, gen: Row): EtkNorm {
 const QUANTITIES: Quantity[] = [
   { test: (text) => /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел|тестов)|(?:из|за)мерить\s+длину\s+(?!зачистк|лужени)|длина\s+должна\s+соответствовать\s+заданн/i.test(text),
     what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
-  { test: (text) => /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i.test(text), what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
+  { test: (text) => /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i.test(text), what: "Зачистка", tool: /штангенц/i, norm: (operation) => stripNorm(operation) },
   { test: (text) => /длин\S*\s+лужени/i.test(text), what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
   { test: (text) => etkMeasuresText(text, ETK_CHECK_HEIGHT), what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
   { test: (text) => etkMeasuresText(text, ETK_CHECK_PULL), what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
@@ -921,13 +917,16 @@ const endsOf = (operation: Row, ends: string[]) => `${ends.length > 1 ? "кон�
 function stripRows(operation: Row, text: string, own: string): SheetPart[] {
   const layers = stripLayers(operation);
   if (!layers.some((layer) => layer.items.length)) return [];
-  if (own && layers.some((layer) => layer.items.some((item) => !/^\d+(?:[.,]\d+)?\s/.test(item.value)))) return [];
-  // «…и лужения стороны В», а какой конец лудят, карта не говорит: число второго конца — может быть, лужения — остаётся на листе.
-  const only = text.match(TIN_END) && !tinItems(operation).length ? "" : onlyEnd(text), keep = (ends: string[]) => (only ? ends.filter((end) => end === only) : ends);
+  // Допуск шага к каждой длине — только вида «±0,5 мм»: «L зачистки — 5 мм», которым сборщик заполняет «по КД», — слова карты, а не допуск.
+  if (own && !(/^±\s?\d/.test(own) && /мм$/.test(own))) return [];
+  const number = (value: string) => value.match(/^(\d+(?:[.,]\d+)?)(?: ±1)? мм$/)?.[1];
+  // У длины свой допуск («3,2 ±0,2 мм») — он сильнее допуска шага; диапазон с допуском шага не сложить.
+  if (own && layers.some((layer) => layer.items.some((item) => !number(item.value) && !item.value.includes("±")))) return [];
+  const only = onlyEnd(text), keep = (ends: string[]) => (only ? ends.filter((end) => end === only) : ends);
   const rows = layers.flatMap((layer) => [
     ...layer.items.map((item) => ({ ...item, ends: keep(item.ends) })).filter((item) => item.ends.length).map((item): SheetPart => ({
       what: `${layer.label} ${endsOf(operation, item.ends)}${item.labels.length ? ` (${item.labels.join(", ")})` : ""}`,
-      norm: own ? `${item.value.replace(/\s.*$/, "")} ${own.replace(/^±\s+/, "±")}` : item.value, measured: true })),
+      norm: own && number(item.value) ? `${number(item.value)} ${own.replace(/^±\s+/, "±")}` : item.value, measured: true })),
     ...keep(layer.missing).map((end): SheetPart => ({ what: `${layer.label} ${endsOf(operation, [end])}`, norm: "", measured: false })),
   ]);
   // Шаг ручной разделки называет жилы, а карта — только оболочку: зачистка жил — пробел, а не длина оболочки.
@@ -955,11 +954,11 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
   const byName = (what: string) => QUANTITIES.find((quantity) => quantity.what === what)!;
   const strip = byName("Зачистка"), tin = byName("Лужение"), height = byName("Высота обжима"), length = QUANTITIES[0];
   const composed = etkShortSteps(operation, gen).composed;
-  const cutNorm = isCutting(operation) ? cutLengthText(obj(operation.fields)) : "", tinned = tinItems(operation);
+  const cutNorm = isCutting(operation) ? cutLengthText(obj(operation.fields)) : "";
   // Резка коаксиала (`coaxCut`): ступени L1–L3 — в эскизе и программе, поля зачистки у неё нет; «нет в карте» про зачистку было бы неправдой.
   const coaxial = /^coax/i.test(str(operation.type));
   const normOf = (quantity: Quantity): EtkNorm => {
-    const norm = quantity === tin ? plain(tinned.map((item) => itemText(operation, item)).join(", ")) : quantity.norm(operation, gen);
+    const norm = quantity === strip ? stripNorm(operation, true) : quantity.norm(operation, gen);
     return !norm.text && (quantity === length || quantity.what === "Длина отрезка") ? plain(cutNorm) : norm;
   };
 
@@ -998,16 +997,17 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
     if (!row.norm && cutNorm && found.length === 1 && found[0].what === "Длина отрезка") return [{ ...row, what: length.what, norm: cutNorm, measured: true }];
     if (found.includes(strip) && own && !(/^±\s?\d/.test(own) && /мм$/.test(own)) && etkStripKind(operation) !== "wire") {
       // Допуск другого вида («срез экрана — 10–40 мм») — не длина зачистки: слова шага со своей нормой, длины карты — под своими именами.
-      return [{ ...row, what: sentenceCase(text.replace(/[.!]$/, "")), rest: "", norm: [row.norm, stripNorm(operation).text].filter(Boolean).join("; ") }];
+      return [{ ...row, what: sentenceCase(text.replace(/[.!]$/, "")), rest: "", norm: [row.norm, stripNorm(operation, true).text].filter(Boolean).join("; ") }];
     }
     const norms = found.map(normOf);
-    if (!found.includes(strip) && !found.includes(tin) && found.length < 2) return [row];
+    if (!found.includes(strip) && found.length < 2) return [row];
+    // Длины лужения в карте нет, а длина зачистки — не она: шаг, где меряют и лужение, остаётся одной строкой со своими словами.
+    if (found.includes(tin)) return [row];
     // Допуск шага — на одну величину; у нескольких развести его нечем. Чисел нет ни у одной — ссылка или пробел, как у `etkCheckRows`.
     if ((found.length > 1 && own) || norms.every((norm) => !norm.text) || (coaxial && found.includes(strip) && !normOf(strip).text)) return [row];
     return found.flatMap((quantity, at): EtkCheckRow[] => {
       const base = { ...row, tool: found.length > 1 ? toolOf(quantity.tool, row.tool) : row.tool, note: found.length > 1 ? norms[at].note : row.note, rest: at ? "" : row.rest };
-      const parts: SheetPart[] = quantity === strip ? stripRows(operation, text, own)
-        : quantity === tin && !own ? tinned.map((item) => ({ what: `Лужение ${endsOf(operation, item.ends)}`, norm: item.value, measured: true })) : [];
+      const parts = quantity === strip ? stripRows(operation, text, own) : [];
       if (parts.length) return parts.map((part, n) => ({ ...base, ...part, rest: n ? "" : base.rest }));
       return [found.length > 1 ? { ...base, what: quantity.what, norm: norms[at].text, measured: Boolean(norms[at].text) } : base];
     });

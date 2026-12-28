@@ -14,6 +14,7 @@ import {
   ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinkInfo, etkSolderLayoutNote, etkSolderParts, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
   etkHeadChips, type HeadChipGroup, type NumberRow, type StationNumbers,
 } from "./etkStationData";
+import { withStripFacts } from "./etkStrip";
 import { SAFETY_HEAD } from "./TcCardEditForm";
 import { etkConnectorName } from "./etkEndpoint";
 import { countLabel } from "./format";
@@ -237,7 +238,7 @@ export function EtkStationTop({ operation, allOps, document, pfArt, sketch, part
 }) {
   const label = etkOpLabel(operation, allOps, obj(document?.build_config));
   const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document)));
-  const numbers = part === "links" ? { rows: [], matrix: null } : etkStationNumbers(operation);
+  const numbers = part === "links" ? { rows: [], matrix: null } : etkStationNumbers(withStripFacts(operation, document));
   const pins = part === "sketch" ? [] : etkStationPins(operation);
   const groupEnds = part === "sketch" ? [] : etkGroupEnds(operation);
   const connector = etkConnectorName(document, operation);
@@ -289,7 +290,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const safety = str(card?.safety).trim().replace(SAFETY_HEAD, "").trim();
   const generator = etkConfigOp(document)(operation);
   const short = etkShortSteps(operation, generator);
-  const checks = etkSheetCheckRows(operation, undefined, generator);
+  const checks = etkSheetCheckRows(withStripFacts(operation, document), undefined, generator);
   const cardText = etkCardLines(operation).lines.some((line) => !line.lifted);
   const handoff = etkHandoff(operation, document);
   // Экран «У станка» — точное время резки («3,5 с») и «на отрез» / «на партию (по скорости станка)»; печать листа — как была (L17).
@@ -301,7 +302,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const take = takeLine(operation);
   const inputs = list(operation.semis).length + list(operation.components).length;
   const solderMissing = (etkSolderParts(operation)?.parts ?? []).filter((part) => solderGap(part.value));
-  const chips = etkHeadChips(operation);
+  const chips = etkHeadChips(withStripFacts(operation, document));
   const links = <EtkStationTop operation={operation} allOps={allOps} document={document} part="links" />;
   const sketch = <EtkStationTop operation={operation} allOps={allOps} document={document} pfArt={slots.pfArt} sketch={slots.sketch} part="sketch" />;
 

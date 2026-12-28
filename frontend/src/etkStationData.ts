@@ -5,7 +5,7 @@ import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
 import { exactSecondsText, minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
-import { etkStripKind, withStripTolerance } from "./etkStrip";
+import { etkStripKind, stripTolerance } from "./etkStrip";
 import { countLabel, formatNumber, formatQty, unitLabel } from "./format";
 import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
 import { etkSolderLayoutKnown, etkSolderListOnly } from "./etkFigSolder";
@@ -229,15 +229,15 @@ function stationRows(operation: Row): { rows: EndRow[]; matrix: NumberMatrix | n
   // Длина реза — с допуском у каждой длины (модель листа); отдельная строка «Допуск реза» её тогда не повторяет.
   const lengthText = cuts ? etkCutLengthText(obj(operation.fields)) : "";
   const withTolerance = /±|допуск|\(/.test(lengthText);
-  const relabel = (item: EtkParam): EtkParam => {
+  const relabel = (item: EtkParam, end: "A" | "B" = "A"): EtkParam => {
     // Длина разделки — под своим именем и с допуском (etkStrip.ts): у кабеля резка снимает оболочку, а не изоляцию жилы.
     const jacket = item[0] === "Зачистка" && etkStripKind(operation) !== "wire" && !etkCrimpEnds(obj(operation.fields)).some((entry) => entry.strip?.trim());
     if (jacket) return ["Разделка оболочки", item[1], item[2]];
-    if (item[0] === "Зачистка" || item[0] === "Зачистка жил") return [item[0], withStripTolerance(item[1]), item[2]?.map(([sub, value]) => [sub, withStripTolerance(value)])];
+    if (item[0] === "Зачистка" || item[0] === "Зачистка жил") return [item[0], stripTolerance(operation, end, item[1]), item[2]?.map(([sub, value]) => [sub, stripTolerance(operation, end, value)])];
     const label = LABELS[item[0]] ?? item[0];
     return label === "Длина реза" && lengthText && !item[2]?.length ? [label, lengthText] : [label, item[1], item[2]];
   };
-  const sides = params.sides.map((side) => ({ rows: side.items.filter(keep).map(relabel).flatMap((item) => expand(item, side.end, operation)) }));
+  const sides = params.sides.map((side) => ({ rows: side.items.filter(keep).map((item) => relabel(item, side.end)).flatMap((item) => expand(item, side.end, operation)) }));
   // Пайка без контактов в операции — первой строкой и чипом: рисунок с красной строкой у станка стоит ниже шагов.
   const out: EndRow[] = pinoutRows(operation);
   if (sides.length === 2) out.push(...mergeEnds(sides[0].rows, sides[1].rows, operation));
@@ -249,7 +249,7 @@ function stationRows(operation: Row): { rows: EndRow[]; matrix: NumberMatrix | n
     if (end) out.push({ ...row("Зачистка", "", etkEndsLabel(operation, end)), end, sub: "" });
     else if (ends.length) out.push(shared(row("Зачистка", "", ends.map((key) => etkEndLetter(operation, key)).join(" и "))));
   }
-  const common = params.common.filter(keep).filter((item) => !(withTolerance && item[0] === "Допуск реза")).map(relabel);
+  const common = params.common.filter(keep).filter((item) => !(withTolerance && item[0] === "Допуск реза")).map((item) => relabel(item));
   const perWire = common.filter((item) => item[2]?.length);
   common.filter((item) => !item[2]?.length).forEach((item) => out.push(...expand(item, "", operation)));
   let matrix: NumberMatrix | null = null;
