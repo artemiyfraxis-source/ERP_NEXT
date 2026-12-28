@@ -43,6 +43,7 @@ const READERS: Record<string, Array<[code: string, why: string]>> = {
     ["const height = known(entry.crimpHeight), applicator = known(entry.applicator), note = entry.crimpHeightNote", "шаг у станка: ниже `heightText(height, note)`"],
     ["value: known(entry.crimpHeight) ? `${known(entry.crimpHeight)} мм` : \"\", note: entry.crimpHeightNote", "число и пометку проверки вместе ставит `entryNorm` — через `withMark`"],
     ["known(fields.crimpHeight) ? heightText(known(fields.crimpHeight), str(fields.crimpHeightNote))", SHOWN],
+    ["known(what === \"отрыв\" ? entry.pullForce : entry.crimpHeight)", COMPARES],
   ],
   "./etkStoScenes.ts": [["\"4.3.14\": \"crimpHeight\"", PICTURE], ["\"4.4.3.3\": \"crimpHeight\"", PICTURE]],
   "./machineQueueApi.ts": [["crimp_height: string | null;", TYPE]],

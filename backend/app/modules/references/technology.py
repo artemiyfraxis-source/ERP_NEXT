@@ -643,20 +643,35 @@ def _row_gap(records: Iterable[TerminalRecord], read: CellReader) -> str:
     return next((gap for gap in _REASONS if gap in gaps), "")
 
 
+def _range_for(record: TerminalRecord, section: WireSection) -> tuple[bool, str] | None:
+    """(the row's own range holds the wire, that range in words): by gauge when both have one, else by section within 10 %; None — there is nothing to compare."""
+    awg_from, awg_to = _decimal(record.awg_from), _decimal(record.awg_to)
+    mm2_from, mm2_to = _decimal(record.mm2_from), _decimal(record.mm2_to)
+    if section.awg and awg_from and awg_to:
+        low, high = min(awg_from, awg_to), max(awg_from, awg_to)
+        return low <= section.awg <= high, _span_text(high, low, "AWG")
+    if section.mm2 and mm2_from and mm2_to:
+        low, high = min(mm2_from, mm2_to), max(mm2_from, mm2_to)
+        return low * Decimal("0.9") <= section.mm2 <= high * Decimal("1.1"), _span_text(low, high, "мм²")
+    return None
+
+
+def _span_text(first: Decimal, last: Decimal, unit: str) -> str:
+    return f"{'–'.join(dict.fromkeys(_comma(end.normalize()) for end in (first, last)))} {unit}"
+
+
+def outside_range_reason(records: Sequence[TerminalRecord], section: WireSection) -> str:
+    """«провод вне диапазона терминала 1–1,5 мм²»; "" — a row holds the wire, or one has no range to compare it with."""
+    ranges = [_range_for(record, section) for record in records]
+    if not ranges or any(own is None or own[0] for own in ranges):
+        return ""
+    return f"провод вне диапазона терминала {', '.join(dict.fromkeys(own[1] for own in ranges if own))}"
+
+
 def terminal_record_for_section(
     records: Iterable[TerminalRecord], section: WireSection,
 ) -> TerminalRecord | None:
-    compatible = []
-    for record in records:
-        awg_from, awg_to = _decimal(record.awg_from), _decimal(record.awg_to)
-        mm2_from, mm2_to = _decimal(record.mm2_from), _decimal(record.mm2_to)
-        fits = False
-        if section.awg and awg_from and awg_to:
-            fits = min(awg_from, awg_to) <= section.awg <= max(awg_from, awg_to)
-        elif section.mm2 and mm2_from and mm2_to:
-            fits = min(mm2_from, mm2_to) * Decimal("0.9") <= section.mm2 <= max(mm2_from, mm2_to) * Decimal("1.1")
-        if fits:
-            compatible.append(record)
+    compatible = [record for record in records if (own := _range_for(record, section)) and own[0]]
     exact = next((
         record for record in compatible
         if (_decimal(record.awg_from) and _decimal(record.awg_from) == _decimal(record.awg_to))
@@ -815,8 +830,11 @@ class TerminalSectionResolution:
     pull_own_awg: int = 0
     # Several wires in one contact, and no entry of the base names them: the height is that of their copper together, mm² («1,04»).
     summed: str = ""
-    # Why the base's cells give this wire nothing (`cell_gap`). A reason and a number never leave together, whoever makes the object (`__post_init__`).
+    # Why the base gives this wire nothing (`cell_gap`, `too_thick_reason`). A reason and a number never leave together, whoever makes the object (`__post_init__`).
     gap: str = ""
+    # The wire is outside the terminal's own range (`outside_range_reason`): told by the lookup of the generator's form only. The card says «нет нормы терминала …» without it —
+    # another text there would re-issue cards for words alone.
+    outside: str = ""
 
     def __post_init__(self) -> None:
         if self.gap:
@@ -864,6 +882,13 @@ CALCULATED_HEIGHT_FACTOR = Decimal("1.10")
 # thinnest section's height −10 %; a wire below this share of the thinnest section's copper has no norm.
 THINNER_HEIGHT_FACTOR = Decimal("0.90")
 THINNER_MIN_RATIO = Decimal("0.7")
+# How much thicker than the last wire of the table a wire may be and still take the «+10 %» height. Owner 28.12.2026: «не более 2 шагов по авг у больших и не больше
+# 1 шага у маленьких». A step is one size of the even gauge row 22 → 20 → 18 → 16 → 14; the coordinator's reading of «большой»: the table of the contact ends at 18 AWG
+# (0,75 мм²) or thicker.
+AWG_PER_STEP = 2
+LARGE_CONTACT_AWG = 18
+LARGE_CONTACT_STEPS = 2
+SMALL_CONTACT_STEPS = 1
 _HEIGHT_NUMBER = r"\d+(?:[.,]\d+)?"
 _HEIGHT_VALUE = re.compile(rf"^\s*({_HEIGHT_NUMBER})\s*(?:([-–—]|±)\s*({_HEIGHT_NUMBER}))?\s*(?:мм)?\s*$", re.IGNORECASE)
 
@@ -879,6 +904,16 @@ def calculated_height_note(height_from: str, thinner: bool = False) -> str:
 
 def summed_height_note(copper: str) -> str:
     return f"{SUMMED_MARK} {copper} мм² — подтвердить на пробных образцах"
+
+
+def too_thick_reason(thickest: int, awg: int) -> str:
+    """Why a wire of `awg` gets no «+10 %» height on a contact whose table ends at `thickest` AWG; "" — it is within the limit."""
+    limit = LARGE_CONTACT_STEPS if thickest <= LARGE_CONTACT_AWG else SMALL_CONTACT_STEPS
+    steps = Decimal(thickest - awg) / AWG_PER_STEP
+    if steps <= limit:
+        return ""
+    word = "шага" if steps < 5 or steps != steps.to_integral() else "шагов"  # past the limit it is 1,5 at least, and no gauge is 21 steps away
+    return f"провод толще последнего в таблице контакта ({thickest} AWG) на {_comma(steps)} {word} по AWG, допустимо не больше {limit}"
 
 
 def calculated_pull_note(maker: str) -> str:
@@ -986,11 +1021,13 @@ def _calculated(
     section: WireSection, read: CellReader,
 ) -> TerminalSectionResolution:
     """A section the maker's table has no norm for: thicker than the table (or thinner by at most 30 % of copper) — the calculated height and, when the
-    table states none either, the section's pull-off force of other contacts. Otherwise `item` unchanged."""
+    table states none either, the section's pull-off force of other contacts; a wire too thick for that — the reason instead (`too_thick_reason`). Otherwise `item` unchanged."""
     nearest = _nearest_table_height(candidates, section, read)
     height = scaled_crimp_height(nearest[1], THINNER_HEIGHT_FACTOR if nearest[2] else CALCULATED_HEIGHT_FACTOR) if nearest else ""
     if not height:
         return item
+    if not nearest[2] and (reason := too_thick_reason(nearest[0], section.awg)):
+        return replace(item, gap=reason)
     pull = None if item.pull_force else section_pull_force(records, candidates, section.awg, read)
     own_awg = 0
     if nearest[2] and not item.pull_force:
@@ -1154,6 +1191,8 @@ def resolve_terminal(
             # A norm is calculated from every row of the contact: one that is not for one wire among them, and there is none (coordinator 25.12.2026).
             gap = _row_gap(candidates, read)
             item = replace(item, gap=gap) if gap else _calculated(item, records, candidates, section, read)
+            if not item.gap and not item.calculated:
+                item = replace(item, outside=outside_range_reason(candidates, section))
         resolved.append(item)
 
     found = [item for item in resolved if item.found or item.calculated]
@@ -1839,6 +1878,32 @@ _CABLE_OUTER = re.compile(rf"({_CABLE_NUMBER})(?:\s*[×xх*]\s*({_CABLE_NUMBER})
 _DATASHEET_MINUS = re.compile(r"^\s*[−–]\s?(?=[0-9])")
 
 
+# The numbers of «Экономика» on an equipment card (REF-W19): the start of the sheet header → its title. A cell keeps the text it is given («900 000,00» with the digit groups of
+# the sheet); «Потребление» holds «~1000» and «400, 750» in the base. «Стоимость 1 сек. …» and «Срок окупаемости» are computed by the sheet, not checked.
+EQUIPMENT_NUMBERS = (("потребление", "Потребление"), ("коэффициент", "Коэффициент"), ("кол-во сек", "Кол-во сек. работы"), ("стоимость", "Стоимость"))
+_EQUIPMENT_TABS = frozenset({"ob", "ob_measuring", "ob_support", "ob_applicators", "ob_dies", "ob_tools"})  # `domain.EQUIPMENT_TABS` by value
+
+
+def _equipment_number_title(name: str) -> str | None:
+    header = re.sub(r"\s+", " ", str(name or "").casefold()).strip()
+    if header.startswith("стоимость 1 сек"):
+        return None
+    return next((title for start, title in EQUIPMENT_NUMBERS if header.startswith(start)), None)
+
+
+def _equipment_problems(before: Mapping[str, str], after: Mapping[str, str]) -> list[str]:
+    """A reason per changed cell of `EQUIPMENT_NUMBERS` that is not a number ≥ 0."""
+    problems = []
+    for name, value in after.items():
+        text = str(value or "").strip()
+        if not text or text == str(before.get(name) or "").strip() or (title := _equipment_number_title(name)) is None:
+            continue
+        parts = [part.lstrip("~≈ ") for part in re.split(r"[,;/]\s+", text)] if title == "Потребление" else [text]
+        if any(parse_decimal(part) is None or part.lstrip().startswith("-") for part in parts):
+            problems.append(f"{title}: укажите {NUMBER_EXPECTED[NON_NEGATIVE]} или оставьте пустым, а не «{text}»")
+    return problems
+
+
 def _above_zero(number: str) -> bool:
     return float(number.replace(",", ".")) > 0
 
@@ -1909,8 +1974,9 @@ def checked_numbers(tab: str, before: Mapping[str, str], after: Mapping[str, str
     """The numbers of a write: each field of `NUMBER_FIELDS[tab]` (БД.ОП: `OPERATION_NUMBERS`) changed from `before` to
     `after` must be empty or a number of its kind — one reason per field, naming it and the expected form. Returns
     `after` with the changed numbers written the sheets' way (`_comma_text`) and the reasons. A cable base: the reasons
-    of its own rules (`CABLE_NUMBERS`), a changed temperature written with a plain «-»."""
-    written, problems = _cable_numbers(before, after) if tab in _CABLE_NUMBER_TABS else ({}, [])
+    of its own rules (`CABLE_NUMBERS`), a changed temperature written with a plain «-». An equipment base:
+    `EQUIPMENT_NUMBERS`, nothing rewritten."""
+    written, problems = _cable_numbers(before, after) if tab in _CABLE_NUMBER_TABS else ({}, _equipment_problems(before, after) if tab in _EQUIPMENT_TABS else [])
     fields = {**after, **written}
     for title, names, kind in _number_groups(tab, after):
         changed = [name for name in names

@@ -15,7 +15,7 @@ import re
 
 import pytest
 
-from app.modules.references.technology import FOR_SEVERAL, UNKNOWN_WORDS, UNREAD, TerminalRecord
+from app.modules.references.technology import FOR_SEVERAL, UNKNOWN_WORDS, UNREAD, TerminalRecord, too_thick_reason
 from app.modules.techcards.etk_builder import build_etk
 from app.modules.techcards.operation_cards import parse_operation_library
 from app.workflows.techcard_build import enrich_terminal_norms
@@ -88,9 +88,9 @@ def test_the_card_says_the_reason_and_shows_no_number_of_either_cell(place, cell
         assert [text for text in document["warnings"] if "терминала" in text] == [f"Операция 1 (PRS_TERMINAL_auto): нет нормы терминала T-1 для {section}: {reason}"]
 
 
-@pytest.mark.parametrize(("low", "wire", "force"), [("", "UL1007 22 AWG", "72,9"), ("61,5", "UL1007 22 AWG", "61,5–72,9"), ("", "UL1007 16 AWG", ""), ("61,5", "UL1007 16 AWG", "61,5")])
+@pytest.mark.parametrize(("low", "wire", "force"), [("", "UL1007 22 AWG", "72,9"), ("61,5", "UL1007 22 AWG", "61,5–72,9"), ("", "UL1007 16 AWG", ""), ("61,5", "UL1007 16 AWG", "")])
 def test_the_upper_force_of_a_card_is_that_of_its_wire(low, wire, force):
-    """«Усилие до» by sizes: the sheet and its steps had the whole list, for a wire outside the row as well (second review of #1691)."""
+    """«Усилие до» by sizes: the sheet and its steps had the whole list, for a wire outside the row as well (second review of #1691). A wire too thick for the contact has no force either."""
     document = _document([replace(CLEAN, pull_force_min=low, pull_force_max="24 AWG: 71,3; 22 AWG: 72,9"), OTHER], _operation("prsTerm", wire))
     fields = document["operations"][0]["fields"]
     assert (fields["pullForce"], _checks(document)[1], "71,3" in _shown(document)) == (force, f"{force} Н".strip(), False)
@@ -129,6 +129,28 @@ def test_no_norm_is_calculated_from_another_row_that_is_not_for_one_wire():
     own = TerminalRecord(article="T-3", maker="JST", applicator="A7", mm2_from="0,2", mm2_to="0,5", crimp_height="24 AWG: 0,80")
     for other, height, answer in (("22 AWG: 1,10 (2 провода)", "", FOR_SEVERAL), ("22 AWG: 1,10", "1,21", "расчётная")):
         assert _answer([own, replace(own, mm2_from="", mm2_to="", crimp_height=other), OTHER], "НВ4 0,5", article="T-3")[::2] == (height, answer)
+    # The own row alone: 24 → 20 AWG is two steps on a small contact — no «0,88» any more, though the row's own range holds 0,5 мм² (owner 28.12.2026).
+    assert _answer([own, OTHER], "НВ4 0,5", article="T-3") == ("", "", too_thick_reason(24, 20).rpartition(": ")[2])
+
+
+@pytest.mark.parametrize(("wire", "section", "steps"), [("НВ4 0,75", "0,75 мм² (18 AWG)", "2 шага"), ("UL1007 14 AWG", "14 AWG", "4 шага")])
+def test_a_wire_too_thick_for_the_contact_is_built_with_the_reason_and_no_number(wire, section, steps):
+    """Owner 28.12.2026 («не более 2 шагов по авг у больших и не больше 1 шага у маленьких»): the card is built, the warning says why there is no norm, the sheet shows «не задано»."""
+    reason = f"провод толще последнего в таблице контакта (22 AWG) на {steps} по AWG, допустимо не больше 1"
+    document = _document([CLEAN, OTHER], _operation("prsTerm", wire))
+    fields = document["operations"][0]["fields"]
+    assert (fields["crimpHeight"], fields["pullForce"], fields["applicator"], _checks(document)) == ("", "", "A7", ["", "Н"])
+    assert fields["crimpBySection"] == [{"section": section, "crimpHeight": "", "pullForce": "", "applicator": "", "rangeOnly": False, "found": False, "wires": [wire], "strip": "", "gap": reason}]
+    assert "расчётная" not in _shown(document) and "63,7" not in _shown(document)
+    assert [text for text in document["warnings"] if "терминала" in text] == [f"Операция 1 (PRS_TERMINAL_auto): нет нормы терминала T-1 для {section}: {reason}"]
+
+
+def test_the_card_says_nothing_new_of_a_wire_that_is_merely_out_of_range():
+    """Its range is told by the lookup of the form alone (`outside_range_reason`): another text in the warning would re-issue cards for words."""
+    document = _document([CLEAN, OTHER], _operation("prsTerm", "UL1007 32 AWG"))
+    [row] = document["operations"][0]["fields"]["crimpBySection"]
+    assert set(row) == {"section", "crimpHeight", "pullForce", "applicator", "rangeOnly", "found", "wires", "strip"}
+    assert [text for text in document["warnings"] if "терминала" in text] == ["Операция 1 (PRS_TERMINAL_auto): нет нормы терминала T-1 для 32 AWG"]
 
 
 def _answer(records, wire: str, article: str = "T-1") -> tuple[str, str, str]:

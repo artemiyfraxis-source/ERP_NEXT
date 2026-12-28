@@ -33,7 +33,7 @@ import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { PfWorkerStrip } from "./PfWorkerStrip";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
-import { equipmentLine } from "./etkStationData";
+import { ETK_GAP, applicatorLines, equipmentLine, etkSolderParts } from "./etkStationData";
 import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
 import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
@@ -56,7 +56,7 @@ import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkHeadMenu, EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
-import { EtkOperationStation, EtkStationTop, type EtkStationSlots } from "./EtkOperationStation";
+import { EtkOperationStation, EtkStationTop, SolderLine, type EtkStationSlots } from "./EtkOperationStation";
 import { etkConnectorShown, etkEndLetter } from "./etkEndLetter";
 import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
@@ -86,6 +86,7 @@ type EtkMark = { target?: string; text?: string; material?: string; place?: stri
 type EtkTool = {
   section?: string; number?: string; name?: string; inventory_number?: string; program?: string;
   parameters?: string; norm?: string; unit?: string;
+  /** Только для показа: чего в карте нет у этой строки («нет в карте» у аппликатора). */ missing?: string;
 };
 type EtkOperation = {
   position?: number;
@@ -237,39 +238,47 @@ function ProductText({ text }: { text: string }) {
     <span key={index} className="etk-prod-line">{part}{index < parts.length - 1 ? "; " : ""}</span>)}</span>;
 }
 
-/** «Что взять / Сколько / Откуда»: сначала полуфабрикаты с прошлой операции (название — то же, что в её «Результате»),
- *  потом комплектующие с артикулом; у каждой строки видно, откуда брать. */
-function PickList({ semis, parts, fields, semiFrom, route = null, letters }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string; route?: EtkRoute | null;
+/** «Вход» таблицей во всю ширину блока, одно значение — одна клетка (28.12.2026): Что взять · Наименование · Для (конец и провод
+ *  контакта) · Аналог вместо (артикул по КД) · ГРН · Сколько · Откуда. Сначала полуфабрикаты с прошлой операции (название — то же, что в её
+ *  «Результате», с пометкой «ПФ»), потом комплектующие. Колонка, пустая во всех строках, не показывается; узкий блок (телефон) —
+ *  карточка на строку, подписи — `data-label`. */
+function PickList({ semis = [], parts = [], fields, semiFrom, route = null, letters }: { semis?: EtkRow[]; parts?: EtkRow[]; fields?: unknown; semiFrom: string; route?: EtkRoute | null;
   /** Операция: буква конца в строке контакта (`etkEndLetter`). */ letters?: unknown }) {
   const crimp = fields && typeof fields === "object" ? fields as Record<string, unknown> : {};
-  return <table className="etk-pick" aria-label="Что взять">
-    <thead><tr><th>Что взять</th><th className="num">Сколько</th><th>Откуда</th></tr></thead>
+  const rows = parts.map((row) => ({ row, name: row.art ? row.name ?? "" : "", specs: etkContactSpecs(crimp, row.art, letters) }));
+  const names = rows.some((item) => item.name && item.name !== item.row.art), specs = rows.some((item) => item.specs.length), kd = rows.some((item) => item.row.kd), grn = rows.some((item) => item.row.grn);
+  const cell = (show: boolean, label: string, className: string, value: ReactNode) => show
+    && <td className={value ? className : `${className} etk-pick-none`} data-label={label || undefined}>{value || "—"}</td>;
+  const sources = etkSourceLines(semiFrom);
+  // Телефон: источник, общий для соседних строк, — один раз подписью над первой из них (`data-source`), не в каждой карточке.
+  const froms = parts.map(etkPartSource), shared = (index: number) => froms[index] === froms[index - 1] || froms[index] === froms[index + 1];
+  return <div className="etk-pick-box"><table className="etk-pick" aria-label="Что взять">
+    <thead><tr><th scope="col">Что взять</th>{names && <th scope="col">Наименование</th>}{specs && <th scope="col">Для</th>}{kd && <th scope="col" title="Артикул по КД, вместо которого взят аналог">Аналог вместо</th>}{grn && <th scope="col">ГРН</th>}
+      <th scope="col" className="num">Сколько</th><th scope="col">Откуда</th></tr></thead>
     <tbody>
-      {(semis ?? []).map((row, index) => {
+      {semis.map((row, index) => {
         // Один ПФ-источник на строку входа; если число строк и источников не сошлось — все источники столбиком.
         const name = row.name || row.art || "—";
-        const sources = etkSourceLines(semiFrom);
         // Строка с `source` от сервера («ПФ 1.2», «операция 09») — её собственный источник (метка уровня — номером ПФ);
         // иначе общая строка схемы.
-        const own = row.source?.trim() ? [pfSourceText(row.source.trim(), route)] : sources.length === (semis ?? []).length ? [sources[index]] : sources;
+        const own = row.source?.trim() ? [pfSourceText(row.source.trim(), route)] : sources.length === semis.length ? [sources[index]] : sources;
         return <tr key={`semi:${row.name || row.art}:${index}`} className="etk-pick-semi">
-          <td><b className="etk-pick-name" title={name}>{name}</b><small>полуфабрикат</small></td>
+          <td className="etk-pick-what" colSpan={1 + [names, specs, kd, grn].filter(Boolean).length}><abbr className="etk-pick-pf" title="полуфабрикат">ПФ</abbr>{" "}<span className="etk-pick-name" title={name}>{name}</span></td>
           <td className="num">{quantity(row) || "—"}</td>
           <td className="etk-pick-from">{own.map((line) => <span key={line} className="etk-pick-src">{line}</span>)}</td>
         </tr>;
       })}
-      {(parts ?? []).map((row, index) => <tr key={`part:${row.art || row.name}:${index}`}>
-        <td>
-          <b>{row.art || row.name || "—"}</b>
-          {row.kd && <small>по КД: {row.kd}, аналог</small>}
-          {row.art && row.name && <small>{row.name}</small>}{row.grn && <small>ГРН {row.grn}</small>}
-          {etkContactSpecs(crimp, row.art, letters).map((spec) => <small key={spec} className="etk-spec"><MarkMissing text={spec} /></small>)}
-        </td>
+      {rows.map(({ row, name, specs: own }, index) => <tr key={`part:${row.art || row.name}:${index}`} data-source={shared(index) && froms[index] !== froms[index - 1] ? froms[index] : undefined}>
+        <td className="etk-pick-what"><b>{row.art || row.name || "—"}</b></td>
+        {cell(names, "", "etk-pick-title", name === row.art ? "" : name)}
+        {cell(specs, "Для", "etk-pick-for", own.length > 0 && own.map((spec) => <span key={spec} className="etk-spec"><MarkMissing text={spec} /></span>))}
+        {cell(kd, "Аналог вместо", "etk-pick-kd", row.kd)}
+        {cell(grn, "ГРН", "etk-pick-grn", row.grn && row.grn.split(/,\s+/).map((lot) => <span key={lot}>{lot}</span>))}
         <td className="num">{quantity(row) || "—"}</td>
-        <td className="etk-pick-from">{etkPartSource(row)}</td>
+        <td className={shared(index) ? "etk-pick-from etk-pick-same" : "etk-pick-from"}>{froms[index]}</td>
       </tr>)}
     </tbody>
-  </table>;
+  </table></div>;
 }
 
 function minutes(value: string | undefined): number {
@@ -525,6 +534,18 @@ function ShrinkPanel({ operation }: { operation: Record<string, unknown> }) {
   </div>;
 }
 
+/** Оснастка листа «У станка»: строки карты и аппликаторы операции, которых в карте строкой нет, — раскрытый блок называет всё, что
+ *  называет его свёрнутая строка (`equipmentLine`). */
+function withApplicators(operation: EtkOperation): EtkTool[] {
+  const tooling = operation.card?.tooling ?? [], raw = operation as Record<string, unknown>;
+  const listed = tooling.filter((tool) => tool.section === "Оборудование");
+  // Код целиком: «A1» — не «A14» и не часть «S10/A1».
+  const words = (text: string) => ` ${text.replace(/[|,;()«»]+/g, " ").replace(/\s+/g, " ").trim()} `;
+  const extra = applicatorLines(raw).filter((item) => item.gap || !tooling.some((tool) => words(tool.name ?? "").includes(words(item.name.replace(/^аппликатор\s+/, "")))));
+  return [...tooling, ...extra.map((item, index) => ({ section: "Оборудование", number: String(listed.length + index + 1),
+    name: `А${item.name.slice(1)}`, missing: item.gap ? ETK_GAP : undefined }))];
+}
+
 /** Блоки полной карточки, которые лист «У станка» держит свёрнутыми (EtkOperationStation): вход, оснастка целиком,
  *  типовые дефекты, результат — те же компоненты, что у «Полного по СТО», чтобы ничего из карточки не потерялось. */
 function stationSlots({ operation, number, batch, route, units, setupUnits }: {
@@ -538,17 +559,18 @@ function stationSlots({ operation, number, batch, route, units, setupUnits }: {
   const position = operation.position || number;
   const hasInput = Boolean(operation.components?.length || operation.semis?.length);
   const hasTooling = Boolean(operation.card?.tooling?.length || units?.some((item) => item.etk_position === position)
-    || setupUnits?.some((item) => item.etk_position === position) || shrinkRequirementLines(raw).length || equipmentLine(raw).length);
+    || setupUnits?.some((item) => item.etk_position === position) || shrinkRequirementLines(raw).length || equipmentLine(raw).length || etkSolderParts(raw));
   return {
     input: hasInput || installMarks ? <>
       {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} letters={raw} semiFrom={etkSemiSource(route, position)} route={route} />}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
     </> : undefined,
-    // Нет ни строк оснастки, ни оборудования, ни режима усадки — блока «Оснастка» нет вовсе (ручные операции), а не пустой заголовок.
+    // Нет ни строк оснастки, ни оборудования, ни режима усадки или пайки — блока «Оснастка» нет вовсе (ручные операции), а не пустой заголовок.
     tooling: hasTooling ? <>
+      <SolderLine operation={raw} />
       <ShrinkPanel operation={raw} />
-      <ToolingBySection tooling={operation.card?.tooling ?? []} fixed unit={units?.find((item) => item.etk_position === position)}
-        poolUnits={setupUnits?.filter((item) => item.etk_position === position)} />
+      <div className="etk-st-tools"><ToolingBySection tooling={withApplicators(operation)} fixed unit={units?.find((item) => item.etk_position === position)}
+        poolUnits={setupUnits?.filter((item) => item.etk_position === position)} /></div>
     </> : undefined,
     defects: operation.card?.defects ? <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} /> : null,
     result: labelResult || resultMarks.length || operation.result?.length || operation.time?.length ? <>
@@ -670,7 +692,6 @@ function toolSub(tool: EtkTool): string {
   return [
     tool.program && tool.program !== "-" ? `прогр. ${tool.program}` : "",
     tool.parameters || "",
-    tool.norm ? `${tool.norm}${tool.unit ? ` ${tool.unit}` : ""}` : "",
   ].filter(Boolean).join(" · ");
 }
 
@@ -736,7 +757,7 @@ function toolTitle(tool: EtkTool, unit?: EtkSetupUnit, poolUnits?: EtkSetupUnit[
   if (parts) return <>{parts.main} · налажены:{parts.units.map((number) => <span key={number} className="tr-inv">{number}</span>)}
     {parts.tail && ` · ${parts.tail}`}</>;
   return setupUnitLabel(tool.name, tool.inventory_number, unit)
-    ?? <>{tool.name}{tool.inventory_number && <span className="tr-inv">{tool.inventory_number}</span>}</>;
+    ?? <>{tool.name?.replace(/\s*\|\s*/g, " — ")}{tool.inventory_number && <span className="tr-inv">{tool.inventory_number}</span>}</>;
 }
 
 export function ToolingBySection({ tooling, fixed = false, unit, poolUnits }: { tooling: EtkTool[]; fixed?: boolean; unit?: EtkSetupUnit; poolUnits?: EtkSetupUnit[] }) {
@@ -744,13 +765,14 @@ export function ToolingBySection({ tooling, fixed = false, unit, poolUnits }: { 
   const sections = toolingSections([...(fixed ? ETK_TOOLING_SECTIONS : []), ...tooling.map((tool) => tool.section || "")]);
   return <div className="tr-tooling">{sections.map((section) => {
     const tools = tooling.filter((tool) => (tool.section || "") === section);
-    return <div className="tr-sec" key={section}>
+    return <div className={tools.length ? "tr-sec" : "tr-sec tr-sec-none"} key={section}>
       {section && <div className="tr-sec-h">{section}</div>}
       {!tools.length && <div className="tr-none">нет</div>}
       {tools.map((tool, index) => <div className="tr-tool" key={`${section}:${index}`}>
         <span className="tr-n">{tool.number}</span>
-        <span>{toolTitle(tool, unit, poolUnits)}
+        <span>{toolTitle(tool, unit, poolUnits)}{tool.missing && <> — <span className="etk-st-gap">{tool.missing}</span></>}
           {toolSub(tool) && <small>{toolSub(tool)}</small>}</span>
+        {tool.norm && <b className="tr-norm">{formatQty(tool.norm, tool.unit, { digits: 12 })}</b>}
       </div>)}
     </div>;
   })}</div>;
