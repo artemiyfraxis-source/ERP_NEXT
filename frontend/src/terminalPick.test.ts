@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
+import { terminalKey } from "./terminalKey";
 import { housingSeries, latinArt, pairsFromSeries, pickTerminals, pinCountFromArt } from "./terminalPick";
 import { addEndpoint, initState, makeGen, updateEndpoint, type Comp, type GenData } from "./tcGenLogic";
 
@@ -32,13 +33,13 @@ it("the connector base's housing → terminal pairs decide first", () => {
   const S = initState(D);
   const ep = S.endpoints[0];
   const with_ = { ...S, endpoints: S.endpoints.map((e) => (e.id === ep.id ? { ...e, connId: "x" } : e)) };
-  expect(pickTerminals(makeGen(D, with_), with_, { XHP4: ["SXH001TP06"] })[ep.id]).toBe("t1");
+  expect(pickTerminals(makeGen(D, with_), with_, { XHP4: [terminalKey("SXH-001T-P0.6")] })[ep.id]).toBe("t1");
 });
 
 it("reads the pairs from a connector-series answer: the housing's own terminals, else its series' terminals and contacts", () => {
   const answer = { match: { series: "jst-sm", housing: {} }, series: [{ id: "jst-sm", terminals: [{ article: "SYM-001T-P0.6" }], contacts: [{ article: "SHF-001T-0.8BS", wire: "" }] }] };
-  expect(pairsFromSeries("SMR-02V-B", answer)).toEqual(["SYM001TP06", "SHF001T08BS"]);
-  expect(pairsFromSeries("SMR-02V-B", { match: { series: "jst-sm", terminals: ["SYM-001T-P0.6"] }, series: [] })).toEqual(["SYM001TP06"]);
+  expect(pairsFromSeries("SMR-02V-B", answer)).toEqual(["SYM-001T-P0.6", "SHF-001T-0.8BS"].map(terminalKey));
+  expect(pairsFromSeries("SMR-02V-B", { match: { series: "jst-sm", terminals: ["SYM-001T-P0.6"] }, series: [] })).toEqual([terminalKey("SYM-001T-P0.6")]);
   expect(pairsFromSeries("X", { match: null })).toEqual([]);
   expect(pairsFromSeries("X", "garbage")).toEqual([]);
 });

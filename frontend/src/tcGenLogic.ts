@@ -20,6 +20,7 @@ import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCo
 import { bundleDiaMm, WIRE_MARK_TUBE_MARGIN_MM, laserMarkOf, laserPrintedKey, markerTubeName, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
 import { rowsForSection, rowSizes, sectionOf, wireRowFinder, type Section } from "./terSection";
+import { TERMINAL_KEY_MIN, terminalKey } from "./terminalKey";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, longNoNorm_, lengthUsable_, TUT_LONG_CODE_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
@@ -1413,9 +1414,9 @@ export function normalizeArt_(art: string) {
 /** Строки базы с тем же артикулом, что у найденной (`found` — по тексту `asked`): записан буква в букву, регистр не в счёт, — на катушке или россыпью, смотря что назвал
  *  состав (слово изготовителя впереди не мешает). Так один артикул понимает и сервер (`find_terminal_records`). Архивные — только когда действующих нет. */
 function sameArticle_<T extends TerRec>(rows: readonly T[], found: T, asked: string): T[] {
-  const plain = (art: string) => art.toLowerCase().trim(), want = normalizeArt_(asked);
-  const own = [found.article, found.articleBag].filter((art): art is string => !!normalizeArt_(art || ""));
-  const name = plain(own.find((art) => normalizeArt_(art) === want) ?? own.find((art) => want.endsWith(normalizeArt_(art))) ?? own[0] ?? "");
+  const plain = (art: string) => art.toLowerCase().trim(), want = terminalKey(asked);
+  const own = [found.article, found.articleBag].filter((art): art is string => !!terminalKey(art));
+  const name = plain(own.find((art) => terminalKey(art) === want) ?? own.find((art) => want.endsWith(terminalKey(art))) ?? own[0] ?? "");
   const same = rows.filter((row) => [row.article, row.articleBag].some((art) => !!art && plain(art) === name)), live = same.filter((row) => !row.archived);
   return live.length ? live : same;
 }
@@ -1810,23 +1811,23 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   function findTerRecord_(art: string | undefined): TerRec | null {
     if (!art) return null;
     const records = D.terRecords || [];
-    // REEL or BAG article of one row (owner 12.10.2026); the stored spelling is kept, the match ignores it.
-    const articles = (r: TerRec) => [r.article, r.articleBag].filter((a): a is string => !!a);
+    // REEL or BAG article of one row (owner 12.10.2026); the stored spelling is kept, the match ignores it: the key is the server's (terminalKey.ts), and like there a live
+    // row goes before an archived one.
+    const first = (same: (article: string) => boolean): TerRec | undefined => {
+      const rows = records.filter((r) => [r.article, r.articleBag].some((a) => !!a && same(a)));
+      return rows.find((r) => !r.archived) ?? rows[0];
+    };
+    const byKey = (key: string) => (key.length >= TERMINAL_KEY_MIN ? first((a) => terminalKey(a) === key) : undefined);
     const exact = String(art).toLowerCase().trim();
-    const norm = normalizeArt_(art);
-    let found = records.find((r) => articles(r).some((a) => a.toLowerCase().trim() === exact));
-    if (!found && norm.length >= 3) found = records.find((r) => articles(r).some((a) => normalizeArt_(a) === norm));
+    let found = first((a) => a.toLowerCase().trim() === exact) ?? byKey(terminalKey(art));
     if (!found) {
       const words = String(art).trim().split(/\s+/);
-      if (words.length > 1) {
-        const normNoMfr = normalizeArt_(words.slice(1).join(" "));
-        if (normNoMfr.length >= 3) found = records.find((r) => articles(r).some((a) => normalizeArt_(a) === normNoMfr));
-      }
+      if (words.length > 1) found = byKey(terminalKey(words.slice(1).join(" ")));
     }
     if (!found && /\(\s*n\s*\)\s*$/i.test(art)) {
       // JST documents (N) on this contact as a reel quantity change only: https://www.jst.com/resources/faq/
-      const base = normalizeArt_(String(art).trim().replace(/^JST\s+/i, "").replace(/\(\s*n\s*\)\s*$/i, ""));
-      if (base === "sym001tp06") found = records.find((r) => articles(r).some((a) => normalizeArt_(a) === base));
+      const base = terminalKey(String(art).trim().replace(/^JST\s+/i, "").replace(/\(\s*n\s*\)\s*$/i, ""));
+      if (base === terminalKey("SYM-001T-P0.6")) found = byKey(base);
     }
     return found || null;
   }
