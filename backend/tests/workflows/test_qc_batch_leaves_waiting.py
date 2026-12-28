@@ -441,6 +441,50 @@ def test_the_batch_passport_prints_itself_once_when_nothing_waits(otk):  # noqa:
     assert len(batch_jobs()) == 3
 
 
+@pytest.mark.parametrize("words", ["Принято партией ОТК", "Принято партией ОТК: остальные позже", "Принято партией ОТК, ждут замера 2"])
+def test_the_words_of_the_reason_decide_neither_the_boxes_nor_the_passport(otk, words):  # noqa: F811
+    """Причина приёмки — для людей: какими словами её ни напиши, коробки и паспорт партии ждут остальных по журналу."""
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    batch_jobs = lambda: [job for job in _jobs(sessions) if (job.idempotency_key or "").startswith("batch:")]  # noqa: E731
+    _as(QUALITY)
+    task = _coax_task(client, "reason-1", quantity=4)
+    boxes = [_hand(task, 2), _hand(task, 2, 1)]
+    analyser = _instrument(client)
+    for position in (1, 3):
+        _measure(client, task, analyser, position, GOOD)
+    window = _window(client, task)
+    ids = [item["serial_id"] for item in window["items"]]
+    assert _post(client, task, window["task"]["version"], waiting=[ids[1], ids[3]]).json()["accepted"] == 2
+    with app.state.production_uow_factory() as uow:
+        for row in uow.session.scalars(select(ProductionQcReviewRow)):
+            row.reason = words
+        uow.session.commit()
+
+    def rework(serial_id):
+        sent = client.post(f"/api/production/qc/items/{serial_id}/decision", json={"version": 0, "decision": "rework", "reason": "Перепаять"})
+        assert sent.status_code == 200, sent.text
+
+    rework(ids[1])
+    assert _boxes_state(boxes) == [None, None] and batch_jobs() == []   # четвёртое ещё ждёт
+    rework(ids[3])
+    assert _boxes_state(boxes) == [(2, 0), None] and len(batch_jobs()) == 1
+
+
+def test_a_press_that_leaves_nobody_closes_the_boxes_and_writes_no_waiting(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _coax_task(client, "reason-2", quantity=4)
+    boxes = [_hand(task, 2), _hand(task, 2, 1)]
+    analyser = _instrument(client)
+    for position in range(1, 5):
+        _measure(client, task, analyser, position, GOOD)
+    # Полная партия (никто не ждёт) — журнал без `waiting`, коробки закрыты сразу.
+    assert _post(client, task, _window(client, task)["task"]["version"], waiting=[]).json()["accepted"] == 4
+    assert _boxes_state(boxes) == [(2, 0), (2, 0)]
+    assert all("waiting" not in details for _id, details in _audit("production.qc_item_accepted_by_batch"))
+
+
 def test_the_items_registry_names_a_started_check_with_the_same_words(production_api):  # noqa: F811
     client, _ = production_api
     task, _box, _analyser = _batch(client, "words-1", ["не мерили", "годен", "не мерили"])

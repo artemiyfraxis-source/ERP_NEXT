@@ -66,6 +66,9 @@ _PLUS_AND_MINUS = re.compile(_NUM + r"\s*\+\s*" + _SIGNED + r"\s*/\s*[-−–]\s
 _FROM_TO = re.compile(r"(?<![0-9.,-])от\s+" + _SIGNED + r"\s+до\s+" + _SIGNED + r"(?:\s*мм)?\s*$")
 _RANGE = re.compile(r"(?<![0-9A-Za-zА-Яа-я.,\-–−])" + _SIGNED + r"\s*[-–−]\s*" + _SIGNED + r"\s*мм\s*$")
 
+# Знак, за которым идёт отклонение: минус — только сразу после числа (иначе это тире), «+» и «±» — всегда.
+_DEVIATION = re.compile(r"(?:[+±]|[0-9]\s*[-–−])\s*$")
+
 
 def dimension_value(text: Any, stored: str = "") -> str:
     """Измеренный размер, мм: положительное число с запятой или точкой; хранится как набран, только с десятичной запятой
@@ -100,8 +103,9 @@ def tolerance_range(criterion: str) -> tuple[float, float] | None:
         found.add((nominal - _to_float(match[3]), nominal + _to_float(match[2])))
     for pattern in (_FROM_TO, _RANGE):
         for match in pattern.finditer(criterion):
-            # «10 +0,2 -0,5 мм» — отклонения, а не диапазон «от 0,2 до 0,5»: годный размер стал бы «вне допуска».
-            if criterion[:match.start()].rstrip().endswith(("+", "±", "-", "–", "−")):
+            # «10 +0,2 -0,5 мм» — отклонения от числа, а не диапазон «от 0,2 до 0,5»: годный размер стал бы «вне допуска».
+            # «Высота обжима - 1,14 - 1,24 мм» — дефис отделяет название: числа перед ним нет, диапазон читается.
+            if pattern is _RANGE and _DEVIATION.search(criterion[:match.start()]):
                 return None
             low, high = _to_float(match[1]), _to_float(match[2])
             if low <= high:
@@ -207,6 +211,7 @@ class QcReviewRepository(Protocol):
     def set_serial_status(self, serial_id: UUID, status: SerialStatus, expected: SerialStatus) -> None: ...
     def add_defects(self, review_id: UUID, defects: Sequence["ReviewDefect"]) -> None: ...
     def defects(self, review_ids: Sequence[UUID]) -> Mapping[UUID, Sequence["ReviewDefect"]]: ...
+    def left_others_waiting(self, serial_ids: Sequence[UUID]) -> set[tuple[UUID, int]]: ...
 
 
 # --- Свидетель КСВН: одно правило для приёмки ОТК и паспорта ---------------------------------------------------------
@@ -844,7 +849,7 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
             uow.qc_reviews.add_defects(updated.id, defects)
         _audit(uow, serial.id, "production.qc_item_decided", command.actor, command.now, details)
         # Последнее ждавшее ушло на доработку или в брак — коробки, которые держала «Принять партию», закрываются сейчас.
-        if updated.final or any(map(_awaits_boxes, latest_reviews(uow.qc_reviews.for_task(task.id)).values())):
+        if updated.final or _boxes_on_hold(uow, latest_reviews(uow.qc_reviews.for_task(task.id)).values()):
             finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
         uow.commit()
         return updated
@@ -1285,7 +1290,7 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, 
     до 09.12.2026 или образец группы перемерен негодно), места не занимает — его коробка ждёт замера (поздний замер,
     `vswr.record_vswr`), «Принято ОТК» без замера не ставится. Возвращает принятые коробки.
 
-    Партия принята, а кто-то остался ждать (`left_waiting`) — ни одна коробка не закрывается, пока ждут: какие изделия в какой
+    Партия принята, а кто-то остался ждать (`left_others_waiting`) — ни одна коробка не закрывается, пока ждут: какие изделия в какой
     коробке, ERP не знает, и принятые первыми закрыли бы коробку, в которой лежит неизмеренное (координатор 28.12.2026)."""
     boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
     if not boxes:
@@ -1293,7 +1298,7 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, 
     serials = {item.id: item for item in uow.serials.list_for_task(task.id)}
     reviews = list(uow.qc_reviews.for_task(task.id))
     latest = latest_reviews(reviews)
-    if any(map(_awaits_boxes, latest.values())) and batch_candidates(task_queue(boxes, list(serials.values()), reviews)):
+    if batch_candidates(task_queue(boxes, list(serials.values()), reviews)) and _boxes_on_hold(uow, latest.values()):
         return []
     bound: dict[UUID, list[QcReview]] = {box.id: [] for box in boxes}
     for review in latest.values():
@@ -1379,16 +1384,16 @@ def accepted_by_batch(review: QcReview | None) -> bool:
     return review is not None and review.state is ReviewState.ACCEPTED and review.reason.startswith(BY_BATCH)
 
 
-LEFT_WAITING = ", ждут "   # в причине приёмки партией — только когда кто-то остался ждать
+def left_others_waiting(uow, reviews: Collection[QcReview]) -> bool:
+    """Есть ли среди принятых изделий принятые партией, часть которой осталась ждать: коробки и паспорт партии — когда решены
+    остальные. Решает журнал приёмки (`waiting` события `production.qc_item_accepted_by_batch`), а не слова причины."""
+    accepted = {review.serial_id: review.attempt for review in reviews if review.state is ReviewState.ACCEPTED}
+    return bool(accepted) and any(accepted.get(serial_id) == attempt
+                                  for serial_id, attempt in uow.qc_reviews.left_others_waiting(list(accepted)))
 
 
-def left_waiting(review: QcReview | None) -> bool:
-    """Принято партией, часть которой осталась ждать: паспорт партии и коробки — когда решены остальные."""
-    return accepted_by_batch(review) and LEFT_WAITING in review.reason
-
-
-def _awaits_boxes(review: QcReview) -> bool:
-    return left_waiting(review) and review.box_id is None
+def _boxes_on_hold(uow, latest: Collection[QcReview]) -> bool:
+    return left_others_waiting(uow, [review for review in latest if review.box_id is None])
 
 
 def hand_in_waits(uow, task: ProductionTask) -> bool:
@@ -1772,7 +1777,7 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             raise _changed(command, VswrMissing(vswr_gaps_message(gaps)))
         accepted, rework, rejected, numbers, unmeasured = [], [], [], [], []
         reason = BY_BATCH + (f", отсеяно {len(sifted)} из {len(candidates)}" if sifted else "") + (
-            LEFT_WAITING + ", ".join(f"{what} {count}" for what, count in (
+            ", ждут " + ", ".join(f"{what} {count}" for what, count in (
                 ("отметки размера", sum(word == WAIT_SIZE for word in waits.values())),
                 ("замера", sum(word != WAIT_SIZE for word in waits.values()))) if count) if left else "")
         for serial in remaining:
