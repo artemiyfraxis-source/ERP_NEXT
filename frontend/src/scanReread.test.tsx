@@ -741,7 +741,7 @@ it("«Принять по УПД»: the reason under the scan; an untouched deli
   fireEvent.click(key());
   const confirm = within(await screen.findByRole("dialog", { name: "Заменить строки?" }));
   expect(confirm.getByRole("heading")).toHaveTextContent("Заменить 1 строку новым чтением (1 строка)?");
-  expect(confirm.getByRole("button", { name: "Оставить как есть" })).toHaveFocus();
+  await waitFor(() => expect(confirm.getByRole("button", { name: "Оставить как есть" })).toHaveFocus());  // окно ставит фокус чуть позже, чем появляется
   expect(byUpdQuantity()).toHaveValue(1);
   expect(calls.filter((call) => call.path === "/api/receiving/upd/proposal")).toHaveLength(1);
   fireEvent.click(confirm.getByRole("button", { name: "Заменить 1 строку" }));

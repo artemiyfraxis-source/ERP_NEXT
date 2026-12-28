@@ -1113,3 +1113,60 @@ describe("карточка отправки с любого вида и итог
     expect(await screen.findByText(/^PL сформирован/)).toBeInTheDocument();
   });
 });
+
+describe("файл УПД читается дольше, чем открыто окно: хозяин чтения — страница", () => {
+  const pdf = new File(["%PDF"], "upd.pdf", { type: "application/pdf" });
+  /** Чтение кончается, когда скажут; отправка на сервере — со своей нынешней версией. */
+  const slowReading = () => {
+    let ready = false;
+    const now = shipment({ version: 9, upd_type: "БУМАГА" });
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const upload = url.endsWith("/upd-scan/file");
+      const answer = upload ? (calls.push({ url, method: "POST", body: undefined }), json({})) : await plain(input, init);  // тело загрузки — форма, а не JSON
+      if (upload || url.includes("/upd-scan/jobs/")) return json(ready ? { id: "j", status: "done", result: { scan_file: "scan.pdf", recognised: { upd_number: "498", upd_date: "2026-11-08", invoice_number: "" } } } : { id: "j", status: "recognising", error: "" });
+      if (url.startsWith("/api/shipping/shipments?shipment=")) return json({ shipments: [now] });
+      if (url.endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", shipment: { ...now, version: 10, upd_number: "498", upd_url: "/f/1" } });
+      return answer;
+    });
+    return () => { ready = true; };
+  };
+  const applied = () => calls.filter((call) => call.url.endsWith("/upd-scan/apply"));
+  const reading = () => calls.some((call) => call.url.endsWith("/upd-scan/file"));
+
+  it("загрузили в карточке и закрыли её: итог — строкой на доске, один раз; № внесён поверх нынешней версии", async () => {
+    shipments = [shipment({ upd_type: "БУМАГА", missing_ship: ["№ УПД", "файл УПД"], missing_ship_codes: ["upd_number", "upd_file"] })];
+    const finish = slowReading();
+    await load(both);
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Открыть/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Карточка/ });
+    fireEvent.change(within(dialog).getByLabelText(/^Файл УПД/), { target: { files: [pdf] } });
+    await waitFor(() => expect(reading()).toBe(true));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.queryByRole("dialog")).toBeNull();  // закрыть карточку чтение не мешает
+    finish();
+    expect(await screen.findByText(/УПД № 498 внесён из файла/, undefined, { timeout: 4000 })).toHaveClass("success-banner");
+    expect(applied()).toHaveLength(1);
+    expect(applied()[0].body).toMatchObject({ version: 9, seen: { upd_number: "" } });
+    expect(screen.getAllByText(/УПД № 498 внесён из файла/)).toHaveLength(1);
+  });
+
+  it("загрузили в «Отправках» и ушли на «Доску»: итог — на странице; вернулись раньше — ячейка всё ещё «Распознаём…»", async () => {
+    shipments = [shipment({ upd_type: "БУМАГА", missing_ship: ["файл УПД"], missing_ship_codes: ["upd_file"] })];
+    const finish = slowReading();
+    await load(both);
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    fireEvent.change(await screen.findByLabelText(/^Файл: Файл УПД/), { target: { files: [pdf] } });
+    await waitFor(() => expect(reading()).toBe(true));
+    fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    const cell = document.querySelector<HTMLElement>('td[data-key="upd_url"]')!;
+    expect(within(cell).getByRole("button")).toBeDisabled();
+    expect(cell).toHaveTextContent("Распознаём…");
+    fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+    finish();
+    expect(await screen.findByText(/УПД № 498 внесён из файла/, undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect(applied()).toHaveLength(1);
+  });
+});
