@@ -14,7 +14,8 @@ The run a write-off frees (`launchable.launch_facts`): an item written off by it
 launches of the one replacement at once — the project lock is taken before the run is checked, so one of them is refused.
 
 «Принять партию» twice (28.12.2026): two inspectors press the same window; one accepts the measured and leaves the rest
-waiting, the other is refused whole, and the box stays open. And that press against «Вернуть…» of the same box: whichever is second is refused.
+waiting, the other is refused whole, and the box stays open. And that press against «Вернуть…» of the same box: whichever is second is refused. A hand-in
+against the acceptance of the piece it is for: both go through, and the second one closes the box.
 
 And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
 review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
@@ -53,7 +54,9 @@ from app.modules.production.infrastructure import (
     ProductionTaskRow,
     SqlAlchemyProductionUnitOfWork,
 )
-from app.modules.production.execution import ReturnBoxCommand, return_box
+from app.modules.production.execution import (
+    DecideDefectCommand, ReturnBoxCommand, ReworkHandInCommand, decide_defect, hand_in_rework, return_box,
+)
 from app.modules.production.plan import kit_stage_key
 from app.modules.production.qc_pieces import (
     CancelHandInCommand,
@@ -66,9 +69,11 @@ from app.modules.production.qc_pieces import (
     replace_box_decision,
     scrap_box_rework_rest,
 )
-from app.modules.production.qc_items import AcceptBatchCommand, ReviewCheck, VswrRule, accept_batch
+from app.modules.production.qc_items import (
+    NO_VSWR, AcceptBatchCommand, DecideItemCommand, ReviewCheck, VswrRule, accept_batch, decide_item, full_box_closing, rework_done,
+)
 from app.modules.production.quality import DecideQcRejectionCommand, InspectBoxCommand, decide_qc_rejection, inspect_box
-from app.modules.production.traceability import DefectDisposition, ProductionBox
+from app.modules.production.traceability import DefectDisposition, DefectRecord, ProductionBox, ProductionOutput
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict, valid_now
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
@@ -633,3 +638,43 @@ def test_a_press_against_returning_the_box_one_wins_in_either_order(engine):
             assert "ОТК уже принял изделий: 2" in str(second) and (len(accepted), status) == (2, "Закрыта оператором")
         else:
             assert (accepted, status) == ([], "Возвращена")
+
+
+def test_a_hand_in_against_the_last_acceptance_closes_the_box_in_either_order(engine):
+    """Изделие вернулось с доработки, мест нет: ОТК принимает его, а мастер записывает сдачу одновременно. Кто бы ни был вторым, он
+    видит первого под замком задания и закрывает коробку: открытой с решённым изделием она не остаётся."""
+    check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=False)
+    for first_is_decision in (True, False):
+        factory, _ = _factory(engine)
+        task_id, box_id = _handed(engine, 1)
+        with factory() as uow:
+            operation = uow.production.get(task_id).final_operation
+            made = ProductionOutput(id=uuid4(), session_id=None, task_id=task_id, operation_id=operation.id, operator_id=USER, started_at=NOW,
+                                    finished_at=NOW, pause_seconds=0, good_quantity=Decimal(0), defect_quantity=Decimal(1), output_box_id=box_id)
+            uow.outputs.add(made)
+            uow.session.flush()
+            defect = DefectRecord.create(number=uow.defects.reserve_number(), output_id=made.id, source_box_id=box_id, task_id=task_id,
+                                         operation_id=operation.id, operator_id=USER, quantity=Decimal(1), character="Обрыв", description="жила", created_at=NOW)
+            uow.defects.save(defect)
+            uow.commit()
+        decide_defect(DecideDefectCommand(defect.id, defect.version, DefectDisposition.REWORK, "Акт 1", ACTOR, NOW), factory())
+        with Session(engine) as session:
+            serial_id = session.scalar(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id))
+        reject = lambda version, how, **extra: DecideItemCommand(serial_id, how, version, (check,), None, ACTOR, NOW, vswr=NO_VSWR, **extra)  # noqa: E731
+        decide_item(reject(0, "rework", reason="Перепаять"), factory())
+        return_box(ReturnBoxCommand(box_id, 1, ACTOR, NOW, "пересчитать"), factory())
+        rework_done(serial_id, ACTOR, NOW, factory(), checklist=(check,), etk_revision=None, privileged=True)
+        with factory() as uow:
+            version = uow.defects.get(defect.id).version
+
+        def accept(factory):
+            return decide_item(reject(1, "accept"), factory())
+
+        def hand_in(factory):
+            return hand_in_rework(ReworkHandInCommand(defect.id, version, Decimal(1), ACTOR, NOW, master=True,
+                                                      close_full_boxes=lambda uow, task: full_box_closing(uow, task, lambda: NO_VSWR)), factory())
+
+        outcomes = _race(engine, *((accept, hand_in) if first_is_decision else (hand_in, accept)))
+        assert not [item for item in outcomes if isinstance(item, Exception)], outcomes
+        [(status, placed)] = _serials(engine, task_id).values()
+        assert status == "Принято ОТК" and placed in _boxes(engine, task_id) - {box_id}, (first_is_decision, status)

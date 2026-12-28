@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import ROUND_CEILING, Decimal
-from typing import Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 from uuid import UUID, uuid4, uuid5
 
 from app.shared.clock import shop_day
@@ -207,6 +207,11 @@ class SessionCommand:
     idempotency_key: str | None = field(default=None, kw_only=True)
 
 
+# Место в очереди ОТК появилось — закрыть коробки, чьи изделия уже решены (`otk_sample.full_box_closer`: правило замера КСВН — из
+# ЭТК, самому модулю она не видна). Зовётся до записи сдачи, вернувшееся — после. None — без закрытия (вызовы без ЭТК).
+BoxCloser = Callable[[Any, ProductionTask], Callable[[datetime], object] | None]
+
+
 @dataclass(frozen=True)
 class SubmitWorkCommand(SessionCommand):
     good_quantity: Decimal
@@ -219,6 +224,7 @@ class SubmitWorkCommand(SessionCommand):
     # Сдача больше, чем во взятых коробках, подтверждена в окне (обход 17.12, MYOPS-05): без подтверждения — отказ с тем,
     # что в коробках сейчас (напарник мог взять часть, пока окно было открыто; старый клиент подтверждения не шлёт).
     over_inputs: bool = False
+    close_full_boxes: BoxCloser | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -249,6 +255,7 @@ class CorrectBoxCommand(BoxCommand):
     performer: Actor | None = field(default=None, kw_only=True)
     # Исправление вверх сверх того, что осталось во входных коробках, подтверждено — как сдача (`over_inputs` сдачи).
     over_inputs: bool = field(default=False, kw_only=True)
+    close_full_boxes: BoxCloser | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -267,6 +274,7 @@ class ReworkHandInCommand:
     # Ключ повтора (Idempotency-Key, как у сдачи #1318/#1334): повтор после потерянного ответа с теми же числами отдаёт
     # ту же сдачу, другие числа — отказ.
     idempotency_key: str | None = field(default=None, kw_only=True)
+    close_full_boxes: BoxCloser | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -683,14 +691,17 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
             _made(item) for item in uow.outputs.active_for_tasks((task.id,))
             if item.operation_id == operation.id and item.operator_id == worker.id
         ), Decimal(0))
+        closing = _closing(command, task, uow)
         result = record_work_output(command, uow, session, task, operation,
                                     materials=tuple(uow.work.material_inputs(session.id)))
         continued = None
         if command.continue_work:
             handed = Decimal(command.good_quantity) + Decimal(command.defect_quantity)
             continued = _continue_work(command, uow, session, task, operation, done=done + handed, mine=mine + handed)
+        finished, box, output, defect = result
+        box = closing(box)
         uow.commit()
-        return (*result, continued)
+        return finished, box, output, defect, continued
 
 
 def _handed_in(command: SubmitWorkCommand, session: WorkSession, worker: Actor, uow: ExecutionUnitOfWork):
@@ -882,6 +893,7 @@ class ManualOutputCommand:
     performer: Actor | None = field(default=None, kw_only=True)
     # Входов в учёте не хватает — этапы-входы «отбиваются готовыми» на нехватку (по цепочке вверх), запись мастера.
     fill_inputs: bool = field(default=False, kw_only=True)
+    close_full_boxes: BoxCloser | None = field(default=None, kw_only=True)
 
 
 def _manual_sources(task: ProductionTask, positions: tuple[int, ...], uow: ExecutionUnitOfWork) -> list[ProductionBox]:
@@ -1011,9 +1023,12 @@ def record_manual_output(
     Возвращает коробку, запись, коробки отбитых входов и чья открытая работа снята; в moved (если передан) —
     строки «Сдвинуто: …» о работе, которую переставил остаток доли (обход 17.12, PROD-17)."""
     with uow:
-        result = enter_manual_output(command, uow, moved)
+        lock_reflow_projects(uow, (command.task_id,), command.now)
+        closing = _closing(command, uow.production.get(command.task_id), uow)
+        box, output, filled, closed = enter_manual_output(command, uow, moved)
+        box = closing(box)
         uow.commit()
-        return result
+        return box, output, filled, closed
 
 
 def enter_manual_output(
@@ -1087,9 +1102,11 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
 
     The box quantity is replaced, not topped up; the difference in pieces is taken from or given back to
     the same input boxes; the replaced output stays on record but drops out of every sum.
+    The box is back in the ОТК queue: items already decided take their places now (`qc_items.full_box_closing`).
     """
     with uow:
-        box = _box(command, uow)
+        uow.production.lock(_box(command, uow).task_id)
+        box = _box(command, uow, fresh=True)
         replaced = uow.outputs.get(command.output_id)
         if replaced is None or replaced.output_box_id != box.id:
             raise ProductionValidationError("Запись выработки не относится к этой коробке")
@@ -1103,6 +1120,7 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
             operator_id=worker.id, actor=worker.name, now=command.now,
         )
         task, operation = _task_operation(box.task_id, box.operation_id, worker, uow)
+        closing = _closing(command, task, uow)
         check_pieces(operation, good, defect)
         lineage = uow.outputs.lineage(replaced.id)
         rework_of = replaced.rework_of_defect_id
@@ -1181,8 +1199,16 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
             "over_inputs": command.over_inputs,
             "defect_number": defect_record.number if defect_record else None,
         }, uow, worker)
+        corrected_box = closing(corrected_box)
         uow.commit()
         return corrected_box, output, defect_record
+
+
+def _closing(command, task: ProductionTask | None, uow: ExecutionUnitOfWork) -> Callable[[ProductionBox], ProductionBox]:
+    """Сдача даст места в очереди ОТК: полные коробки решённых изделий закроются. Звать под замком, до записи; вернувшееся —
+    после записи коробки: → коробка, как она стала."""
+    close = command.close_full_boxes(uow, task) if command.close_full_boxes is not None and task is not None else None
+    return lambda box: (uow.boxes.fresh(box.id) or box) if close is not None and close(command.now) else box
 
 
 def _box(command: BoxCommand, uow: ExecutionUnitOfWork, *, fresh: bool = False) -> ProductionBox:
@@ -1296,6 +1322,7 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
         if record is None:
             raise KeyError(f"Production defect not found: {command.defect_id}")
         lock_reflow_projects(uow, (record.task_id,), command.now)
+        uow.production.lock(record.task_id)
         key = str(command.idempotency_key or "").strip()
         output_id = uuid5(record.id, f"rework:{key}") if key else uuid4()
         if key and (replayed := _rework_replayed(command, output_id, record, uow)) is not None:
@@ -1313,6 +1340,7 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
             operation = task.operation(record.operation_id)
         else:
             task, operation = _task_operation(record.task_id, record.operation_id, worker, uow)
+        closing = _closing(command, task, uow)
         quantity = Decimal(command.quantity)
         check_pieces(operation, quantity)
         disposition = uow.defects.dispositions((record.id,)).get(record.id)
@@ -1335,6 +1363,7 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
             "task_id": str(task.id), "operation_id": str(operation.id), "defect_id": str(record.id),
             "defect_number": record.number, "good": str(quantity), "box_id": str(box.id),
         }, uow, worker)
+        box = closing(box)
         uow.commit()
         return box, output, updated
 

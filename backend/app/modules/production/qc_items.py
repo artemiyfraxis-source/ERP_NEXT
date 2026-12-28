@@ -613,20 +613,42 @@ def hand_in_hold(uow, task: ProductionTask, box: ProductionBox) -> str:
     here = [queue.latest[serial.id] for serial in queue.reviewed]
     rework = [review for review in here if review.state is ReviewState.REWORK or review.disposition is DefectDisposition.REWORK]
     undecided = sum(review.state is ReviewState.REJECTED and review.disposition is None for review in here)
+    waiting = len(batch_candidates(queue))
+    steps = [text for count, text in ((waiting, f"решите ждущие изделия в ОТК: {waiting}"),
+                                      (undecided, f"решите брак ОТК: {undecided}"),
+                                      (len(rework), f"дождитесь изделий с доработки: {len(rework)}")) if count]
+    # Решать и ждать нечего — принятое без годного замера КСВН: замер сам коробку не закрывает (`finalize_task_boxes`).
+    first = "сначала " + ", ".join(steps) if steps else (
+        "коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача; принятому без годного замера КСВН сначала "
+        "нужен замер")
     if accepted := sum(review.accepted_outcome for review in here):
-        waiting = len(batch_candidates(queue))
-        first = [text for count, text in ((waiting, f"решите ждущие изделия в ОТК: {waiting}"),
-                                          (undecided, f"решите брак ОТК: {undecided}"),
-                                          (len(rework), f"дождитесь изделий с доработки: {len(rework)}")) if count]
-        return (f"ОТК уже принял изделий: {accepted}, а их коробки не закрыты — сначала "
-                + (", ".join(first) or "закройте коробку (принятому без годного замера КСВН нужен замер)"))
+        return f"ОТК уже принял изделий: {accepted}, а их коробки не закрыты — {first}"
     if checked := sum(review.state is ReviewState.OPEN for review in here):
         return f"ОТК уже проверяет изделий: {checked} — сначала решите их в ОТК"
     left = queue.capacity - int(box.available)
     if len(here) > left and (rejected := len(here) - len(rework)):   # брак тоже занимает место: списанное закроет коробку
-        return (f"у ОТК изделий с браком: {rejected}, а мест без этой коробки останется {left} — сначала "
-                + (f"решите брак ОТК: {undecided}" if undecided else "закройте коробку"))
+        return f"у ОТК изделий с браком: {rejected}, а мест без этой коробки останется {left} — {first}"
+    if placed := sum(review.box_id == box.id for review in here):
+        return f"в ней уже списанные ОТК изделия: {placed} — {first}"
     return ""
+
+
+def full_box_closing(uow, task: ProductionTask, rule_of: Callable[[], VswrRule]) -> Callable[[datetime], list[UUID]] | None:
+    """Сейчас появится место (сдача, сдача после доработки, исправление возвращённой коробки): окончательно решённые изделия без
+    закрытой коробки займут его сразу, полная коробка закроется (`finalize_task_boxes`) — решать по ним уже нечего, и следующего
+    решения ОТК может не быть. Звать под замком задания ДО записи (ЭТК читает другая база); вернувшееся — после записи коробки, в
+    той же транзакции. None — таких изделий нет, ЭТК не читается. Коробку принимает тот, чьё решение последнее, а не сдавший."""
+    if getattr(uow, "qc_reviews", None) is None or not uow.qc_reviews.items_in_progress(task.id):
+        return None
+    out = {serial.id for serial in uow.serials.list_for_task(task.id) if serial.current_box_id is None
+           and serial.status is not SerialStatus.FINISHED_GOODS}
+    decided = [review for review in latest_reviews(uow.qc_reviews.for_task(task.id)).values()
+               if review.final and review.serial_id in out and review.inspector_id is not None]
+    if not decided:
+        return None
+    last = max(decided, key=lambda review: _aware(review.decided_at))
+    inspector, rule = Actor(id=last.inspector_id, name=last.inspector_name, department="ОТК"), rule_of()
+    return lambda now: finalize_task_boxes(uow, task, inspector, now, vswr=rule)
 
 
 def _validated_checklist(checklist: Sequence[ReviewCheck]) -> tuple[ReviewCheck, ...]:
