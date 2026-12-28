@@ -548,7 +548,7 @@ def receipt_id(key: str) -> UUID:
 
 def mark_done(task_id: UUID, operation_id: UUID, quantity: int, key: str, actor, worker, now: datetime, uow, *,
               document: Mapping | None = None, manual_output: bool = False, unit: PoolUnit | None = None,
-              catalog: EquipmentCatalog = EMPTY) -> dict:
+              catalog: EquipmentCatalog = EMPTY, close_full_boxes=None) -> dict:
     """«Готово» on a queue row: the row's pieces as the PF's manual output, in one transaction with the receipt.
     `document` — the task's pinned issued ETK (standalone PFs: proves the PF is a cable cut; the notice's project).
     `manual_output` — the presser may enter finished pieces («Ввод готовых»: production edit); required of an account
@@ -644,7 +644,7 @@ def mark_done(task_id: UUID, operation_id: UUID, quantity: int, key: str, actor,
                 assigned = True
         box, output, _filled, _closed = enter_manual_output(ManualOutputCommand(
             task_id=task_id, operation_id=operation_id, good_quantity=Decimal(quantity), actor=actor, now=now,
-            performer=performer), uow)
+            performer=performer, close_full_boxes=close_full_boxes), uow)
         task = uow.production.get(task_id)
         operation = task.operation(operation_id)
         planned, made = operation_quantity(task, operation), uow.outputs.total_for_operation(operation_id)

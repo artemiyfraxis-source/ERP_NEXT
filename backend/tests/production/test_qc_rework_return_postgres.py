@@ -15,7 +15,8 @@ launches of the one replacement at once — the project lock is taken before the
 
 «Принять партию» twice (28.12.2026): two inspectors press the same window; one accepts the measured and leaves the rest
 waiting, the other is refused whole, and the box stays open. And that press against «Вернуть…» of the same box: whichever is second is refused. A hand-in
-against the acceptance of the piece it is for: both go through, and the second one closes the box.
+against the acceptance of the piece it is for: both go through, and the second one closes the box. And the worker's
+closing after a late measurement and its check of open boxes (`qc_box_sweep`) against each of them.
 
 And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
 review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
@@ -48,6 +49,7 @@ from app.modules.production.infrastructure import (
     ProductionBoxRow,
     ProductionInstrumentRow,
     ProductionOperationRow,
+    ProductionQcInspectionRow,
     ProductionQcRejectedPieceRow,
     ProductionQcReviewRow,
     ProductionSerialRow,
@@ -77,6 +79,8 @@ from app.modules.production.traceability import DefectDisposition, DefectRecord,
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict, valid_now
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
+from app.workflows.otk_sample import close_measured_boxes
+from app.workflows.qc_box_sweep import candidates, close_task
 from tests.production.test_kb_run_limit import _command
 
 NOW = datetime(2026, 12, 22, 9, tzinfo=UTC)
@@ -640,6 +644,22 @@ def test_a_press_against_returning_the_box_one_wins_in_either_order(engine):
             assert (accepted, status) == ([], "Возвращена")
 
 
+def _rework_defect(factory, task_id, box_id) -> DefectRecord:
+    """Брак цеха 1 шт с решением «Доработка»: его сдача после доработки даст место в очереди ОТК."""
+    with factory() as uow:
+        operation = uow.production.get(task_id).final_operation
+        made = ProductionOutput(id=uuid4(), session_id=None, task_id=task_id, operation_id=operation.id, operator_id=USER, started_at=NOW,
+                                finished_at=NOW, pause_seconds=0, good_quantity=Decimal(0), defect_quantity=Decimal(1), output_box_id=box_id)
+        uow.outputs.add(made)
+        uow.session.flush()
+        defect = DefectRecord.create(number=uow.defects.reserve_number(), output_id=made.id, source_box_id=box_id, task_id=task_id,
+                                     operation_id=operation.id, operator_id=USER, quantity=Decimal(1), character="Обрыв", description="жила", created_at=NOW)
+        uow.defects.save(defect)
+        uow.commit()
+    decide_defect(DecideDefectCommand(defect.id, defect.version, DefectDisposition.REWORK, "Акт 1", ACTOR, NOW), factory())
+    return defect
+
+
 def test_a_hand_in_against_the_last_acceptance_closes_the_box_in_either_order(engine):
     """Изделие вернулось с доработки, мест нет: ОТК принимает его, а мастер записывает сдачу одновременно. Кто бы ни был вторым, он
     видит первого под замком задания и закрывает коробку: открытой с решённым изделием она не остаётся."""
@@ -647,17 +667,7 @@ def test_a_hand_in_against_the_last_acceptance_closes_the_box_in_either_order(en
     for first_is_decision in (True, False):
         factory, _ = _factory(engine)
         task_id, box_id = _handed(engine, 1)
-        with factory() as uow:
-            operation = uow.production.get(task_id).final_operation
-            made = ProductionOutput(id=uuid4(), session_id=None, task_id=task_id, operation_id=operation.id, operator_id=USER, started_at=NOW,
-                                    finished_at=NOW, pause_seconds=0, good_quantity=Decimal(0), defect_quantity=Decimal(1), output_box_id=box_id)
-            uow.outputs.add(made)
-            uow.session.flush()
-            defect = DefectRecord.create(number=uow.defects.reserve_number(), output_id=made.id, source_box_id=box_id, task_id=task_id,
-                                         operation_id=operation.id, operator_id=USER, quantity=Decimal(1), character="Обрыв", description="жила", created_at=NOW)
-            uow.defects.save(defect)
-            uow.commit()
-        decide_defect(DecideDefectCommand(defect.id, defect.version, DefectDisposition.REWORK, "Акт 1", ACTOR, NOW), factory())
+        defect = _rework_defect(factory, task_id, box_id)
         with Session(engine) as session:
             serial_id = session.scalar(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id))
         reject = lambda version, how, **extra: DecideItemCommand(serial_id, how, version, (check,), None, ACTOR, NOW, vswr=NO_VSWR, **extra)  # noqa: E731
@@ -678,3 +688,124 @@ def test_a_hand_in_against_the_last_acceptance_closes_the_box_in_either_order(en
         assert not [item for item in outcomes if isinstance(item, Exception)], outcomes
         [(status, placed)] = _serials(engine, task_id).values()
         assert status == "Принято ОТК" and placed in _boxes(engine, task_id) - {box_id}, (first_is_decision, status)
+
+
+@pytest.mark.parametrize("closer,other", [("measured", "accept"), ("measured", "press"), ("measured", "hand_in"), ("sweep", "accept"), ("sweep", "press"),
+                                          ("sweep", "hand_in"), ("sweep", "measured")])
+def test_the_worker_closing_against_a_decision_or_a_hand_in(engine, closer, other):
+    """Воркер закрывает коробку по позднему замеру (`otk_sample.close_measured_boxes`) или проверкой (`qc_box_sweep.close_task`), а в это
+    время ОТК решает второе изделие («Годен», «Принять партию»), мастер записывает сдачу или идёт другой проход воркера. Замок проекта —
+    первым у всех, поэтому никто никого не ждёт по кругу; в обоих порядках коробки закрыты и каждая — один раз. Проверка занятое задание
+    не ждёт, а пропускает."""
+    own = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: serial.position)
+    old = VswrRule(planned=own.planned)   # решение до 09.12.2026: принято без замера, в коробку не идёт
+    check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=False)
+    factory, _ = _factory(engine)
+    instrument = uuid4()
+    with factory() as uow:
+        uow.session.add(ProductionInstrumentRow(id=instrument, version=1, inventory_number="СИ.902", name="ВАЦ", instrument_type="ВАЦ",
+                                                kind="Принадлежность", category="ВО", status="Действует", article="A", serial_number="S"))
+        uow.commit()
+    for worker_first in (True, False):
+        pieces = 2
+        task_id, box_id = _handed(engine, pieces)
+        with Session(engine) as session:
+            first, second = session.scalars(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id).order_by(ProductionSerialRow.position))
+        defect = _rework_defect(factory, task_id, box_id) if other == "hand_in" else None
+        decide_item(DecideItemCommand(first, "accept", 0, (check,), None, ACTOR, NOW, vswr=old), factory())
+        if other in ("hand_in", "measured"):   # оба решены
+            decide_item(DecideItemCommand(second, "accept", 0, (check,), None, ACTOR, NOW, vswr=old), factory())
+        if other == "hand_in":   # второе принято, а места ему нет: коробка стала на одну штуку меньше
+            with factory() as uow:
+                uow.session.get(ProductionBoxRow, box_id).quantity = Decimal(1)
+                uow.commit()
+        with factory() as uow:
+            for serial_id in (first, second):
+                uow.vswr.add(VswrMeasurement(
+                    id=uuid4(), serial_id=serial_id, attempt=1, instrument_id=instrument, band_from_mhz=Decimal(10), band_to_mhz=Decimal(3000),
+                    max_vswr=Decimal("1.1"), max_vswr_mhz=Decimal(1000), norm={}, norm_vswr_max=Decimal("1.35"), verdict=VswrVerdict.PASS,
+                    verdict_manual=False, verdict_reason="", inspector_id=USER, inspector_name="Мастер", measured_at=NOW, file_name="x.csv", points=2), b"x")
+            uow.commit()
+            version = uow.defects.get(defect.id).version if defect is not None else 0
+
+        def worker(factory):
+            return (close_measured_boxes if closer == "measured" else close_task)(factory, None, task_id, NOW)
+
+        def act(factory):
+            if other == "measured":
+                return close_measured_boxes(factory, None, task_id, NOW)
+            if other == "accept":
+                return decide_item(DecideItemCommand(second, "accept", 0, (check,), None, ACTOR, NOW, vswr=own), factory())
+            if other == "press":
+                return accept_batch(AcceptBatchCommand(task_id=task_id, expected_version=1, sifted=(), checklist_of=lambda _serial: (check,),
+                                                       etk_revision=None, actor=ACTOR, now=NOW, waiting=frozenset(), vswr=own), factory())
+            return hand_in_rework(ReworkHandInCommand(defect.id, version, Decimal(1), ACTOR, NOW, master=True,
+                                                      close_full_boxes=lambda uow, task: full_box_closing(uow, task, lambda: own)), factory())
+
+        outcomes = _race(engine, *((worker, act) if worker_first else (act, worker)))
+        assert not [item for item in outcomes if isinstance(item, Exception)], outcomes
+        if closer == "sweep" and not worker_first:
+            assert outcomes[1] == 0   # задание занято — пропущено, а не дождались
+        assert {status for status, _box in _serials(engine, task_id).values()} == {"Принято ОТК"}, (other, worker_first)
+        assert close_measured_boxes(factory, None, task_id, NOW) == close_task(factory, None, task_id, NOW) == 0   # ещё раз — закрывать нечего
+        with Session(engine) as session:
+            inspected = list(session.scalars(select(ProductionQcInspectionRow.accepted).where(ProductionQcInspectionRow.box_id.in_(_boxes(engine, task_id)))))
+        assert sorted(inspected) == ([1, 1] if other == "hand_in" else [2]), (other, worker_first)
+
+
+@pytest.mark.parametrize("way", ["queue", "submit"])
+@pytest.mark.parametrize("cut_first", [True, False], ids=["cut-first", "accept-first"])
+def test_a_hand_in_of_the_cutting_queue_against_the_acceptance_of_its_piece(engine, monkeypatch, way, cut_first):
+    """Резка — последняя операция: «Готово» очереди (или сдача группы) и «Годен» одновременно. Проект — первый замок обоих путей."""
+    from app.main import app
+    from tests.production import test_api, test_hand_in_holds as holds
+    from tests.workflows.test_full_box_closing import _acceptances, _state, cut_task_without_place
+
+    monkeypatch.setattr(test_api, "create_engine", lambda *_args, **_kwargs: engine)
+    monkeypatch.setattr(holds, "NOW", datetime(2026, 9, 22, 8, tzinfo=UTC))
+    generator = test_api.production_api.__wrapped__()
+    client, _operator = next(generator)
+    try:
+        task_id, piece, hand_in = cut_task_without_place(client, way)
+        plain = app.state.production_uow_factory
+
+        def cut(factory):
+            monkeypatch.setattr(app.state, "production_uow_factory", factory)
+            response = hand_in()
+            assert response.status_code == 200, response.text
+            return response
+
+        with plain() as uow:
+            version = max(uow.qc_reviews.for_serial(piece), key=lambda item: item.attempt).version
+
+        def accept(factory):   # версия прочитана до гонки, как в окне контролёра
+            return decide_item(DecideItemCommand(piece, "accept", version, (holds.CHECK,), None, holds.ACTOR, holds.NOW, vswr=NO_VSWR), factory())
+
+        outcomes = _race(engine, *((cut, accept) if cut_first else (accept, cut)))
+        monkeypatch.setattr(app.state, "production_uow_factory", plain)
+        assert not [item for item in outcomes if isinstance(item, Exception)], outcomes
+        assert _state(task_id).boxes == [] and [good for _who, good, _note in _acceptances(task_id)] == [1]
+    finally:
+        next(generator, None)
+
+
+@pytest.mark.parametrize("held", ["project", "row"])
+def test_the_check_skips_a_task_whose_project_or_row_is_locked_now(engine, held):
+    """Замок держит другая транзакция: проверка не ждёт и не шумит — 0, со следующим проходом закроет."""
+    check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=False)
+    factory, _ = _factory(engine)
+    task_id, box_id = _handed(engine, 1)
+    with Session(engine) as session:
+        serial_id = session.scalar(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id))
+    old = VswrRule(planned=lambda serial: serial.position)   # принято, а в коробку не встало — как до 09.12.2026 без замера
+    decide_item(DecideItemCommand(serial_id, "accept", 0, (check,), None, ACTOR, NOW, vswr=old), factory())
+    with factory() as reader:
+        assert candidates(reader.session, None, 10) == [task_id]
+    with factory() as holder:
+        (holder.production.lock_projects if held == "project" else lambda ids: holder.vswr.lock_task(ids[0]))((task_id,))
+        started = time.perf_counter()
+        assert close_task(factory, None, task_id, NOW) == 0
+        assert time.perf_counter() - started < 5
+    assert close_task(factory, None, task_id, NOW) == 1
+    with Session(engine) as session:
+        assert session.scalar(select(ProductionQcInspectionRow.accepted).where(ProductionQcInspectionRow.box_id == box_id)) == 1

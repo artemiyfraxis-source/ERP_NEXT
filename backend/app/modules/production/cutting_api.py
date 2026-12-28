@@ -216,10 +216,13 @@ def start_group_work(group_id: UUID, payload: VersionPayload,
         _replay_key(idempotency_key), principal.actor, worker, now, factory(), current_cards=current))
 
 
-def _work_action(group_id, payload, action, principal, now, factory, key, on_behalf_of):
+def _work_action(group_id, payload, action, principal, now, factory, key, on_behalf_of, techcards_factory=None):
+    from app.workflows.otk_sample import full_box_closer
+
     worker = _performer(factory, principal, on_behalf_of) or principal.actor
     return _handle(lambda: execute_group(group_id, payload.model_dump(mode="json"), action,
-        _replay_key(key), principal.actor, worker, now, factory()))
+        _replay_key(key), principal.actor, worker, now, factory(),
+        close_full_boxes=full_box_closer(techcards_factory) if action in ("submit", "line") else None))
 
 
 @router.post("/{group_id}/submit")
@@ -228,8 +231,9 @@ def submit_group_work(group_id: UUID, payload: GroupSubmitPayload,
     now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
+    techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
     on_behalf_of: UUID | None = None):
-    return _work_action(group_id, payload, "submit", principal, now, factory, idempotency_key, on_behalf_of)
+    return _work_action(group_id, payload, "submit", principal, now, factory, idempotency_key, on_behalf_of, techcards_factory)
 
 
 @router.post("/{group_id}/line")
@@ -238,10 +242,11 @@ def line_group_work(group_id: UUID, payload: GroupLinePayload,
     now: Annotated[datetime, Depends(shop_now)],
     factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
+    techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)],
     on_behalf_of: UUID | None = None):
     if _replay_key(idempotency_key) is None:
         raise HTTPException(422, "Нужен ключ повтора")
-    return _work_action(group_id, payload, "line", principal, now, factory, idempotency_key, on_behalf_of)
+    return _work_action(group_id, payload, "line", principal, now, factory, idempotency_key, on_behalf_of, techcards_factory)
 
 
 @router.post("/{group_id}/downtime/start")
@@ -367,6 +372,8 @@ def queue_done(payload: QueueDonePayload,
                references_factory: Annotated[Callable | None, Depends(references_uow_factory)],
                idempotency_key: Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=255)],
                on_behalf_of: UUID | None = None):
+    from app.workflows.otk_sample import full_box_closer
+
     worker = _performer(factory, principal, on_behalf_of) or principal.actor
     key = _replay_key(idempotency_key)
     if key is None:
@@ -390,7 +397,7 @@ def queue_done(payload: QueueDonePayload,
         return cutting_queue.mark_done(payload.task_id, payload.operation_id, payload.quantity, key,
                                        principal.actor, worker, now, factory(), document=document,
                                        manual_output=section_allowed(principal, ("production",), "edit"),
-                                       unit=unit, catalog=catalog)
+                                       unit=unit, catalog=catalog, close_full_boxes=full_box_closer(techcards_factory))
     except (ConcurrentProductionUpdate, ResourceConflict, IntegrityError, StaleDataError) as error:
         raise HTTPException(409, str(error) if isinstance(error, (ConcurrentProductionUpdate, ResourceConflict))
                             and str(error) else "Задание или ресурсы изменились — обновите очередь") from error

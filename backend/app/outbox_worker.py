@@ -9,6 +9,7 @@ import logging
 import os
 import threading
 import time
+from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
@@ -75,6 +76,7 @@ from app.workflows.partner_projects import partner_projects_tick
 from app.workflows.leave_calendar import leave_calendar_tick
 from app.workflows.procurement_autofill import AUTOFILL_TICK_CAP, procurement_autofill_tick
 from app.workflows.procurement_invoice_registry import invoice_status_tick
+from app.workflows import qc_box_sweep
 from app.workflows.receipt_stage import ReceivingStatusLookup
 from app.workflows.owner_alerts import alert_on_dead_letters, daily_overdue_digest, quarantine_escalations
 
@@ -96,6 +98,11 @@ _last_leave_calendar = float("-inf")
 # invoice commands; this pass catches the rest (a cancelled line, a backorder, a failed hook).
 INVOICE_STATUS_INTERVAL_SECONDS = 60.0
 _last_invoice_status = float("-inf")
+# Full ОТК boxes whose items are all decided, left open by any path: closed by the same rule as a decision (workflows/
+# qc_box_sweep.py; ERP_QC_BOX_SWEEP=0 turns it off). A box waits for a shipment, not for seconds.
+QC_BOXES_INTERVAL_SECONDS = 300.0
+_last_qc_boxes = float("-inf")
+_qc_boxes_after: UUID | None = None  # a run stops at 50 tasks or 2 s; the next loop pass goes on from here, not in 5 min
 # «Взять в работу» → name / manufacturer / country from the supplier's page (Guards.gs inWorkSideEffects_) run on their
 # own thread too, but on a short beat: the buyer is looking at the line while it fills, so the minute of the tail
 # group would be too slow, and a dead supplier site (15 s timeout) must not hold the outbox dispatch either.
@@ -322,7 +329,33 @@ def run_timers(sessions: sessionmaker[Session]) -> int:
     done += run_arbiter(sessions)
     done += run_leave_calendar(sessions)
     done += run_invoice_status(sessions)
+    done += run_qc_boxes(sessions)
     return done
+
+
+def run_qc_boxes(sessions: sessionmaker[Session]) -> int:
+    """The ОТК box check (workflows/qc_box_sweep.py), at most every QC_BOXES_INTERVAL_SECONDS. One run is short (SECONDS_PER_RUN):
+    what is left goes on in the next loop pass, after the other jobs and messages. A task that failed is retried on the next
+    round and marks the heartbeat; nothing is raised. Switched off, it still stamps the heartbeat."""
+    global _last_qc_boxes, _qc_boxes_after
+    if _qc_boxes_after is None and time.monotonic() - _last_qc_boxes < QC_BOXES_INTERVAL_SECONDS:
+        return 0
+    _last_qc_boxes = time.monotonic()
+    with _GroupRun(sessions, "qc_boxes") as run:
+        after, _qc_boxes_after = _qc_boxes_after, None  # a crash starts the next round from the beginning, in 5 min
+        if not qc_box_sweep.enabled():
+            run.warned("qc boxes", f"выключена ({qc_box_sweep.ENV_FLAG}=0)")
+            return 0
+        try:
+            result = qc_box_sweep.qc_box_sweep_tick(shop_now(), sessions, after)
+        except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
+            logging.exception("ОТК box check failed; retrying next pass")
+            run.failed("qc boxes", error)
+            return 0
+        _qc_boxes_after = result.after
+        if result.errors:
+            run.errors.append(f"qc boxes: заданий с ошибкой: {len(result.errors)} ({', '.join(sorted(set(result.errors)))})")
+        return result.closed
 
 
 def run_invoice_status(sessions: sessionmaker[Session]) -> int:
