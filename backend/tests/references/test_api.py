@@ -234,6 +234,15 @@ def test_the_form_is_told_why_a_cell_of_the_base_gives_one_wire_nothing(referenc
     assert ask("PAIR-1", "провод") == {**nothing, "by_section": [], "gap": FOR_SEVERAL}  # no section is read in the name of the wire
     plain = {"section": "22 AWG", "crimp_height": "1,10", "pull_force": "44,1", "applicator": "M49", "range_only": False, "found": True}
     assert ask("PLAIN-1", "UL1007 22 AWG") == {"crimp_height": "1,10", "pull_force": "44,1", "applicator": "M49", "by_section": [plain]}
+    # too thick for the contact (owner 28.12.2026): no number and the reason; one step — the calculated height and its mark, no reason
+    thick = "провод толще последнего в таблице контакта (20 AWG) на 2 шага по AWG, допустимо не больше 1"
+    assert ask("PLAIN-1", "UL1007 16 AWG") == {**nothing, "by_section": [{"section": "16 AWG", **nothing, "applicator": "", "range_only": False, "found": False, "gap": thick}]}
+    [near] = ask("PLAIN-1", "UL1007 18 AWG")["by_section"]
+    assert (near["crimp_height"], "gap" in near, near["note"].startswith("расчётная")) == ("1,32", False, True)
+    # outside the terminal's range, nothing calculated: «нет нормы» alone did not tell a gap of the base from a wrong contact
+    [thin] = ask("PLAIN-1", "UL1007 30 AWG")["by_section"]
+    assert (thin["crimp_height"], thin["found"], thin["gap"]) == ("", False, "провод вне диапазона терминала 22–20 AWG")
+    assert all("gap" not in item for item in ask("НЕТ-В-БАЗЕ", "UL1007 22 AWG")["by_section"])
 
 
 def test_the_form_says_who_shares_a_contact_and_gets_the_norm_of_the_card(references_api):

@@ -12,6 +12,7 @@ from types import MappingProxyType
 
 import pytest
 
+from app.modules.references import technology
 from app.modules.techcards import etk_derive
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
 from app.workflows import etk_refresh
@@ -82,6 +83,25 @@ def test_only_the_words_of_a_missing_norm_are_silent(wires, was, now, silent):
     else:
         assert result.status == "revised" and revision is not None and revision.revision == 2 and _numbers(revision.document) == _numbers(new)
         assert "высота обжима" in json.dumps(revision.diff, ensure_ascii=False)
+
+
+def test_an_issued_card_of_a_wire_too_thick_for_the_contact_is_issued_anew_once(monkeypatch):
+    """Owner 28.12.2026, the limit of the «+10 %»: on the release the number of such a card goes and the reason comes, in one revision; a card within the limit is not touched."""
+    row = {"awgTo": "24", "mm2From": "", "mm2To": ""}
+    for end, touched in (("24", True), ("22", False)):
+        refs, config = _refs(f"28 AWG: 0,70; {end} AWG: 0,80", **row), _config(1)
+        with monkeypatch.context() as main:
+            main.setattr(technology, "SMALL_CONTACT_STEPS", 99)
+            old = _document(config, refs)
+        assert _numbers(old) == ["0,88"]
+        card = _issued(config, old)
+        saved, revision, result = _refresh(card, refs)
+        assert (result.status, revision is not None) == (("revised", True) if touched else ("unchanged", False))
+        if touched:
+            reason = "провод толще последнего в таблице контакта (24 AWG) на 2 шага по AWG, допустимо не больше 1"
+            assert _numbers(revision.document) == [] and _norm_warnings(revision.document) == [f"Операция 1 (PRS_TERMINAL_auto): нет нормы терминала T-1 для 20 AWG: {reason}"]
+            assert _numbers(card.document) == ["0,88"] and saved.revision == 2  # the revision launched tasks are pinned to stays as it was issued
+        assert _refresh(saved or card, refs)[2].status == "unchanged"  # the next night
 
 
 @pytest.mark.parametrize("wires", [1, 2])
