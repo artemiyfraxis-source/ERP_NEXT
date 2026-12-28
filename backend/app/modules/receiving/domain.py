@@ -944,6 +944,11 @@ class ReceivingLine:
         return f"{base}:r{self.supplier_returns}" if self.supplier_returns else base
 
     @property
+    def lot_name(self) -> str:
+        """What the lot is called: the invoice's / УПД's «Наименование», else the order's (Warehouse.gs:411)."""
+        return self.document_name or self.name
+
+    @property
     def ready_for_warehouse(self) -> bool:
         return bool(
             self.status is ReceivingStatus.ACCEPTED

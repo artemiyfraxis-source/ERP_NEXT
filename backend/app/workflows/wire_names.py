@@ -19,10 +19,10 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from app.modules.references.cables import hookup_series
+from app.modules.references.cables import hookup_series, hookup_series_rest
 from app.modules.references.core_colors import NOT_OF_AN_ITEM, colour_name, name_colours
 from app.modules.references.domain import WIRE_COLOR_FIELD, wire_color_rows
-from app.modules.references.wire_marks import mark_key
+from app.modules.references.wire_marks import mark_key, mark_words
 from app.shared.article_match import fold
 
 REF, STOCK, DOCUMENT = "ref", "stock", "document"
@@ -237,3 +237,38 @@ def names_other_colour(name: object, item_type: object, article: object, *texts:
     named = name_colours(name)
     return bool(named) and named != tuple(dict.fromkeys(
         colour for text in (article, *texts) for colour in name_colours(text)))
+
+
+# --- «Приёмка» по УПД: a printed row laid on an order line (the lot gets the ORDER's name) ---------------------------
+
+
+def series_and_size(text: object) -> tuple[str, tuple[float, ...]] | None:
+    """(«НВ-4», (600, 0.2)) of «Провод НВ-4 600, 0,20 мм2 черный, бухта 100 м»: the numbers right after the series name."""
+    found = hookup_series_rest(str(text or ""))
+    if found is None:
+        return None
+    size: list[float] = []
+    for word in mark_words(found[1]):
+        number = re.fullmatch(r"(\d+(?:,\d+)?)(?:awg)?", word)
+        if number is None:
+            break
+        size.append(float(number[1].replace(",", ".")))
+    return (found[0], tuple(size)) if size else None
+
+
+Says = Sequence[tuple[str, Sequence[str]]]
+
+
+def pair_question(printed: Sequence[str], lot: Sequence[str], says: Says) -> str:
+    """Why a УПД row may not be the wire of the order line; '' — it is. `lot` — the colours of the name the LOT will get,
+    `says` — what each text of the order says («заказе», «счёте»). Agreed: the УПД names one colour, the lot will be called by
+    it and no text of the order speaks against it; or nobody names a colour."""
+    if not printed and not any(colours for _where, colours in says):
+        return ""
+    if len(printed) == 1 and tuple(lot) == tuple(printed) and all(not colours or tuple(colours) == tuple(printed) for _where, colours in says):
+        return ""
+    return f"{', '.join(told((('УПД', printed), *says)))} — проверьте цвет"
+
+
+def told(says: Says) -> list[str]:
+    return [f"в {where} — {', '.join(colours)}" if colours else f"в {where} цвет не указан" for where, colours in says]

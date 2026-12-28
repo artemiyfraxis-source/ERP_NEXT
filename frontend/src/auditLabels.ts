@@ -1022,7 +1022,7 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   }
   if (Array.isArray(details.lines)) for (const line of details.lines as unknown[]) {
     const item = line && typeof line === "object" ? line as Record<string, unknown> : {};
-    const text = quantityAnswer(item.reading);
+    const text = [quantityAnswer(item.reading), wireColour(item.wire_colour)].filter(Boolean).join(", ");
     if (text) parts.push([shown(item.legacy_id), text].filter(Boolean).join(": "));
   }
   if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);

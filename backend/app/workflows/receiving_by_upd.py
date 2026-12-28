@@ -27,6 +27,13 @@ higher tier is not offered to a row matching it lower.
 as it is; every pair it made is then looked at once more (`_told_apart`, coordinator 24.12.2026), and one the sign
 contradicts is proposed unticked, with the two articles named on the order line — the storekeeper decides.
 
+A hookup wire has one article for all its colours, so a wire row is laid by its colour first (28.12.2026, `wire_names`).
+The colour of an order is that of the name its LOT will get (`ReceivingLine.lot_name`: the invoice's «Наименование», else the
+order's). A row goes to the line of its mark whose lot will be called by its colour; none — to a line one text of which names
+it, else to one that names none, else to one of another colour: unticked, with a question. A line takes questioned rows of
+one colour only, and none on top of a row of its own colour; a row left without a line stays in «Строки УПД». Nothing changes
+for a pair where neither side is a wire or names a colour.
+
 Quantities are compared in the line's unit: the row's shelf quantity, else its invoiced one when that unit is the
 line's; neither — the shelf quantity with a warning. Ticked (to be accepted) — a line matched by invoice / article /
 name with a known quantity in its unit; a weak match, an unread quantity, another unit or another fraction in the
@@ -38,9 +45,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
@@ -52,12 +60,14 @@ from app.modules.purchasing.doc_refs import norm_doc_number
 from app.modules.purchasing.infrastructure import SupplierNameRow, SupplierRow
 from app.modules.purchasing.suppliers import supplier_key
 from app.modules.purchasing.upd_sellers import seller_name_key
+from app.modules.references.core_colors import name_colours
 from app.modules.receiving.application import DELIVERY_STATUSES
 from app.modules.receiving.domain import ReceivingLine
 from app.modules.warehouse.upd_lines import contradicted_by_fraction
 from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
+from app.workflows.wire_names import Says, is_wire, pair_question, said_colours, series_and_size
 
 INVOICE_DAYS = 31
 WAITING_LIMIT = 5000
@@ -86,6 +96,19 @@ class UpdHeader:
 
 
 @dataclass(frozen=True)
+class Colours:
+    """What the texts of a УПД row or of an order line say of a hookup wire: read once for each (`with_colours`)."""
+
+    wire: bool = False  # by its words, or «Монтажные провода» have its mark whatever it is called
+    said: tuple[str, ...] = ()  # the row as printed; an order — the name its lot will get
+    says: Says = ()  # an order: what each of its texts says, («артикуле», …), («заказе», …), («счёте», …)
+    marks: tuple = ()  # series and size, as its texts name them (`series_and_size`)
+
+
+NO_COLOURS = Colours()
+
+
+@dataclass(frozen=True)
 class UpdRow:
     """One item row of the УПД as recognised: `quantity` / `unit` — on the shelf (after the pack), `invoice_*` — as
     invoiced."""
@@ -101,6 +124,7 @@ class UpdRow:
     supplier_code: str = ""
     check: str = ""  # the reader's doubt about the quantity (`doc_reader.quantities`): not a number to accept by
     fits: tuple[Decimal, Decimal] | None = None  # the invoiced quantities that fit the row's sum as well
+    colours: Colours = NO_COLOURS
 
     @property
     def title(self) -> str:
@@ -116,6 +140,7 @@ class Waiting:
     invoice_date: date | None = None
     invoice_item_name: str = ""
     design_article: str = ""
+    colours: Colours = NO_COLOURS
 
 
 @dataclass(frozen=True)
@@ -177,6 +202,7 @@ class LineProposal:
     warnings: list[str] = field(default_factory=list)
     check: bool = False  # the quantity is doubtful: shown as read, typed or confirmed by the storekeeper
     article_ok: bool = True  # False — a row of it has another fraction in the article (`_told_apart`)
+    color_ok: bool = True  # False — a wire whose colour the УПД and the order do not both name alike: asked about
 
     @property
     def line(self) -> ReceivingLine:
@@ -195,10 +221,15 @@ class LineProposal:
         return CONFIDENCE[self.tier]
 
     @property
-    def ticked(self) -> bool:
+    def ticks(self) -> bool:
+        """Ticked, but for the question about the colour."""
         quantity = self.document_quantity
         return (bool(self.rows) and self.tier >= NAME and self.unit_ok and self.article_ok
                 and quantity is not None and quantity > 0)
+
+    @property
+    def ticked(self) -> bool:
+        return self.ticks and self.color_ok
 
 
 @dataclass
@@ -349,6 +380,90 @@ def _scored(row: UpdRow, pool: Sequence[Candidate]) -> list[tuple[int, float, Ca
     return scored
 
 
+def printed_name(row: UpdRow) -> str:
+    return row.upd_name or row.name
+
+
+def with_colours(rows: Iterable[UpdRow], waiting: Iterable[Waiting], names: Callable[[], Any] | None = None) -> tuple[list[UpdRow], list[Waiting]]:
+    """The rows and orders with what they say of a wire. `names` reads «Монтажные провода» (`ReferenceNames`) — once, and only
+    when a text here names a colour or a wire: a mark outside the known series is a wire too, and its row there may be of a
+    colour the palette does not have («хаки»)."""
+    rows, waiting = list(rows), list(waiting)
+    texts = [(row.article, printed_name(row), "") for row in rows] + [
+        (item.line.article, f"{item.line.name}, {item.line.document_name}", item.line.item_type) for item in waiting]
+    if not any(is_wire(name, kind, article) or name_colours(f"{article}, {name}") for article, name, kind in texts):
+        return rows, waiting
+    book = names() if names is not None else None
+
+    def base(*names_of: str):
+        return next((found for name in names_of if book is not None and (found := book.wire_rows(name))), ())
+
+    def marks(*names_of: str) -> tuple:
+        return tuple(dict.fromkeys(mark for name in names_of if (mark := series_and_size(name)) is not None))
+
+    def of_row(row: UpdRow) -> Colours:
+        name = printed_name(row)
+        found = base(row.article, name)
+        return Colours(wire=bool(found) or is_wire(name, "", row.article), said=said_colours(found, row.article, name),
+                       marks=marks(row.article, name))
+
+    def of_order(item: Waiting) -> Colours:
+        line = item.line
+        found = base(line.article, line.name, line.document_name)
+        article = said_colours(found, line.article)
+        # without a КД article the order's name stands in the article (`ReceivingLine.from_message`): one text, said once
+        own_article = " ".join(line.article.split()).casefold() != " ".join(line.name.split()).casefold()
+        says = [*([("артикуле", article)] if article and own_article else []), ("заказе", said_colours(found, line.name))]
+        if line.document_name.strip() and line.document_name.strip() != line.name.strip():
+            says.append(("счёте", said_colours(found, line.document_name)))
+        return Colours(
+            wire=bool(found) or any(is_wire(name, line.item_type, line.article) for name in (line.name, line.document_name)),
+            said=said_colours(found, line.lot_name) or article, says=tuple(says), marks=marks(line.article, line.name, line.document_name))
+
+    return [replace(row, colours=of_row(row)) for row in rows], [replace(item, colours=of_order(item)) for item in waiting]
+
+
+def color_question(row: UpdRow, waiting: Waiting) -> str:
+    order = waiting.colours
+    return pair_question(row.colours.said, order.said, order.says) if row.colours.wire or order.wire else ""
+
+
+SURE = 0
+
+
+def _by_colour(row: UpdRow, scored: list[tuple[int, float, Candidate]]) -> tuple[int, list[tuple[int, float, Candidate]]]:
+    """(how far the colour is from sure, the candidates of it). A candidate found lower than the best one is taken for its
+    colour only when it is the same mark by series and size: «0,35 зеленый» is not «0,20 зеленый»."""
+    said = row.colours.said
+
+    def far(waiting: Waiting) -> int:
+        if not color_question(row, waiting):
+            return SURE
+        order = waiting.colours
+        named = {colour for _where, colours in order.says for colour in colours} | set(order.said)
+        return 1 if len(said) == 1 and said[0] in named else 2 if len(said) != 1 or not named else 3
+
+    asked = [(far(item[2].waiting), item) for item in scored]
+    if not any(distance for distance, _item in asked):
+        return SURE, scored
+    best = max(item[0] for item in scored)
+
+    def same_mark(candidate: Candidate) -> bool | None:
+        ours, theirs = row.colours.marks, candidate.waiting.colours.marks
+        return bool(set(ours) & set(theirs)) if ours and theirs else None
+
+    for wanted in (0, 1):
+        found = [item for distance, item in asked if distance == wanted and same_mark(item[2]) is not False
+                 and (item[0] == best or item[0] >= NAME and same_mark(item[2]))]
+        if found:
+            return wanted, found
+    top = [(distance, item) for distance, item in asked if item[0] == best and distance]
+    if not top:  # the best candidates are of no other colour: the pair of before
+        return SURE, scored
+    nearest = min(distance for distance, _item in top)
+    return nearest, [item for distance, item in top if distance == nearest]
+
+
 def _quantity(value: Decimal, unit: str) -> str:
     return f"{number_text(value)} {unit}".strip()
 
@@ -356,23 +471,27 @@ def _quantity(value: Decimal, unit: str) -> str:
 def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID, LineProposal], dict[int, list[UUID]],
                                                                        dict[int, int], dict[int, str]]:
     """Per line the rows it takes (with their share), per row the lines it went to, its tier, the doubt about it."""
-    groups: list[tuple[int, float, UpdRow, list[Candidate]]] = []
+    groups: list[tuple[int, int, float, UpdRow, list[Candidate]]] = []
     for row in rows:
         scored = _scored(row, pool)
         if not scored:
             continue
+        colour, scored = _by_colour(row, scored)
         tier = max(item[0] for item in scored)
         best = max(item[1] for item in scored if item[0] == tier)
         group = [item for score_tier, name, item in scored
                  if score_tier == tier and (tier == ARTICLE or name >= best - 0.02)]
-        groups.append((tier, best, row, group))
+        groups.append((colour, tier, best, row, group))
     proposals: dict[UUID, LineProposal] = {}
     row_lines: dict[int, list[UUID]] = {}
     row_tiers: dict[int, int] = {}
     row_doubts: dict[int, str] = {}
     owner: dict[UUID, int] = {}
-    for tier, best, row, group in sorted(groups, key=lambda item: (-item[0], -item[1], item[2].index)):
+    on_line: dict[UUID, tuple[str, ...]] = {}  # the colour of the rows a line has taken
+    for colour, tier, best, row, group in sorted(groups, key=lambda item: (item[0], -item[1], -item[2], item[3].index)):
         group = [item for item in group if owner.get(item.line.id, 0) <= tier]
+        if colour != SURE:  # rows of one colour add up; never on top of a row of another one
+            group = [item for item in group if on_line.get(item.line.id, row.colours.said) == row.colours.said]
         if not group:
             continue
         group.sort(key=_arrival_order)
@@ -388,6 +507,7 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
         for item, share in allotted:
             proposal = proposals.setdefault(item.line.id, LineProposal(candidate=item))
             proposal.rows.append((row.index, share))
+            on_line[item.line.id] = row.colours.said
             proposal.tier = max(proposal.tier, tier)
             if quantity is None:
                 proposal.quantity_known = False
@@ -462,11 +582,12 @@ def _share(row: UpdRow, quantity: Decimal | None, group: list[Candidate],
 
 
 def propose(header: UpdHeader, rows: Sequence[UpdRow], waiting: Iterable[Waiting], book: SupplierBook, *,
-            warehouse: str | None = None, hint_supplier: str = "") -> Proposal:
+            warehouse: str | None = None, hint_supplier: str = "", names: Callable[[], Any] | None = None) -> Proposal:
     """The delivery this УПД is: one warehouse (asked, else the one most rows went to), its matched lines ticked with
     their «По УПД», the other open lines of the same supplier unticked, the rows left over."""
-    pool = candidates(header, waiting, book, hint_supplier=hint_supplier)
-    rows = list(rows)[:ROWS_LIMIT]
+    found = {item.line.id: item for item in candidates(header, waiting, book, hint_supplier=hint_supplier)}
+    rows, known = with_colours(list(rows)[:ROWS_LIMIT], [item.waiting for item in found.values()], names)
+    pool = [replace(found[item.line.id], waiting=item) for item in known]
     counts: dict[str, int] = {}
     everywhere, _, _, _ = match(rows, pool)
     for proposal in everywhere.values():
@@ -498,6 +619,8 @@ def _told_apart(proposal: Proposal) -> Proposal:
             if reason := _contradiction(rows[index], item.candidate.waiting):
                 item.article_ok = False
                 _warn(item, reason)
+            if color_question(rows[index], item.candidate.waiting):
+                item.color_ok = False
     return proposal
 
 
@@ -648,6 +771,19 @@ def rows_from(lines: Sequence[Mapping[str, object]]) -> list[UpdRow]:
 def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]) -> dict:
     """The answer of «Принять по УПД»: the delivery pre-filled for the screen."""
     matched = proposal.matched
+    # Only where a wire is: the window asks by them too when a row is laid on another line by hand (`colorQuestion` there).
+    wires = any(row.colours.wire for row in proposal.rows) or any(item.candidate.waiting.colours.wire for item in proposal.lines)
+
+    def of_row(found: Colours) -> dict:
+        return {**({"wire": True} if found.wire else {}), **({"colors": list(found.said)} if wires and found.said else {})}
+
+    def of_order(item: LineProposal) -> dict:
+        found = item.candidate.waiting.colours
+        if not wires or not found.wire and not any(colours for _where, colours in found.says):
+            return {}
+        return {**of_row(found), "says": [[where, list(colours)] for where, colours in found.says],
+                **({"ticks": item.ticks} if not item.color_ok else {})}
+
     return {
         "warehouse": proposal.warehouse,
         "other_warehouses": [{"warehouse": name, "matched": count}
@@ -665,6 +801,7 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
                 "by_invoice": item.candidate.by_invoice,
                 "rows": [{"index": index, "quantity": number_text(quantity)} for index, quantity in item.rows],
                 "warnings": item.warnings,
+                **of_order(item),
             }
             for item in proposal.lines
         ],
@@ -676,6 +813,7 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
                 "check": bool(proposal.row_doubts.get(row.index) or row.check) or row.quantity is None,
                 "lines": [str(line_id) for line_id in proposal.row_lines.get(row.index, [])],
                 "confidence": CONFIDENCE.get(proposal.row_tiers.get(row.index, 0), ""),
+                **of_row(row.colours),
             }
             for row in proposal.rows
         ],
