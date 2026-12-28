@@ -151,6 +151,30 @@ const silent = (): Row => {
   return { operations, build_config: { tab: "inter", ops: operations.map((operation, index) => ({ type: operation.type, side: operation.side, terminalNorm: norms[index] })) } };
 };
 
+// Жгут без распиновки и таблицы соединений: комплект ЭТК и «Карта эскизов» ТД печатают саму «Схему жгута» (etkDrawHarness), а не
+// «Схему связей». Пучок А → Б идёт мимо сростков — середина его подписи приходится на их блок. Данные выдуманы.
+const unpinned = (): Row => {
+  const housing = { title: "Демо 2,5", art: "ДР-2", rows: 1, cols: 2, n: 2, kind: "grid", color: "#efe6cf", latch: "ramp", roof: { kind: "latch", at: "center", src: "демо" },
+    cavity: "square", labels: null, grid: [[1, 2]], round: null, conf: "medium", note: "", pitch: 2.5 };
+  const wires = ["НВ4 0,5 красный", "НВ4 0,5 черный"].map((name) => ({ name, art: name, qty: 1, length: 440 }));
+  const operations: Row[] = [
+    { type: "splice", code: "SPLICE_us", title: "Сросток С1", fields: { wires } },
+    { type: "insTerm", side: "B", opKey: "insTermB1", connector_article: "ДР-2Б", title: "Монтаж в разъём Б", fields: { wires } },
+  ].map((operation, index) => ({ ...operation, position: index + 1 }));
+  return {
+    kit: { project: "999К.9", index: "КБ1", name: "Жгут без распиновки", part_quantity: "10" }, operations,
+    topology: {
+      nodes: [{ id: "a", conn: "ДР-2А", side: "A", depth: 0, housing }, { id: "s", conn: "Сростки ×1", kind: "splice", side: "", depth: 1 }, { id: "b", conn: "ДР-2Б", side: "B", depth: 2, housing }],
+      edges: [
+        { from: "a", to: "s", wires: ["НВ4 0,5 красный", "НВ4 0,5 черный"], count: 10, length: 0 },
+        { from: "a", to: "b", wires: ["НВ4 0,5 синий", "НВ4 0,5 белый"], count: 7, length: 440 },
+        { from: "s", to: "b", wires: ["НВ4 0,5 красный"], count: 3, length: 150 },
+      ],
+    },
+    route: { source: "derived", final: "f", edges: [{ from: "c", to: "f", per_unit: 1 }], blocks: [tocBlock("c", "Сросток С1", [1]), tocBlock("f", "Жгут без распиновки", [2], true)] },
+  };
+};
+
 function obj(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 }
@@ -160,7 +184,7 @@ export function etkRefDocs(): Record<string, Row> {
   return {
     "713К.4": docOf(harnessFixture), "SMA RG316": docOf(smaFixture), "716К коаксиал": docOf(coaxFixture), "ds1071": docOf(wireFixture),
     "физическая схема": physical(), "одинаковые колодки": twins(), "программы разделки коакса": programs(), "отдельные операции": single(),
-    "допуск зачистки": silent(),
+    "допуск зачистки": silent(), "жгут без распиновки": unpinned(),
   };
 }
 
