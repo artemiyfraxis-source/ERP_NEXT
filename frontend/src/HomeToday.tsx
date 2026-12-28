@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { api, failureText, operationsApi, productionApi, type Principal, type ProductionTask, type ProductionWorkSession } from "./api";
 import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
 import { canAct, hasFullAccess, openPlace, worksByDepartment, type NavCapabilities, type NavItem } from "./navigation";
 import { countLabel, formatDayMonth } from "./format";
 import { addDays, formatServerClock, formatServerMoment, parseServerTime, shopMidnight, shopNow, weekdayOf } from "./serverTime";
 import { PageWindow } from "./PageWindow";
-import { cuttingTitle, isDoneCard } from "./ProductionQueue";
-import { OperationEtk } from "./ProductionWorkForms";
+import { cuttingTitle, isDoneCard } from "./productionCard";
+import { lazySection } from "./lazySection";
+import { SectionErrorBoundary } from "./ErrorBoundary";
 import { notificationKind } from "./notificationLabels";
 import { notificationsApi, openNotificationPlace, type LinkedNotification } from "./notificationLinks";
 import { NOTIFICATIONS_CHANGED } from "./NotificationBell";
 import "./homeToday.css";
+
+// ЭТК тянет за собой генератор и чертежи — качается по кнопке «ЭТК», не вместе с главной.
+const OperationEtk = lazySection(() => import("./ProductionWorkForms"), (module) => module.OperationEtk);
 
 /* Главная «Сегодня» (RD5a, макеты 01-home-today, 01b-…-operator-tablet, 05-home-proposal прохода 09.12.2026): вместо
    плиток блоков — «Мои дела»: строка на предмет, который ждёт этого человека (что сделать, что именно, срок, действие —
@@ -373,8 +377,10 @@ function MyOperations({ principal, own, serverDay }: { principal: Principal; own
       <button type="button" className="link-button" onClick={() => openPlace("myops")}>все мои операции — в «Задания» →</button>
     </p>}
     {etk && <PageWindow label={`ЭТК: ${etk.operation.stage}`} size="table" dismissable close={() => setEtk(null)}>
-      <OperationEtk principal={principal} allowMachineLoad={false} task={etk.task} operation={etk.operation}
-        title={`${etk.task.project} · ${etk.operation.stage}`} close={() => setEtk(null)} />
+      <SectionErrorBoundary><Suspense fallback={<p className="empty">Загрузка…</p>}>
+        <OperationEtk principal={principal} allowMachineLoad={false} task={etk.task} operation={etk.operation}
+          title={`${etk.task.project} · ${etk.operation.stage}`} close={() => setEtk(null)} />
+      </Suspense></SectionErrorBoundary>
     </PageWindow>}
   </section>;
 }

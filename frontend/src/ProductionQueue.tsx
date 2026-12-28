@@ -1,6 +1,7 @@
 import { useNow, clock, workedSeconds } from "./productionTime";
 import { CuttingGroupCard } from "./CuttingGroupCard";
-import { cuttingKindTitle, cuttingLook, cuttingRows, type CuttingGroup, type CuttingKind } from "./cuttingGroups";
+import { cuttingLook, cuttingRows, type CuttingGroup } from "./cuttingGroups";
+import { cuttingTitle, isDoneCard } from "./productionCard";
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee, setUrlParam, urlParam } from "./navigation";
@@ -17,6 +18,8 @@ import { hours, stepKey } from "./productionShared";
 import { parseServerTime, serverDay } from "./serverTime";
 import { SubmitWorkForm, StartWorkForm, OperationEtk } from "./ProductionWorkForms";
 import "./productionQueue.css";
+
+export { cuttingTitle, isDoneCard };
 
 /** Момент сервера как ISO с поясом: наивное время сервера — время цеха, и `formatMoment` / `windowText`
  *  показывают его по часам цеха от верного момента на любом ПК. */
@@ -558,20 +561,6 @@ export function reachableOf(task: ProductionTask, operation: ProductionOperation
  *  (обход 17.12, MYOPS-02: «Сдано вами 3 из 40» у того, кто ничего не сдавал). */
 export function ownHanded(operation: ProductionOperation): number {
   return Number(operation.my_share?.output ?? 0) || 0;
-}
-
-/** Название группы резки в строке очереди: вид работы, группа, сколько КБ. */
-export function cuttingTitle(group: CuttingGroup): string {
-  const rows = cuttingRows(group);
-  const look = cuttingLook(group);
-  const kind = look === "batch" ? cuttingKindTitle[group.kind ?? "cut"] : look === "mixed" ? "Резка" : cuttingKindTitle[look as CuttingKind];
-  return `${kind} · группа ${group.number} · ${rows.length} КБ`;
-}
-
-/** Выполнена ли карточка «Моих заданий»: операция выполнена или свою долю монтажник закончил. */
-export function isDoneCard(task: ProductionTask): boolean {
-  const operation = task.operations[0];
-  return Boolean(operation && (operation.state === "выполнена" || operation.my_share?.finished_at));
 }
 
 /** Своя доля монтажника в штуках — только когда операция поделена между людьми (иначе «× тираж» и есть его работа). */
