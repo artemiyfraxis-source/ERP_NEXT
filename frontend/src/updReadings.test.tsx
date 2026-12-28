@@ -24,7 +24,7 @@ let offline: boolean;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const landed = vi.fn<(id: string, landed: Landed, press: number) => void>();
 /** Ответ записи «отправку изменили». */
-const STALE = Symbol("409"), REFUSED = Symbol("422");
+const STALE = Symbol("409"), REFUSED = Symbol("422"), SIGNED_OUT = Symbol("401");
 const job = () => ({ id: "j1", status: read || "recognising", error: read === "failed" ? "не читается" : "", ...(read === "done" ? { result: { scan_file: "scan.pdf", recognised: { upd_number: "498", upd_date: "2026-11-28", invoice_number: "" } } } : {}) });
 
 beforeEach(() => {
@@ -37,7 +37,7 @@ beforeEach(() => {
     if (path.startsWith("/api/shipping/shipments?shipment=")) { if (offline) throw new TypeError("Failed to fetch"); return json({ shipments: [onServer] }); }
     if (path.endsWith("/upd-scan/file") || path.includes("/upd-scan/jobs/")) return json(job());
     if (path.endsWith("/upd-scan/merge")) return json({ ...job(), id: "m1" });
-    if (path.endsWith("/upd-scan/apply")) { const said = apply(body); return said === STALE ? json({ detail: "Отгрузка изменилась после загрузки формы" }, 409) : said === REFUSED ? json({ detail: "Отправка закрыта" }, 422) : json(said); }
+    if (path.endsWith("/upd-scan/apply")) { const said = apply(body); return said === STALE ? json({ detail: "Отгрузка изменилась после загрузки формы" }, 409) : said === SIGNED_OUT ? json({ detail: "Войдите в ERP" }, 401) : said === REFUSED ? json({ detail: "Отправка закрыта" }, 422) : json(said); }
     if (path.endsWith("/upd-files")) return json({ shipment: { ...onServer, version: onServer.version + 1, upd_url: "/f/2" } });
     return json({});
   }));
@@ -102,7 +102,8 @@ const heldBy = (number: string, version: number) => {
 };
 const applied = () => calls.filter((call) => call.path.endsWith("/apply"));
 const again = () => screen.getByRole("button", { name: "Внести ещё раз" });
-const answer = async (name: string) => { fireEvent.click(within(await screen.findByRole("dialog", { name: HELD })).getByRole("button", { name })); await pass(10); };
+/** Вопрос принимает ответ не сразу: сперва его должны успеть увидеть. */
+const answer = async (name: string) => { await screen.findByRole("dialog", { name: HELD }); await pass(450); fireEvent.click(within(await screen.findByRole("dialog", { name: HELD })).getByRole("button", { name })); await pass(10); };
 
 it("пока читали, № внесли на другом ПК: «было → станет» с именем отправки, «Заменить» — пишет", async () => {
   render(<Page />);
@@ -193,6 +194,86 @@ it("вопрос встал, пока человек печатал: Enter — �
   expect(screen.getByRole("dialog", { name: HELD })).toBeInTheDocument();
   expect(applied()).toHaveLength(1);
   expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+});
+
+it("сеанс кончился (401): прочитанное ждёт, и после входа вносится", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  apply = () => SIGNED_OUT;
+  read = "done"; await pass();
+  await waitFor(() => expect(again()).toBeInTheDocument());
+  expect(landed).not.toHaveBeenCalled();
+  apply = () => ({ status: "applied", invoice: "", shipment: { ...base, version: 4 } });
+  fireEvent.click(again());
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
+  expect(count("/upd-scan/file")).toBe(1);
+});
+
+it.each([["Приложить файл, № оставить", "keep"], ["Заменить на «498»", "replace"], ["Отмена", null]] as const)("другой № уже стоял до загрузки: «%s»", async (name, number) => {
+  const typed = { ...base, upd_number: "У-1" } as DispatchShipment;
+  render(<Page shipments={[typed]} />);
+  await chooseAndClose();
+  onServer = typed;
+  apply = (body) => body.number ? { status: "applied", invoice: "", shipment: { ...typed, version: 4, upd_url: "/f/1", ...(body.number === "replace" ? { upd_number: "498" } : {}) } } : { status: "conflict", current: "У-1", found: "498" };
+  read = "done"; await pass();
+  const dialog = await screen.findByRole("dialog", { name: "Заменить № УПД на «498»?" });
+  expect(within(dialog).getAllByRole("button").map((button) => button.textContent)).toEqual(["Приложить файл, № оставить", "Отмена", "Заменить на «498»"]);
+  await pass(450);
+  fireEvent.click(within(dialog).getByRole("button", { name }));
+  if (!number) {
+    await waitFor(() => expect(again().parentElement).toHaveTextContent("в отправке остался № У-1"));
+    expect(applied()).toHaveLength(1);
+    return;
+  }
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
+  expect(applied().at(-1)!.body).toMatchObject({ number, asked: "У-1" });
+  expect(landed.mock.calls[0][1].result).toMatchObject({ recognised: true, fresh: number === "replace" });
+  expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+});
+
+it("две отправки ждут ответа: двойной щелчок по «Заменить» отвечает только первой", async () => {
+  const second = { ...base, id: "s2", pl_number: "PL2" } as DispatchShipment;
+  const plain = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => String(input).startsWith("/api/shipping/shipments?shipment=s2") ? json({ shipments: [{ ...second, version: 8, upd_number: "У-9" }] }) : plain(input, init));
+  render(<Page shipments={[base, second]} />);
+  choose(pdf());
+  fireEvent.change(screen.getByLabelText("Файл УПД PL2"), { target: { files: [pdf()] } });
+  await waitFor(() => expect(count("/upd-scan/file")).toBe(2));
+  await pass(10);
+  act(() => setCard(false));
+  heldBy("У-7", 8);
+  read = "done"; await pass(); await pass(450);
+  const first = screen.getByRole("dialog", { name: HELD }), whose = first.textContent!.includes("PL1") ? "s1" : "s2";
+  fireEvent.click(within(first).getByRole("button", { name: "Заменить" }), { detail: 1 });
+  await pass(10);
+  const next = screen.getByRole("dialog", { name: HELD });
+  expect(next).toHaveTextContent(whose === "s1" ? "PL2" : "PL1");  // следующий вопрос — на том же месте экрана
+  fireEvent.click(within(next).getByRole("button", { name: "Заменить" }), { detail: 2 });
+  fireEvent.click(within(next).getByRole("button", { name: "Заменить" }), { detail: 1 });  // палец: счёта щелчков нет, есть только время
+  await pass(50);
+  expect(screen.getByRole("dialog", { name: HELD })).toBeInTheDocument();
+  expect(applied().filter((call) => call.body.agreed).map((call) => call.path.split("/")[4])).toEqual([whose]);
+  await pass(450);
+  fireEvent.click(within(next).getByRole("button", { name: "Заменить" }), { detail: 1 });
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(2));
+  expect(applied().filter((call) => call.body.agreed).map((call) => call.path.split("/")[4]).sort()).toEqual(["s1", "s2"]);
+});
+
+it("прочитанное ждёт, а загрузили другой файл: не вошёл — ждёт он один, вошёл — не ждёт ничего", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  heldBy("У-7", 8);
+  read = "done"; await pass(); await answer("Отмена");
+  expect(again()).toBeInTheDocument();
+  for (const [reply, waits] of [["Отмена", 1], ["Заменить", 0]] as const) {
+    calls = []; read = "";
+    act(() => setCard(true));
+    await chooseAndClose();
+    expect(screen.getAllByRole("button", { name: /Внести ещё раз|Распознаём/ })).toHaveLength(1);  // прежнее цело, пока новый читается
+    read = "done"; await pass(); await answer(reply);
+    await waitFor(() => expect(screen.queryAllByRole("button", { name: "Внести ещё раз" })).toHaveLength(waits));
+  }
+  expect(landed).toHaveBeenCalledTimes(1);
 });
 
 it("нет связи, когда прочитали: так и сказано, прочитанное ждёт; связь вернулась — вносится", async () => {

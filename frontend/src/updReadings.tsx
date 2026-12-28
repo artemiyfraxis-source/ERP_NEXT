@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { nextPress } from "./actionOutcomes";
 import { ApiError, failureText, shippingApi, type Shipment, type WarehouseReceiptScan } from "./api";
 import { useUnsavedGuard, type Loss } from "./EditSection";
@@ -44,14 +44,19 @@ export function usePageUpdReadings(page: ReadingsPage): [UpdReadings, ReactNode]
 export type Landed = { result: AttachedUpd; error?: undefined } | { result?: undefined; error: string };
 interface ReadingsPage { onShipment: (next: DispatchShipment) => void; report: (shipment: Shipment, landed: Landed, press: number) => Promise<void> | void }
 
-interface LateQuestion { title: string; text: ReactNode; action: string; danger?: boolean; settle: (yes: boolean) => void }
+/** «Да», «приложить файл, а № оставить» и «Отмена» — не вносить ничего, прочитанное подождёт. */
+type Said = "yes" | "keep" | "no";
+interface LateQuestion { /** Свой у каждого вопроса: следующий — новое окно, а не те же кнопки с другими словами. */ key: string; title: string; text: ReactNode; action: string; danger?: boolean;
+  /** Средний ответ, где он есть. */ keep?: string; settle: (said: Said) => void }
+/** Столько после появления вопроса нажатия не считаются: второй щелчок двойного или щелчок, начатый до него, ответил бы за человека. */
+const FRESH_QUESTION_MS = 400;
 /** «Отмена» и Esc: прочитанное остаётся ждать, а не пропадает. */
 class NotLaid extends Error {}
 /** Отправку меняют прямо под рукой: столько раз подряд берём свежую сами, без ответа человека между ними. */
 const FRESH_TRIES = 5;
 const isStale = (reason: unknown) => reason instanceof StaleShipment || (reason instanceof ApiError && reason.status === 409);
-/** Сервер отверг сам документ или отправку: повторять то же незачем. */
-const isRefused = (reason: unknown) => reason instanceof ApiError && reason.status >= 400 && reason.status < 500 && ![408, 409, 429].includes(reason.status);
+/** Сервер отверг сам документ или отправку: повторять то же незачем. Сеанс кончился (401) — не отказ: войдут и внесут. */
+const isRefused = (reason: unknown) => reason instanceof ApiError && reason.status >= 400 && reason.status < 500 && ![401, 408, 409, 429].includes(reason.status);
 
 /** Что в отправке стало другим с тех пор, как загрузили файл; пусто — ничего. */
 function changedSince(before: Shipment, now: Shipment): string {
@@ -91,19 +96,19 @@ function useReadings(page?: ReadingsPage): [UpdReadings, ReactNode] {
       const say = (text: string) => { if (!signal.aborted) setRunning((current) => ({ ...current, [id]: { title, text } })); };
       const forget = () => setKept((current) => current.filter((item) => item.id !== id));
       /** Вопрос страницы. Ответ — новое нажатие: записанное после него новее всего, что сказано, пока вопрос стоял. */
-      const ask = async (question: Omit<LateQuestion, "settle">) => {
-        const yes = await new Promise<boolean>((resolve, reject) => {
+      const ask = async (question: Omit<LateQuestion, "settle" | "key">) => {
+        const said = await new Promise<Said>((resolve, reject) => {
           if (signal.aborted) { reject(new ReadingDropped()); return; }
           const gone = () => reject(new ReadingDropped());
-          const next: LateQuestion = { ...question, settle: (answer) => { signal.removeEventListener("abort", gone); setQuestions((current) => current.filter((item) => item !== next)); resolve(answer); } };
+          const next: LateQuestion = { ...question, key: `${id}:${nextPress()}`, settle: (answer) => { signal.removeEventListener("abort", gone); setQuestions((current) => current.filter((item) => item !== next)); resolve(answer); } };
           signal.addEventListener("abort", gone, { once: true });
           setQuestions((current) => [...current, next]);
         });
         press = nextPress();
-        return yes;
+        return said;
       };
-      const askNumber: AskNumber = (typed, found) => ask({ title: `Заменить № УПД на «${found}»?`, text: `${title}. № УПД: ${typed} → ${found}. «Отмена» — оставить «${typed}»: прочитанное подождёт на странице.`, action: `Заменить на «${found}»` })
-        .then((yes) => { if (!yes) throw new NotLaid(`в отправке остался № ${typed}`); return yes; });
+      const askNumber: AskNumber = (typed, found) => ask({ title: `Заменить № УПД на «${found}»?`, text: `${title}. № УПД: ${typed} → ${found}. «Отмена» — не вносить ничего: прочитанное подождёт на странице.`, keep: "Приложить файл, № оставить", action: `Заменить на «${found}»` })
+        .then((said) => { if (said === "no") throw new NotLaid(`в отправке остался № ${typed}`); return said === "yes"; });
       /** Вопрос окна: окно закрыли, не ответив, — «нет» сказал не человек, и спрашивает страница; ушли и с неё — не пишем ничего. */
       const askOpen: AskNumber = async (typed, found) => {
         const yes = await from.ask(typed, found);
@@ -134,7 +139,7 @@ function useReadings(page?: ReadingsPage): [UpdReadings, ReactNode] {
       let read: { answer: WarehouseReceiptScan; edo: boolean } | null = null;
       const lay = (answer: WarehouseReceiptScan, edo: boolean) => onFresh(async (current) => {
         const laid = await laySeenAnswer(current, answer, seenUpd(shipment), askNumber,
-          (changes) => ask({ title: "Заменить то, что внесли, пока читался файл УПД?", text: <><p>{title}</p>{changes.map((change) => <div key={change.field}>{heldWords(change)}</div>)}<p>«Отмена» — оставить как есть: прочитанное подождёт на странице.</p></>, action: "Заменить", danger: true }),
+          (changes) => ask({ title: "Заменить то, что внесли, пока читался файл УПД?", text: <><p>{title}</p>{changes.map((change) => <div key={change.field}>{heldWords(change)}</div>)}<p>«Отмена» — оставить как есть: прочитанное подождёт на странице.</p></>, action: "Заменить", danger: true }).then((said) => said === "yes"),
           () => !signal.aborted, edo);
         alive();
         if (!laid) throw new NotLaid("документы отправки остались как есть");
@@ -197,25 +202,30 @@ function useReadings(page?: ReadingsPage): [UpdReadings, ReactNode] {
     };
   }, []);
   const readings = useMemo<UpdReadings>(() => ({ state: (id) => running[id]?.text ?? "", attach, kept }), [running, attach, kept]);
-  return [readings, questions[0] && <Question key={questions[0].title} {...questions[0]} />];
+  return [readings, questions[0] && <Question {...questions[0]} key={questions[0].key} />];
 }
 
-/** Вопрос встаёт сам, пока человек печатает в другом месте: ни одна кнопка не в фокусе, его Enter и Enter сканера ничего не нажмут. */
-function Question({ title, text, action, danger, settle }: LateQuestion) {
-  return <PageWindow label={title} size="confirm" close={() => settle(false)}><div className="panel confirm-panel">
+/** Вопрос встаёт сам, пока человек печатает в другом месте: ни одна кнопка не в фокусе, его Enter и Enter сканера ничего не нажмут.
+ *  Щелчок сразу после появления — тоже не ответ на него. */
+function Question({ title, text, action, danger, keep, settle }: LateQuestion) {
+  const [shown] = useState(() => performance.now());
+  const press = (said: Said) => (event: MouseEvent) => { if (event.detail < 2 && performance.now() - shown >= FRESH_QUESTION_MS) settle(said); };
+  return <PageWindow label={title} size="confirm" close={() => settle("no")}><div className="panel confirm-panel">
     <h2>{title}</h2>
     <div>{text}</div>
     <div className="form-actions">
-      <button type="button" className="secondary" onClick={() => settle(false)}>Отмена</button>
-      <button type="button" className={danger ? "primary danger" : "primary"} onClick={() => settle(true)}>{action}</button>
+      {keep && <button type="button" className="secondary" onClick={press("keep")}>{keep}</button>}
+      <button type="button" className="secondary" onClick={press("no")}>Отмена</button>
+      <button type="button" className={danger ? "primary danger" : "primary"} onClick={press("yes")}>{action}</button>
     </div>
   </div></PageWindow>;
 }
 
-/** Прочитанное и не внесённое: `only` — карточка этой отправки, `except` — страница под ней. */
+/** Прочитанное и не внесённое: `only` — карточка этой отправки, `except` — страница под ней. Это не отказ, а дело, которое ждёт
+ *  человека, — жёлтым, как «Перепечатайте…». */
 export function KeptUpds({ readings, only, except }: { readings: UpdReadings; only?: string; except?: string }) {
   return <>{readings.kept.filter((item) => only ? item.id === only : item.id !== except).map((item) => <div key={item.id} className="act-refusal upd-kept">
-    <div className="error-banner" role="alert"><strong>{only ? "Загрузить УПД:" : `Загрузить УПД · ${item.title}:`}</strong> {item.number ? `УПД № ${item.number} прочитана` : "файл прочитан"}, но не внесена — {item.why}{" "}
+    <div className="warning-inline" role="status"><strong>{only ? "Загрузить УПД:" : `Загрузить УПД · ${item.title}:`}</strong> {item.number ? `УПД № ${item.number} прочитана` : "файл прочитан"}, но не внесена — {item.why}{" "}
       <HandKey className="secondary small" disabled={Boolean(readings.state(item.id))} onPress={item.lay}>{readings.state(item.id) || "Внести ещё раз"}</HandKey></div>
     <button type="button" className="act-refusal-close" aria-label={`Не вносить УПД: ${item.title}`} title="Не вносить: прочитанное пропадёт" onClick={item.drop}>×</button>
   </div>)}</>;

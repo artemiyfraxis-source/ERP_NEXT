@@ -1204,7 +1204,7 @@ describe("файл УПД читается дольше, чем открыто �
     await readOn("PL828К\\.-1");
     finish();
     const again = await screen.findByRole("button", { name: "Внести ещё раз" }, { timeout: 4000 });
-    expect(again.closest(".error-banner")).toHaveTextContent(/^Загрузить УПД · 828К\. · КБ3 · PL828К\.-1: УПД № 498 прочитана, но не внесена — Нет связи с ERP/);
+    expect(again.closest('.upd-kept [role="status"]')).toHaveTextContent(/^Загрузить УПД · 828К\. · КБ3 · PL828К\.-1: УПД № 498 прочитана, но не внесена — Нет связи с ERP/);
     fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Открыть/ }));
     const dialog = await screen.findByRole("dialog", { name: /^Карточка/ });
     expect(screen.getAllByRole("button", { name: "Внести ещё раз", hidden: true })).toHaveLength(1);
@@ -1246,6 +1246,7 @@ describe("файл УПД читается дольше, чем открыто �
     const question = await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока читался файл УПД?" }, { timeout: 4000 });
     expect(question).toHaveTextContent("№: С-1 → 498");
     expect(question).toHaveTextContent("Файл: приложенный → этот скан");
+    await new Promise((done) => setTimeout(done, 450));  // сразу после появления вопрос нажатий не принимает
     fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
     expect(await screen.findByRole("button", { name: "Внести ещё раз" })).toBeInTheDocument();
     expect(applied().map((call) => Boolean((call.body as Record<string, unknown>).agreed))).toEqual([false]);
