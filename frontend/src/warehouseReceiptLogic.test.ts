@@ -606,6 +606,31 @@ it("a lot already on the screen gives its name unless a colour stands in it: tha
   }
 });
 
+it("the lot's name without a colour comes first, the server's name of the right colour replaces it — never a typed one", () => {
+  const lot = { series: "", item_type: "Провод Монтажный", unit: "м", manufacturer: "", name: "Провод НВ-4 600, 0,20" };
+  const read = { ...emptyLine(), article: "НВ-4 600 0,20", name: "Провод 0,20", upd_name: "Провод НВ-4 600 0,20 черный", model: ["name" as const] };
+  const right = "Провод НВ-4 600 0,20 мм² чёрный";
+  const info = { name: right, series: "", item_type: "Провод Монтажный", unit: "м", source: "партия" };
+  // `wire: null` — the last lot of the server is of this colour, though the list on the screen had another one first
+  for (const wire of [{ name: right, source: "ref", doubt: "" }, { name: right, source: "stock", doubt: "" }, null] as const) {
+    const first = fillFromLot(read, lot);
+    expect(first).toMatchObject({ name: lot.name, auto: expect.arrayContaining(["name"]) });
+    const answered = applyHints(first, { info, wire });
+    expect(answered).toMatchObject({ name: right, auto: expect.arrayContaining(["name"]) });
+    expect(answered.model).not.toContain("name");
+    expect(applyHints(answered, { info, wire })).toMatchObject({ name: right, auto: expect.arrayContaining(["name"]) });
+    expect(fillFromLot(answered, lot).name).toBe(right); // the other order
+    const typed = editCell(first, "name", "Провод НВ-4 синий");
+    expect(applyHints(typed, { info, wire }).name).toBe("Провод НВ-4 синий");
+  }
+  // the document's own name, when nothing of its colour is known, replaces the lot's too
+  expect(applyHints(fillFromLot(read, lot), { info: { ...info, name: "" }, wire: { name: read.upd_name, source: "document", doubt: "" } }))
+    .toMatchObject({ name: read.upd_name });
+  // another item: the name the lot gave at once stays, as before
+  const plain = fillFromLot({ ...emptyLine(), article: "XHP-4" }, { ...lot, item_type: "Соединитель", name: "Корпус XH" });
+  expect(applyHints(plain, { info: { ...info, name: "Корпус XH 4 конт." }, wire: null }).name).toBe("Корпус XH");
+});
+
 it("a wire without a type, a double space in the УПД, a refusal of an old request", () => {
   const lot = { series: "", item_type: "", unit: "м", manufacturer: "", name: "МГТФ 0,12 белый" };
   expect(fillFromLot({ ...emptyLine(), article: "МГТФ 0,12" }, lot).name).toBe("");

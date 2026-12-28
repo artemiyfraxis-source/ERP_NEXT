@@ -1647,3 +1647,17 @@ it("the name wraps in a text area: Enter still goes one row down, a pasted line 
   expect(fireEvent.keyDown(name, { key: "Enter" })).toBe(false);
   expect(screen.getByLabelText("Наименование, строка 2")).toHaveFocus();
 });
+
+it("the colourless name of a lot on the screen gives way to the server's name: the row goes without a refusal", async () => {
+  const right = "Провод НВ-4 600 0,20 мм² чёрный";
+  const known = { ...lot, article: "НВ-4 600 0,20", name: "Провод НВ-4 600, 0,20", item_type: "Провод Монтажный", unit: "м" };
+  const calls = await scanWires([BLACK], () => ({ info: { ...info, name: right }, places: [], expected: null, wire: { name: right, source: "ref", doubt: "", said: "" } }), {
+    "GET /api/stock": () => json({ lots: [known], total: 1, truncated: 0, next_cursor: null }),
+  });
+  await waitFor(() => expect(cellOf("Наименование")).toHaveValue(right));
+  expect(cellOf("Наименование")).toHaveClass("wr-auto");
+  type("Место", "1F4");
+  fireEvent.click(rowAccept(1));
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ name: right, confirm_color: false });
+});

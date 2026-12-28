@@ -849,6 +849,12 @@ export function applyHints(line: ReceiptLine, hints: WarehouseArticleHints): Rec
   if (info?.name && next.name.trim() && !nameIsHis(next) && !next.auto.includes("name") && !next.model.includes("name")) {
     next = { ...next, model: [...next.model, "name"] };
   }
+  // A lot on the screen filled the name at once, without the colour the server then found: the server's name stands. A name
+  // typed by a person is never `auto`.
+  if (info?.name && info.name !== next.name && next.auto.includes("name")
+    && ((hints.wire && hints.wire.source !== "document") || (hasColorWord(info.name) && !hasColorWord(next.name)))) {
+    next = { ...next, auto: next.auto.filter((key) => key !== "name"), model: [...next.model, "name"] };
+  }
   next = info
     ? fillEmpty(next, {
       name: info.name, series: info.series, item_type: info.item_type, unit: info.unit, manufacturer: info.manufacturer,
