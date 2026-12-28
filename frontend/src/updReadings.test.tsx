@@ -1,10 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { hasUnsaved } from "./EditSection";
+import { hasUnsaved, useLeaveAsk } from "./EditSection";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
+import { nextPress } from "./actionOutcomes";
 import type { DispatchShipment } from "./productionIntakeApi";
-import { UpdReadingsProvider, usePageUpdReadings, type Landed } from "./updReadings";
+import { KeptUpds, UpdReadingsProvider, usePageUpdReadings, type Landed } from "./updReadings";
 
 /* Файл УПД читается минутами: окно, из которого его загрузили, могут закрыть раньше. Прочитанное ложится в отправку один раз, чужую
    правку без вопроса не заменяет, а после ухода со страницы не делается ничего. */
@@ -18,34 +19,41 @@ type Call = { path: string; body: Record<string, unknown> };
 let calls: Call[];
 /** Прочитано ли уже; какой стала отправка на сервере; что ответит запись. */
 let read: "" | "done" | "failed"; let onServer: DispatchShipment; let apply: (body: Record<string, unknown>) => unknown;
-const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-const landed = vi.fn<(id: string, landed: Landed) => void>();
+/** Связь пропала: отправку не прочитать. */
+let offline: boolean;
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const landed = vi.fn<(id: string, landed: Landed, press: number) => void>();
+/** Ответ записи «отправку изменили». */
+const STALE = Symbol("409"), REFUSED = Symbol("422");
 const job = () => ({ id: "j1", status: read || "recognising", error: read === "failed" ? "не читается" : "", ...(read === "done" ? { result: { scan_file: "scan.pdf", recognised: { upd_number: "498", upd_date: "2026-11-28", invoice_number: "" } } } : {}) });
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  calls = []; read = ""; onServer = base; landed.mockClear();
+  calls = []; read = ""; onServer = base; offline = false; landed.mockClear();
   apply = () => ({ status: "applied", invoice: "", shipment: { ...onServer, version: onServer.version + 1, upd_number: "498", upd_url: "/f/1" } });
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input), body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
     calls.push({ path, body });
-    if (path.startsWith("/api/shipping/shipments?shipment=")) return json({ shipments: [onServer] });
+    if (path.startsWith("/api/shipping/shipments?shipment=")) { if (offline) throw new TypeError("Failed to fetch"); return json({ shipments: [onServer] }); }
     if (path.endsWith("/upd-scan/file") || path.includes("/upd-scan/jobs/")) return json(job());
     if (path.endsWith("/upd-scan/merge")) return json({ ...job(), id: "m1" });
-    if (path.endsWith("/upd-scan/apply")) return json(apply(body));
+    if (path.endsWith("/upd-scan/apply")) { const said = apply(body); return said === STALE ? json({ detail: "Отгрузка изменилась после загрузки формы" }, 409) : said === REFUSED ? json({ detail: "Отправка закрыта" }, 422) : json(said); }
     if (path.endsWith("/upd-files")) return json({ shipment: { ...onServer, version: onServer.version + 1, upd_url: "/f/2" } });
     return json({});
   }));
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+const left = vi.fn();
 let setCard: (open: boolean) => void;
 function Page({ shipments = [base] }: { shipments?: DispatchShipment[] }) {
   const [open, setOpen] = useState(true);
   setCard = setOpen;
-  const [readings, question] = usePageUpdReadings({ onShipment: () => undefined, report: (shipment, outcome) => { landed(shipment.id, outcome); } });
+  const [readings, question] = usePageUpdReadings({ onShipment: () => undefined, report: (shipment, outcome, press) => { landed(shipment.id, outcome, press); } });
+  const [leave, leaveWindow] = useLeaveAsk();
   return <UpdReadingsProvider value={readings}>{open && shipments.map((shipment) => <IntakeShipmentInfo key={shipment.id} shipment={shipment} rights={{ canEdit: true, canHistory: false }} pl="" dn=""
-    onShipment={() => undefined} onHistory={() => undefined} onConflict={() => undefined} />)}{question}</UpdReadingsProvider>;
+    onShipment={() => undefined} onHistory={() => undefined} onConflict={() => undefined} />)}
+    <KeptUpds readings={readings} except={open ? "s1" : undefined} /><button onClick={() => leave(left)}>Другой раздел</button><input aria-label="Другое поле" />{leaveWindow}{question}</UpdReadingsProvider>;
 }
 const pdf = (name = "upd.pdf") => new File(["%PDF"], name, { type: "application/pdf" });
 const choose = (...files: File[]) => fireEvent.change(screen.getByLabelText("Файл УПД PL1"), { target: { files } });
@@ -68,7 +76,7 @@ it("карточку закрыли, пока файл читается: про�
   read = "done"; await pass();
   await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
   expect(calls.filter((call) => call.path.endsWith("/apply")).map((call) => call.body)).toEqual([expect.objectContaining({ version: 7, scan_file: "scan.pdf", upd_number: "498", seen: { upd_type: "БУМАГА", upd_number: "", upd_date: null, upd_url: "" } })]);
-  expect(landed.mock.calls[0]).toEqual(["s1", { result: expect.objectContaining({ recognised: true, fresh: true, number: "498" }) }]);
+  expect(landed.mock.calls[0].slice(0, 2)).toEqual(["s1", { result: expect.objectContaining({ recognised: true, fresh: true, number: "498" }) }]);
   await pass(300_000);
   expect(count("/upd-scan/apply")).toBe(1);
   expect(landed).toHaveBeenCalledTimes(1);
@@ -85,22 +93,173 @@ it("карточку закрыли и открыли снова: файл вс�
   expect(landed).toHaveBeenCalledTimes(1);  // спросило то окно, которого уже нет: говорит страница
 });
 
-it.each([["Отмена", 1], ["Заменить", 2]] as const)("пока читали, № и файл внесли на другом ПК: «было → станет», ответ «%s»", async (answer, writes) => {
-  apply = (body) => body.agreed ? { status: "applied", invoice: "", shipment: { ...onServer, version: 9 } }
-    : { status: "held", changes: [{ field: "number", before: "У-7", after: "498", changed: true, by: "Ульяна", at: null }] };
+const HELD = "Заменить то, что внесли, пока читался файл УПД?";
+/** На сервере уже чужой № и файл: без `agreed` запись только спрашивает. */
+const heldBy = (number: string, version: number) => {
+  onServer = { ...base, version, upd_number: number } as DispatchShipment;
+  apply = (body) => body.version !== onServer.version ? STALE : body.agreed ? { status: "applied", invoice: "", shipment: { ...onServer, version: version + 1 } }
+    : { status: "held", changes: [{ field: "number", before: onServer.upd_number, after: "498", changed: true, by: "Ульяна", at: null }] };
+};
+const applied = () => calls.filter((call) => call.path.endsWith("/apply"));
+const again = () => screen.getByRole("button", { name: "Внести ещё раз" });
+const answer = async (name: string) => { fireEvent.click(within(await screen.findByRole("dialog", { name: HELD })).getByRole("button", { name })); await pass(10); };
+
+it("пока читали, № внесли на другом ПК: «было → станет» с именем отправки, «Заменить» — пишет", async () => {
   render(<Page />);
   await chooseAndClose();
-  onServer = { ...base, version: 8, upd_number: "У-7" } as DispatchShipment;
+  heldBy("У-7", 8);
   read = "done"; await pass();
-  const dialog = await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока читался файл УПД?" });
+  const dialog = await screen.findByRole("dialog", { name: HELD });
   expect(dialog).toHaveTextContent("PL1");
   expect(dialog).toHaveTextContent("№: У-7 → 498 · изменено, последняя правка — Ульяна");
   expect(landed).not.toHaveBeenCalled();
-  fireEvent.click(within(dialog).getByRole("button", { name: answer }));
+  await answer("Заменить");
   await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
-  expect(count("/upd-scan/apply")).toBe(writes);
-  expect(calls.filter((call) => call.path.endsWith("/apply")).some((call) => call.body.agreed)).toBe(answer === "Заменить");
-  if (answer === "Отмена") expect(landed.mock.calls[0][1].error).toMatch(/остались как есть/);
+  expect(applied().map((call) => [call.body.version, Boolean(call.body.agreed)])).toEqual([[8, false], [8, true]]);
+});
+
+it("«Отмена» прочитанного не бросает: «Внести ещё раз» — без нового чтения; × — убрать совсем", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  heldBy("У-7", 8);
+  read = "done"; await pass();
+  await answer("Отмена");
+  expect(landed).not.toHaveBeenCalled();
+  expect(applied().some((call) => call.body.agreed)).toBe(false);
+  expect(again().parentElement).toHaveTextContent("Загрузить УПД · PL1: УПД № 498 прочитана, но не внесена — документы отправки остались как есть");
+  fireEvent.click(again()); await pass(10);
+  await answer("Отмена");
+  fireEvent.click(again()); await pass(10);
+  await answer("Заменить");
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
+  expect(count("/upd-scan/file")).toBe(1);  // прочитано один раз
+  expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+  cleanup();
+  render(<Page />);
+  calls = []; read = "";
+  await chooseAndClose(); heldBy("У-7", 8); read = "done"; await pass(); await answer("Отмена");
+  fireEvent.click(screen.getByRole("button", { name: "Не вносить УПД: PL1" }));
+  expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+});
+
+it("ждущее прочитанное видно и в открытой снова карточке — один раз", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  heldBy("У-7", 8);
+  read = "done"; await pass();
+  await answer("Отмена");
+  act(() => setCard(true));
+  expect(screen.getAllByRole("button", { name: "Внести ещё раз" })).toHaveLength(1);
+  expect(again().closest(".intake-info")).not.toBeNull();
+});
+
+it("отправку изменили, пока стоял вопрос (409 после «Заменить»): спрашивает заново — уже о новом", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  heldBy("У-7", 8);
+  read = "done"; await pass();
+  await screen.findByRole("dialog", { name: HELD });
+  onServer = { ...onServer, version: 9, upd_number: "У-8" } as DispatchShipment;
+  await answer("Заменить");
+  await waitFor(() => expect(screen.getByRole("dialog", { name: HELD })).toHaveTextContent("№: У-8 → 498"));
+  expect(landed).not.toHaveBeenCalled();
+  await answer("Заменить");
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
+  expect(landed.mock.calls[0][1].result).toBeDefined();
+  expect(applied().map((call) => [call.body.version, Boolean(call.body.agreed)])).toEqual([[8, false], [8, true], [9, false], [9, true]]);
+});
+
+it("отправку всё время меняют, а человека не спрашивают: попытки кончаются, прочитанное ждёт", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  apply = () => STALE;
+  read = "done"; await pass();
+  await waitFor(() => expect(again()).toBeInTheDocument());
+  expect(applied()).toHaveLength(5);
+  expect(landed).not.toHaveBeenCalled();
+});
+
+it("вопрос встал, пока человек печатал: Enter — его и сканера — ничего не нажимает, ни одна кнопка не в фокусе", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  act(() => screen.getByLabelText("Другое поле").focus());
+  heldBy("У-7", 8);
+  read = "done"; await pass();
+  const dialog = await screen.findByRole("dialog", { name: HELD });
+  await waitFor(() => expect(dialog).toHaveFocus());
+  const press = (key: string) => { const at = document.activeElement!; if (fireEvent.keyDown(at, { key }) && key === "Enter" && at instanceof HTMLButtonElement) fireEvent.click(at); };
+  press("Enter");
+  for (const key of [..."FRX.26.0000001", "Enter"]) press(key);
+  expect(screen.getByRole("dialog", { name: HELD })).toBeInTheDocument();
+  expect(applied()).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+});
+
+it("нет связи, когда прочитали: так и сказано, прочитанное ждёт; связь вернулась — вносится", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  offline = true;
+  read = "done"; await pass();
+  await waitFor(() => expect(again().parentElement).toHaveTextContent(/не внесена — Нет связи с ERP/));
+  expect(again().parentElement).not.toHaveTextContent(/изменили/);
+  expect(applied()).toHaveLength(0);
+  offline = false;
+  fireEvent.click(again());
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
+  expect(count("/upd-scan/file")).toBe(1);
+});
+
+it("сервер отказал самой отправке (закрыта): повторять незачем — строка отказа без «Внести ещё раз»", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  apply = () => REFUSED;
+  read = "done"; await pass();
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
+  expect(landed.mock.calls[0][1].error).toBe("Отправка закрыта");
+  expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+});
+
+it("скан внесли, пока стоял вопрос старого чтения: «Заменить» нажато позже — и номер нажатия позже", async () => {
+  render(<Page />);
+  await chooseAndClose();
+  heldBy("У-7", 8);
+  read = "done"; await pass();
+  await screen.findByRole("dialog", { name: HELD });
+  const scanned = nextPress();
+  await answer("Заменить");
+  await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
+  expect(landed.mock.calls[0][2]).toBeGreaterThan(scanned);
+});
+
+it("карточка на экране, а отправку изменили, пока читали: прочитанное вносится поверх свежей, а не читается заново", async () => {
+  render(<Page />);
+  choose(pdf());
+  await waitFor(() => expect(count("/upd-scan/file")).toBe(1));
+  heldBy("У-7", 8);
+  read = "done"; await pass();
+  await answer("Заменить");
+  await waitFor(() => expect(applied().at(-1)!.body).toMatchObject({ version: 8, agreed: true }));
+  expect(count("/upd-scan/file")).toBe(1);
+  expect(landed).not.toHaveBeenCalled();  // отвечает карточка
+});
+
+it("вопрос при уходе говорит, что теряется: читается — «чтение прервётся», прочитано — «пропадёт»; закрыть карточку он не мешает", async () => {
+  left.mockClear();
+  render(<Page />);
+  await chooseAndClose();
+  const go = () => fireEvent.click(screen.getByRole("button", { name: "Другой раздел" }));
+  go();
+  let dialog = screen.getByRole("dialog", { name: "Файл УПД по PL1 ещё читается — уйти?" });
+  expect(dialog).toHaveTextContent("Чтение прервётся, файл придётся загрузить заново.");
+  expect(dialog).not.toHaveTextContent("несохранённые правки");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Остаться" }));
+  heldBy("У-7", 8);
+  read = "done"; await pass(); await answer("Отмена");
+  go();
+  dialog = screen.getByRole("dialog", { name: "УПД по PL1 прочитана, но не внесена — уйти?" });
+  expect(left).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Уйти" }));
+  expect(left).toHaveBeenCalledTimes(1);
 });
 
 it.each(["пока читается", "пока стоит вопрос"])("со страницы ушли, %s: ни запросов, ни записи, ни строки", async (when) => {
@@ -138,15 +297,27 @@ it("пока файл читается, уход со страницы — не�
   await waitFor(() => expect(hasUnsaved()).toBe(false));
 });
 
-it.each([[false, 1], [true, 0]] as const)("не прочиталось, карточки нет; другой файл в отправке уже есть: %s", async (other, attached) => {
-  render(<Page />);
+const SHIPPED = { ...base, status: "Отгружена", shipped_at: "2026-11-21", upd_url: "/f/старый" } as DispatchShipment;
+it.each([
+  ["ничего не изменилось", base, { version: 3 }, ""],
+  ["правили другое поле", base, { version: 6, phone: "+7 901" }, ""],
+  ["отправку закрыли", SHIPPED, { version: 9, status: "Закрыта", upd_number: "У-7" }, "отправка уже «Закрыта»"],
+  ["отправку отменили", base, { version: 9, status: "Отменена" }, "отправка уже «Отменена»"],
+  ["поставили «Без УПД»", base, { version: 6, upd_type: "БЕЗ УПД" }, "тип УПД — Без УПД"],
+  ["внесли №", base, { version: 6, upd_number: "У-7" }, "№ — У-7"],
+  ["внесли дату", base, { version: 6, upd_date: "2026-11-25" }, "дата — 25.11.2026"],
+  ["приложили другой файл", base, { version: 6, upd_url: "/f/чужой" }, "приложен другой файл"],
+  ["отгрузили", base, { version: 6, status: "Отгружена" }, "этап стал «Отгружена»"],
+] as const)("не прочиталось, карточки нет; %s", async (_name, before, now, why) => {
+  render(<Page shipments={[before]} />);
   await chooseAndClose();
-  onServer = { ...base, version: 6, upd_url: other ? "/f/чужой" : "" } as DispatchShipment;
+  onServer = { ...before, ...now } as unknown as DispatchShipment;
   read = "failed"; await pass();
   await waitFor(() => expect(landed).toHaveBeenCalledTimes(1));
-  expect(count("/upd-files")).toBe(attached);
-  if (other) expect(landed.mock.calls[0][1].error).toMatch(/в отправке уже другой файл/);
-  else expect(calls.find((call) => call.path.endsWith("/upd-files"))!.body).toMatchObject({ shipment_id: "s1", version: 6 });
+  expect(count("/upd-files")).toBe(why ? 0 : 1);
+  if (why) expect(landed.mock.calls[0][1].error).toBe(`файл не прочитан и не приложен: пока он читался, ${why}`);
+  else expect(calls.find((call) => call.path.endsWith("/upd-files"))!.body).toMatchObject({ shipment_id: "s1", version: now.version });
+  expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();  // прочитанного нет
 });
 
 it("листы: карточку закрыли на чтении первого — склеиваются и ложатся целым документом; ушли со страницы — не склеиваются", async () => {

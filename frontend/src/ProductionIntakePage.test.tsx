@@ -1169,4 +1169,72 @@ describe("файл УПД читается дольше, чем открыто �
     expect(await screen.findByText(/УПД № 498 внесён из файла/, undefined, { timeout: 4000 })).toBeInTheDocument();
     expect(applied()).toHaveLength(1);
   });
+
+  /** Загрузили файл в «Отправках» и вернулись на «Доску»: он читается дальше. */
+  const readOn = async (pl: string) => {
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    fireEvent.change(await screen.findByLabelText(new RegExp(`^Файл: Файл УПД .*${pl}$`)), { target: { files: [pdf] } });
+    await waitFor(() => expect(reading()).toBe(true));
+    fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+  };
+  const own = (over: Record<string, unknown>) => shipment({ upd_type: "БУМАГА", missing_ship: ["файл УПД"], missing_ship_codes: ["upd_file"], ...over });
+
+  it("над карточкой проекта окно упаковки, а файл другой отправки читается: PL открывается без вопроса о несохранённом", async () => {
+    intakeRows = [row({ project: "591К.3", customer: "Заказчик", item_index: "КБ1", name: "Жгут", needed: "10", launched: "10", delivered: "10", accepted: "10", packed: "2", remaining: "0", stage: "Принято складом", project_stage: "Принято складом",
+      good_id: "g1", good_version: 1, pack_permission_remaining: "5", pack_allowed: true })];
+    shipments = [own({}), shipment({ id: "s2", pl_number: "PL591К.3-2", dn_number: "DN591К.3-2", lines: [line({ id: "l2", project: "591К.3", item_index: "КБ1" })] })];
+    slowReading();
+    await load(both);
+    await readOn("PL828К\\.-1");
+    fireEvent.click(within(cardsIn("Принято")[0]).getByRole("button", { name: /^Открыть 591К\.3/ }));
+    const under = await screen.findByRole("dialog", { name: /^Карточка 591К\.3/ });
+    fireEvent.click(within(under).getByRole("button", { name: /^Упаковать/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Открыть 591К\.3 · КБ1 · PL591К\.3-2/ }));
+    expect(await screen.findByRole("dialog", { name: /^Карточка 591К\.3 · КБ1 · PL591К\.3-2/ })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /уйти\?|Несохранённые/ })).toBeNull();
+  });
+
+  it("отказ позднего чтения назван «Загрузить УПД», а «Внести ещё раз» стоит на странице под чужой карточкой и в своей", async () => {
+    shipments = [own({})];
+    const finish = slowReading();
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    let offline = true;
+    vi.mocked(fetch).mockImplementation(async (input, init) => { if (offline && String(input).startsWith("/api/shipping/shipments?shipment=")) throw new TypeError("Failed to fetch"); return plain(input, init); });
+    await load(both);
+    await readOn("PL828К\\.-1");
+    finish();
+    const again = await screen.findByRole("button", { name: "Внести ещё раз" }, { timeout: 4000 });
+    expect(again.closest(".error-banner")).toHaveTextContent(/^Загрузить УПД · 828К\. · КБ3 · PL828К\.-1: УПД № 498 прочитана, но не внесена — Нет связи с ERP/);
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Открыть/ }));
+    const dialog = await screen.findByRole("dialog", { name: /^Карточка/ });
+    expect(screen.getAllByRole("button", { name: "Внести ещё раз", hidden: true })).toHaveLength(1);
+    offline = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Внести ещё раз" }));
+    expect(await screen.findByText(/УПД № 498 внесён из файла/)).toBeInTheDocument();
+    expect(applied()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Внести ещё раз", hidden: true })).toBeNull();
+  });
+
+  it("пока файл читается, УПД внесли сканером: обе строки на месте, № скана без вопроса не заменён", async () => {
+    shipments = [own({})];
+    const finish = slowReading();
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    const now = own({ version: 12, upd_number: "С-1", upd_url: "/f/скан" });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input), body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (url.startsWith("/api/shipping/shipments?shipment=")) return json({ shipments: [now] });
+      if (url.endsWith("/upd-scan/apply")) { calls.push({ url, method: "POST", body }); return json(body.agreed ? { status: "applied", invoice: "", shipment: { ...now, version: 13, upd_number: "498" } }
+        : { status: "held", changes: [{ field: "number", before: "С-1", after: "498", changed: true, by: "Склад", at: null }, { field: "file", before: "/f/скан", after: null, changed: true, by: "Склад", at: null }] }); }
+      return plain(input, init);
+    });
+    await load(both);
+    await readOn("PL828К\\.-1");
+    finish();
+    const question = await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока читался файл УПД?" }, { timeout: 4000 });
+    expect(question).toHaveTextContent("№: С-1 → 498");
+    expect(question).toHaveTextContent("Файл: приложенный → этот скан");
+    fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
+    expect(await screen.findByRole("button", { name: "Внести ещё раз" })).toBeInTheDocument();
+    expect(applied().map((call) => Boolean((call.body as Record<string, unknown>).agreed))).toEqual([false]);
+  });
 });
