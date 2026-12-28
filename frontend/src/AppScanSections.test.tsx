@@ -51,6 +51,7 @@ it("whoever has them in the menu gets them ahead, own work or not: opened, they 
   render(<App />);
   const nav = await menu();
   await waitFor(() => expect([...fetched].sort()).toEqual(["intake", "kitting"]));
+  await settle();  // the modules are asked for; let both arrive
   for (const toggle of nav.queryAllByRole("button", { expanded: false })) fireEvent.click(toggle);
   fireEvent.click(nav.getByRole("button", { name: /Комплектация и выдача/ }));
   // getBy, not findBy: no «Загрузка…» in between, so the scanner's next keys meet the section's own listener.

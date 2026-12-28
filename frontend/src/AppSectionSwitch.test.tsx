@@ -7,11 +7,18 @@ import type { Principal } from "./api";
 const stage = vi.hoisted(() => {
   let open: () => void = () => {};
   const gate = new Promise<void>((resolve) => { open = resolve; });
-  return { gate, open: () => open(), heard: [] as string[] };
+  return { gate, open: () => open(), heard: [] as string[], listening: false };
 });
 vi.mock("./FulfillmentPage", async () => {
+  const { useEffect } = await import("react");
   const { useScanAnywhere } = await import("./scanHandoff");
-  return { FulfillmentPage: () => { useScanAnywhere((code) => stage.heard.push(code), true); return <h1>Экран комплектации</h1>; } };
+  return {
+    FulfillmentPage: () => {
+      useScanAnywhere((code) => stage.heard.push(code), true);
+      useEffect(() => { stage.listening = true; return () => { stage.listening = false; }; }, []);
+      return <h1>Экран комплектации</h1>;
+    },
+  };
 });
 vi.mock("./WarehousePage", async () => {
   await stage.gate;
@@ -36,13 +43,15 @@ it("a scan while the next section loads reaches nothing of the previous one", as
     { status: String(input).startsWith("/api/auth/") ? 200 : 404, headers: { "Content-Type": "application/json" } }));
   window.history.replaceState({}, "", "/?section=kitting");
   render(<App />);
-  await screen.findByRole("heading", { name: "Экран комплектации" });
+  // The heading is on screen before the effects that attach the listener have run.
+  await waitFor(() => expect(stage.listening).toBe(true));
   scan("FRX.26.0000001");
   await waitFor(() => expect(stage.heard).toEqual(["FRX.26.0000001"]));
 
   fireEvent.click(within(screen.getByRole("navigation", { name: "Основная навигация" })).getAllByRole("button", { name: "Склад" }).find((button) => button.classList.contains("nav-item"))!);
   expect(screen.getByText("Загрузка…")).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Экран комплектации", hidden: true })).toBeNull();
+  expect(stage.listening).toBe(false);
   scan("FRX.26.0000002");
   expect(stage.heard).toEqual(["FRX.26.0000001"]);
 
