@@ -53,7 +53,6 @@ def receiving_command_identity(command, kind):
     body.pop("quality_authorized", None)
     body.pop("readings", None)
     body.pop("wire_colours", None)
-    body.pop("renames", None)  # made of the lines' `color`
     for inspection in ([body["inspection"]] if "inspection" in body else body.get("batches", [])):
         inspection.pop("inspection_date", None)
         inspection.pop("quality_authorized", None)
@@ -63,8 +62,6 @@ def receiving_command_identity(command, kind):
         keys = sorted(f"{item.line_id}:{item.expected_version}" for item in command.lines)
         for item in body["lines"]:
             item.pop("expected_version")
-            if not item.get("color"):  # a delivery without it replays by the fingerprint made before the field existed
-                item.pop("color", None)
         body["supplier_aliases"] = sorted(body["supplier_aliases"])
     else:
         keys = [f"{command.line_id}:{command.expected_version}"]

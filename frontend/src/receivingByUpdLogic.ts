@@ -24,15 +24,13 @@ export interface UpdRowState {
   wire?: boolean;
   colors?: string[];
   says?: Array<[string, string[]]>;
-  choices?: string[];
-  fixed?: boolean;
   ticks?: boolean;
-  /** the answer about the colour of the rows on the line now: "" — the ordered one came, else the colour that came */
-  came?: string;
+  /** the storekeeper answered about the colour of the rows on the line NOW: the ordered one came */
+  color_checked?: boolean;
 }
 
-/** What `colorQuestion` and `colorAnswers` read of a delivery row. */
-type Coloured = Partial<Pick<UpdRowState, "shares" | "wire" | "colors" | "says" | "choices" | "fixed" | "came">>;
+/** What `colorQuestion` reads of a delivery row. */
+type Coloured = Partial<Pick<UpdRowState, "shares" | "wire" | "colors" | "says" | "color_checked">> & { deviation?: string };
 
 /** What of a УПД row goes with its share: a wire is compared by colour wherever the row is laid. */
 const ofRow = (row: UpdProposalRow | undefined): Partial<UpdShare> => row ? {
@@ -44,9 +42,9 @@ const told = (says: Array<[string, string[]]>) => says.map(([where, colors]) => 
 const only = (colors: string[] | undefined, one: string) => colors?.length === 1 && colors[0] === one;
 
 /** A hookup wire the УПД names by another colour than its lot would get: «в УПД — зелёный, в заказе — чёрный — проверьте цвет»,
- *  each question once; "" — nothing to ask, or it was answered. The server asks the same (`wire_names.pair_question`). */
+ *  each question once; "" — nothing to ask, it was answered, or the reel goes back («Пересорт»: nothing lands on stock). The server asks the same (`wire_names.pair_question`). */
 export function colorQuestion(row: Coloured): string {
-  if (row.came !== undefined) return "";
+  if (row.color_checked || row.deviation === "peresort") return "";
   const says = row.says ?? [];
   const asked = (row.shares ?? []).filter((share) => {
     const printed = share.colors ?? [];
@@ -55,15 +53,6 @@ export function colorQuestion(row: Coloured): string {
     return !(printed.length === 1 && only(row.colors, printed[0]) && says.every(([, colors]) => !colors.length || only(colors, printed[0])));
   }).map((share) => `${told([["УПД", share.colors ?? []], ...says]).join(", ")} — проверьте цвет`);
   return [...new Set(asked)].join("; ");
-}
-
-/** The answers: `ordered` — the colour the lot is called by without another word («» — it names none or several), `others` —
- *  what may have come instead, `printed` — the one of them the УПД names («» — none: nothing is offered as chosen). */
-export function colorAnswers(row: Coloured): { ordered: string; others: string[]; printed: string } {
-  const ordered = row.colors?.length === 1 ? row.colors[0] : "";
-  const printed = row.fixed ? [] : (row.shares ?? []).flatMap((share) => share.colors?.length === 1 ? share.colors : []);
-  const others = [...new Set([...printed, ...(row.choices ?? [])])].filter((color) => color !== ordered);
-  return { ordered, others, printed: others.find((color) => printed.includes(color)) ?? "" };
 }
 
 const SCALE = 1_000_000;
@@ -118,7 +107,7 @@ export function initialRows(proposal: UpdProposal): UpdRowState[] {
     confidence: item.confidence,
     warnings: item.warnings,
     ...(item.wire ? { wire: true } : {}),
-    colors: item.colors, says: item.says, choices: item.choices, fixed: item.fixed, ticks: item.ticks,
+    colors: item.colors, says: item.says, ticks: item.ticks,
   }));
 }
 
@@ -129,7 +118,7 @@ export function rowTargets<T extends { line: ReceivingLine; shares?: UpdShare[] 
 
 /** «Принять как…»: the УПД row leaves the lines it was on (their «По УПД» drops by its share, a line left with no row
  *  is unticked) and the chosen line takes it whole and is ticked; "" — the row goes nowhere. */
-export function reassignRow<T extends { line: ReceivingLine; ticked: boolean; document: string; shares?: UpdShare[]; came?: string; ticks?: boolean }>(
+export function reassignRow<T extends { line: ReceivingLine; ticked: boolean; document: string; shares?: UpdShare[]; color_checked?: boolean; ticks?: boolean }>(
   rows: T[], row: UpdProposalRow, target: string,
 ): T[] {
   return rows.map((current) => {
@@ -138,12 +127,12 @@ export function reassignRow<T extends { line: ReceivingLine; ticked: boolean; do
     if (current.line.id === target) {
       if (own && shares.length === 1) return current;
       const next = [...shares.filter((share) => share.index !== row.index), { index: row.index, quantity: rowQuantity(row, current.line), ...ofRow(row) }];
-      // another row on the line — another colour to look at: the earlier answer was not about it
-      return { ...current, shares: next, document: documentOfShares(next), ticked: true, ticks: true, came: undefined };
+      // other rows on the line — the earlier answer about the colour was not about them
+      return { ...current, shares: next, document: documentOfShares(next), ticked: true, ticks: true, color_checked: false };
     }
     if (!own) return current;
     const rest = shares.filter((share) => share.index !== row.index);
-    return { ...current, shares: rest, document: rest.length ? documentOfShares(rest) : "", ticked: rest.length > 0 && current.ticked };
+    return { ...current, shares: rest, document: rest.length ? documentOfShares(rest) : "", ticked: rest.length > 0 && current.ticked, ...(current.color_checked ? { color_checked: false } : {}) };
   });
 }
 

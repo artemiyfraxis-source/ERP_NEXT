@@ -573,7 +573,6 @@ def delivery_command(payload: DeliveryPayload, principal: Principal, now: dateti
                 manual_grn_prefix=item.manual_grn_prefix,
                 grn_category=item.grn_category, grn_context=item.grn_context, expiry_required=item.expiry_required,
                 quality_state=item.quality_state, quality_basis=item.quality_basis,
-                color=getattr(item, "color", ""),  # only «Принять по УПД» asks about it
             )
             for item in payload.lines
         ),

@@ -29,9 +29,11 @@ from tests.workflows.test_receiving_by_upd import (
 MARK = "НВ-4 600 0,20"
 
 
-def order(number: int, colour: str, invoice: str | None = None, *, mark: str = MARK, article: bool = True, ordered: str = "500", **extra) -> Waiting:
-    """`colour` — in the order's name; `invoice` — in the invoice's one, the name of the lot; None — no invoice name."""
-    item = line(number, article=mark if article else "", name=f"Провод {mark} {colour}".strip(), ordered=ordered, unit="м", arrival=date(2026, 10, number), **extra)
+def order(number: int, colour: str, invoice: str | None = None, *, mark: str = MARK, article: bool = True, coded: str = "", ordered: str = "500",
+          **extra) -> Waiting:
+    """`colour` — in the order's name; `invoice` — in the invoice's one, the name of the lot; None — no invoice name; `coded` —
+    in the order's article."""
+    item = line(number, article=f"{mark} {coded}".strip() if article else "", name=f"Провод {mark} {colour}".strip(), ordered=ordered, unit="м", arrival=date(2026, 10, number), **extra)
     return Waiting(replace(item, document_name="" if invoice is None else f"Пров. монт. {mark} {invoice}".strip()))
 
 
@@ -59,15 +61,17 @@ def test_the_photo_two_colours_on_order_never_cross():
 COLOURS = {"чёрный": "чёрный", "черн.": "чёрный", "зелёный": "зелёный", "синий": "синий", "": ""}
 
 
+@pytest.mark.parametrize("coded", ["", "черный", "зеленый"])
 @pytest.mark.parametrize("invoice", [None, "черн.", "зелёный", ""])
 @pytest.mark.parametrize("ordered", ["чёрный", "зелёный", ""])
 @pytest.mark.parametrize("said", ["чёрный", "зелёный", "синий", ""])
-def test_the_lot_is_called_by_the_colour_of_the_upd_or_it_is_asked(said, ordered, invoice):
-    [item] = propose(HEADER, [printed(0, said)], [order(1, ordered, invoice)], BOOK).lines
+def test_the_lot_is_called_by_the_colour_of_the_upd_or_it_is_asked(said, ordered, invoice, coded):
+    [item] = propose(HEADER, [printed(0, said)], [order(1, ordered, invoice, coded=coded)], BOOK).lines
     came, calc, billed = COLOURS[said], COLOURS[ordered], None if invoice is None else COLOURS[invoice]
-    lot = calc if invoice is None else billed
-    agreed = bool(came) and lot == came and calc in ("", came)
-    nobody = not came and not calc and not billed
+    article = {"": "", "черный": "чёрный", "зеленый": "зелёный"}[coded]
+    lot = (calc if invoice is None else billed) or article  # a lot whose name is silent stands under the article's colour
+    agreed = bool(came) and lot == came and calc in ("", came) and article in ("", came)
+    nobody = not came and not calc and not billed and not article
     assert item.rows and item.ticked == (agreed or nobody)
     if not item.ticked:  # answered — ticked at once: nothing else was wrong
         assert item.ticks
@@ -80,6 +84,9 @@ def test_the_three_failures_of_the_review():
     [item] = _answer(propose(HEADER, [printed(0, "зеленый")], [order(1, "черный", "зеленый")], BOOK))["lines"]
     assert not item["ticked"] and item["colors"] == ["зелёный"]  # the button said «Пришёл чёрный», the lot was green
     assert item["says"] == [["заказе", ["чёрный"]], ["счёте", ["зелёный"]]]
+    # the article says black, the name and the УПД green: a green lot would stand under a black article
+    [item] = _answer(propose(HEADER, [printed(0, "зеленый")], [order(1, "зеленый", coded="черный")], BOOK))["lines"]
+    assert not item["ticked"] and item["says"] == [["артикуле", ["чёрный"]], ["заказе", ["зелёный"]]]
 
 
 @pytest.mark.parametrize("by_article", [True, False], ids=["article", "name only"])
@@ -148,6 +155,7 @@ ZAKAZ = "заказе"
     (("чёрный",), ("зелёный",), ((ZAKAZ, ("чёрный",)), ("счёте", ("зелёный",))), "в УПД — чёрный, в заказе — чёрный, в счёте — зелёный — проверьте цвет"),
     (("чёрный",), (), ((ZAKAZ, ("чёрный",)), ("счёте", ())), "в УПД — чёрный, в заказе — чёрный, в счёте цвет не указан — проверьте цвет"),
     (("чёрный",), ("чёрный",), ((ZAKAZ, ()), ("счёте", ("чёрный",))), ""),
+    (("зелёный",), ("зелёный",), (("артикуле", ("чёрный",)), (ZAKAZ, ("зелёный",))), "в УПД — зелёный, в артикуле — чёрный, в заказе — зелёный — проверьте цвет"),
 ])
 def test_the_question_by_the_colours(in_upd, lot, says, question):
     assert pair_question(in_upd, lot, says) == question
@@ -171,17 +179,20 @@ def test_any_delivery_of_wires_ticks_only_lots_called_by_the_colour_of_the_upd()
         colours, orders = {}, []
         for number in range(1, rnd.randint(1, 5) + 1):
             calc, billed = rnd.choice(palette), rnd.choice([None, None, *palette]) if several else rnd.choice([None, "черный"])
-            orders.append(order(number, calc, billed, mark=rnd.choice(marks), article=rnd.random() < .7, ordered=rnd.choice(("100", "500"))))
-            colours[f"SM-{number:02d}"] = (words[calc], words[calc if billed is None else billed])
+            coded = rnd.choice(["", "", *palette]) if several else ""
+            with_article = rnd.random() < .7
+            orders.append(order(number, calc, billed, mark=rnd.choice(marks), article=with_article, coded=coded, ordered=rnd.choice(("100", "500"))))
+            article = words[coded] if with_article else ""
+            colours[f"SM-{number:02d}"] = (words[calc], words[calc if billed is None else billed] or article, article)
         said = [rnd.choice(palette) for _ in range(rnd.randint(1, 5))]
         rows = [printed(index, one, mark=rnd.choice(marks), quantity=rnd.choice(("100", "500", "600")), article=rnd.random() < .7) for index, one in enumerate(said)]
         proposal, before = propose(HEADER, rows, orders, BOOK), _main(HEADER, rows, orders)
         for item in proposal.lines:
-            calc, lot = colours[item.line.legacy_id]
+            calc, lot, article = colours[item.line.legacy_id]
             assert item.line.lot_name == (item.line.document_name or item.line.name)
             for index, _share in item.rows:
                 came = words[said[index]]
-                right = lot == came and calc in ("", came)
+                right = lot == came and calc in ("", came) and article in ("", came)
                 assert not item.ticked or right, (item.line.name, item.line.document_name, said[index])
             assert len({words[said[index]] for index, _ in item.rows}) <= 1  # one line — one colour
         placed = {index for item in proposal.lines for index, _ in item.rows}
@@ -229,7 +240,7 @@ def test_a_delivery_of_a_hundred_rows_reads_the_base_once_and_every_text_once(mo
 
 def test_other_items_carry_no_colours():
     answer = _answer(propose(HEADER, [row(0, name="Разъём XH-2P белый")], [Waiting(line(1, name="Разъём XH чёрный"))], BOOK))
-    assert answer["lines"][0]["ticked"] and not any({"colors", "wire", "says", "choices"} & set(part) for part in (*answer["lines"], *answer["rows"]))
+    assert answer["lines"][0]["ticked"] and not any({"colors", "wire", "says"} & set(part) for part in (*answer["lines"], *answer["rows"]))
 
 
 # --- the API ------------------------------------------------------------------------------------------------------------
@@ -275,12 +286,13 @@ def _outcome(sessions, line_id) -> tuple[ReceivingLineRow, dict, dict]:
 BLACK, GREEN, BLUE = (f"Провод {MARK} {colour}" for colour in ("черный", "зеленый", "синий"))
 
 
-def test_the_ordered_colour_came_the_lot_keeps_its_name(wires):
+def test_the_ordered_colour_came_the_lot_is_called_by_the_order(wires):
     client, sessions = wires
     line_id = _wire_order(sessions, 1, "черный")
     refused = _accept(client, sessions, line_id, GREEN)
     assert refused.status_code == 422 and refused.json()["detail"] == (
-        "SM-01: в УПД — зелёный, в заказе — чёрный — проверьте цвет. Подтвердите цвет в строке или выберите для строки УПД другую позицию")
+        "SM-01: в УПД — зелёный, в заказе — чёрный — проверьте цвет. Подтвердите цвет в строке, отметьте «Пересорт» "
+        "или выберите для строки УПД другую позицию")
     with sessions() as session:
         assert session.get(ReceivingLineRow, line_id).status == "В пути"  # nothing was taken
     assert _accept(client, sessions, line_id, GREEN, confirm_color=True).status_code == 200
@@ -289,34 +301,28 @@ def test_the_ordered_colour_came_the_lot_keeps_its_name(wires):
     assert journal["wire_colour"] == {"question": "в УПД — зелёный, в заказе — чёрный — проверьте цвет", "name": BLACK, "document": GREEN}
 
 
-@pytest.mark.parametrize(("ordered", "invoice", "said", "came", "name"), [
-    ("черный", None, BLUE, "синий", f"Провод {MARK} мм² синий"),  # the row of the base
-    ("черный", "зеленый", BLACK, "чёрный", f"Провод {MARK} мм² чёрный"),
-    ("черный", "", BLACK, "чёрный", f"Провод {MARK} мм² чёрный"),
-    ("черный", None, f"Провод {MARK} бордовый", "бордовый", f"Провод {MARK} бордовый"),  # not in the base: as the УПД prints it
-])
-def test_another_colour_came_the_lot_is_called_by_it_and_the_buyer_sees_it(wires, ordered, invoice, said, came, name):
-    client, sessions = wires
-    line_id = _wire_order(sessions, 1, ordered, invoice)
-    answered = _accept(client, sessions, line_id, said, color=came)
-    assert answered.status_code == 200, answered.text
-    found, journal, lot = _outcome(sessions, line_id)
-    assert lot["name"] == name and lot["quantity"] == "500"
-    assert found.status == "Принято" and not found.nonconformities and found.backorder_quantity == 0  # no deviation, the quantities as before
-    # «Несоответствие» of the buyer's order card, «Примечание» of the receiving line and of the ВК act
-    assert found.nonconformity_description == found.inspection_note and found.inspection_note.startswith("Цвет провода: в заказе — чёрный")
-    assert found.inspection_note.endswith(f", пришёл {came}")
-    assert (journal["wire_colour"]["name"], journal["wire_colour"]["document"]) == (name, said)
-    assert journal["wire_colour"]["ordered"] == (BLACK if invoice is None else f"Пров. монт. {MARK} {invoice}".strip())
-
-
-def test_a_colour_the_line_cannot_be_of_is_refused(wires):
+def test_another_colour_goes_back_by_peresort_without_an_answer_about_the_colour(wires):
+    """The true way out: nothing lands on stock, nobody says «the ordered colour came»."""
     client, sessions = wires
     line_id = _wire_order(sessions, 1, "черный")
-    assert _accept(client, sessions, line_id, BLUE, color="малиновый").status_code == 422
-    other = _wire_order(sessions, 2, "черный", article=f"{MARK} черный")  # the article itself says black: no blue lot under it
-    refused = _accept(client, sessions, other, BLUE, color="синий")
-    assert refused.status_code == 422 and "этой позиции не назвать" in refused.json()["detail"]
+    answered = _accept(client, sessions, line_id, GREEN, deviation="peresort", quality_state=None, quality_basis="")  # as the window sends it
+    assert answered.status_code == 200, answered.text
+    with sessions() as session:
+        found = session.get(ReceivingLineRow, line_id)
+        [event] = [item for item in session.scalars(select(AuditEventRow)) if item.event_type == "receiving.delivery_accepted"]
+        lots = [item for item in session.scalars(select(OutboxMessageRow)) if item.topic == "warehouse.received"]
+    assert found.status == "Возврат" and not lots and "wire_colour" not in event.details["lines"][0]
+    # another deviation is no answer: the reel stays with the order
+    held = _wire_order(sessions, 2, "черный")
+    assert _accept(client, sessions, held, GREEN, deviation="no_quality_doc").status_code == 422
+
+
+def test_the_row_taken_off_the_line_leaves_nothing_to_ask(wires):
+    """«— не принимать —»: the line came by hand, without a УПД row — as on main."""
+    client, sessions = wires
+    line_id = _wire_order(sessions, 1, "черный")
+    assert _accept(client, sessions, line_id).status_code == 200
+    assert "wire_colour" not in _outcome(sessions, line_id)[1]
 
 
 def test_every_questioned_row_of_a_line_is_named(wires):
@@ -347,14 +353,20 @@ def test_a_line_changed_meanwhile_is_refused_by_its_version_not_by_the_colour(wi
     assert changed.status_code == 409, changed.text
 
 
-def test_a_repeated_answer_is_the_same_delivery(wires):
+def test_the_journal_says_the_name_the_lot_got(wires):
     client, sessions = wires
-    line_id = _wire_order(sessions, 1, "черный")
-    first, again = (_accept(client, sessions, line_id, BLUE, color="синий") for _ in range(2))
-    plain = _wire_order(sessions, 2, "черный")
+    line_id = _wire_order(sessions, 1, "черный", "зеленый")  # calculated black, billed green: the lot is green
+    assert _accept(client, sessions, line_id, BLACK, confirm_color=True).status_code == 200
+    _found, journal, lot = _outcome(sessions, line_id)
+    assert lot["name"] == journal["wire_colour"]["name"] == f"Пров. монт. {MARK} зеленый"
+
+
+def test_a_repeated_answer_makes_no_second_lot(wires):
+    client, sessions = wires
+    line_id, plain = _wire_order(sessions, 1, "черный"), _wire_order(sessions, 2, "черный")
+    asked = [_accept(client, sessions, line_id, BLUE, confirm_color=True).status_code for _ in range(2)]
     agreed = [_accept(client, sessions, plain, BLACK).status_code for _ in range(2)]
     # the scan is stored anew by every request, so a repeat is «другие данные» with a question or without one, as on main
-    assert [first.status_code, again.status_code] == agreed, again.text
+    assert asked == agreed
     with sessions() as session:
-        lots = [item.payload["name"] for item in session.scalars(select(OutboxMessageRow)) if item.topic == "warehouse.received"]
-    assert sorted(lots) == sorted([BLACK, f"Провод {MARK} мм² синий"])  # one lot of each delivery
+        assert len([item for item in session.scalars(select(OutboxMessageRow)) if item.topic == "warehouse.received"]) == 2

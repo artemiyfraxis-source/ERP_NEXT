@@ -67,7 +67,7 @@ from app.modules.warehouse.upd_lines import contradicted_by_fraction
 from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
-from app.workflows.wire_names import Says, base_name, is_wire, pair_question, said_colours, series_and_size, told
+from app.workflows.wire_names import Says, is_wire, pair_question, said_colours, series_and_size
 
 INVOICE_DAYS = 31
 WAITING_LIMIT = 5000
@@ -101,10 +101,8 @@ class Colours:
 
     wire: bool = False  # by its words, or «Монтажные провода» have its mark whatever it is called
     said: tuple[str, ...] = ()  # the row as printed; an order — the name its lot will get
-    says: Says = ()  # an order: what each of its texts says, («заказе», …), («счёте», …)
+    says: Says = ()  # an order: what each of its texts says, («артикуле», …), («заказе», …), («счёте», …)
     marks: tuple = ()  # series and size, as its texts name them (`series_and_size`)
-    choices: tuple[str, ...] = ()  # an order: the colours it may turn out to be of
-    fixed: bool = False  # an order whose ARTICLE names the colour: the lot cannot be called by another one
 
 
 NO_COLOURS = Colours()
@@ -413,14 +411,12 @@ def with_colours(rows: Iterable[UpdRow], waiting: Iterable[Waiting], names: Call
         line = item.line
         found = base(line.article, line.name, line.document_name)
         article = said_colours(found, line.article)
-        says = [("заказе", said_colours(found, line.name) or article)]
+        says = [*([("артикуле", article)] if article else []), ("заказе", said_colours(found, line.name))]
         if line.document_name.strip() and line.document_name.strip() != line.name.strip():
             says.append(("счёте", said_colours(found, line.document_name)))
-        named = [colour for _where, colours in says if len(colours) == 1 for colour in colours]
         return Colours(
             wire=bool(found) or any(is_wire(name, line.item_type, line.article) for name in (line.name, line.document_name)),
-            said=said_colours(found, line.lot_name) or article, says=tuple(says), marks=marks(line.article, line.name, line.document_name),
-            choices=article if article else tuple(dict.fromkeys([*named, *(row.colour for row in found if row.colour)])), fixed=bool(article))
+            said=said_colours(found, line.lot_name) or article, says=tuple(says), marks=marks(line.article, line.name, line.document_name))
 
     return [replace(row, colours=of_row(row)) for row in rows], [replace(item, colours=of_order(item)) for item in waiting]
 
@@ -428,23 +424,6 @@ def with_colours(rows: Iterable[UpdRow], waiting: Iterable[Waiting], names: Call
 def color_question(row: UpdRow, waiting: Waiting) -> str:
     order = waiting.colours
     return pair_question(row.colours.said, order.said, order.says) if row.colours.wire or order.wire else ""
-
-
-def came_as(color: str, rows: Sequence[UpdRow], waiting: Waiting, names: Callable[[], Any]) -> tuple[str, str] | None:
-    """(the name of the lot, the remark for the line) when the wire of colour `color` came; None — this line cannot be of it."""
-    order, line = waiting.colours, waiting.line
-    printed = {row.colours.said[0]: printed_name(row) for row in rows if len(row.colours.said) == 1}
-    if color not in order.choices and (order.fixed or color not in printed):
-        return None
-    remark = f"Цвет провода: {', '.join(told(order.says))}, пришёл {color}"
-    if order.said == (color,):
-        return line.lot_name, remark
-    book = names()
-    base = next((row for name in (line.article, line.name, line.document_name) for row in book.wire_rows(name) if row.colour == color), None)
-    if base is not None:
-        return base_name(base, book.wire_text(base)), remark
-    own = next((text for text in (line.name, line.document_name) if name_colours(text) == (color,)), "")
-    return printed.get(color) or own or f"{line.lot_name} {color}", remark
 
 
 SURE = 0
@@ -800,8 +779,8 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
         found = item.candidate.waiting.colours
         if not wires or not found.wire and not any(colours for _where, colours in found.says):
             return {}
-        return {**of_row(found), "says": [[where, list(colours)] for where, colours in found.says], "choices": list(found.choices),
-                **({"fixed": True} if found.fixed else {}), **({"ticks": item.ticks} if not item.color_ok else {})}
+        return {**of_row(found), "says": [[where, list(colours)] for where, colours in found.says],
+                **({"ticks": item.ticks} if not item.color_ok else {})}
 
     return {
         "warehouse": proposal.warehouse,

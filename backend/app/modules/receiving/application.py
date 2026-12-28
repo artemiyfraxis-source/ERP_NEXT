@@ -1087,7 +1087,6 @@ class DeliveryLineInput:
     expiry_required: bool = False
     quality_state: str | None = None
     quality_basis: str = ""
-    color: str = ""  # the colour of the wire that really came, when it is not the ordered one («Принять по УПД»)
 
 
 @dataclass(frozen=True)
@@ -1109,8 +1108,6 @@ class AcceptDeliveryCommand:
     readings: dict[UUID, dict] = field(default_factory=dict)
     # What was asked about the colour of a wire and confirmed («Принять по УПД») — for the journal only.
     wire_colours: dict[UUID, dict] = field(default_factory=dict)
-    # A wire of another colour came: line → (the name of its lot, the remark on the line). Made of `color` by the caller.
-    renames: dict[UUID, tuple[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1139,9 +1136,7 @@ def _delivery_inspection(
         if item.deviation_quantity <= 0 or item.deviation_quantity > fact:
             raise ReceivingValidationError("Количество отклонения — больше нуля и не больше факта")
         description = f"{nature}: {format(item.deviation_quantity.normalize(), 'f')} {current.unit}"
-    name, remark = command.renames.get(current.id, ("", ""))
     return InspectionInput(
-        document_name=name,
         # «Брак» with its quantity is КОЛ-ВО БРАКА of the line (required there, checked by the domain).
         defect_quantity=item.deviation_quantity if nature == MECHANICAL_DAMAGE else None,
         grn_category=item.grn_category, grn_context=item.grn_context, expiry_required=item.expiry_required,
@@ -1165,10 +1160,9 @@ def _delivery_inspection(
         series=item.series,
         document_number=command.document_number,
         document_date=command.document_date,
-        # The remark: «Примечание» of the line and the ВК act, and «Несоответствие» of the buyer's order card.
-        note="; ".join(filter(None, (current.inspection_note, remark))),
+        note=current.inspection_note,
         manufacture_date=current.manufacture_date,
-        nonconformity_description="; ".join(filter(None, (description, remark))),
+        nonconformity_description=description,
     )
 
 
