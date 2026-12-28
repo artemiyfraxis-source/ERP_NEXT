@@ -118,11 +118,12 @@ def other_colour(kd_article: str, kd_name: str, lot_article: str, lot_name: str,
 
 def picked_article(kd_article: str, kd_name: str, lot_article: str, lot_name: str) -> str:
     """«Набрано»: the lot's article; of a lot in another colour whose article does not say so — with the colour
-    («НВ-4 0,5 · синий»), or «замена» would stand beside two equal articles. A lot without an article shows its name there."""
+    in front («синий · НВ-4 0,5»: a narrow cell cuts the end), or «замена» would stand beside two equal articles. A lot
+    without an article shows its name there."""
     article = str(lot_article or "").strip()
     if not other_colour(kd_article, kd_name, lot_article, lot_name) or colours(article):
         return article
-    return f"{article} · {article_match.colour_text(colours(lot_name))}" if article else str(lot_name or "").strip()
+    return f"{article_match.colour_text(colours(lot_name))} · {article}" if article else str(lot_name or "").strip()
 
 
 def relation(kd_article: str, lot_article: str, kd_name: str = "", lot_name: str = "") -> str:

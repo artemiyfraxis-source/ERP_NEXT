@@ -60,7 +60,7 @@ def test_the_scan_names_both_colours_and_the_way_out(env, path, where):
     request = kit(client, "КБ1", (WIRE, "Провод красный", "10"))
     lot(factory, GRN, "100", article=WIRE, name="Провод синий")
     answer = path(client, request)
-    assert (answer.status_code, answer.json()["reason"]) == (422, "lookalike")
+    assert (answer.status_code, answer.json()["reason"], answer.json()["rule"]) == (422, "lookalike", "other_colour")
     assert answer.json()["detail"] == (
         f"{GRN} ({WIRE}): партия синяя, в {where} красный — возьмите через «Выбрать…»")
 
@@ -112,12 +112,12 @@ def test_a_person_takes_another_colour_and_it_is_marked_a_substitute(env, articl
     assert chosen.status_code == 200, chosen.text
     assert reserved_on(factory, other.id) == Decimal("10")
     row = client.get(f"/api/issues/projects/{PROJECT}/found").json()["items"][0]
-    assert (row["substitute"], row["picked_relation"], row["picked_articles"]) == (True, "replaced", [f"{article} · {colour}"])
+    assert (row["substitute"], row["picked_relation"], row["picked_articles"]) == (True, "replaced", [f"{colour} · {article}"])
     assert [event.details["match_kind"] for event in _events(sessions, "fulfillment.lot_bound")] == ["fuzzy-other_colour"]
     with factory() as uow:
         stored = uow.fulfillment.get(UUID(request["id"]))
         sheet = build_issue_print_sheet(stored, datetime(2026, 12, 28), {other.id: uow.warehouse.get(other.id)})
-    assert sheet.rows[0][2] == f"{article} · {colour} (замена)"
+    assert sheet.rows[0][2] == f"{colour} · {article} (замена)"
 
 
 def test_the_line_picker_takes_another_colour_too(env):
@@ -166,7 +166,7 @@ def test_a_part_the_name_found_in_another_colour_still_outranks_the_kd_article(e
 def test_the_mark_sees_the_colour_of_the_names_and_nothing_else_changes():
     assert relation(WIRE, WIRE, "Провод красный", "Провод синий") == REPLACED
     assert picked_differs(WIRE, WIRE, "Провод красный", "Провод синий") is True
-    assert picked_text(WIRE, WIRE, "Провод красный", "Провод синий") == "НВ-4 0,5 · синий (замена)"
+    assert picked_text(WIRE, WIRE, "Провод красный", "Провод синий") == "синий · НВ-4 0,5 (замена)"
     # Артикул уже говорит цвет; артикула у партии нет — её наименование.
     assert picked_text("ТУТ 4/2 белая", "ТУТ 4/2 чёрная", "Трубка", "Трубка") == "ТУТ 4/2 чёрная (замена)"
     assert picked_text(HOUSING, "", "Корпус белый", "Корпус XHP-4 чёрный") == "Корпус XHP-4 чёрный (замена)"

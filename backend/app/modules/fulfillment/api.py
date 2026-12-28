@@ -1319,7 +1319,8 @@ def scan_grn_any_project(
 
 def _scanned(scan: Callable[[], PickScanResult]) -> dict | JSONResponse:
     """The scan's answer. A refusal is 422 with `detail` — the text, as everywhere — and `reason`, its stable code
-    (`ScanReason`): the screen decides by the code, so the words may change."""
+    (`ScanReason`): the screen decides by the code, so the words may change. `rule` only when the refusal is a matching
+    rule's (`other_colour`)."""
     refused: list[PickScanRefused] = []
 
     def operation() -> PickScanResult | None:
@@ -1331,7 +1332,8 @@ def _scanned(scan: Callable[[], PickScanResult]) -> dict | JSONResponse:
 
     result = _guarded(operation)
     if refused:
-        return JSONResponse(status_code=422, content={"detail": str(refused[0]), "reason": refused[0].reason.value})
+        rule = {"rule": refused[0].rule} if refused[0].rule else {}
+        return JSONResponse(status_code=422, content={"detail": str(refused[0]), "reason": refused[0].reason.value, **rule})
     return _scan_body(result)
 
 

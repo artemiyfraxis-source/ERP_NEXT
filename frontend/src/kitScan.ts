@@ -42,6 +42,12 @@ function refusalOf(reason: unknown, text: string): Refusal {
   return /уже набрана|нет доступного остатка/i.test(text) ? "picked" : "other";
 }
 
+/** Отказ уже говорит, как взять партию: правило `other_colour` рядом с кодом; ответ без правила — по названной кнопке. */
+function saysWhatToDo(reason: unknown, text: string): boolean {
+  const rule = reason instanceof ApiError ? (reason.body as { rule?: unknown } | null | undefined)?.rule : undefined;
+  return typeof rule === "string" && rule ? rule === "other_colour" : text.includes("«Выбрать…»");
+}
+
 /** Что сейчас на экране: таблица отдаёт это сессии на каждой отрисовке. */
 export interface KitLive {
   busy: boolean;
@@ -179,7 +185,8 @@ async function scanHere(session: KitSession, code: string, typed: boolean) {
     if (placed) { tell(session, already(code, placed)); return; }
     const alike = session.live?.alike(code);
     if (alike) session.live?.focusRow(alike.item.key);
-    const said = alike ? `${text}. В этом заказе она похожа на «${alike.item.name}» — проверьте и возьмите через «Выбрать…» в строке` : text;
+    // Другой цвет: отказ сам называет цвета и «Выбрать…» — второй такой совет в той же полосе не нужен.
+    const said = alike && !saysWhatToDo(reason, text) ? `${text}. В этом заказе она похожа на «${alike.item.name}» — проверьте и возьмите через «Выбрать…» в строке` : text;
     // «Подберите вручную» — совет не к вопросу «отдать другому заказу?».
     if (refusal === "nobody") tell(session, noteOf("ask", said.replace(/\s*—\s*подбер\S+ (позицию )?вручную\.?/, ""), code));
     else tell(session, noteOf("err", said.includes(code) ? said : `${code}: ${said}`, code));
