@@ -1,7 +1,11 @@
-/* Стили всех разделов — во входном файле и в том же порядке, что до разделения сборки по разделам (27.12.2026).
-   Иначе стиль раздела приезжал бы вместе с его куском, после styles.css, и менял бы каскад. Порядок строк — это порядок
-   правил: не сортировать. Новый .css раздела дописывают перед styles.css (entryStyles.test.ts напомнит): из отдельного
-   куска старый бандл (ТСД) вставил бы его тегом <style>, а CSP такое блокирует. */
+/* Все стили приложения — одним файлом, в порядке строк ниже. Это порядок правил: не сортировать.
+   - До styles.css — стили экранов (так они стояли всегда: общие правила при равном весе сильнее). Новый .css раздела
+     дописывают сюда, перед styles.css.
+   - После responsive.css — чертёж жгута, библиотека компонентов, «Оборудование» и «Наладка»: раньше они приезжали
+     своими кусками уже после общих стилей, и каскад их остаётся тем же.
+   Зачем одним файлом (vite.config.ts, `cssCodeSplit: false`): стиль отдельного куска старый бандл (ТСД, Chrome 70, старые
+   ПК) вставляет тегом <style>, а CSP (`style-src 'self'`) такое блокирует — стиля не было вовсе. Правила этих файлов
+   действуют на всех экранах с загрузки, поэтому имена классов в них не должны встречаться на чужих. */
 import "./boxLabel.css";
 import "./productionQueue.css";
 import "./marking.css";
@@ -120,3 +124,30 @@ import "./AccessPage.css";
 import "./tsd.css";
 import "./styles.css";
 import "./responsive.css";
+import "./harness/export/export-menu.css";
+import "./harness/editor/e4-connector-inspector.css";
+import "./harness/anchored-popover.css";
+import "./harness/panels/panels.css";
+import "./harness/editor/covering-properties.css";
+import "./harness/editor/e4-wire-selection-menu.css";
+import "./harness/editor/harness-section-navigation.css";
+import "./harness/editor/harness-editor.css";
+import "./harness/editor/connection-table-settings.css";
+import "./harness/component-library/TemplateContactsPanelV2.css";
+import "./harness/component-library/TemplateLayersPanelV2.css";
+import "./harness/component-library/TemplateParametersPanelV2.css";
+import "./harness/component-library/TemplateSeriesPanelV3.css";
+import "./harness/component-library/component-library.css";
+import "./harness/component-library/component-library-page.css";
+import "./harness/harness.css";
+import "./ob019Setup.css";
+import "./equipmentSetup.css";
+import "./VnaJournal.css";
+import "./machineSetup.css";
+import "./machineWork.css";
+import "./markingSetup.css";
+import "./ob019Shell.css";
+import "./ob099.css";
+import "./ob019Body.css";
+import "./machines.css";
+import "./vnaClassic/VnaClassic.css";

@@ -110,8 +110,9 @@
 .library-diagnostics { border-color: color-mix(in srgb, var(--tone-danger) 35%, var(--card)); background: var(--sheet-invalid-bg); color: var(--tone-danger); }
 .readonly-note { margin: 0; color: var(--muted-foreground); font-size: 10px; line-height: 1.45; }
 .property-order { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-.check-field { grid-template-columns: auto 1fr !important; align-items: center; }
-.check-field input { width: 16px; height: 16px; }
+/* Только в библиотеке: `.check-field` есть и у «Приёмки» (ГРН) и ключей API. */
+.component-library .check-field { grid-template-columns: auto 1fr !important; align-items: center; }
+.component-library .check-field input { width: 16px; height: 16px; }
 @media (max-width: 1180px) {
   .library-layout { grid-template-columns: 1fr; }
   .library-template-list { max-height: 260px; }
