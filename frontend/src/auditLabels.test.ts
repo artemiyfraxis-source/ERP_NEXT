@@ -157,6 +157,13 @@ it("says which КБ kept its composition against the partner's change, and why",
     .toBe("проект: 777К.2 · КБ и число изменений: КБ2 (4) · почему: КБ2: ЭТК выдана · партнёр хотел: КБ2 B1 на 1 шт: 1 → 0");
 });
 
+it("says which КБ were put back to an earlier card and why", () => {
+  expect(auditEventName("techcards.kitset_kb_from_snapshot")).toBe("Название и состав КБ возвращены к прежней карточке");
+  expect(auditDetails({ project: "777К.2", kbs: "КБ2", snapshot: "версия 6 от 11.12.2026", version: "8 → 9", reason: "ошибка сверки",
+    summary: "КБ2 строк с количеством 0 → 2" }, "techcards.kitset_kb_from_snapshot"))
+    .toBe("проект: 777К.2 · КБ: КБ2 · снимок: версия 6 от 11.12.2026 · версия карточки: 8 → 9 · причина: ошибка сверки · КБ2 строк с количеством 0 → 2");
+});
+
 it("never prints a value stored under pin, password, token, secret or hash", () => {
   expect(auditDetails({ pin: "123456", password: "Hunter2!", api_token: "abc.def", client_secret: "s3", key_hash: "ff00" }))
     .toBe("PIN: задан · пароль: изменён");
