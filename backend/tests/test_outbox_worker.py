@@ -318,7 +318,7 @@ def test_every_job_group_stamps_its_heartbeat(queue_db, monkeypatch):
         monkeypatch.setattr(outbox_worker, name, lambda now, sessions: 0)
     monkeypatch.setattr(outbox_worker, "kitset_names_tick", lambda now, sessions: 0)
     monkeypatch.setattr(outbox_worker, "procurement_autofill_tick", lambda sessions, cap: 0)
-    for gate in ("_last_error_alert", "_last_arbiter_close", "_last_leave_calendar", "_last_invoice_status"):
+    for gate in ("_last_error_alert", "_last_arbiter_close", "_last_leave_calendar", "_last_invoice_status", "_last_qc_boxes"):
         monkeypatch.setattr(outbox_worker, gate, float("-inf"))
 
     outbox_worker.run_timers(sessions)

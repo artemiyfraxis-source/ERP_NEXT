@@ -16,7 +16,7 @@ launches of the one replacement at once — the project lock is taken before the
 «Принять партию» twice (28.12.2026): two inspectors press the same window; one accepts the measured and leaves the rest
 waiting, the other is refused whole, and the box stays open. And that press against «Вернуть…» of the same box: whichever is second is refused. A hand-in
 against the acceptance of the piece it is for: both go through, and the second one closes the box. And the worker's
-closing after a late measurement against each of them.
+closing after a late measurement and its check of open boxes (`qc_box_sweep`) against each of them.
 
 And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
 review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
@@ -80,6 +80,7 @@ from app.modules.production.vswr import VswrMeasurement, VswrVerdict, valid_now
 from app.shared.identity import Actor
 from app.shared.persistence import create_schema
 from app.workflows.otk_sample import close_measured_boxes
+from app.workflows.qc_box_sweep import candidates, close_task
 from tests.production.test_kb_run_limit import _command
 
 NOW = datetime(2026, 12, 22, 9, tzinfo=UTC)
@@ -689,11 +690,13 @@ def test_a_hand_in_against_the_last_acceptance_closes_the_box_in_either_order(en
         assert status == "Принято ОТК" and placed in _boxes(engine, task_id) - {box_id}, (first_is_decision, status)
 
 
-@pytest.mark.parametrize("other", ["accept", "press", "hand_in"])
-def test_the_worker_closing_after_a_late_measurement_against_a_decision_or_a_hand_in(engine, other):
-    """Воркер закрывает коробку по позднему замеру (`otk_sample.close_measured_boxes`), а в это время ОТК решает второе изделие («Годен»,
-    «Принять партию») или мастер записывает сдачу. Замок проекта — первым у всех, поэтому никто никого не ждёт по кругу; в обоих
-    порядках обе коробки закрыты и каждая — один раз."""
+@pytest.mark.parametrize("closer,other", [("measured", "accept"), ("measured", "press"), ("measured", "hand_in"), ("sweep", "accept"), ("sweep", "press"),
+                                          ("sweep", "hand_in"), ("sweep", "measured")])
+def test_the_worker_closing_against_a_decision_or_a_hand_in(engine, closer, other):
+    """Воркер закрывает коробку по позднему замеру (`otk_sample.close_measured_boxes`) или проверкой (`qc_box_sweep.close_task`), а в это
+    время ОТК решает второе изделие («Годен», «Принять партию»), мастер записывает сдачу или идёт другой проход воркера. Замок проекта —
+    первым у всех, поэтому никто никого не ждёт по кругу; в обоих порядках коробки закрыты и каждая — один раз. Проверка занятое задание
+    не ждёт, а пропускает."""
     own = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: serial.position)
     old = VswrRule(planned=own.planned)   # решение до 09.12.2026: принято без замера, в коробку не идёт
     check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=False)
@@ -710,8 +713,9 @@ def test_the_worker_closing_after_a_late_measurement_against_a_decision_or_a_han
             first, second = session.scalars(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id).order_by(ProductionSerialRow.position))
         defect = _rework_defect(factory, task_id, box_id) if other == "hand_in" else None
         decide_item(DecideItemCommand(first, "accept", 0, (check,), None, ACTOR, NOW, vswr=old), factory())
-        if other == "hand_in":   # второе принято, а места ему нет: коробка стала на одну штуку меньше
+        if other in ("hand_in", "measured"):   # оба решены
             decide_item(DecideItemCommand(second, "accept", 0, (check,), None, ACTOR, NOW, vswr=old), factory())
+        if other == "hand_in":   # второе принято, а места ему нет: коробка стала на одну штуку меньше
             with factory() as uow:
                 uow.session.get(ProductionBoxRow, box_id).quantity = Decimal(1)
                 uow.commit()
@@ -725,9 +729,11 @@ def test_the_worker_closing_after_a_late_measurement_against_a_decision_or_a_han
             version = uow.defects.get(defect.id).version if defect is not None else 0
 
         def worker(factory):
-            return close_measured_boxes(factory, None, task_id, NOW)
+            return (close_measured_boxes if closer == "measured" else close_task)(factory, None, task_id, NOW)
 
         def act(factory):
+            if other == "measured":
+                return close_measured_boxes(factory, None, task_id, NOW)
             if other == "accept":
                 return decide_item(DecideItemCommand(second, "accept", 0, (check,), None, ACTOR, NOW, vswr=own), factory())
             if other == "press":
@@ -738,8 +744,10 @@ def test_the_worker_closing_after_a_late_measurement_against_a_decision_or_a_han
 
         outcomes = _race(engine, *((worker, act) if worker_first else (act, worker)))
         assert not [item for item in outcomes if isinstance(item, Exception)], outcomes
+        if closer == "sweep" and not worker_first:
+            assert outcomes[1] == 0   # задание занято — пропущено, а не дождались
         assert {status for status, _box in _serials(engine, task_id).values()} == {"Принято ОТК"}, (other, worker_first)
-        assert close_measured_boxes(factory, None, task_id, NOW) == 0   # сообщение пришло ещё раз — закрывать нечего
+        assert close_measured_boxes(factory, None, task_id, NOW) == close_task(factory, None, task_id, NOW) == 0   # ещё раз — закрывать нечего
         with Session(engine) as session:
             inspected = list(session.scalars(select(ProductionQcInspectionRow.accepted).where(ProductionQcInspectionRow.box_id.in_(_boxes(engine, task_id)))))
         assert sorted(inspected) == ([1, 1] if other == "hand_in" else [2]), (other, worker_first)
@@ -780,3 +788,24 @@ def test_a_hand_in_of_the_cutting_queue_against_the_acceptance_of_its_piece(engi
     finally:
         next(generator, None)
 
+
+@pytest.mark.parametrize("held", ["project", "row"])
+def test_the_check_skips_a_task_whose_project_or_row_is_locked_now(engine, held):
+    """Замок держит другая транзакция: проверка не ждёт и не шумит — 0, со следующим проходом закроет."""
+    check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=False)
+    factory, _ = _factory(engine)
+    task_id, box_id = _handed(engine, 1)
+    with Session(engine) as session:
+        serial_id = session.scalar(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id))
+    old = VswrRule(planned=lambda serial: serial.position)   # принято, а в коробку не встало — как до 09.12.2026 без замера
+    decide_item(DecideItemCommand(serial_id, "accept", 0, (check,), None, ACTOR, NOW, vswr=old), factory())
+    with factory() as reader:
+        assert candidates(reader.session, None, 10) == [task_id]
+    with factory() as holder:
+        (holder.production.lock_projects if held == "project" else lambda ids: holder.vswr.lock_task(ids[0]))((task_id,))
+        started = time.perf_counter()
+        assert close_task(factory, None, task_id, NOW) == 0
+        assert time.perf_counter() - started < 5
+    assert close_task(factory, None, task_id, NOW) == 1
+    with Session(engine) as session:
+        assert session.scalar(select(ProductionQcInspectionRow.accepted).where(ProductionQcInspectionRow.box_id == box_id)) == 1

@@ -43,9 +43,9 @@ def _decisions_before_the_clock(monkeypatch):
     monkeypatch.setattr(holds, "NOW", NOW - timedelta(hours=1))
 
 
-def _accepted_without_place(client, key, vswr, *, first=True, rule=NO_VSWR):
+def _accepted_without_place(client, key, vswr, *, first=True, rule=NO_VSWR, index="КБ7"):
     """Две сдачи по штуке; вторую штуку ОТК вернул, её сдачу отменили, штуку переделали и приняли — места ей нет."""
-    task = _task(client, OPERATOR, key, (1, 1), launched=_etk_task(client, OPERATOR, key, 2, vswr))
+    task = _task(client, OPERATOR, key, (1, 1), launched=_etk_task(client, OPERATOR, key, 2, vswr, index))
     task_id = UUID(task["id"])
     ids = [item.id for item in _state(task_id).serials]
     if first:

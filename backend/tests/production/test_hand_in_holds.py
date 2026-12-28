@@ -28,6 +28,7 @@ from app.modules.production.qc_items import (
 )
 from app.modules.production.traceability import BoxStatus, DefectDisposition, SerialStatus
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict
+from app.workflows import qc_box_sweep
 from tests.factories import Actor
 from tests.production.test_api import production_api  # noqa: F401 — фикстура
 from tests.production.test_qc_dimensions import _operations
@@ -43,11 +44,11 @@ OWN = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: se
 CHECK = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=True)
 
 
-def _etk_task(client, operator_id, key, quantity, vswr):
+def _etk_task(client, operator_id, key, quantity, vswr, index="КБ7"):
     """Задание по ЭТК с операцией (её читает правило замера КСВН); `vswr` — «КСВН каждое», контроль словарём или без КСВН."""
     config = {"coax": {**COAX["coax"], "vswrControl": vswr if isinstance(vswr, dict) else {"mode": "all" if vswr else "none"}}}
     _as_master()
-    task = _launch(client, _coax_card(operations=_operations([("Длина отрезка", "500 ± 5 мм")])[-1:], norm=NORM, config=config), key=key, quantity=quantity)
+    task = _launch(client, _coax_card(operations=_operations([("Длина отрезка", "500 ± 5 мм")])[-1:], norm=NORM, config=config, index=index), key=key, quantity=quantity)
     for operation in task["operations"]:
         assigned = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
                                json={"version": _tasks(client)[task["id"]]["version"], "operator_ids": [str(operator_id)]})
@@ -347,6 +348,9 @@ def _steps(uow, task_id, fitter):
     if uow.outputs.reworked(record.id) < record.quantity:
         found.append(("сдать после доработки", lambda: hand_in_rework(ReworkHandInCommand(
             record.id, record.version, Decimal(1), fitter, NOW, master=True, close_full_boxes=_closer), uow)))
+        # Сдача мимо закрытия (ЭТК не прочиталась, ещё не найденный путь), а потом — проход проверки воркера.
+        found.append(("сдача мимо закрытия и проверка", lambda: (hand_in_rework(ReworkHandInCommand(
+            record.id, record.version, Decimal(1), fitter, NOW, master=True), uow), _swept(uow, task_id))))
     if uow.outputs.total_for_operation(task.final_operation.id) < task.quantity:
         found.append(("досдать", lambda: record_manual_output(ManualOutputCommand(
             task_id, task.final_operation.id, Decimal(1), ACTOR, NOW, performer=fitter, close_full_boxes=_closer), uow)))
@@ -388,6 +392,30 @@ def _measure_steps(uow, task_id, item, review, waiting):
         old = VswrRule(planned=RULE.planned)
         found.append((f"{item.position} принято без замера", lambda i=item.id: (_check(uow, i, ACTOR, NOW), _decide_item(uow, i, "accept", ACTOR, NOW, old))))
     return found
+
+
+SWEPT: Counter = Counter()   # сколько коробок закрывала проверка за шаг обхода
+
+
+def _no_place(uow, task_id):
+    """Начало обхода «без места»: первая коробка закрыта, вторую штуку ОТК вернул, её сдачу отменили, штука снова на проверке."""
+    first, second = [item.id for item in _facts(uow, task_id).serials]
+    if RULE is not NO_VSWR:
+        _record(uow, first, VswrVerdict.PASS)
+    _good(uow, first)
+    _decide_item(uow, second, "rework", ACTOR, NOW)
+    next(act for name, act in _steps(uow, task_id, ACTOR) if name == "отменить сдачу")()
+    _back(uow, second)
+
+
+def _swept(uow, task_id):
+    """Проход проверки открытых коробок (`qc_box_sweep`): закрыл — значит, отбор это задание назвал; второй проход закрывать нечего."""
+    uow.session.flush()
+    listed = task_id in qc_box_sweep.candidates(uow.session, None, 50)
+    closed = qc_box_sweep.close_task(lambda: uow, None, task_id, NOW)
+    assert listed or not closed
+    SWEPT[closed] += 1
+    assert qc_box_sweep.close_task(lambda: uow, None, task_id, NOW) == 0
 
 
 def _state(uow, task_id):
@@ -499,10 +527,12 @@ def test_the_reworked_piece_accepted_before_its_hand_in_is_recorded_again_closes
     assert (inspection.accepted, inspection.rejected, inspection.inspector_id) == (1, 0, ACTOR.id)
 
 
-@pytest.mark.parametrize("layout,depth,rule", [((1, 1), 4, NO_VSWR), ((2, 1), 3, NO_VSWR), ((1, 1), 4, OWN)], ids=["1+1", "2+1", "1+1-vswr"])
-def test_after_every_step_of_any_sequence_a_full_box_of_decided_pieces_is_closed(production_api, monkeypatch, layout, depth, rule):  # noqa: F811
+@pytest.mark.parametrize("layout,depth,rule,start", [((1, 1), 4, NO_VSWR, ""), ((2, 1), 3, NO_VSWR, ""), ((1, 1), 4, OWN, ""), ((1, 1), 6, NO_VSWR, "без места"),
+                                                     ((1, 1), 6, OWN, "без места")], ids=["1+1", "2+1", "1+1-vswr", "1+1-no-place", "1+1-no-place-vswr"])
+def test_after_every_step_of_any_sequence_a_full_box_of_decided_pieces_is_closed(production_api, monkeypatch, layout, depth, rule, start):  # noqa: F811
     client, operator_id = production_api
     monkeypatch.setattr(sys.modules[__name__], "RULE", rule)
+    monkeypatch.setattr(qc_box_sweep, "etk_rule", lambda _read, _uow, _task: rule)
     _as(QUALITY)
     _instrument(client)
     task_id = UUID(_task(client, operator_id, "hold-walk", layout)["id"])
@@ -535,5 +565,9 @@ def test_after_every_step_of_any_sequence_a_full_box_of_decided_pieces_is_closed
                 point.rollback()
                 session.expire_all()
 
+        if start:
+            _no_place(uow, task_id)
+            SWEPT.clear()
         walk((), depth)
-    assert len(seen) > 100, steps
+        assert not start or SWEPT[1], SWEPT   # проверка закрывала коробку, оставленную сдачей
+    assert len(seen) > (15 if start else 100), steps

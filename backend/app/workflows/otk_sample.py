@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from contextvars import ContextVar
 from datetime import datetime
 from enum import Enum
 from typing import Any
@@ -318,9 +319,22 @@ NO_OPERATIONS = "в документе нет операций"
 NO_LAUNCH_CARD = "карта запуска не найдена"
 
 
+# Проверка коробок (`qc_box_sweep`) читает одну и ту же ЭТК каждые несколько минут и говорит о непрочитанной сама, раз в сутки.
+_quiet: ContextVar[bool] = ContextVar("otk_etk_quiet", default=False)
+
+
+def read_task_etk_quietly(techcards_factory: Callable[[], Any] | None, task) -> TaskEtk:
+    """`read_task_etk` без строки в журнал о непрочитанной ЭТК."""
+    token = _quiet.set(True)
+    try:
+        return read_task_etk(techcards_factory, task)
+    finally:
+        _quiet.reset(token)
+
+
 def _unread(task, cause: str, etk: Mapping[str, Any] | None = None, *, kind: str,
             error: BaseException | None = None) -> TaskEtk:
-    log.warning("ОТК: ЭТК задания %s (%s %s) не прочитана — %s; паспорт не выпускается",
+    log.log(logging.DEBUG if _quiet.get() else logging.WARNING, "ОТК: ЭТК задания %s (%s %s) не прочитана — %s; паспорт не выпускается",
                 getattr(task, "number", None) or getattr(task, "id", ""), getattr(task, "project", ""),
                 getattr(task, "item", ""), cause, exc_info=error)
     empty = {"techcard_id": None, "item_index": "", "product_name": "", "revision": None, "current_revision": None,
@@ -448,15 +462,16 @@ MEASURE_AFTER_REWORK = ("пока изделие в браке коробки и
                         "доработки» → замер на стенде ВАЦ → приёмка коробки ОТК (паспорт без замера не выдаётся)")
 
 
+def etk_rule(read: TaskEtk, uow, task) -> VswrRule:
+    """Правило замера КСВН задания для закрытия коробок — по прочитанной ЭТК, по плану (`VswrRule.planned`)."""
+    return read.rule(lambda: bool(list(uow.vswr.outcomes(task_id=task.id))))
+
+
 def full_box_closer(techcards_factory) -> Callable[[Any, Any], Callable[[datetime, str], object] | None]:
     """`execution.BoxCloser`: место в очереди ОТК появляется — коробки, чьи изделия уже решены, закрываются
     (`qc_items.full_box_closing`). ЭТК читается, только когда такие изделия есть; не прочитана — принятое в коробку не идёт."""
     def prepare(uow, task) -> Callable[[datetime, str], object] | None:
-        def rule() -> VswrRule:
-            read = read_task_etk(techcards_factory, task)
-            return read.rule(lambda: bool(list(uow.vswr.outcomes(task_id=task.id))))
-
-        return full_box_closing(uow, task, rule)
+        return full_box_closing(uow, task, lambda: etk_rule(read_task_etk(techcards_factory, task), uow, task))
 
     return prepare
 
