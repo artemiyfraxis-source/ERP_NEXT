@@ -28,10 +28,10 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
-from app.shared import article_match
 from app.shared.article_key import article_key
 from app.shared.article_maker import KNOWN_MAKERS, normalize_maker, standalone_maker
-from app.shared.article_match import colours, compact, fold
+from app.shared.article_match import compact, fold
+from app.shared.colours import colour_text, differ, is_colour, text_colours
 
 SAME = "same"
 REFINED = "refined"
@@ -50,7 +50,7 @@ _FLAME = re.compile(r"(?<=[А-ЯЁA-Z])нг(?:-ls)?$")
 class _Parsed:
     code: str  # the series / article letters and digits, joined: «тв40», «39012060», «ds103578m»
     numbers: frozenset[str]  # stated sizes: «12», «0.2», «2/1»
-    colours: frozenset[article_match.Colour]
+    colours: frozenset[str]
 
 
 def _number(text: str) -> str:
@@ -63,16 +63,15 @@ def _number(text: str) -> str:
 def _parse(text: str, maker: str) -> _Parsed:
     code: list[str] = []
     numbers: set[str] = set()
-    said: set[article_match.Colour] = set()
+    said: set[str] = set()
     for raw in _TOKENS.split(_RATIO.sub(" ", str(text or ""))):
         raw = raw.strip("()[].")
         if not raw or normalize_maker(raw) in KNOWN_MAKERS:
             continue
         raw = _FLAME.sub("", raw)
         token = fold(raw)
-        words = [colours(word) for word in raw.split("/")]
-        if all(words):  # «черная», «белый/синий» — a colour, not a part of the article
-            said.update(*words)
+        if is_colour(raw):  # «черная», «белый/синий» — a colour, not a part of the article
+            said |= text_colours(raw)
             continue
         size = _NUMBER.match(token)
         if size and code:  # a size after the series; a bare number in front is the article itself (Molex)
@@ -110,10 +109,10 @@ def _spelling(text: str) -> str:
 
 def other_colour(kd_article: str, kd_name: str, lot_article: str, lot_name: str, where: str = "КБ") -> str:
     """«партия синяя, в КБ красный» — the lot and the position name colours and share none; '' — they do not differ."""
-    kd, lot = colours(kd_article, kd_name), colours(lot_article, lot_name)
-    if not article_match.differ(kd, lot):
+    kd, lot = text_colours(kd_article, kd_name), text_colours(lot_article, lot_name)
+    if not differ(kd, lot):
         return ""
-    return f"партия {article_match.colour_text(lot, feminine=True)}, в {where} {article_match.colour_text(kd)}"
+    return f"партия {colour_text(lot, feminine=True)}, в {where} {colour_text(kd)}"
 
 
 def picked_article(kd_article: str, kd_name: str, lot_article: str, lot_name: str) -> str:
@@ -121,9 +120,9 @@ def picked_article(kd_article: str, kd_name: str, lot_article: str, lot_name: st
     in front («синий · НВ-4 0,5»: a narrow cell cuts the end), or «замена» would stand beside two equal articles. A lot
     without an article shows its name there."""
     article = str(lot_article or "").strip()
-    if not other_colour(kd_article, kd_name, lot_article, lot_name) or colours(article):
+    if not other_colour(kd_article, kd_name, lot_article, lot_name) or text_colours(article):
         return article
-    return f"{article_match.colour_text(colours(lot_name))} · {article}" if article else str(lot_name or "").strip()
+    return f"{colour_text(text_colours(lot_name))} · {article}" if article else str(lot_name or "").strip()
 
 
 def relation(kd_article: str, lot_article: str, kd_name: str = "", lot_name: str = "") -> str:
@@ -146,7 +145,7 @@ def relation(kd_article: str, lot_article: str, kd_name: str = "", lot_name: str
         return UNSURE
     if kd.numbers and lot.numbers and kd.numbers != lot.numbers:
         return REPLACED
-    if article_match.differ(kd.colours, lot.colours):
+    if differ(kd.colours, lot.colours):
         return REPLACED
     if kd.code == lot.code:
         return REFINED if bool(kd.numbers) != bool(lot.numbers) else SAME

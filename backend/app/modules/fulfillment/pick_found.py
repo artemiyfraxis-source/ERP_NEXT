@@ -7,8 +7,8 @@
 только своего проекта), и строке хватает того, что даст ей `_reserve_for_kit`: ДОСТУПНО плюс «Со склада» её проекта
 плюс резерв техкарты ЕЁ КБ — резерв техкарты другой КБ этой строке не свободен. Строки идут КБ по порядку, партии по
 ГРН — как резервирует `_fill_line_fifo`, и найденная строка забирает свою часть у строк после неё. Короткая партия,
-другая единица, другой цвет или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но строке из неё
-не достанется ничего (вся уже взята, занята, не выдаётся) — `nothing_to_take`: выбирать нечего, а кто её держит, говорит
+другая единица, другой цвет или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но
+строке из неё не достанется ничего (вся уже взята, занята, не выдаётся) — `nothing_to_take`: выбирать нечего, а кто её держит, говорит
 `note` («вся партия уже взята в этот заказ», обход 26.12).
 
 «Набрать найденное» пересчитывает группы в своей транзакции и резервирует только строки, которые там «найдено» (все
@@ -26,6 +26,7 @@ from uuid import UUID
 from app.modules.procurement.domain import project_key
 from app.modules.warehouse.domain import StockLot
 from app.shared import article_match
+from app.shared.colours import colour_text, text_colours
 from app.shared.identity import Actor
 
 from .application import (
@@ -228,22 +229,37 @@ def _project_positions(
             refused[lot.id] = kit_lot_refusal(lot, project, uow, on_date) is not None
         return not refused[lot.id]
 
-    def busy_note(lot: StockLot, by: str = "наименованию") -> str:
+    def busy_why(lot: StockLot) -> tuple[bool, str]:
         """Почему из найденной партии строке ничего не взять: не выдаётся, отдана КБ выше, вся уже в этом заказе — или
-        занята другими."""
+        занята другими (True — держит её не этот заказ)."""
         refusal = kit_lot_refusal(lot, project, uow, on_date)
         if refusal:
-            return f"по {by} есть {lot.grn}, но занята: {refusal}"
+            return True, refusal
         order = "этого заказа" if project else "этой заявки"
         if counted.get(lot.id):
-            return f"{lot.grn}: свободный остаток партии посчитан для {', '.join(counted[lot.id])} {order}"
+            return False, f"свободный остаток партии посчитан для {', '.join(counted[lot.id])} {order}"
         ours = holders.ours(lot.id, project, requests)
         if ours >= lot.reserved:
-            return f"{lot.grn}: вся партия уже взята в {'этот заказ' if project else 'эту заявку'}"
+            return False, f"вся партия уже взята в {'этот заказ' if project else 'эту заявку'}"
         if ours > 0:
             here = "этом заказе" if project else "этой заявке"
-            return f"{lot.grn}: часть партии уже в {here}, остальное — в резерве у других заявок"
-        return f"по {by} есть {lot.grn}, но занята: в резерве у других заявок"
+            return False, f"часть партии уже в {here}, остальное — в резерве у других заявок"
+        return True, "в резерве у других заявок"
+
+    def busy_note(lot: StockLot, by: str = "наименованию") -> str:
+        elsewhere, why = busy_why(lot)
+        return f"по {by} есть {lot.grn}, но занята: {why}" if elsewhere else f"{lot.grn}: {why}"
+
+    def colour_note(line: FulfillmentLine, lot: StockLot, item: _Item, free_here) -> str:
+        """Взять можно только другой цвет (`lot` — первая из таких): «другой цвет: партия синяя, в КБ красный»; своя партия
+        на складе есть, но занята, — и это: «; красная FRX.26.0000002 — в резерве у других заявок»."""
+        note = f"другой цвет: {other_colour(line.article, line.name, lot.article, lot.name)}"
+        own = next((own for own in sorted(item.named_exact if item.named else item.article_exact, key=_lot_order)
+                    if same_lot_unit(own, line) and not free_here(own)), None)
+        if own is None:
+            return note
+        said = colour_text(text_colours(own.article, own.name), feminine=True) or "без цвета"
+        return f"{note}; {said} {own.grn} — {busy_why(own)[1]}"
 
     result: list[FoundPosition] = []
     for request in requests:
@@ -300,20 +316,22 @@ def _project_positions(
                 ))
                 continue
             shown: list[FoundLot] = []
-            colour = ""  # первая из показанных — та же деталь другого цвета (они последние: других похожих нет)
+            alike: StockLot | None = None  # первая из показанных
+            colour = False  # …и она другого цвета (такие последние: других похожих нет)
             for match, lot in pool:
                 if len(shown) >= LOTS_SHOWN:
                     break
                 if free_here(lot):
-                    if not shown and match.rule == article_match.OTHER_COLOUR:
-                        colour = other_colour(line.article, line.name, lot.article, lot.name)
+                    if alike is None:
+                        alike, colour = lot, match.rule == article_match.OTHER_COLOUR
                     shown.append(_found_lot(lot, initial[lot.id], match=match))
+            other = colour_note(line, alike, item, free_here) if alike is not None and colour else ""
             if named_busy:
                 nothing = not shown  # свободна партия того же артикула КД — выбрать есть из чего
                 shown += [_found_lot(lot, ZERO, match=match)  # занята: строке не даёт ничего
                           for match, lot in item.named[:LOTS_SHOWN - len(shown)]]
                 result.append(FoundPosition(
-                    **base, group=SIMILAR, lots=tuple(shown), note=busy_note(item.named[0][1]),
+                    **base, group=SIMILAR, lots=tuple(shown), note=other or busy_note(item.named[0][1]),
                     match=shown[0].match if shown else "", nothing_to_take=nothing,
                 ))
                 continue
@@ -322,7 +340,7 @@ def _project_positions(
             result.append(FoundPosition(
                 **base, group=SIMILAR if shown else ABSENT, lots=tuple(shown),
                 note=_similar_note(line, exact, [lot for lot in pool_exact if free_here(lot)], article_only, shown,
-                                   budget, kb_key, colour) if shown
+                                   budget, kb_key, other) if shown
                 else busy_note(pool_exact[0], "артикулу КД") if pool_exact else "",
                 match=shown[0].match if shown else "",
                 exact_lots=tuple(_found_lot(lot, initial[lot.id], match=item.match_of.get(lot.id)) for lot in exact),
@@ -336,7 +354,7 @@ def _similar_note(
     shown: Sequence[FoundLot], budget: _Budget, kb_key: str, colour: str = "",
 ) -> str:
     """Почему позиция «похоже», а не «найдено»: точной партии не хватает, она в другой единице, совпал только артикул КД
-    (наименование нашло другое — проверить глазами, владелец 13.10), партия другого цвета (`colour`) или совпадение
+    (наименование нашло другое — проверить глазами, владелец 13.10), партия другого цвета (`colour` — готовые слова) или совпадение
     нечёткое — по наименованию или по артикулу."""
     if exact:
         have = sum((budget.free(lot.id, kb_key) for lot in exact), ZERO)
@@ -346,7 +364,7 @@ def _similar_note(
     if article_only:
         return "тот же артикул КД, наименование другое — проверьте"
     if colour:
-        return f"другой цвет: {colour}"
+        return colour
     first = shown[0].match if shown else ""
     return "похоже по наименованию" if first.split("-", 1)[-1].startswith("name") and first.startswith("fuzzy") else "похожий артикул"
 

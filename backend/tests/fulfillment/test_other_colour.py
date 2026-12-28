@@ -87,6 +87,43 @@ def test_the_scan_goes_to_the_kit_of_its_colour_past_another_one(env):
     assert _scan(client, None).json()["reason"] == "already_picked"
 
 
+def test_a_second_scan_of_the_box_a_person_took_says_it_is_picked(env):
+    """Синяя партия уже стоит в красной позиции (взяли через «Выбрать…»): скан той же коробки — «уже набрана», а не
+    вопрос об отдаче другому заказу."""
+    client, factory, _sessions = env
+    kit(client, "КБ1", (WIRE, "Провод красный", "10"))
+    blue = lot(factory, GRN, "15", article=WIRE, name="Провод синий")
+    choice = item((WIRE, "Провод красный"), lot_id=str(blue.id), only_lot=True)
+    assert take(client, choice).status_code == 200
+    again = _scan(client, None).json()
+    assert again["reason"] == "already_picked" and again["detail"].endswith("эта позиция уже набрана — ни одна КБ её не ждёт")
+    # Вторая КБ ждёт красный, в партии ещё 5: это снова выбор человека.
+    kit(client, "КБ2", (WIRE, "Провод красный", "10"))
+    assert _scan(client, None).json()["rule"] == "other_colour"
+    assert take(client, choice).status_code == 200
+    # Взята вся, КБ2 ждёт остаток: «Выбрать…» уже ничего не даст.
+    again = _scan(client, None).json()
+    assert (again["reason"], again["detail"]) == ("already_picked", f"{GRN} ({WIRE}): вся партия уже взята в проект {PROJECT}")
+
+
+@pytest.mark.parametrize("article, ordered, own, other, note", [
+    (WIRE, "Провод красный", "Провод красн.", "Провод синий", "партия синяя, в КБ красный; красная"),
+    (HOUSING, "Корпус XHP-4 белый", "Корпус XHP-4 белый", "Корпус XHP-4 чёрный", "партия чёрная, в КБ белый; белая"),
+])
+def test_the_row_says_that_the_right_colour_is_there_but_reserved(env, article, ordered, own, other, note):
+    client, factory, _sessions = env
+    kit(client, "КБ1", (article, ordered, "10"), project="901К.1")
+    right = lot(factory, "FRX.26.0000002", "10", article=article, name=own)
+    held = client.post("/api/issues/projects/901К.1/scan-grn", json={"code": "FRX.26.0000002"})
+    assert held.status_code == 200, held.text
+    lot(factory, GRN, "100", article=article, name=other)
+    kit(client, "КБ1", (article, ordered, "10"))
+    row = client.get(f"/api/issues/projects/{PROJECT}/found").json()["items"][0]
+    assert row["note"] == f"другой цвет: {note} FRX.26.0000002 — в резерве у других заявок"
+    assert (row["group"], row["nothing_to_take"], row["take"]) == ("similar", False, "0") and row["lots"][0]["grn"] == GRN
+    assert reserved_on(factory, right.id) == Decimal("10")
+
+
 def test_another_unit_is_named_too(env):
     client, factory, _sessions = env
     kit(client, "КБ1", (WIRE, "Провод красный", "10"))

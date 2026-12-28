@@ -315,12 +315,17 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
         mismatch = unit_mismatch(lot, requests)
         if mismatch is not None:
             raise PickScanRefused(mismatch, ScanReason.UNIT_MISMATCH)
-        if _has_position(lot, requests):
+        colour = other_colour_refusal(lot, requests)
+        # Другой цвет, который человек уже взял сюда через «Выбрать…»: повторный скан той же коробки.
+        taken = any(line.lot is not None and line.lot.lot_id == lot.id for request in requests for line in request.lines)
+        if taken and colour is not None and lot.available <= 0:
+            raise PickScanRefused(
+                f"{_label(lot)}: вся партия уже взята в {where or f'проект {project}'}", ScanReason.ALREADY_PICKED)
+        if _has_position(lot, requests) or taken and colour is None:
             raise PickScanRefused(
                 f"{_label(lot)}: в {where or f'проекте {project}'} эта позиция уже набрана — ни одна КБ её не ждёт",
                 ScanReason.ALREADY_PICKED,
             )
-        colour = other_colour_refusal(lot, requests)
         if colour is not None:
             raise colour
         raise PickScanRefused(
