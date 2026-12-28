@@ -90,6 +90,14 @@ describe("«Вход»", () => {
     expect(cells(second)).toEqual(["ART-2", "—", "ART-9", "—", "—", "со склада по комплектации"]);
   });
 
+  it("телефон: источник, общий для соседних строк, стоит один раз — подписью над первой; свой источник остаётся в строке", async () => {
+    const { container } = await sheet(cut({ components: ["REQ.1", "REQ.1", "REQ.2"].map((kit_request, n) => ({ art: `ART-${n}`, norm: "1", unit: "Шт.", kit_request })) }));
+    const rows = [...container.querySelectorAll<HTMLElement>(".etk-pick tbody tr")];
+    expect(rows.map((row) => row.dataset.source ?? "")).toEqual(["со склада по комплектации REQ.1", "", ""]);
+    expect(rows.map((row) => Boolean(row.querySelector(".etk-pick-same")))).toEqual([true, true, false]);
+    expect(rows.map((row) => row.querySelector(".etk-pick-from")!.textContent)).toEqual(["со склада по комплектации REQ.1", "со склада по комплектации REQ.1", "со склада по комплектации REQ.2"]);
+  });
+
   it("строка, записанная до ГРН и заявок (только артикул и норма), читается", async () => {
     await sheet(cut({ components: [{ art: "ПВАМ 1,5 белый", name: "ПВАМ 1,5 белый", norm: "70", unit: "М." }], semis: undefined }));
     expect(heads(screen.getByRole("table", { name: "Что взять" }))).toEqual(["Что взять", "Сколько", "Откуда"]);
@@ -183,7 +191,7 @@ describe("«Текст карты»: номера карты без пропус
     expect(lines[3][1]).toBe("Отрезать и зачистить 2–3 пробных образца (тестовый рез). допуск ±3 мм");
     expect(lines[4][1]).toBe("проверка — см. «Проверить»");
     expect(lines.some(([, text]) => /^\s*(?:допуск\s*)?±/.test(text ?? ""))).toBe(false);
-    expect(summary("Текст карты")).toMatch(/^Текст карты · 10\sшагов, из них 4 — в «Проверить»$/);
+    expect(summary("Текст карты")).toMatch(/^Текст карты 10\sшагов, из них 4 — в «Проверить»$/);
   });
 
   it("карта без номеров шагов и без контроля — номера по порядку, ссылок нет", () => {

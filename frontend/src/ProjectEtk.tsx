@@ -250,6 +250,8 @@ function PickList({ semis = [], parts = [], fields, semiFrom, route = null, lett
   const cell = (show: boolean, label: string, className: string, value: ReactNode) => show
     && <td className={value ? className : `${className} etk-pick-none`} data-label={label || undefined}>{value || "—"}</td>;
   const sources = etkSourceLines(semiFrom);
+  // Телефон: источник, общий для соседних строк, — один раз подписью над первой из них (`data-source`), не в каждой карточке.
+  const froms = parts.map(etkPartSource), shared = (index: number) => froms[index] === froms[index - 1] || froms[index] === froms[index + 1];
   return <div className="etk-pick-box"><table className="etk-pick" aria-label="Что взять">
     <thead><tr><th scope="col">Что взять</th>{names && <th scope="col">Наименование</th>}{specs && <th scope="col">Для</th>}{kd && <th scope="col" title="Артикул по КД, вместо которого взят аналог">Аналог вместо</th>}{grn && <th scope="col">ГРН</th>}
       <th scope="col" className="num">Сколько</th><th scope="col">Откуда</th></tr></thead>
@@ -266,14 +268,14 @@ function PickList({ semis = [], parts = [], fields, semiFrom, route = null, lett
           <td className="etk-pick-from">{own.map((line) => <span key={line} className="etk-pick-src">{line}</span>)}</td>
         </tr>;
       })}
-      {rows.map(({ row, name, specs: own }, index) => <tr key={`part:${row.art || row.name}:${index}`}>
+      {rows.map(({ row, name, specs: own }, index) => <tr key={`part:${row.art || row.name}:${index}`} data-source={shared(index) && froms[index] !== froms[index - 1] ? froms[index] : undefined}>
         <td className="etk-pick-what"><b>{row.art || row.name || "—"}</b></td>
         {cell(names, "", "etk-pick-title", name === row.art ? "" : name)}
         {cell(specs, "Для", "etk-pick-for", own.length > 0 && own.map((spec) => <span key={spec} className="etk-spec"><MarkMissing text={spec} /></span>))}
         {cell(kd, "Аналог вместо", "etk-pick-kd", row.kd)}
         {cell(grn, "ГРН", "etk-pick-grn", row.grn && row.grn.split(/,\s+/).map((lot) => <span key={lot}>{lot}</span>))}
         <td className="num">{quantity(row) || "—"}</td>
-        <td className="etk-pick-from">{etkPartSource(row)}</td>
+        <td className={shared(index) ? "etk-pick-from etk-pick-same" : "etk-pick-from"}>{froms[index]}</td>
       </tr>)}
     </tbody>
   </table></div>;

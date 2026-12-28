@@ -215,7 +215,7 @@ export function SolderLine({ operation }: { operation: Row }) {
 function CardSteps({ operation }: { operation: Row }) {
   const { lines, steps, lifted } = etkCardLines(operation);
   if (steps === lifted) return null;
-  return <EtkFold block="st:Текст карты" className="etk-st-fold" summary={<>Текст карты <span className="etk-st-take">· {countLabel(steps, ["шаг", "шага", "шагов"])}{lifted > 0 && `, из них ${lifted} — в «Проверить»`}</span></>}>
+  return <EtkFold block="st:Текст карты" className="etk-st-fold" summary={<>Текст карты <span className="etk-st-take">{countLabel(steps, ["шаг", "шага", "шагов"])}{lifted > 0 && `, из них ${lifted} — в «Проверить»`}</span></>}>
     <div className="etk-st-card-box"><ol className="etk-st-card-steps" role="list">{lines.map((line, index) => <li key={`${line.number}:${index}`}>
       <span className="etk-st-card-n">{line.number}</span>
       {line.lifted ? <span className="etk-st-ref">проверка — см. «Проверить»</span>

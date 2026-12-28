@@ -272,7 +272,7 @@ describe("всё из полной карточки доступно", () => {
       result: <p>результат</p>, actions: <button type="button">Править операцию</button>, sketch: <p>эскиз технолога</p>,
     }} />);
     const folds = [...document.querySelectorAll(".etk-st-fold > summary")].map((item) => item.textContent);
-    expect(folds).toEqual(["Требование безопасности", expect.stringMatching(/^ВходВзять: T-999-01 — 100\sшт$/), "ОснасткаПресс ручнойОБ.999 · аппликатор A9", expect.stringMatching(/^Текст карты · 3\sшага, из них 2 — в «Проверить»$/), "Результат и расчётное время"]);
+    expect(folds).toEqual(["Требование безопасности", expect.stringMatching(/^ВходВзять: T-999-01 — 100\sшт$/), "ОснасткаПресс ручнойОБ.999 · аппликатор A9", expect.stringMatching(/^Текст карты 3\sшага, из них 2 — в «Проверить»$/), "Результат и расчётное время"]);
     document.querySelectorAll<HTMLDetailsElement>(".etk-st-fold").forEach((fold) => expect(fold.open).toBe(false));
     expect(screen.getByText("Типовые дефекты")).toBeInTheDocument();
     expect(screen.getByText("эскиз технолога")).toBeInTheDocument();
@@ -455,7 +455,7 @@ describe("второй круг (координатор и ревью #1396)", (
     (operation.card as { steps: Row[] }).steps.push({ number: "4", kind: "Операция", text: "Не перегибать провод у контакта.", tolerance: "± 1 мм" });
     const { container } = station(operation);
     const fold = [...container.querySelectorAll<HTMLDetailsElement>(".etk-st-fold")].find((item) => /^Текст карты/.test(item.querySelector("summary")?.textContent ?? "")) as HTMLDetailsElement;
-    expect(fold.querySelector("summary")).toHaveTextContent(/^Текст карты · 4\sшага, из них 2 — в «Проверить»$/);
+    expect(fold.querySelector("summary")).toHaveTextContent(/^Текст карты 4\sшага, из них 2 — в «Проверить»$/);
     expect(fold.open).toBe(false);
     expect(fold).toHaveTextContent("Не перегибать провод у контакта.");
     expect(fold.querySelector(".etk-st-tol")).toHaveTextContent("± 1 мм");
