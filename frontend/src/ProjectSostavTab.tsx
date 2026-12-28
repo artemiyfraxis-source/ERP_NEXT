@@ -343,12 +343,13 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
     const review = assembly.stage?.review?.value || "не проверена";
     const last = liveCount <= 1;
     return [
-      ...openKd, ...kdFiles,
-      ...(issued && hasSheet(assembly) ? [{ label: "Открыть ТК", run: () => openTc(index), line: kdFiles.length > 0 }] : []),
-      ...(canGen ? [{ label: "Открыть генератор", run: () => openGen(index), line: kdFiles.length > 0 && !(issued && hasSheet(assembly)) }] : []),
+      ...openKd, ...(files ? kdFiles : []),
+      ...(issued && hasSheet(assembly) ? [{ label: "Открыть ТК", run: () => openTc(index), line: files > 0 }] : []),
+      ...(canGen ? [{ label: "Открыть генератор", run: () => openGen(index), line: files > 0 && !(issued && hasSheet(assembly)) }] : []),
       ...(canEdit && issued ? card.review_values.filter((value) => value !== review)
         .map((value, at) => ({ label: `Проверка ТК: ${value}${value === "с погрешностями" ? "…" : ""}`, run: () => void markKb(assembly, value), line: at === 0 })) : []),
       ...(canEdit ? [{ label: "Количества…", run: () => setProgressPick(index), line: true }, { label: "Изменить тираж…", run: () => setRunPick(assembly) }] : []),
+      ...(files ? [] : kdFiles),
       ...(canEdit ? [{ label: "Снять с заказа…", run: () => (last ? setLastKbInfo(true) : setOrderPick(index)), danger: !last, muted: last, line: true }] : []),
     ];
   };

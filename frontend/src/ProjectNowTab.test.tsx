@@ -158,7 +158,7 @@ describe("ProjectNowTab", () => {
     const dots = screen.getByRole("button", { name: "Действия с КБ1" });
     fireEvent.click(dots);
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Открыть ТК", "Проверка ТК: проверена", "Проверка ТК: с погрешностями…",
-      "Количества…", "Изменить тираж…", "Добавить КД…", "Снять с заказа…"]);
+      "Количества…", "Изменить тираж…", "Файлы и чертёж КД…", "Снять с заказа…"]);
     fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
     expect(dots).toHaveFocus();
@@ -194,17 +194,17 @@ describe("ProjectNowTab", () => {
     expect(screen.queryByText(/отгружен/)).toBeNull();
   });
 
-  it("«КД» says what is there: the count or «нет» opens the window, «＋» beside it picks a file at once", async () => {
+  it("«КД» says what is there: the count opens the window, «＋» or «Добавить КД» picks a file at once", async () => {
     const value = now({ kbs: [kb({ index: "КБ1" }), kb({ index: "КБ2" })] });
     const assemblies = [assemblyOf(value.kbs[0], { kd: [{ id: "d1", name: "КБ1 — чертёж.pdf", kind: "drawing", stored: true, url: "" }] as never }), assemblyOf(value.kbs[1])];
     const add = vi.spyOn(kitsetsApi, "addDocument").mockResolvedValue({ res: { name: "a.pdf" } } as never);
     const [setNote, reload] = [vi.fn(), vi.fn(async () => undefined)];
     render(tab(value, { canEdit: true, card: cardOf(value, { assemblies }), setNote, reload }));
-    expect(screen.getByRole("button", { name: /^КД КБ1: 1\sфайл$/ })).toHaveTextContent("1");
-    expect(screen.getByRole("button", { name: "КД КБ2: нет" })).toHaveTextContent("нет");
+    expect(screen.getByRole("button", { name: /^КД КБ1: 1\sфайл$/ })).toHaveTextContent(/^1\sфайл$/);
+    expect(screen.getByRole("button", { name: "Добавить файл КД КБ1" })).toBeInTheDocument();
     const picker = screen.getByTestId("kd-file");
     const click = vi.spyOn(picker, "click").mockImplementation(() => undefined);
-    fireEvent.click(screen.getByRole("button", { name: "Добавить файл КД КБ2" }));
+    fireEvent.click(screen.getByRole("button", { name: "Добавить КД КБ2" }));
     expect(click).toHaveBeenCalled();
     fireEvent.change(picker, { target: { files: [new File(["x"], "a.pdf", { type: "application/pdf" })] } });
     await waitFor(() => expect(add).toHaveBeenCalledWith("614К.1", expect.objectContaining({ index: "КБ2", file_name: "a.pdf" })));

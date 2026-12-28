@@ -215,7 +215,7 @@ a.kd-link:hover, .link-button.kd-link:hover, a.kd-link:focus-visible { text-deco
   .kd-list thead, .kd-list tbody td.kd-kind { display: none; }
   .table-wrap .grid.kd-list, .kd-list tbody { display: block; }
   .kd-list tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-  .table-wrap .grid.kd-list tbody tr:nth-child(n) > td { padding: 2px 0; border: 0; height: auto; min-width: 0; background: none; white-space: normal; overflow-wrap: anywhere; }
+  .pw-body .table-wrap .grid.kd-list tbody tr:nth-child(n):not(.detail) > td { padding: 2px 0; border: 0; height: auto; min-width: 0; background: none; white-space: normal; overflow-wrap: anywhere; }
   .kd-list tbody td.kd-in-one::before { content: "В общем файле — "; }
   .kd-list tbody td.kb-act { grid-column: 2; grid-row: 1; }
   .kd-list tbody td:is(.num, .kd-in-one) { grid-column: 1 / -1; font-size: 13px; }
