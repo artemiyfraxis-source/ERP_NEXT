@@ -266,11 +266,11 @@ def _wire_order(sessions, number: int, colour: str, invoice: str | None = None, 
     return found
 
 
-def _accept(client, sessions, line_id, *upd_names, old_window=False, version=1, **extra):
+def _accept(client, sessions, line_id, *upd_names, old_window=False, version=1, article=MARK, **extra):
     item = {"grn_category": "PPM", "quality_state": "RELEASED", "quality_basis": "ОТК: годен", "id": str(line_id), "version": version,
             "document_quantity": "500", "storage_location": "1F4", **extra}
     if not old_window:
-        item["upd_rows"] = [{"article": MARK, "name": name} for name in upd_names]
+        item["upd_rows"] = [{"article": article, "name": name} for name in upd_names]
     return client.post("/api/receiving/upd/accept", json={
         "lines": [item], "document_number": "771", "document_date": "2026-10-20", "warehouse": "ЦАР", "scan_file": _scan(sessions), "recognised": RECOGNISED})
 

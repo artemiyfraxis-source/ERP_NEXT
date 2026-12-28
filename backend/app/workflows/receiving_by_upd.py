@@ -105,7 +105,7 @@ class Colours:
     wire: bool = False  # by its words, or «Монтажные провода» have its mark whatever it is called
     said: tuple[str, ...] = ()  # the row as printed; an order — the name its lot will get
     says: Says = ()  # an order: what each of its texts says, («артикуле», …), («заказе», …), («счёте», …)
-    mark: WireRead | None = None  # a row: series and size, as its name says, else its article
+    mark: WireRead | None = None  # a row: series and section, by its name and its article together
     marks: tuple[tuple[str, WireRead], ...] = ()  # an order: the marks its texts name, («заказе», …)
 
 
@@ -407,8 +407,10 @@ def with_colours(rows: Iterable[UpdRow], waiting: Iterable[Waiting], names: Call
 
     def of_row(row: UpdRow) -> Colours:
         name = printed_name(row)
-        found, read = base(row.article, name), mark(name) or mark(row.article)
-        return Colours(wire=bool(found or read) or is_wire(name, "", row.article), said=said_colours(found, row.article, name), mark=read)
+        found, coded, read = base(row.article, name), mark(row.article), mark(name)
+        if coded and read and another_wire(coded, read):  # a misread article or name: the row does not say which wire it is
+            coded = read = None
+        return Colours(wire=bool(found or read) or is_wire(name, "", row.article), said=said_colours(found, row.article, name), mark=read or coded)
 
     def of_order(item: Waiting) -> Colours:
         line = item.line

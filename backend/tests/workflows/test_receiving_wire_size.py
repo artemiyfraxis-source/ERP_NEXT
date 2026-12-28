@@ -39,18 +39,24 @@ def reference():
 
 @pytest.mark.parametrize(("in_upd", "ordered", "differs"), [
     ("НВ-4 0,20", "НВ-4 0,35", True), ("НВ-4 0,20", "НВ4 0.2 мм2", False), ("НВ-4 600 0,20", "НВ-4 0,20", False),
-    ("НВ-4 600 0,20", "НВ-4 1000 0,20", True), ("НВ-4 600 0,20", "НВ-4 600 0,35", True), ("НВ-4 0,20", "НВ-4 600 0,35", True),
+    ("НВ-4 600 0,20", "НВ-4 1000 0,20", False), ("НВ-4 600 0,20", "НВ-4 600 0,35", True), ("НВ-4 0,20", "НВ-4 600 0,35", True),
     # the order of the numbers, the voltage with its unit, a length (review of #1791)
     ("НВ-4 0,5 600", "НВ-4 600 0,5", False), ("НВ-4 600 В 0,20", "НВ-4 0,20", False), ("НВ-4 600 0,20 100 м", "НВ-4 0,20", False),
     ("ПВАМ 0,35 100 м", "ПВАМ 0,35 500 м", False), ("НВ-4 600-0,20", "НВ-4 0,20", False), ("НВМ-0,50 4 600", "НВМ 0,5", False),
+    # the voltage is never compared, however it is written; a temperature, one core
+    ("ПуГВ 1,5 450/750 В", "ПуГВ 1х1,5 750 В", False), ("ПуГВ 0,66 кВ 1,5", "ПуГВ 1*1,5", False), ("ПуГВ 1 жила 1,5 мм²", "ПуГВ 1х1,5", False),
+    ("ПуГВ 1*1,5", "ПуГВ 1*2,5", True), ("UL1007 80°C 300V 22AWG", "UL1007 22AWG", False), ("UL1007 80°C 300V 22AWG", "UL1007 26AWG", True),
     # one wire, other words before it; read from the text or from its row of the base
     ("Силикон 28AWG", "Силиконовый провод 28AWG", False), ("Провод силиконовый 28AWG", "Силиконовый 28AWG", False), ("Кабель МГТФ 0,35", "МГТФ 0,35", False),
     ("Силикон 28AWG", "Силиконовый провод 30AWG", True), ("Кабель МГТФ 0,35", "Провод монтажный МГТФ 0,12", True),
     # gauges and mm² by the table of gauges
     ("UL1007 22AWG", "UL1007 26AWG", True), ("UL1007 22AWG", "UL1007 22 AWG", False), ("UL1007 AWG22", "UL1007 AWG 22", False), ("UL1007 AWG22", "UL1007 26AWG", True),
     ("UL1007 22AWG", "UL1007 0,35", False), ("UL1007 22AWG", "UL1007 0,5", True), ("UL1007 20AWG", "UL1007 0,5", False), ("UL1007 18AWG", "UL1007 0,75", False),
+    ("UL1007 22AWG 0,33 мм²", "UL1007 0,35", False), ("UL1007 0,33", "UL1007 0,35", False), ("UL1007 0,35", "UL1007 0,5", True),
+    ("Силикон 8AWG", "Силикон 8,37 мм²", False), ("Силикон 8AWG", "Силикон 10 мм²", False), ("Силикон 8AWG", "Силикон 16 мм²", True),
+    ("Силикон 10 мм²", "Силикон 16 мм²", True), ("ПВАМ 0,33", "ПВАМ 0,35", True),
     ("UL1007 22AWG", "UL1061 22AWG", True), ("ПВАМ 0,35", "МГТФ 0,35", True), ("ПуГВ 1х1,0", "ПуГВ 1,0", False), ("ПуГВ 1х1,0", "ПуГВ 1х1,5", True),
-    ("МС 16-13 0,08", "МС16-13-0,08", False), ("МС 16-13 0,08", "МС 15-11 0,08", True), ("НВ-4 красный 0,35", "НВ-4 0,35", False),
+    ("МС 16-13 0,08", "МС16-13-0,08", False), ("МС 16-13 0,08", "МС 15-11 0,08", True), ("НВ-4 красный 0,35 мм²", "НВ-4 0,35", False),
 ])
 def test_two_wires(in_upd, ordered, differs):
     assert another_wire(read_wire(f"Провод {in_upd} черный"), read_wire(f"{ordered} красный")) is differs
@@ -59,16 +65,19 @@ def test_two_wires(in_upd, ordered, differs):
 
 @pytest.mark.parametrize("text", [
     "НВ-4", "НВ-4 черный", "НВ-4 600", "Провод", "Наконечник НВИ 1,5-4", "Наконечник для провода НВ-4 0,5", "Трубка ТУТ 3/1,5", "МГТФЭ 0,2", "UL10610 28AWG",
-    "ПуГВ 2х1,0", "ПВАМ 0,35 0,5", "НВ-4 красный 2 шт", "НВМ. ГОСТ 17515-72", "", None])
+    "ПуГВ 2х1,0", "ПВАМ 0,35 0,5", "ПВАМ 0,35 черный 0,5", "ПВАМ 0,35 0,5 черный", "ПВАМ 0,35/0,5 мм²", "НВ-4 красный 2 шт", "НВ-4 красный 0,35", "ПВАМ 0,5 м",
+    # a bare whole number is never a section, nor a gauge
+    "ПуГВ 4", "ПуГВ 1х16", "UL1007 22", "UL1007 80°C 300V 22", "UL1007 22-26AWG", "UL1007 0AWG", "UL1007 1,6мм", "UL1007 22AWG 0,5 мм²", "ПуГВ 3 жилы 1,5 мм²",
+    "НВМ. ГОСТ 17515-72", "", None])
 def test_what_is_not_read_for_sure_is_not_read(text):
     assert read_wire(text) is None
 
 
 def test_the_parts_of_a_text():
     read = read_wire("Провод НВ-4 600, 0,20 мм², (Красный), бухта 100 м, ГОСТ 17515-72")
-    assert (read.series, read.mm2, read.volts, read.shown) == ("НВ-4", .2, 600, "НВ-4 600 В 0,20")
+    assert (read.series, read.mm2, read.shown) == ("НВ-4", .2, "НВ-4 0,20")
     read = read_wire("Провод UL1007 22 AWG 1,6мм 100 м белый")
-    assert (read.awg, read.mm2, read.metres, read.shown) == (22, None, "100", "UL1007 22AWG")
+    assert (read.awg, read.mm2, read.shown) == (22, None, "UL1007 22AWG")
 
 
 def test_every_wire_of_the_reference_reads_as_its_own_cells_say():
@@ -89,7 +98,8 @@ def test_every_wire_of_the_reference_reads_as_its_own_cells_say():
 def test_every_wire_of_the_hookup_seed_is_its_own():
     seed = hookup_seed(json.loads((Path(__file__).parents[2] / "data/cables/hookup-wires.json").read_text(encoding="utf-8")))
     found = [(size, read_wire(size.mark)) for series in seed.series for size in series.sizes]
-    assert len(found) == 97 and all(read is not None for _size, read in found)
+    assert len(found) == 97 and [size.mark for size, read in found if read is None] == ["ПВАМ 4", "ПВАМ 6", "ПуГВ 4", "ПуГВ 6", "ПуГВ 10", "ПуГВ 16"]
+    found = [(size, read) for size, read in found if read]  # a bare whole number is no section
     for size, read in found:
         assert (str(read.awg) == size.awg) if read.awg else read.mm2 == float(size.section_mm2), size.mark
     for (one, left), (other, right) in combinations(found, 2):
@@ -100,7 +110,6 @@ def test_the_words_of_the_question():
     upd, orders = read_wire("НВ-4 0,20 черный"), [("артикуле", read_wire("НВ-4 0,20")), ("заказе", read_wire("Провод НВ-4 0,35")), ("счёте", read_wire("ПВАМ 0,20"))]
     assert wire_differs(upd, orders[:2]) == "в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер"
     assert wire_differs(upd, orders) == "в УПД — НВ-4 0,20, в заказе — НВ-4 0,35, в счёте — ПВАМ 0,20 — проверьте марку"
-    assert wire_differs(read_wire("НВ-4 600 0,2"), [("заказе", read_wire("НВ-4 1000 0,20"))]) == "в УПД — НВ-4 600 В 0,2, в заказе — НВ-4 1000 В 0,20 — проверьте напряжение"
     assert wire_differs(upd, orders[:1]) == wire_differs(upd, []) == wire_differs(None, orders) == ""
 
 
@@ -128,6 +137,16 @@ def test_a_line_takes_no_other_size_on_top_of_its_own():
     rows = [printed(0, "черный", mark="НВ-4 0,20"), printed(1, "черный", mark="НВ-4 0,35")]
     proposal = propose(HEADER, rows, [order(1, "черный", mark="НВ-4 0,35")], BOOK)
     assert laid(rows, [order(1, "черный", mark="НВ-4 0,35")]) == {"SM-01": (True, [1])} and proposal.unmatched == [0]
+
+
+def test_an_article_and_a_name_of_two_wires_name_none(reference):
+    """Which of the two the scan misread is not known: the row goes as on `main`."""
+    rows = [upd_row(0, "НВ-4 0,35", "500", "м", name="Провод НВ-4 0,20 черный")]
+    orders = [Waiting(line(1, article="", name="Провод НВ-4 0,35 черный", ordered="500", unit="м"))]
+    assert _colourless(propose(HEADER, rows, orders, BOOK, names=reference)) == _main(HEADER, rows, orders)
+    assert _answer(propose(HEADER, rows, orders, BOOK, names=reference))["rows"][0].get("mark") in (None, "")
+    agreed = [replace(rows[0], article="НВ-4 0,20 600")]
+    assert _answer(propose(HEADER, agreed, orders, BOOK, names=reference))["rows"][0]["mark"] == "НВ-4 0,20"
 
 
 def test_a_mark_of_no_series_is_told_by_the_base():
@@ -168,19 +187,25 @@ WIRES = [("НВ-4", .2), ("НВ-4", .35), ("НВ-4", .5), ("ПВАМ", .35), ("�
          ("UL1007", 22), ("UL1007", 26), ("UL1007", 28), ("силикон", 28), ("силикон", 30)]
 
 
-def spelled(rnd: Random, wire: tuple[str, float], colour: str = "черный") -> str:
-    """One of the many ways to write the wire."""
+def spelled(rnd: Random, wire: tuple[str, float], colour: str = "черный", *, bare: bool = False) -> str:
+    """One of the many ways to write the wire; `bare` — also «ПуГВ 1»: a whole number with no unit, which is not read."""
     series, size = wire
+    volts = ""
     if series in ("UL1007", "силикон"):
         section = rnd.choice((f"{size}AWG", f"{size} AWG", f"AWG{size}", f"AWG {size}", f"{size}awg"))
+        volts = rnd.choice(("", "", "", "300V", "80°C 300V", "80°C", "200 °C 600 В"))
     else:
         number = rnd.choice((f"{size:g}", f"{size:.2f}" if size < 1 else f"{size:.1f}"))
         number = number.replace(".", rnd.choice((",", ",", ".")))
-        section = rnd.choice(("", "", "1х")) + number + rnd.choice(("", "", " мм²", "мм2", " кв.мм", "мм"))
-    parts = [section]
-    if series == "НВ-4":
-        volts = rnd.choice(("", "", "600", "600 В", "600В"))
-        parts = rnd.choice(([volts, section], [section, volts]))
+        units = (" мм²", "мм2", " кв.мм") if number == "1" and not bare else ("", "", " мм²", "мм2", " кв.мм", "мм")
+        section = rnd.choice(("", "", "1х", "1*", "1 x ")) + number + rnd.choice(units)
+        if rnd.random() < .05:
+            section = f"1 жила {number} мм²"
+        if series == "НВ-4":
+            volts = rnd.choice(("", "", "600", "600 В", "600В", "1000 В"))
+        elif series == "ПуГВ":
+            volts = rnd.choice(("", "", "450/750 В", "750 В", "0,66 кВ", "450/750В"))
+    parts = rnd.choice(([volts, section], [section, volts]))
     text = " ".join(filter(None, [rnd.choice(SERIES[series]), *parts]))
     lead = "" if text.lower().startswith("силиконовый провод") else rnd.choice(("", "Провод ", "Провод монтажный ", "Кабель ", "Пров. "))
     paint = rnd.choice((f" {colour}", f" ({colour})", f", {colour}", " черн."))
@@ -191,7 +216,7 @@ def test_one_wire_in_any_two_spellings_is_no_question(reference):
     rnd, ticked = Random(1791), 0
     for _ in range(4000):
         wire = rnd.choice(WIRES)
-        upd, name, invoice = spelled(rnd, wire), spelled(rnd, wire), rnd.choice(("", spelled(rnd, wire)))
+        upd, name, invoice = spelled(rnd, wire, bare=True), spelled(rnd, wire, bare=True), rnd.choice(("", spelled(rnd, wire, bare=True)))
         article = rnd.choice(("", name, spelled(rnd, wire, "черный")))
         orders = [Waiting(replace(line(1, article=article, name=name, ordered="500", unit="м"), document_name=invoice))]
         rows = [upd_row(0, rnd.choice(("", upd, article)), "500", "м", name=upd)]
@@ -234,7 +259,7 @@ def test_no_row_lands_silently_on_another_series_or_section(reference):
 def test_what_the_reader_does_not_read_goes_as_on_main(reference):
     """No size, several cores, two sizes, a mark nobody knows, another item: the frozen copy of the matching to the byte."""
     rnd = Random(7)
-    unread = ("Провод НВ-4", "ПуГВ 2х1,0", "ПуГВ 3х1,5", "ПВАМ 0,35 0,5", "МГТФЭ 0,2", "Провод ПВ-9 1,0", "Наконечник для провода НВ-4 0,5", "Трубка ТУТ 3/1,5", "UL10610 28AWG")
+    unread = ("Провод НВ-4", "ПуГВ 4", "ПуГВ 6", "UL1007 22", "UL1007 26", "ПуГВ 2х1,0", "ПуГВ 3х1,5", "ПВАМ 0,35 0,5", "МГТФЭ 0,2", "Провод ПВ-9 1,0", "Наконечник для провода НВ-4 0,5", "Трубка ТУТ 3/1,5", "UL10610 28AWG")
     for _ in range(1500):
         pool = rnd.choice((unread, (*unread, spelled(rnd, rnd.choice(WIRES)))))  # among them one wire that is read
         orders = [Waiting(line(number, article=rnd.choice(("", text)), name=f"{text} черный", ordered=rnd.choice(("100", "500")), unit="м", arrival=date(2026, 10, number)))
@@ -249,14 +274,14 @@ BLACK_35 = "Провод НВ-4 600 0,35 черный"
 def test_the_server_asks_about_the_size_and_keeps_the_answer(wires):  # noqa: F811
     client, sessions = wires
     line_id = _wire_order(sessions, 1, "черный")  # НВ-4 600 0,20
-    question = "в УПД — НВ-4 600 В 0,35, в заказе — НВ-4 600 В 0,20 — проверьте размер"
-    before_release = _accept(client, sessions, line_id, BLACK_35, confirm_color=True)  # a window that asks only about the colour
+    question = "в УПД — НВ-4 0,35, в заказе — НВ-4 0,20 — проверьте размер"
+    before_release = _accept(client, sessions, line_id, BLACK_35, article="НВ-4 600 0,35", confirm_color=True)  # a window that asks only about the colour
     assert before_release.status_code == 422 and "Обновите страницу (вышла новая версия)" in before_release.json()["detail"]
-    refused = _accept(client, sessions, line_id, BLACK_35, confirm_size=False)
+    refused = _accept(client, sessions, line_id, BLACK_35, article="НВ-4 600 0,35", confirm_size=False)
     assert refused.status_code == 422 and refused.json()["detail"].startswith(f"SM-01: {question}. Подтвердите провод в строке")
     with sessions() as session:
         assert session.get(ReceivingLineRow, line_id).status == "В пути"
-    assert _accept(client, sessions, line_id, BLACK_35, confirm_size=True).status_code == 200  # the colour agrees: one question
+    assert _accept(client, sessions, line_id, BLACK_35, article="НВ-4 600 0,35", confirm_size=True).status_code == 200  # the colour agrees: one question
     _found, journal, lot = _outcome(sessions, line_id)
     assert journal["wire_colour"] == {"question": question, "name": lot["name"], "document": BLACK_35}
 
@@ -266,9 +291,9 @@ def test_both_questions_need_both_answers_and_peresort_needs_none(wires):  # noq
     green = "Провод НВ-4 600 0,35 зеленый"
     line_id = _wire_order(sessions, 1, "черный")
     for answer in ({"confirm_size": True}, {"confirm_size": False, "confirm_color": True}):
-        refused = _accept(client, sessions, line_id, green, **answer)
+        refused = _accept(client, sessions, line_id, green, article="НВ-4 600 0,35", **answer)
         assert refused.status_code == 422 and "проверьте размер; в УПД — зелёный" in refused.json()["detail"]
-    goes_back = _accept(client, sessions, line_id, green, confirm_size=False, deviation="peresort", quality_state=None, quality_basis="")
+    goes_back = _accept(client, sessions, line_id, green, article="НВ-4 600 0,35", confirm_size=False, deviation="peresort", quality_state=None, quality_basis="")
     assert goes_back.status_code == 200
     with sessions() as session:
         assert session.get(ReceivingLineRow, line_id).status == "Возврат"
