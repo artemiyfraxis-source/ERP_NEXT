@@ -142,6 +142,17 @@ class _Holders:
                     if key and lot == lot_id and holder == key), ZERO)
         return lines + kits
 
+    def why(self, lot: StockLot, project: str, requests: Sequence[FulfillmentRequest]) -> tuple[bool, str]:
+        """Кто держит партию, в которой свободного нет: вся в этом заказе, часть — или другие (тогда True). Одни слова у
+        строки окна и у отказа скана (`pick_scan`)."""
+        ours = self.ours(lot.id, project, requests)
+        if ours >= lot.reserved:
+            return False, f"вся партия уже взята в {'этот заказ' if project else 'эту заявку'}"
+        if ours > 0:
+            here = "этом заказе" if project else "этой заявке"
+            return False, f"часть партии уже в {here}, остальное — в резерве у других заявок"
+        return True, "в резерве у других заявок"
+
 
 class _Budget:
     """Сколько каждая строка проекта ещё может взять из партии, так же как `_reserve_for_kit`: сначала «Со склада»
@@ -238,13 +249,7 @@ def _project_positions(
         order = "этого заказа" if project else "этой заявки"
         if counted.get(lot.id):
             return False, f"свободный остаток партии посчитан для {', '.join(counted[lot.id])} {order}"
-        ours = holders.ours(lot.id, project, requests)
-        if ours >= lot.reserved:
-            return False, f"вся партия уже взята в {'этот заказ' if project else 'эту заявку'}"
-        if ours > 0:
-            here = "этом заказе" if project else "этой заявке"
-            return False, f"часть партии уже в {here}, остальное — в резерве у других заявок"
-        return True, "в резерве у других заявок"
+        return holders.why(lot, project, requests)
 
     def busy_note(lot: StockLot, by: str = "наименованию") -> str:
         elsewhere, why = busy_why(lot)
