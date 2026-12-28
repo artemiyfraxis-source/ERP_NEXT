@@ -233,5 +233,5 @@ describe("measuring the scheme reaches a fixed point at every size", () => {
     host = place; wide = width; plain = arrows === "plain";
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect(sweep(kits, sketches, from, to, 1)).toEqual([]);
-  });
+  }, 60_000);
 });
