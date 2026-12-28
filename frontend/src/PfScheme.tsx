@@ -4,7 +4,7 @@ import type { PfArt } from "./etkPfArt";
 import { etkPfComponentInputs, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, formatDuration, formatTimeTotal, opNumber, timeNotSet,
   type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
 import { CableArt } from "./RouteCanvas";
-import { PF_BLOCK, PF_FIT_PADS, pfBlockSize, pfSchemeChoose, pfSchemeGraph, type PfFitOptions, type PfLayout, type PfOrientation, type PfSchemeNode } from "./pfSchemeLayout";
+import { PF_BLOCK, PF_FIT_PADS, pfBlockSize, pfSchemeChoose, pfSchemeGraph, PF_MODE_HYSTERESIS, PF_READABLE_SCALE, type PfFitOptions, type PfLayout, type PfOrientation, type PfSchemeNode } from "./pfSchemeLayout";
 import { pluralRu } from "./tcGenLogic";
 import "./PfScheme.css";
 
@@ -147,6 +147,9 @@ export interface PfSchemeProps<T extends PfSchemeOperation> {
    *  Полные блоки не читаются в этой высоте — свой блок полный, остальные свёрнуты, затем все свёрнуты; не влезло и так —
    *  схема листается внутри окна схемы, строка остаётся на месте. */
   fitVisible?: boolean;
+  /** Эскиз ПФ в каждом полном блоке (лист ТК): переключатель «Эскизы» в строке инструментов. `choice` — выбор сотрудника;
+   *  null — решает схема: да, пока с эскизами она целиком читается на экране. С эскизами блоки не сворачиваются. */
+  sketches?: { choice: boolean | null; choose: (value: boolean) => void };
   /** Под строкой легенды, внутри рамки схемы (задание монтажника: «Получить … Сдать …»). */
   footer?: ReactNode;
 }
@@ -168,6 +171,16 @@ const PF_PAGE_MIN = 430;
 /** Окно схемы на странице уменьшается, только когда стало лишним больше ширины полосы прокрутки: иначе схема, из-за которой
  *  у страницы появилась полоса, стала бы ниже, полоса пропала бы, схема выросла — и так по кругу. */
 const PF_PAGE_SLACK = 24;
+/** Эскиз в блоке не выше этого, px (PfScheme.css, .pfs-bart); с полями и рамкой — ещё PF_ART_PADS. */
+export const PF_ART_MAX = 110;
+const PF_ART_PADS = 14;
+/** Схема сама показала эскизы — держит их, пока масштаб не упал ниже порога на столько: полоса прокрутки страницы не
+ *  переключает эскизы туда-обратно. */
+const PF_ART_HOLD = 0.04;
+/** Строка инструментов и легенда — вместе с окном схемы с эскизами помещаются на экран, px. */
+const PF_PAGE_FRAME = 90;
+/** С эскизами по выбору сотрудника «Вписать» показывает схему целиком и там, где для этого нужно мельче PF_ZOOM_MIN. */
+const PF_ART_MIN_SCALE = 0.1;
 /** Окно задания совсем низкое: схема не ниже этого, строка «Получить / Сдать» её не закрывает — схема листается внутри окна. */
 const PF_AVAIL_FIT_MIN = 120;
 const FIT_PHONE: PfFitOptions = { padX: 12, padTop: 14, padBottom: 14 };
@@ -215,7 +228,7 @@ export function pfMinutes(minutes: number, unknown = 0): string {
 
 const times = (value: number) => `×${String(Math.round(value * 1000) / 1000).replace(".", ",")}`;
 
-type Sizes = { cls: string; map: Map<string, { width: number; height: number }> };
+type BlockSizes = ReadonlyMap<string, { width: number; height: number }>;
 
 /** Ширина подписи стрелки шрифтом экрана (11,5 px, поля 4 + 4); без canvas (тесты) — оценка раскладки. */
 function labelMeasure(): ((text: string) => number) | undefined {
@@ -230,12 +243,30 @@ function labelMeasure(): ((text: string) => number) | undefined {
     return width;
   };
 }
+
+type BlockSketch = NonNullable<PfArt["main"]> | { svg: string };
+/** Рисунок в блок: сам ПФ, нет его — детали на пучке. */
+const blockSketchOf = (art: PfArt | null): BlockSketch | null => art?.main ?? (art?.layers ? { svg: art.layers } : null);
+
+/** Высота эскиза в блоке до замера: по сторонам рисунка (viewBox), не выше PF_ART_MAX. */
+function sketchHeight(sketch: BlockSketch, width: number): number {
+  if ("image" in sketch) return PF_ART_MAX + PF_ART_PADS;
+  const boxes = "svg" in sketch ? [...sketch.svg.matchAll(/viewBox="\S+ \S+ (\S+) (\S+)"/g)] : [];
+  const ratio = boxes.reduce((sum, [, w, h]) => sum + (Number(h) / Number(w) || 0), 0) || 0.35;
+  return Math.min(PF_ART_MAX, (width - 30) * ratio) + PF_ART_PADS;
+}
+
+function SketchPicture({ sketch }: { sketch: BlockSketch }) {
+  if ("svg" in sketch) return <div dangerouslySetInnerHTML={{ __html: sketch.svg }} />;
+  if ("cable" in sketch) return <div className="pfs-art-cable" title={sketch.cable.title}><CableArt wire={sketch.cable} /></div>;
+  return <img src={sketch.image} alt="" />;
+}
 type Zoom = { scale: number | null; dx: number; dy: number };
 
 export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const { route, list, batch, title, opNote, marked, onPick, onOpenPf, taskHref, art, summary = true, actions, lead, headNote, only, mine,
     orientation: orientationProp = "auto", compact: compactProp = "auto", zoomKey, wheelZoom = true, progress,
-    renderOps, blockFooter, blockClassName, overlay, onBlockClick, blockProps, compactFooter, minScale, touchPan = "page", footer, fitVisible = false } = props;
+    renderOps, blockFooter, blockClassName, overlay, onBlockClick, blockProps, compactFooter, minScale, touchPan = "page", footer, fitVisible = false, sketches } = props;
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const canvas = useRef<HTMLDivElement>(null);
   const world = useRef<HTMLDivElement>(null);
@@ -253,9 +284,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const touch = useRef(false);
   const [zoom, setZoomState] = useState<Zoom>(() => ({ scale: zoomKey ? readPfZoom(zoomKey) : null, dx: 0, dy: 0 }));
   const saving = useRef<{ key: string; value: number; timer: number } | null>(null);
-  const [fullSizes, setFullSizes] = useState<Sizes>({ cls: "", map: new Map() });
-  const [compactSizes, setCompactSizes] = useState<Sizes>({ cls: "", map: new Map() });
-  const [mixedSizes, setMixedSizes] = useState<Sizes>({ cls: "", map: new Map() });
+  // Замеренные блоки каждого вида («wide|f» — полные, «narrow|c» — свёрнутые, «|m» — свой полный, «|s» — с эскизами). Замер
+  // одного вида не стирает другой: иначе вид выбирался бы то по замеру, то по оценке — и так по кругу (React #185).
+  const [sizesOf, setSizesOf] = useState<ReadonlyMap<string, BlockSizes>>(() => new Map());
   const [autoHeight, setAutoHeight] = useState(0);
   // Видимая высота под окно схемы в листе ТК (вкладка «Схема ПФ»): низ окна листа минус верх окна схемы и строка легенды —
   // схема вписывается в неё, а не в CSS-высоту, которую плашка предупреждений и свёрнутая «Схема связей» уводят за экран.
@@ -263,10 +294,12 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   // Лист ТК на странице, не в окне: у вкладки нет своей высоты, её растягивает сама схема — мерить по ней нечего
   // (замер ходил бы по кругу, React #185 при открытой «Схеме жгута», 28.12). Схема — по ширине, не крупнее 100 %, окно схемы — по ней.
   const [pageSheet, setPageSheet] = useState(false);
+  // Высота экрана: лист на странице с эскизами вписан в неё (от самой схемы она не зависит).
+  const [screenHigh, setScreenHigh] = useState(() => window.innerHeight);
   // Высота карточки выбранного блока — с экрана (для выбора места рядом с блоком).
   const [popHigh, setPopHigh] = useState(160);
-  // Эскиз ПФ в карточке — по кнопке «Эскиз» (карточка маленькая, как в макете 05); открытый остаётся открытым.
-  const [sketchOpen, setSketchOpen] = useState(false);
+  // Эскиз ПФ в карточке виден сразу (28.12), если его нет на самих блоках; «Скрыть эскиз» прячет его и у следующих блоков.
+  const [sketchPick, setSketchPick] = useState<boolean | null>(null);
 
   // Скрытая вкладка не разложена (ширина 0): мерить нечего, правило страницы действует с показа.
   const onPage = pageSheet && view.width > 0;
@@ -284,6 +317,17 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     return () => watcher.disconnect();
   }, []);
 
+  // ПРАВИЛО: ничто вне окна схемы не меняет свою высоту от того, что схема показывает (масштаб, свёрнутые блоки, стрелки).
+  // Высота окна схемы — это место минус всё вокруг; меняйся вокруг от вида — вид и высота меняли бы друг друга без конца
+  // (React #185, трижды 28.12). Строка инструментов: всё, что зависит от масштаба, всегда на месте и своей ширины. Легенда:
+  // у полных блоков она выше, чем у свёрнутых, а сверху вниз её нет — отнимается самая высокая при этой ширине рамки (ширина
+  // — вместе с полосой прокрутки). Тест — PfSchemeConverge.test.tsx.
+  const footSeen = useRef({ width: 0, height: 0 });
+  const footHigh = (section: HTMLElement, width: number) => {
+    const foot = section.querySelector<HTMLElement>(".pfs-foot")?.offsetHeight ?? 0;
+    footSeen.current = { width, height: footSeen.current.width === width ? Math.max(footSeen.current.height, foot) : foot };
+    return footSeen.current.height;
+  };
   // Видимая высота: панель вкладки листа в окне — прокручиваемая рамка своей высоты; верх окна схемы считается внутри неё
   // (не зависит от прокрутки).
   const measureAvail = useCallback(() => {
@@ -293,21 +337,30 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       const win = node?.closest<HTMLElement>(".page-window");
       if (!node || !section || !win || win.clientHeight <= 0) return 0;
       const top = node.getBoundingClientRect().top - win.getBoundingClientRect().top + win.scrollTop;
-      const below = [...section.children].filter((child) => child !== node && !child.classList.contains("pfs-tools")).reduce((sum, child) => sum + (child as HTMLElement).offsetHeight, 0);
+      const below = [...section.children].filter((child) => child !== node && !child.classList.contains("pfs-tools") && !child.classList.contains("pfs-foot")).reduce((sum, child) => sum + (child as HTMLElement).offsetHeight, 0)
+        + footHigh(section, win.offsetWidth);
       const bench = win.querySelector<HTMLElement>(".etk-bench-foot")?.offsetHeight ?? 0;
       section.style.setProperty("--pf-bench-h", `${bench}px`);
-      return Math.max(PF_AVAIL_FIT_MIN, Math.floor(win.clientHeight - top - below - bench - 2));
+      // Окно ниже своего предела — его высоту задаёт содержимое, то есть и сама схема: место считается до предела (`max-height`).
+      const frame = Math.max(win.clientHeight, parseFloat(getComputedStyle(win).maxHeight) || 0);
+      return Math.max(PF_AVAIL_FIT_MIN, Math.floor(frame - top - below - bench - 2));
     }
     const panel = section?.parentElement;
     if (!node || !section || !panel || !panel.classList.contains("etk-scheme-panel") || !panel.closest(".page-window") || panel.clientHeight <= 0) return 0;
     const top = node.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
-    const foot = section.querySelector<HTMLElement>(".pfs-foot")?.offsetHeight ?? 0;
-    return Math.max(PF_AVAIL_MIN, Math.floor(panel.clientHeight - top - foot - 2));
+    return Math.max(PF_AVAIL_MIN, Math.floor(panel.clientHeight - top - footHigh(section, panel.offsetWidth) - 2));
   }, [fitVisible]);
   useLayoutEffect(() => {
     const panel = canvas.current?.parentElement?.parentElement;
     setPageSheet(Boolean(panel?.classList.contains("etk-scheme-panel") && !panel.closest(".page-window")));
   }, []);
+  // Окно задания, пока в нём схема: место под полосу прокрутки занято всегда (PfScheme.css) — до первого замера.
+  useLayoutEffect(() => {
+    const win = fitVisible ? canvas.current?.closest<HTMLElement>(".page-window") : null;
+    if (!win) return undefined;
+    win.dataset.pfFit = "";
+    return () => { delete win.dataset.pfFit; };
+  }, [fitVisible]);
   useLayoutEffect(() => {
     const next = measureAvail();
     if (Math.abs(next - avail) > 1) setAvail(next);
@@ -334,6 +387,14 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     return () => watcher.disconnect();
   }, [measureAvail]);
 
+  useEffect(() => {
+    if (!onPage) return undefined;
+    const read = () => setScreenHigh(window.innerHeight);
+    read();
+    window.addEventListener("resize", read);
+    return () => window.removeEventListener("resize", read);
+  }, [onPage]);
+
   const baseOrientation: PfOrientation = orientationProp === "auto" ? (view.width > 0 && view.width <= 640 ? "TB" : "LR") : orientationProp;
   const sizeFor = (value: PfOrientation): "wide" | "narrow" | "phone" => (value === "TB" ? "phone" : view.width > 0 && view.width <= 1060 ? "narrow" : "wide");
   const tall = minScale !== undefined && !fitVisible;
@@ -351,6 +412,40 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   // Раскладка (pfSchemeChoose): полные блоки по измеренным размерам (первый кадр — оценка pfBlockSize), комплекты в две
   // подколонки или свёрнутые блоки — когда полные не читаются; подписи стрелок меряются шрифтом экрана.
   const measure = useMemo(() => labelMeasure(), []);
+  // Эскизы в блоках. Показывать ли, пока сотрудник не выбрал сам, решают ОЦЕНКИ высот блоков и место на экране, а не замер
+  // уже нарисованной схемы: иначе схема с эскизами и без них переключали бы друг друга.
+  const shown = view.width > 0 && (onPage || avail > 0);
+  const pictures = useMemo(() => {
+    const map = new Map<string, BlockSketch>();
+    if (!sketches || !art || !shown) return map;
+    graph.nodes.forEach((node) => {
+      const group = groups.get(node.key);
+      const sketch = group ? blockSketchOf(art(group, (inputsOf.get(node.key) ?? []).map((input) => input.text))) : null;
+      if (sketch) map.set(node.key, sketch);
+    });
+    return map;
+  }, [Boolean(sketches), art, shown, graph, groups, inputsOf]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sketchRoom = { width: view.width, height: onPage ? Math.max(PF_PAGE_MIN, screenHigh - PF_PAGE_FRAME) : avail };
+  const sketchGuess = useMemo(() => {
+    const metrics = PF_BLOCK[sizeFor(baseOrientation)];
+    return new Map(graph.nodes.map((node) => {
+      const own = pfBlockSize(node, metrics), sketch = pictures.get(node.key);
+      // Длинное название — вторая строка; ход производства — метка, полоса и кто делает.
+      const extra = (node.name.length * 8 > metrics.width - 110 ? 18 : 0) + (progress?.[node.key] ? 48 : 0);
+      return [node.key, { width: own.width, height: own.height + extra + (sketch ? sketchHeight(sketch, metrics.width) : 0) }];
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graph, pictures, progress, baseOrientation, view.width <= 1060]);
+  const heldSketches = useRef(false);
+  const sketchesFit = useMemo(() => {
+    if (!pictures.size || baseOrientation === "TB") return false;
+    const guess = pfSchemeChoose(graph, sketchRoom, { orientation: "LR", size: sizeFor("LR"), compact: false, bigger: true, sizes: sketchGuess, measure, fit: { ...FIT, min: PF_ART_MIN_SCALE, max: 1 } });
+    return guess.fit.scale >= PF_READABLE_SCALE - (heldSketches.current ? PF_ART_HOLD : 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graph, pictures, sketchGuess, baseOrientation, sketchRoom.width, sketchRoom.height, measure]);
+  heldSketches.current = sketchesFit;
+  const sketchesOn = pictures.size > 0 && (sketches?.choice ?? sketchesFit);
+  const lastSketchSplit = useRef<boolean | undefined>(undefined);
   // Прошлый выбранный вид — запас у порогов (PF_MODE_HYSTERESIS): окно, дрогнувшее на 1–2 px, вид не переключает.
   const lastMode = useRef<{ compact: boolean; split: boolean } | undefined>(undefined);
   const mixedOk = fitVisible && Boolean(mine) && compactProp === "auto";
@@ -359,8 +454,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const plan = (orientation: PfOrientation) => {
       const size = sizeFor(orientation);
       const sizes = (compact: boolean) => {
-        const measured = compact ? compactSizes : fullSizes;
-        if (measured.cls === `${size}|${compact ? "c" : "f"}`) return measured.map;
+        const measured = sizesOf.get(`${size}|${compact ? "c" : "f"}`);
+        if (measured) return measured;
         // Свёрнутые блоки со второй строкой до замера: оценка выше на строку.
         if (compact && compactFooter) {
           const base = PF_BLOCK[size === "phone" ? "phone" : "compact"];
@@ -379,8 +474,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       if (mixedOk && view.width > 0 && chosen.compact && minScale !== undefined) {
         const metrics = size === "phone" ? PF_BLOCK.phone : PF_BLOCK.compact;
         const cls = `${size}|m`;
-        const sizesMixed = () => (mixedSizes.cls === cls ? mixedSizes.map
-          : new Map(graph.nodes.map((node) => [node.key, pfBlockSize(node, metrics, node.key !== mine)])));
+        const sizesMixed = () => (sizesOf.get(cls)
+          ?? new Map(graph.nodes.map((node) => [node.key, pfBlockSize(node, metrics, node.key !== mine)])));
         const mixed = pfSchemeChoose(graph, view.width > 0 ? fitView : { width: 0, height: 0 }, {
           orientation, size, compact: true, fit: fitOptions, sizes: sizesMixed, measure, previous: lastMode.current, heightFloor: avail > 0, readable: minScale,
         });
@@ -388,6 +483,17 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       }
       return plain;
     };
+    if (sketchesOn) {
+      const size = sizeFor(baseOrientation), cls = `${size}|s`;
+      // В окне листа — целиком в видимую высоту; на странице — в экран, но не мельче читаемого: окно схемы растёт за ней.
+      const chosen = pfSchemeChoose(graph, sketchRoom, {
+        orientation: baseOrientation, size, compact: false, bigger: true, sizes: () => sizesOf.get(cls) ?? sketchGuess, measure, heightFloor: onPage,
+        previous: lastSketchSplit.current === undefined ? undefined : { compact: false, split: lastSketchSplit.current },
+        fit: { ...(size === "phone" ? FIT_PHONE : FIT), min: PF_ART_MIN_SCALE, max: onPage ? 1 : view.width >= 1800 ? 1.4 : 1.15 },
+      });
+      lastSketchSplit.current = chosen.layout.split;
+      return { ...chosen, orientation: baseOrientation, size, mixed: false, cls };
+    }
     let result = plan(baseOrientation);
     // Планшет, задание монтажника: слева направо, пока так читается (подписи не мельче `minScale`), иначе сверху вниз.
     if (orientationProp === "auto" && minScale !== undefined && baseOrientation === "LR" && view.width > 0) {
@@ -400,7 +506,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (view.width > 0) { lastMode.current = { compact: result.compact, split: result.layout.split }; lastOrientation.current = result.orientation; }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graph, baseOrientation, orientationProp, minScale, compactProp, fullSizes, compactSizes, mixedSizes, mine, fitVisible, view.width, view.height, avail, onPage, measure]);
+  }, [graph, baseOrientation, orientationProp, minScale, compactProp, sizesOf, mine, fitVisible, view.width, view.height, avail, onPage, measure, sketchesOn, sketchGuess, sketchRoom.height]);
   const { layout, fit, compact, orientation, size, mixed } = scheme;
 
   // Масштаб и сдвиг: выбранный (кнопки, колесо; помнится) или «вписать»; сдвиг — рукой, от центра схемы.
@@ -426,6 +532,10 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   };
   const base = baseAt(scale);
   const x = base.x + zoom.dx, y = base.y + zoom.dy;
+  // Мельче руками — до того же масштаба, что даёт «Вписать»: с эскизами он бывает меньше PF_ZOOM_MIN.
+  const lowest = Math.min(PF_ZOOM_MIN, fit.scale);
+  const lowestRef = useRef(lowest);
+  lowestRef.current = lowest;
   const baseRef = useRef(baseAt);
   baseRef.current = baseAt;
   const transform = useRef({ x, y, scale });
@@ -434,7 +544,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const setScale = useCallback((next: number | null, at?: { x: number; y: number }) => {
     setZoomState((previous) => {
       if (next == null) return { scale: null, dx: 0, dy: 0 };
-      const value = clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX);
+      const value = clamp(next, lowestRef.current, PF_ZOOM_MAX);
       const now = transform.current;
       // Точка под курсором (или центр окна) остаётся на месте.
       const point = at ?? { x: room.width / 2, y: room.height / 2 };
@@ -449,7 +559,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (!zoomKey) return;
     if (saving.current) window.clearTimeout(saving.current.timer);
     if (next == null) { saving.current = null; writePfZoom(zoomKey, null); return; }
-    const value = clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX), key = zoomKey;
+    const value = clamp(next, lowestRef.current, PF_ZOOM_MAX), key = zoomKey;
     saving.current = { key, value, timer: window.setTimeout(() => { writePfZoom(key, value); saving.current = null; }, PF_ZOOM_SAVE_DELAY) };
   }
   // Закрыли схему посреди жеста — масштаб всё равно запомнится.
@@ -468,9 +578,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       if (element.offsetHeight > 0) map.set(element.dataset.pf || "", { width: element.offsetWidth, height: element.offsetHeight });
     });
     if (!map.size) return;
-    const target = mixed ? mixedSizes : compact ? compactSizes : fullSizes;
-    if (target.cls === scheme.cls && pfSizesSame(target.map, map)) return;
-    (mixed ? setMixedSizes : compact ? setCompactSizes : setFullSizes)({ cls: scheme.cls, map });
+    const known = sizesOf.get(scheme.cls);
+    if (known && pfSizesSame(known, map)) return;
+    setSizesOf((all) => new Map(all).set(scheme.cls, map));
   });
 
   // Высота окна схемы вне листа ТК (генератор, задание): по схеме, но не ниже 320 и не ниже края экрана.
@@ -491,11 +601,28 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (Math.abs(next - autoHeight) > 2) setAutoHeight(next);
   });
 
+  // Лист ТК: сохранённый масштаб, при котором схема не влезает целиком, при открытии не берётся (края были бы обрезаны) — схема
+  // вписана; в браузере он остаётся: на экране шире он ещё пригодится. Решается один раз, когда у окна схемы есть размер.
+  const openedAt = useRef(zoom.scale);
+  useLayoutEffect(() => {
+    if (openedAt.current == null || view.width <= 0) return;
+    const saved = openedAt.current;
+    openedAt.current = null;
+    // Задание монтажника, правка, планирование: масштаб — как оставили (на телефоне схема и так больше окна).
+    if (!canvas.current?.parentElement?.parentElement?.classList.contains("etk-scheme-panel") || fitVisible) return;
+    const high = onPage ? layout.height * fit.scale + padsHigh : measureAvail() || view.height;
+    if (saved > fit.scale && (layout.width * saved > view.width || layout.height * saved > high)) {
+      setZoomState((now) => (now.scale === saved ? { scale: null, dx: 0, dy: 0 } : now));
+    }
+  });
+
   // Колесо — масштаб у курсора (нативный слушатель: React вешает колесо пассивным, страницу не остановить).
   useEffect(() => {
     const node = canvas.current;
     if (!node) return undefined;
     const wheel = (event: WheelEvent) => {
+      // Карточка блока листается сама: колесо над ней схему не масштабирует.
+      if (event.target instanceof Element && event.target.closest(".pfs-pop")) return;
       if (!wheelZoom && !event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
       const rect = node.getBoundingClientRect();
@@ -513,8 +640,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const fingers = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ dist: number; cx: number; cy: number; scale: number; x: number; y: number } | null>(null);
   const swallowUntil = useRef(0);
-  // Один палец двигает схему и по вертикали: слой «Вся схема» или схема выше своего окна (строка и кнопки окна не листаются).
-  const panAll = touchPan === "scheme" || (fitVisible && layout.height * scale > room.height - padsHigh + 1);
+  // Один палец двигает схему и по вертикали: слой «Вся схема» или схема выше своего окна (строка и кнопки окна не
+  // листаются; на странице — увеличенная рукой: её окно за масштабом не растёт).
+  const panAll = touchPan === "scheme" || ((fitVisible || onPage) && layout.height * scale > room.height - padsHigh + 1);
   const local = (event: { clientX: number; clientY: number }) => {
     const rect = canvas.current?.getBoundingClientRect();
     return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) };
@@ -548,7 +676,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       const start = pinch.current;
       if (start && fingers.current.size >= 2) {
         const now = pinchState();
-        const value = clamp(start.scale * (now.dist / start.dist), PF_ZOOM_MIN, PF_ZOOM_MAX);
+        const value = clamp(start.scale * (now.dist / start.dist), lowestRef.current, PF_ZOOM_MAX);
         // Точка схемы под серединой пальцев в начале жеста остаётся под серединой пальцев — масштаб и сдвиг разом.
         const wx = (start.cx - start.x) / start.scale, wy = (start.cy - start.y) / start.scale;
         const place = baseRef.current(value);
@@ -686,6 +814,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       {!compact && (sub.length > 0 || per) && <div className="pfs-bsub">{sub.join(" · ")}{sub.length > 0 && per ? " · " : ""}
         {per && (node.perProduct !== 1 ? <><b className="pfs-bper">{times(node.perProduct)}</b>{node.perText.slice(times(node.perProduct).length)}</> : node.perText)}</div>}
       {!compact && progress?.[node.key] && progressView(progress[node.key])}
+      {sketchesOn && pictures.has(node.key) && <div className="pfs-bart" role="img" aria-label={`Эскиз ${label}`}><SketchPicture sketch={pictures.get(node.key)!} /></div>}
       {!compact && (renderOps ? renderOps(context)
         : context.operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
           {context.operations.map(({ position, operation }) => opLine(operation, position, node.key, false))}</ol>)}
@@ -734,6 +863,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     }, 0);
     const { left, top } = spots.reduce((best, spot) => (covered(spot) < covered(best) ? spot : best));
     const hasSketch = Boolean(sketch && (sketch.main || sketch.layers));
+    const sketchOpen = sketchPick ?? !(sketchesOn && pictures.has(node.key));
     return <div ref={pop} className="pfs-pop" role="group" aria-label={`Карточка ${label}`} style={{ left, top, width }}
       onClick={(event) => event.stopPropagation()}>
       <div className="pfs-pop-head"><h4><span className="pfs-bno">{label}</span> {node.name}</h4>
@@ -744,15 +874,14 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         {shown.map((input) => <span key={input.key} className="pfs-pop-in" title={input.title}>{input.text}</span>)}
         {ins.length > shown.length && <span className="pfs-pop-in more" title={ins.slice(INPUTS_SHOWN).map((input) => input.title).join("\n")}>ещё {ins.length - shown.length}</span>}
       </div>}
+      {compact && operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
+        {operations.map(({ position, operation }) => opLine(operation, position, node.key, true))}</ol>}
+      {/* Эскиз — после операций: у свёрнутого блока они только здесь и не уходят под рисунок. */}
       {hasSketch && sketchOpen && sketch && <div className="pfs-art" role="img" aria-label={`Эскиз ${label}`}>
-        {sketch.main && ("svg" in sketch.main ? <div dangerouslySetInnerHTML={{ __html: sketch.main.svg }} />
-          : "cable" in sketch.main ? <div className="pfs-art-cable" title={sketch.main.cable.title}><CableArt wire={sketch.main.cable} /></div>
-          : <img src={sketch.main.image} alt="" />)}
+        {sketch.main && <SketchPicture sketch={sketch.main} />}
         {sketch.layers && <div dangerouslySetInnerHTML={{ __html: sketch.layers }} />}
         <small>эскиз — на изделие</small>
       </div>}
-      {compact && operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
-        {operations.map(({ position, operation }) => opLine(operation, position, node.key, true))}</ol>}
       <div className="pfs-pop-foot">
         <span>{pfMinutes(node.unitMinutes, node.unknownOperations)}{timeNotSet(node.unitMinutes, node.unknownOperations) ? "" : " на изделие"}</span>
         {next.length > 0 && <span>→ {next.map((item) => `ПФ ${item.number} «${item.name}»`).join(", ")}</span>}
@@ -763,7 +892,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         {onPick && operations.length > 0 && <button type="button" className="secondary small" onClick={() => onPick(operations[0].position)}>Открыть операции</button>}
         {onOpenPf && operations.length > 0 && <button type="button" className="secondary small" title="Открыть ЭТК этого ПФ" aria-label="Открыть ЭТК этого ПФ" onClick={() => onOpenPf(node.key)}>ЭТК ПФ</button>}
         {href && operations.length > 0 && <a className="secondary small pfs-pop-link" href={href} title="Открыть задание" aria-label="Открыть задание">Задание</a>}
-        {hasSketch && <button type="button" className="secondary small" aria-expanded={sketchOpen} onClick={() => setSketchOpen(!sketchOpen)}>
+        {hasSketch && <button type="button" className="secondary small" aria-expanded={sketchOpen} onClick={() => setSketchPick(!sketchOpen)}>
           {sketchOpen ? "Скрыть эскиз" : "Эскиз"}</button>}
       </div>}
     </div>;
@@ -805,12 +934,17 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
           {batch > 0 && !timeNotSet(totals.minutes, totals.unknown) && <> · {formatTimeTotal(totals.minutes * batch)} на тираж</>}</> : null}</span>}
       {headNote && <span className="pfs-note">{headNote}</span>}
       <span className="pfs-sp" />
+      {/* Всегда на месте, пока эскизы выбраны рукой: появляясь от масштаба, строка переносила бы инструменты и меняла масштаб. */}
+      {sketches?.choice && sketchesOn && <button type="button" className={`pfs-tiny${fit.scale < PF_READABLE_SCALE - PF_MODE_HYSTERESIS ? "" : " off"}`} onClick={() => { sketches.choose(false); setScale(null); }}>
+        Эскизы мелкие — выключить</button>}
       <span className="pfs-zoom" role="group" aria-label="Масштаб схемы">
-        <button type="button" aria-label="Схема мельче" title="Мельче" disabled={scale <= PF_ZOOM_MIN + 0.001} onClick={() => zoomBy(-1)}>−</button>
+        <button type="button" aria-label="Схема мельче" title="Мельче" disabled={scale <= lowest + 0.001} onClick={() => zoomBy(-1)}>−</button>
         <span className="pfs-zoom-now" aria-live="polite">{Math.round(scale * 100)} %</span>
         <button type="button" aria-label="Схема крупнее" title="Крупнее" disabled={scale >= PF_ZOOM_MAX - 0.001} onClick={() => zoomBy(1)}>+</button>
         <button type="button" className="pfs-fit" aria-pressed={zoom.scale == null && !zoom.dx && !zoom.dy} title="Вся схема в окне" onClick={() => setScale(null)}>Вписать</button>
       </span>
+      {sketches && pictures.size > 0 && <label className="pfs-switch" title="Рисунок полуфабриката в каждом блоке">
+        <input type="checkbox" role="switch" checked={sketchesOn} onChange={(event) => { sketches.choose(event.target.checked); setScale(null); }} />Эскизы</label>}
       {actions && <span className="pfs-actions">{actions}</span>}
     </div>
     <div className="pfs-canvas" ref={canvas} tabIndex={0} role="group"
