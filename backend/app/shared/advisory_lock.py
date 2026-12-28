@@ -42,6 +42,16 @@ def lock_project_run(session: Session, project: str) -> None:
             })
 
 
+def try_lock_project_run(session: Session, project: str) -> bool:
+    """`lock_project_run` that does not queue: False when another transaction holds the project now."""
+    if session.get_bind().dialect.name != "postgresql":
+        return True
+    with session.no_autoflush:
+        return bool(session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {
+            "key": lock_key("project-kb-run", normalize_project_number(project)),
+        }))
+
+
 def engine_of(bind: Engine | Connection) -> Engine:
     return bind.engine if isinstance(bind, Connection) else bind
 

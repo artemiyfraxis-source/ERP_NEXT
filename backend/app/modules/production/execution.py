@@ -209,7 +209,12 @@ class SessionCommand:
 
 # Место в очереди ОТК появилось — закрыть коробки, чьи изделия уже решены (`otk_sample.full_box_closer`: правило замера КСВН — из
 # ЭТК, самому модулю она не видна). Зовётся до записи сдачи, вернувшееся — после. None — без закрытия (вызовы без ЭТК).
-BoxCloser = Callable[[Any, ProductionTask], Callable[[datetime], object] | None]
+BoxCloser = Callable[[Any, ProductionTask], Callable[[datetime, str], object] | None]
+CLOSED_BY_HAND_IN = "закрыта сдачей"   # журнал приёмки коробки: ОТК решил раньше, закрыла её сдача
+
+
+# Почему ЭТК задания не прочиталась ("" — прочиталась), `otk_sample.etk_unread_why`: коробку держит она, а не замер.
+EtkUnread = Callable[[ProductionTask], str]
 
 
 @dataclass(frozen=True)
@@ -238,6 +243,7 @@ class BoxCommand:
 @dataclass(frozen=True)
 class ReturnBoxCommand(BoxCommand):
     reason: str = ""
+    etk_unread: EtkUnread | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -286,6 +292,7 @@ class CancelReworkCommand:
     reason: str
     actor: Actor
     now: datetime
+    etk_unread: EtkUnread | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -691,7 +698,7 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
             _made(item) for item in uow.outputs.active_for_tasks((task.id,))
             if item.operation_id == operation.id and item.operator_id == worker.id
         ), Decimal(0))
-        closing = _closing(command, task, uow)
+        closing = closing_boxes(command.close_full_boxes, task, command.now, uow)
         result = record_work_output(command, uow, session, task, operation,
                                     materials=tuple(uow.work.material_inputs(session.id)))
         continued = None
@@ -1023,12 +1030,9 @@ def record_manual_output(
     Возвращает коробку, запись, коробки отбитых входов и чья открытая работа снята; в moved (если передан) —
     строки «Сдвинуто: …» о работе, которую переставил остаток доли (обход 17.12, PROD-17)."""
     with uow:
-        lock_reflow_projects(uow, (command.task_id,), command.now)
-        closing = _closing(command, uow.production.get(command.task_id), uow)
-        box, output, filled, closed = enter_manual_output(command, uow, moved)
-        box = closing(box)
+        result = enter_manual_output(command, uow, moved)
         uow.commit()
-        return box, output, filled, closed
+        return result
 
 
 def enter_manual_output(
@@ -1052,8 +1056,9 @@ def enter_manual_output(
         raise ProductionValidationError("Готовых — целое число штук больше нуля")
     filled: list[ProductionBox] = []
     closed: list[str] = []
+    closing = closing_boxes(command.close_full_boxes, task, command.now, uow)
     box, output = _enter_output(task, operation, _worker(command), good, command, uow, filled, closed, moved)
-    return box, output, tuple(filled), tuple(closed)
+    return closing(box), output, tuple(filled), tuple(closed)
 
 
 def confirm_box(command: BoxCommand, uow: ExecutionUnitOfWork) -> ProductionBox:
@@ -1087,7 +1092,7 @@ def return_box(command: ReturnBoxCommand, uow: ExecutionUnitOfWork) -> Productio
         updated = box.return_to_operator(command.reason)
         from .qc_items import hand_in_hold
 
-        if hold := hand_in_hold(uow, uow.production.get(box.task_id), box):
+        if hold := hand_in_hold(uow, uow.production.get(box.task_id), box, command.etk_unread):
             raise ProductionValidationError(f"Коробку {box.code or box.number} не вернуть: {hold}")
         uow.boxes.save(updated)
         _audit(box.id, "production.box_returned", command.actor, command.now, {
@@ -1120,7 +1125,7 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
             operator_id=worker.id, actor=worker.name, now=command.now,
         )
         task, operation = _task_operation(box.task_id, box.operation_id, worker, uow)
-        closing = _closing(command, task, uow)
+        closing = closing_boxes(command.close_full_boxes, task, command.now, uow)
         check_pieces(operation, good, defect)
         lineage = uow.outputs.lineage(replaced.id)
         rework_of = replaced.rework_of_defect_id
@@ -1204,11 +1209,11 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
         return corrected_box, output, defect_record
 
 
-def _closing(command, task: ProductionTask | None, uow: ExecutionUnitOfWork) -> Callable[[ProductionBox], ProductionBox]:
+def closing_boxes(closer: BoxCloser | None, task: ProductionTask | None, now: datetime, uow) -> Callable[[ProductionBox], ProductionBox]:
     """Сдача даст места в очереди ОТК: полные коробки решённых изделий закроются. Звать под замком, до записи; вернувшееся —
     после записи коробки: → коробка, как она стала."""
-    close = command.close_full_boxes(uow, task) if command.close_full_boxes is not None and task is not None else None
-    return lambda box: (uow.boxes.fresh(box.id) or box) if close is not None and close(command.now) else box
+    close = closer(uow, task) if closer is not None and task is not None else None
+    return lambda box: (uow.boxes.fresh(box.id) or box) if close is not None and close(now, CLOSED_BY_HAND_IN) else box
 
 
 def _box(command: BoxCommand, uow: ExecutionUnitOfWork, *, fresh: bool = False) -> ProductionBox:
@@ -1340,7 +1345,7 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
             operation = task.operation(record.operation_id)
         else:
             task, operation = _task_operation(record.task_id, record.operation_id, worker, uow)
-        closing = _closing(command, task, uow)
+        closing = closing_boxes(command.close_full_boxes, task, command.now, uow)
         quantity = Decimal(command.quantity)
         check_pieces(operation, quantity)
         disposition = uow.defects.dispositions((record.id,)).get(record.id)
@@ -1469,7 +1474,7 @@ def cancel_rework_hand_in(command: CancelReworkCommand, uow: ExecutionUnitOfWork
         from .qc_items import hand_in_hold
 
         # Место в очереди ОТК: принятые изделия, чьи коробки ещё не закрыты, его не теряют.
-        if hold := hand_in_hold(uow, task, box):
+        if hold := hand_in_hold(uow, task, box, command.etk_unread):
             reasons.append(hold)
         if box.status not in _CANCELLABLE_BOX:
             reasons.insert(0, f"она «{box.status.value}»")

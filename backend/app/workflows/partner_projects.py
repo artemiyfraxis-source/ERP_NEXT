@@ -637,12 +637,13 @@ def _answered(uow, project: PartnerProject, kitset: Kitset, guard: Guard, held: 
 def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kitset],
                          sessions: sessionmaker[Session] | None, now: datetime) -> list[str]:
     """What the poll would ask about and nobody has decided yet, open questions included — and in one line how many new
-    questions would open. As after the first contact: a КБ only ours is asked about by the poll after it. Nothing is
-    written; a database without the table yet (the image is newer than the base) has no questions."""
+    questions would open and how many of these differences already stand as open questions. As after the first contact: a
+    КБ only ours is asked about by the poll after it. Nothing is written; a database without the table yet (the image is
+    newer than the base) has no questions."""
     if sessions is None:
         return []
     kitsets = {kitset.project: kitset for kitset in ours}
-    found, asked, projects, answered = [], [], 0, []
+    found, asked, projects, answered, open_now = [], [], 0, [], []
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         marks = uow.partner_questions.marks() if inspect(uow.session.connection()).has_table(PartnerQuestionRow.__tablename__) else {}
         for entry in report.entries:
@@ -659,13 +660,16 @@ def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kits
                 asked += fresh
                 projects += bool(fresh)
                 held = compare_questions(held, [mark for mark in mine if mark.decision is not None])[1]
+                if len(held) > len(fresh):  # undecided and not new: the same question is open
+                    open_now.append(len(held) - len(fresh))
             elif entry.status == PARTNER_ONLY and project.invoiced_at is not None:
                 held = _held_by_history(uow, project)[0]
             else:
                 continue
             if held:
                 found.append(f"{entry.ours or entry.partner} — {_held_text(held)}")
-    return [f"Вопросов встанет: {len(asked)} по {projects} проектам", f"  {breakdown(asked)}",
+    return [f"Вопросов встанет: {len(asked)} по {projects} проектам; "
+            f"уже открыто, ждут решения: {sum(open_now)} по {len(open_now)} проектам", f"  {breakdown(asked)}",
             f"Не спросим: наше число отличается от партнёрского у строки — строк {sum(answered)}, КБ {len(answered)}",
             *([f"{NOT_APPLIED}, проектов {len(found)}:", *(f"  {text}" for text in found)] if found else [])]
 

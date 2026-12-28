@@ -18,7 +18,7 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyFinishedGoodsRepository
-from app.shared.advisory_lock import lock_key, lock_project_run
+from app.shared.advisory_lock import lock_key, lock_project_run, try_lock_project_run
 from app.shared.persistence import (
     AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository, purge_allowed,
 )
@@ -1398,6 +1398,16 @@ class SqlAlchemyProductionRepository:
                 # This bounds discovery, not a lock cache; calls still reacquire reentrantly so a
                 # savepoint rollback cannot leave a falsely remembered advisory lock.
                 self._project_lock_scope = (self.session.get_transaction(), requested)
+
+    def try_lock(self, task_id: UUID) -> bool:
+        """`lock` без ожидания, в том же порядке (проект, потом строка задания): False — занято сейчас или задания нет."""
+        project = self.session.scalar(select(ProductionTaskRow.project).where(ProductionTaskRow.id == task_id))
+        if project is None or not try_lock_project_run(self.session, project):
+            return False
+        if self.session.scalar(select(ProductionTaskRow.id).where(ProductionTaskRow.id == task_id).with_for_update(skip_locked=True)) is None:
+            return False
+        self.lock(task_id)
+        return True
 
     def lock(self, task_id: UUID) -> None:
         """Строка задания под замок до конца транзакции и свежие значения: факты двух монтажников по одному
