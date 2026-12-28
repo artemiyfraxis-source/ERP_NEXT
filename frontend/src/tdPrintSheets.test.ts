@@ -342,3 +342,12 @@ it("карта эскизов комплекта ТД рисует трубку 
   expect(kit).toContain('data-fig="tube"');
   expect(kit).toContain("Надеть ТУТ 3/1,5 белая — 2 шт на провод");
 });
+
+it("усилия отрыва в карте нет: в листах ТД «Н» без числа — «нет в карте»", () => {
+  const own = model();
+  (own.card.document as { operations: unknown[] }).operations = [{ ...cut, card: { ...cut.card, steps: [
+    { number: "1", kind: "Операция", text: "Настроить отрыв", tolerance: "Н" }, { number: "2", kind: "Контроль", text: "Испытать на разрыв", tolerance: "Н" }] } }, second, third];
+  const cells = [...buildTdKitHtml(own).matchAll(/<td[^>]*>([^<]*)<\/td>/g)].map((found) => found[1].trim());
+  expect(cells).not.toContain("Н");
+  expect(cells.filter((cell) => cell === "нет в карте")).toHaveLength(2);
+});

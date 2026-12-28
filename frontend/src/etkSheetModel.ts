@@ -6,10 +6,10 @@ import { heightText, marksByLine, withMark } from "./crimpContact";
 import { etkConfigOp } from "./etkPfArt";
 import { crimpText, etkBraidContacts, etkCrimpEnds, etkCutEnds, etkCutLengths, etkIsCoaxBraidCut, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, etkMeasuresText, etkTubePieces, type EtkCrimpEnd } from "./etkDraw";
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
-import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
+import { BARE_UNIT, etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
 import { etkBothEnds, etkConnectorShown, etkEndLetter } from "./etkEndLetter";
-import { etkStripKind, stripNormOf } from "./etkStrip";
+import { etkStripKind } from "./etkStrip";
 import { formatQty, plural, unitLabel } from "./format";
 
 type Row = Record<string, unknown>;
@@ -107,9 +107,6 @@ export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
 /** Ссылка, которая у станка ничего не говорит, — «по КД», «Согласно КД», «по КД / ЭТК», «по ДИ», «по шапке карты»: куда
  *  смотреть, она не называет. Для «Полного по СТО» ссылка остаётся в `reference` как есть. */
 const VAGUE_REFERENCE = /^(?:(?:по|согласно)\s+)?(?:КД|ДИ|ЭТК|шапке карты|документации изготовителя|чертежу(?:\s+(?:и|или)\s+документации\s+изготовителя(?:\s+\p{Ll}+)?)?)(?:\s*(?:\/|,|или|и)\s*(?:КД|ДИ|ЭТК|документации изготовителя))*\.?$/iu;
-
-/** Единица без числа («Н» в допуске испытания на разрыв): ни нормы, ни ссылки. */
-const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?C|°\s?С|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
 
 /** Текст нормы для листа «У станка»: части через «; » без пустых ссылок («по КД») и единиц без числа; ничего не
  *  осталось — пусто. */
@@ -242,22 +239,21 @@ function entryNorm(entries: EtkCrimpEnd[], pick: (entry: EtkCrimpEnd) => { value
 type StripItem = { ends: string[]; labels: string[]; value: string };
 
 /** Зачистка концов `ends`: у каждой записи обжима своя (концы и сечения — как crimpDrafts), конец без записи — `fallback`;
- *  одинаковые длины сливаются в одну строку, подпись сечения — только когда у конца несколько разных длин. `show` — вид длины конца
- *  (допуск), до слияния: у концов с одним числом и разным допуском — разные строки. */
-function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: string) => unknown, show: (value: string, end: string) => string = (value) => value): StripItem[] {
+ *  одинаковые длины сливаются в одну строку, подпись сечения — только когда у конца несколько разных длин. */
+function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: string) => unknown): StripItem[] {
   const items: StripItem[] = [], covered = new Set<string>();
   entries.filter((entry) => entry.ends.some((end) => ends.includes(end))).forEach((entry) => {
     const value = stripValue(entry.strip);
     if (!value) return;
     const label = entry.section?.trim() || entry.wire?.trim() || "";
     entry.ends.filter((end) => ends.includes(end)).forEach((end) => {
-      items.push({ ends: [end], labels: label ? [label] : [], value: show(value, end) });
+      items.push({ ends: [end], labels: label ? [label] : [], value });
       covered.add(end);
     });
   });
   ends.filter((end) => !covered.has(end)).forEach((end) => {
     const value = stripValue(fallback(end));
-    if (value) items.push({ ends: [end], labels: [], value: show(value, end) });
+    if (value) items.push({ ends: [end], labels: [], value });
   });
   const merged: StripItem[] = [];
   items.forEach((item) => {
@@ -689,33 +685,30 @@ function pullNorm(operation: Row): EtkNorm {
 }
 
 /** Длины разделки операции по слоям, каждая под своим именем (etkStrip.ts): у провода — «Зачистка»; у кабеля — «Снятие оболочки» и
- *  «Зачистка жил»; у коаксиала под пайку — ступени L3–L1. `missing` — концы, где операция слой снимает, а длины в карте нет. Допуск по
- *  умолчанию — только у зачистки (провода и жил) (etkStrip.stripNormOf). */
+ *  «Зачистка жил»; у коаксиала под пайку — ступени L3–L1. `missing` — концы, где операция слой снимает, а длины в карте нет. */
 type StripLayer = { label: string; items: StripItem[]; missing: string[] };
 
-function stripLayers(operation: Row, facts = true): StripLayer[] {
+function stripLayers(operation: Row): StripLayer[] {
   const fields = obj(operation.fields), strip = obj(fields.strip), entries = etkCrimpEnds(fields), kind = etkStripKind(operation);
   const on = (end: string) => strip[end === "B" ? "b" : "a"] === true;
-  const layer = (label: string, key: "len" | "core" | "braid", own: EtkCrimpEnd[], tolerance: boolean, gap: (end: string) => boolean): StripLayer => {
+  const layer = (label: string, key: "len" | "core" | "braid", own: EtkCrimpEnd[], gap: (end: string) => boolean): StripLayer => {
     const value = (end: string) => (on(end) ? strip[`${key}${end}`] : "");
-    const items = stripItems(own, ["A", "B"], value, (text, end) => (tolerance && facts ? stripNormOf(operation, end === "B" ? "B" : "A", text) : text))
-      .map((item) => ({ ...item, value: /мм\)?$/.test(item.value) ? item.value : mmText(item.value) }));
+    const items = stripItems(own, ["A", "B"], value).map((item) => ({ ...item, value: mmText(item.value) }));
     const covered = items.flatMap((item) => item.ends);
     return { label, items, missing: ["A", "B"].filter((end) => on(end) && !covered.includes(end) && gap(end)) };
   };
-  if (kind === "wire") return [layer("Зачистка", "len", entries, true, () => true)];
-  if (kind === "coax") return [layer("Оболочка (L3)", "len", [], false, () => true), layer("Оплётка (L2)", "braid", [], false, () => true), layer("Диэлектрик (L1)", "core", [], false, () => true)];
+  if (kind === "wire") return [layer("Зачистка", "len", entries, () => true)];
+  if (kind === "coax") return [layer("Оболочка (L3)", "len", [], () => true), layer("Оплётка (L2)", "braid", [], () => true), layer("Диэлектрик (L1)", "core", [], () => true)];
   // Оболочки у операции нет, когда названы только жилы (их зачистка — своей операцией); жил — когда поля о них в карте нет.
-  return [layer("Снятие оболочки", "len", [], false, (end) => !stripValue(strip[`core${end}`])), layer("Зачистка жил", "core", entries, true, (end) => `core${end}` in strip)];
+  return [layer("Снятие оболочки", "len", [], (end) => !stripValue(strip[`core${end}`])), layer("Зачистка жил", "core", entries, (end) => `core${end}` in strip)];
 }
 
 const itemText = (operation: Row, item: StripItem) => `${item.ends.map((end) => endName(operation, end)).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} ${item.value}`;
 const layerText = (operation: Row, layer: StripLayer) => layer.items.map((item) => itemText(operation, item)).join(", ");
 
-/** Норма «Зачистки» одной строкой: у провода «А 4 ±1 мм, В 6 ±1 мм», у кабеля и коаксиала — каждый слой со своим именем.
- *  Без `facts` — одни числа карты: такой остаётся строка, которую лист развести не берётся. */
-function stripNorm(operation: Row, facts = false): EtkNorm {
-  const layers = stripLayers(operation, facts).filter((layer) => layer.items.length);
+/** Норма «Зачистки» одной строкой: у провода «А 4 мм, В 6 мм», у кабеля и коаксиала — каждый слой со своим именем. */
+function stripNorm(operation: Row): EtkNorm {
+  const layers = stripLayers(operation).filter((layer) => layer.items.length);
   return plain(etkStripKind(operation) === "wire" ? layers.map((layer) => layerText(operation, layer)).join("; ")
     : layers.map((layer) => `${layerName(layer.label)} ${layerText(operation, layer)}`).join("; "));
 }
@@ -744,7 +737,7 @@ function sleeveLengthNorm(_operation: Row, gen: Row): EtkNorm {
 const QUANTITIES: Quantity[] = [
   { test: (text) => /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел|тестов)|(?:из|за)мерить\s+длину\s+(?!зачистк|лужени)|длина\s+должна\s+соответствовать\s+заданн/i.test(text),
     what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
-  { test: (text) => /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i.test(text), what: "Зачистка", tool: /штангенц/i, norm: (operation) => stripNorm(operation) },
+  { test: (text) => /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i.test(text), what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
   { test: (text) => /длин\S*\s+лужени/i.test(text), what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
   { test: (text) => etkMeasuresText(text, ETK_CHECK_HEIGHT), what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
   { test: (text) => etkMeasuresText(text, ETK_CHECK_PULL), what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
@@ -911,15 +904,15 @@ type SheetPart = Pick<EtkCheckRow, "what" | "norm" | "measured">;
 
 const endsOf = (operation: Row, ends: string[]) => `${ends.length > 1 ? "концов" : "конца"} ${ends.map((end) => endName(operation, end)).join(" и ")}`;
 
-/** Разделка по слоям и концам — у каждого своя строка со своей нормой («Зачистка конца А» · «4 ±1 мм», «Снятие оболочки конца А» · «20 мм»);
- *  одинаковая длина — одна строка «концов А и В». `own` — допуск шага «±0,5 мм», он сильнее допуска по умолчанию. Длины нет, а конец
+/** Разделка по слоям и концам — у каждого своя строка со своей нормой («Зачистка конца А» · «4 мм», «Снятие оболочки конца А» · «20 мм»);
+ *  одинаковая длина — одна строка «концов А и В». `own` — допуск шага «±0,5 мм» к каждой длине. Длины нет, а конец
  *  зачищают, — строка-пробел. Развести нечего — пусто: строка остаётся одной. */
 function stripRows(operation: Row, text: string, own: string): SheetPart[] {
   const layers = stripLayers(operation);
   if (!layers.some((layer) => layer.items.length)) return [];
   // Допуск шага к каждой длине — только вида «±0,5 мм»: «L зачистки — 5 мм», которым сборщик заполняет «по КД», — слова карты, а не допуск.
   if (own && !(/^±\s?\d/.test(own) && /мм$/.test(own))) return [];
-  const number = (value: string) => value.match(/^(\d+(?:[.,]\d+)?)(?: ±1)? мм$/)?.[1];
+  const number = (value: string) => value.match(/^(\d+(?:[.,]\d+)?) мм$/)?.[1];
   // У длины свой допуск («3,2 ±0,2 мм») — он сильнее допуска шага; диапазон с допуском шага не сложить.
   if (own && layers.some((layer) => layer.items.some((item) => !number(item.value) && !item.value.includes("±")))) return [];
   const only = onlyEnd(text), keep = (ends: string[]) => (only ? ends.filter((end) => end === only) : ends);
@@ -958,7 +951,7 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
   // Резка коаксиала (`coaxCut`): ступени L1–L3 — в эскизе и программе, поля зачистки у неё нет; «нет в карте» про зачистку было бы неправдой.
   const coaxial = /^coax/i.test(str(operation.type));
   const normOf = (quantity: Quantity): EtkNorm => {
-    const norm = quantity === strip ? stripNorm(operation, true) : quantity.norm(operation, gen);
+    const norm = quantity.norm(operation, gen);
     return !norm.text && (quantity === length || quantity.what === "Длина отрезка") ? plain(cutNorm) : norm;
   };
 
@@ -997,7 +990,7 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
     if (!row.norm && cutNorm && found.length === 1 && found[0].what === "Длина отрезка") return [{ ...row, what: length.what, norm: cutNorm, measured: true }];
     if (found.includes(strip) && own && !(/^±\s?\d/.test(own) && /мм$/.test(own)) && etkStripKind(operation) !== "wire") {
       // Допуск другого вида («срез экрана — 10–40 мм») — не длина зачистки: слова шага со своей нормой, длины карты — под своими именами.
-      return [{ ...row, what: sentenceCase(text.replace(/[.!]$/, "")), rest: "", norm: [row.norm, stripNorm(operation, true).text].filter(Boolean).join("; ") }];
+      return [{ ...row, what: sentenceCase(text.replace(/[.!]$/, "")), rest: "", norm: [row.norm, stripNorm(operation).text].filter(Boolean).join("; ") }];
     }
     const norms = found.map(normOf);
     if (!found.includes(strip) && found.length < 2) return [row];

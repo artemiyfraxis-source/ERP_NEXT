@@ -4,7 +4,8 @@ import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { buildPrintDocumentHtml } from "./print";
 import { etkPrintPages, operationKeyOf } from "./etkPrint";
-import { shrinkRequirementLines } from "./etkOperation";
+import { etkToleranceText, shrinkRequirementLines } from "./etkOperation";
+import { etkStationDocumentHtml } from "./etkPrintStation";
 import { etkSheetFullMode } from "./test/etkFullMode";
 
 // Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
@@ -335,4 +336,21 @@ it("печать: номер проекта берётся из карты, ко
   expect(html).toContain("ТК.614К.1.КБ1");
   expect(html).toContain("ТК.614К.1.КБ1.01");
   expect(html).not.toContain(">ТК.КБ1");
+});
+
+it("усилия отрыва в карте нет: «Н» без числа печатается пробелом «нет в карте» — в комплекте и на листе операции, как у станка", () => {
+  const pull = (tolerance: string) => techcard({ fields: { pullForce: "" }, card: { name: "Опрессовка", tooling: [], steps: [{ number: "1", kind: "Контроль", text: "Pull-test: испытать на разрыв, усилие отрыва по норме.", tolerance }] } });
+  const steps = (tolerance: string) => JSON.stringify(etkPrintPages(pull(tolerance), []).flatMap((page) => page.blocks).filter((block) => "table" in block && JSON.stringify(block).includes("Pull-test")));
+  expect(steps("Н")).toContain('"нет в карте"');
+  expect(steps("Н")).not.toContain('"Н"');
+  expect(steps("40 Н")).toContain('"40 Н"');
+  const checks = etkStationDocumentHtml("Лист", pull("Н")).split("<h2>Проверить</h2>")[1].split("</section>")[0].replace(/<[^>]+>/g, " ");
+  expect(checks).toMatch(/нет в карте/);
+  expect(checks).not.toMatch(/(?:^|\s)Н(?:\s|$)/);
+});
+
+it("допуск для печати: единица без числа — пробел, своя подпись остаётся; величины, ссылки и пустое — как были", () => {
+  expect(["Н", "H", "мм", "Сторона А: Н; Сторона В: 40 Н", "IPC/WHMA-A-620F (Раздел 5); Н"].map(etkToleranceText)).toEqual(
+    ["нет в карте", "нет в карте", "нет в карте", "Сторона А: нет в карте\nСторона В: 40 Н", "IPC/WHMA-A-620F (Раздел 5)\nнет в карте"]);
+  expect(["± 10 °C", "Время: ≤ 2,0 сек", "по КД", "", "-", "≥ 20 Н"].map(etkToleranceText)).toEqual(["± 10 °C", "Время: ≤ 2,0 сек", "по КД", "", "", "≥ 20 Н"]);
 });

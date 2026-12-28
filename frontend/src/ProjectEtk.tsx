@@ -34,7 +34,7 @@ import { PfWorkerStrip } from "./PfWorkerStrip";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
 import { ETK_GAP, applicatorLines, equipmentLine, etkSolderParts } from "./etkStationData";
-import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
+import { BARE_UNIT, ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
 import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
 import { printStationSheets } from "./etkPrintStation";
@@ -373,7 +373,6 @@ function EtkParamBlock({ params }: { params: EtkParams }) {
 
 /** Допуск шага, которого нет в данных («длина не задана» у нарезки трубок-маркеров) — красным. */
 const NOT_SET = /не задан/i;
-const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?[CС]|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
 
 /** Строка шага «Хода операции» полного листа (макет TC-MOCK 02): № · Тип · Описание · Допуск (число) · Норма (ссылка).
  *  Тип — своей колонкой: «операция» словом или красная метка «КОНТРОЛЬ»; допуск — измеримая часть (число, ±, ≥/≤, диапазон,
