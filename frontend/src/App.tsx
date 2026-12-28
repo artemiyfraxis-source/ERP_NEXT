@@ -1,5 +1,5 @@
 import { setRightsPrincipal } from "./rights";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   AUTH_REQUIRED_EVENT,
   ApiError,
@@ -52,36 +52,10 @@ import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPa
 import { UpdateFailure } from "./UpdateBanner";
 import { hasUnsaved, isAskingItself, useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
+import { lazySection } from "./lazySection";
 import { HomeToday, myDeeds, sectionCounts, useToday } from "./HomeToday";
-import { FulfillmentPage } from "./FulfillmentPage";
-import { ProcurementPage } from "./ProcurementPage";
-import { PurchasingRefsPage } from "./PurchasingRefsPage";
-import { PrimaryDocsPage } from "./PrimaryDocsPage";
-import { ProductionPage } from "./ProductionPage";
 import { equipmentSetupApi } from "./equipmentSetupApi";
-const MachinesPage = lazy(() => import("./MachinesPage").then(module => ({ default: module.MachinesPage })));
-const EquipmentSetupPage = lazy(() => import("./EquipmentSetupPage").then(module => ({ default: module.EquipmentSetupPage })));
-import { ProductionPlanPage } from "./ProductionPlanPage";
-import { QualityPage } from "./QualityPage";
-const ProductionRegistry = lazy(() => import("./ProductionRegistry").then((module) => ({ default: module.ProductionRegistry })));
-import { RequestsPage } from "./RequestsPage";
-import { ReceivingPage } from "./ReceivingPage";
-import { WarehousePage } from "./WarehousePage";
-import { ProductionIntakePage } from "./ProductionIntakePage";
-import { CustomersPage } from "./CustomersPage";
-import { ReferencesPage } from "./ReferencesPage";
-import { NotificationsPage } from "./NotificationsPage";
 import { NotificationBell } from "./NotificationBell";
-import { OperationsPage } from "./OperationsPage";
-import { TechcardsPage } from "./TechcardsPage";
-import { ProjectsPage } from "./ProjectsPage";
-// Экран чертежа жгута грузится отдельным куском — вместе с редактором, главный пакет не растёт.
-const HarnessPage = lazy(() => import("./HarnessPage").then((module) => ({ default: module.HarnessPage })));
-// «Библиотека компонентов» — тоже отдельным куском, открывается из чертежа жгута.
-const ComponentLibraryPage = lazy(() => import("./ComponentLibraryPage").then((module) => ({ default: module.ComponentLibraryPage })));
-import { StaffPage } from "./StaffPage";
-import { EmployeeCardPage } from "./EmployeeCardPage";
-import { AccessPage } from "./AccessPage";
 import { ProfilePanel } from "./ProfilePanel";
 import { isTsdAddress } from "./devicesApi";
 import { TsdEntry, TsdLogin, TsdScreen } from "./TsdPage";
@@ -89,6 +63,36 @@ import { ThemeSwitch } from "./ThemeSwitch";
 import { CommandPalette, openSearch, SearchEntry } from "./CommandPalette";
 import { ViewAsBanner } from "./ViewAs";
 import { FOREIGN_LAYER } from "./PageWindow";
+
+// Каждый раздел меню — свой кусок сборки: входной скрипт несёт только оболочку и «Сегодня».
+const FulfillmentPage = lazySection(() => import("./FulfillmentPage"), (module) => module.FulfillmentPage);
+const ProcurementPage = lazySection(() => import("./ProcurementPage"), (module) => module.ProcurementPage);
+const PurchasingRefsPage = lazySection(() => import("./PurchasingRefsPage"), (module) => module.PurchasingRefsPage);
+const PrimaryDocsPage = lazySection(() => import("./PrimaryDocsPage"), (module) => module.PrimaryDocsPage);
+const ProductionPage = lazySection(() => import("./ProductionPage"), (module) => module.ProductionPage);
+const MachinesPage = lazySection(() => import("./MachinesPage"), (module) => module.MachinesPage);
+const EquipmentSetupPage = lazySection(() => import("./EquipmentSetupPage"), (module) => module.EquipmentSetupPage);
+const ProductionPlanPage = lazySection(() => import("./ProductionPlanPage"), (module) => module.ProductionPlanPage);
+const QualityPage = lazySection(() => import("./QualityPage"), (module) => module.QualityPage);
+const ProductionRegistry = lazySection(() => import("./ProductionRegistry"), (module) => module.ProductionRegistry);
+const RequestsPage = lazySection(() => import("./RequestsPage"), (module) => module.RequestsPage);
+const ReceivingPage = lazySection(() => import("./ReceivingPage"), (module) => module.ReceivingPage);
+const WarehousePage = lazySection(() => import("./WarehousePage"), (module) => module.WarehousePage);
+const ProductionIntakePage = lazySection(() => import("./ProductionIntakePage"), (module) => module.ProductionIntakePage);
+const CustomersPage = lazySection(() => import("./CustomersPage"), (module) => module.CustomersPage);
+const ReferencesPage = lazySection(() => import("./ReferencesPage"), (module) => module.ReferencesPage);
+const NotificationsPage = lazySection(() => import("./NotificationsPage"), (module) => module.NotificationsPage);
+const OperationsPage = lazySection(() => import("./OperationsPage"), (module) => module.OperationsPage);
+const TechcardsPage = lazySection(() => import("./TechcardsPage"), (module) => module.TechcardsPage);
+const ProjectsPage = lazySection(() => import("./ProjectsPage"), (module) => module.ProjectsPage);
+// Экран чертежа жгута и «Библиотека компонентов» (открывается из него) — тоже отдельными кусками.
+const HarnessPage = lazySection(() => import("./HarnessPage"), (module) => module.HarnessPage);
+const ComponentLibraryPage = lazySection(() => import("./ComponentLibraryPage"), (module) => module.ComponentLibraryPage);
+const StaffPage = lazySection(() => import("./StaffPage"), (module) => module.StaffPage);
+const EmployeeCardPage = lazySection(() => import("./EmployeeCardPage"), (module) => module.EmployeeCardPage);
+const AccessPage = lazySection(() => import("./AccessPage"), (module) => module.AccessPage);
+/** Разделы, где ждут скан: тем, у кого они в меню, качаются заранее — открытый раздел слышит сканер сразу. */
+const SCAN_SECTIONS: Partial<Record<Section, { preload: () => Promise<unknown> }>> = { kitting: FulfillmentPage, intake: ProductionIntakePage };
 
 /** `user`: with `section=card` — whose card (empty — own); with `section=staff` — whose edit form opens at once.
  *  `tsd`: the ТСД screen (`?section=tsd`) — full screen, its own PIN sign-in. */
@@ -271,6 +275,14 @@ export function App() {
   const blocks = useMemo(() => (principal ? visibleBlocks(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const homeCapabilities = useMemo(() => ({ equipmentSetup: setupAvailable }), [setupAvailable]);
   const myWorkItems = useMemo(() => (principal ? myWork(principal, homeCapabilities) : []), [principal, homeCapabilities]);
+  useEffect(() => {
+    // ТСД — свой экран: разделы ему не нужны, а Chrome 70 разбирал бы их впустую.
+    if (place.tsd) return;
+    const wanted = visibleNav.flatMap(({ id }) => SCAN_SECTIONS[id] ?? []);
+    if (!wanted.length) return;
+    // Не скачалось — раздел сам попробует ещё раз и скажет об ошибке, когда его откроют.
+    return whenIdle(() => { for (const section of wanted) section.preload().catch(() => undefined); });
+  }, [visibleNav, place.tsd]);
   // «Мои дела» for the home screen and the numbers of «Моя работа». The quick part (`/api/today`) is read on every return
   // to the home screen and every two minutes while the tab is in sight (a hidden tab polls nothing and catches up when it
   // comes back); the project rows (`/api/today/projects`, the whole «Проекты» facts) only while the home screen is open.
@@ -585,11 +597,14 @@ export function App() {
   // The level's name under the user (the backend adds «· режим» while the admin mode is on).
   // Чертёж жгута — на весь экран, без меню: редактору нужна вся площадь.
   if (place.harness && visibleNav.some(({ id }) => id === "projects")) {
-    return <>
+    // Under the drafts provider too: a missing chunk must not reload away an unsent form of another section.
+    // Keyed, so that the shell and the editor never share a mounted node.
+    return <DraftProvider key="harness" store={drafts} userId={principal.user.id}>
       <div key={principal.user.id} className="harness-host" inert={expired}>
         <ViewAsBanner principal={principal} onExit={exitViewAs} />
         <SectionErrorBoundary>
-        <Suspense fallback={<div className="screen-center muted">Загрузка редактора…</div>}>
+        {/* Keyed: the screen left behind is unmounted at once, not hidden with its key listeners still on. */}
+        <Suspense key={place.harness.library ? "library" : "harness"} fallback={<div className="screen-center muted">Загрузка редактора…</div>}>
           {place.harness.library
             ? <ComponentLibraryPage project={place.harness.project} index={place.harness.index} canEdit={principal.permissions.projects === "edit"} />
             : <HarnessPage project={place.harness.project} index={place.harness.index} canEdit={principal.permissions.projects === "edit"} />}
@@ -597,7 +612,7 @@ export function App() {
         </SectionErrorBoundary>
       </div>
       {relogin}
-    </>;
+    </DraftProvider>;
   }
   const levelName = principal.role_label || (accessLevelOf(principal) ? accessLevelLabel(accessLevelOf(principal)) : "");
 
@@ -675,6 +690,9 @@ export function App() {
         {shellError && <div className="shell-error error-banner" role="alert">{shellError}</div>}
         {runsTheSystem(principal) && <UpdateFailure />}
         <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
+        {/* Keyed by the section: React would otherwise keep the previous one mounted but hidden while the next chunk
+            loads, and its scan listener would act on a scan nobody sees. */}
+        <Suspense key={activeSection} fallback={<p className="empty">Загрузка…</p>}>
         {activeSection === "cabinet" && !activeBlock && denied && <div className="warning-inline shell-denied" role="alert">{denied}</div>}
         {/* Главная «Сегодня» (RD5a): дела сотрудника по его правам вместо плиток блоков; `?block=` открывает блок, как раньше. */}
         {activeSection === "cabinet" && !activeBlock && <HomeToday principal={principal} workItems={myWorkItems} capabilities={homeCapabilities} showNotifications={seesNotifications} today={today} />}
@@ -706,16 +724,16 @@ export function App() {
                 {setupState.state === "disabled" ? "Наладка оборудования ещё не включена." : setupState.state === "denied" ? "Наладка недоступна этому сотруднику." : setupState.error}
               </p><button className="secondary" onClick={() => setSetupRetry(value => value + 1)}>Проверить снова</button></>}
           </section>)}
-        {activeSection === "machines" && <Suspense fallback={<p className="empty">Загрузка…</p>}><MachinesPage key={visit} setupViewer={setupAvailable}
+        {activeSection === "machines" && <MachinesPage key={visit} setupViewer={setupAvailable}
           initialView={place.section === "equipmentsetup" ? "setup" : undefined}
-          canWrite={canWrite(principal, "production") || canWrite(principal, "myops")} canQuality={canWrite(principal, "quality")} /></Suspense>}
+          canWrite={canWrite(principal, "production") || canWrite(principal, "myops")} canQuality={canWrite(principal, "quality")} />}
         {activeSection === "manualjobs" && <section className="page"><h1>Журнал работ</h1>
           {manualJobsDestination(principal) ? <p className="empty">Загрузка…</p>
             : <p className="error-banner" role="alert">Журнал работ вам не открыт.</p>}
         </section>}
         {activeSection === "myops" && <ProductionPage principal={principal} mine />}
         {activeSection === "quality" && <QualityPage principal={principal} />}
-        {activeSection === "registry" && <Suspense fallback={<div className="empty">Загрузка…</div>}><ProductionRegistry /></Suspense>}
+        {activeSection === "registry" && <ProductionRegistry />}
         {activeSection === "references" && <ReferencesPage key={visit} principal={principal} />}
         {activeSection === "notifications" && <NotificationsPage />}
         {activeSection === "operations" && <OperationsPage />}
@@ -732,6 +750,7 @@ export function App() {
           startViewAs={startViewAs}
         />}
         {activeSection === "access" && <AccessPage viewerId={viewerId ?? principal.user.id} />}
+        </Suspense>
         </SectionErrorBoundary>
       </main>
     </div>
@@ -753,6 +772,16 @@ function placeTitle(place: Place, principal: Principal | null, blocks: VisibleBl
     return PROCUREMENT_TABS.find(([key]) => key === tab)?.[1] ?? "Снабжение";
   }
   return NAV.find(({ id }) => id === place.section)?.label ?? "Fraxis ERP";
+}
+
+/** Run once the browser has nothing more urgent (jsdom and Safari have no `requestIdleCallback`); returns the cancel. */
+function whenIdle(run: () => void): () => void {
+  if (typeof window.requestIdleCallback === "function") {
+    const handle = window.requestIdleCallback(run, { timeout: 2000 });
+    return () => window.cancelIdleCallback(handle);
+  }
+  const timer = window.setTimeout(run, 200);
+  return () => window.clearTimeout(timer);
 }
 
 /** How often the numbers of «Моя работа» are read again while the person works elsewhere. */
