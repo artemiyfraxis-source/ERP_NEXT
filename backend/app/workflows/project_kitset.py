@@ -2400,6 +2400,7 @@ def delete_kitset(
             raise KitsetHeld(project_refusal(kitset.project, holds))
         lines = kitset.lines
         uow.kitsets.delete(kitset.project)
+        uow.partner_questions.delete_project(kitset.project)
         cards, td_issues = uow.techcards.delete_project(kitset.project)
         _audit(uow, kitset.project, "techcards.kitset_deleted", actor, now, {
             "lines": str(lines), "cards": str(cards),

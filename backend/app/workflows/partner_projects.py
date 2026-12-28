@@ -16,7 +16,7 @@ This module is the edge: configuration, the HTTP client, one poll (`partner_proj
 `partner_feed`: parsing, matching, missing polls, the merge; T1 `partner_link_infrastructure`: link rows and the feed
 state). Never deleted, never moved to another status, ETK never regenerated, launched tasks untouched. A КБ with a history
 (`kb_history`: an issued ЭТК, a task, a kit request, a reserve, moved goods) is never rewritten: the partner's change of it
-is skipped, reported and journaled, whatever the feed says.
+becomes a question in the project card (`partner_questions`), reported and journaled, whatever the feed says.
 """
 
 from __future__ import annotations
@@ -43,6 +43,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.plan import normalize_project_number
 from app.workflows.kb_history import KbHistory, kb_history
+from app.workflows.partner_questions import compare_questions, sync_questions, why_held
 from app.workflows.run_journal import record_run_changes
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
@@ -65,7 +66,7 @@ from app.modules.techcards.partner_feed import (
     PARTNER_ONLY,
     PER_MISSING,
     REPLACED,
-    ROW_KEPT,
+    MOVED,
     RUN,
     SPELLING,
     MatchEntry,
@@ -76,8 +77,9 @@ from app.modules.techcards.partner_feed import (
     PartnerMerge,
     PartnerProject,
     RowChange,
-    SkippedKb,
+    HeldKb,
     empty_articles,
+    held_new,
     match_report,
     missing_per,
     missing_poll,
@@ -256,7 +258,7 @@ _MERGE_NOTES = (
     (AMBIGUOUS, "Написание артикула подходит к нескольким строкам (не сопоставлено)"),
     (REPLACED, "Замена — строка с ГРН убрана партнёром"),
     (ASSEMBLY_KEPT, "Первый контакт: КБ только у нас (не обнулены)"),
-    (ROW_KEPT, "Первый контакт: замена — наша строка с ГРН или резервом оставлена"),
+    (MOVED, "КБ стоит у партнёра под другим номером"),
 )
 
 
@@ -432,20 +434,20 @@ def _summary(changes) -> str:
     return "; ".join(f"{change.index} {change.article} {change.detail}".replace("  ", " ").strip() for change in changes)[:2000]
 
 
-def _skipped_text(skipped: Iterable[SkippedKb]) -> str:
-    return ", ".join(f"{item.index} ({len(item.changes)})" for item in skipped)
+def _held_text(held: Iterable[HeldKb]) -> str:
+    return ", ".join(f"{item.index} ({len(item.changes)})" for item in held)
 
 
 @dataclass(frozen=True)
 class _Applied:
     merge: PartnerMerge
     saved: bool
+    asked: tuple[HeldKb, ...]  # the changes a person is asked about since this poll
 
 
-def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact: bool,
-           reserved: set[tuple[str, str]] | None = None) -> _Applied | None:
+def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact: bool) -> _Applied | None:
     """The partner composition over our kitset, saved like a calc refresh (only when it differs). A composition change is
-    audited; what the partner wanted of a КБ with a history is audited as not applied. ETK and tasks are not touched.
+    audited; what the partner wants of a КБ with a history becomes a question, audited as not applied. ETK and tasks are not touched.
     None — our kitset is gone.
 
     The project lock first, then the card and the history of its КБ: an ЭТК issued or a task launched meanwhile either is
@@ -456,7 +458,7 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact
         return None
     history = kb_history(uow.session, current.project, current)
     merge = write_from_partner(project, current, who=PARTNER_WHO, now=now, first_contact=first_contact,
-                               reserved=_holds(reserved or set()), protected=history.has)
+                               protected=history.has)
     saved = not _same_kitset(merge.kitset, current)
     if saved:
         # Only over the version the merge was computed from: a ГРН a person bound meanwhile is never overwritten
@@ -471,71 +473,81 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact
             "changes": str(_count(merge)),
             "summary": _summary(change for change in merge.changes if change.kind in COMPOSITION_CHANGES),
         })
-    if merge.skipped:
-        _audit_skipped(uow, project, current.project, now, merge.skipped, history)
-    return _Applied(merge, saved)
+    return _Applied(merge, saved, _ask(uow, project, current, now, merge.held, history))
 
 
-def _audit_skipped(uow, project: PartnerProject, ours: str, now: datetime, skipped: tuple[SkippedKb, ...],
-                   history: KbHistory) -> None:
+def _ask(uow, project: PartnerProject, kitset: Kitset, now: datetime, held: tuple[HeldKb, ...], history: KbHistory,
+         ) -> tuple[HeldKb, ...]:
+    asked = sync_questions(uow, project, kitset, held, history, now)
+    if asked:
+        _audit_held(uow, project, kitset.project, now, asked, history)
+    return asked
+
+
+def _held_now(uow, project: PartnerProject, kitset: Kitset) -> tuple[tuple[HeldKb, ...], KbHistory] | None:
+    """The difference of a partner version that has already gone over the card: a КБ worked on since, a card edited since.
+    None — nothing to ask or to close. The КБ of a card without a difference are not read further: that is most of them."""
+    held = write_from_partner(project, kitset, who=PARTNER_WHO, now=kitset.updated_at, protected=lambda index: True).held
+    marks = uow.partner_questions.marks([kitset.project]).get(project_key(kitset.project), ())
+    if not held and all(mark.decision is not None for mark in marks):
+        return None
+    history = kb_history(uow.session, kitset.project, kitset)
+    taken = {kb_index(item.index) for item in kitset.assemblies}
+    standing = {(mark.kind, mark.index) for mark in marks if mark.decision is None}
+    # A question already open stands while the difference does, also when the КБ has lost its history: the partner's next
+    # version decides then. A new one is asked only over a history or a taken index.
+    held = tuple(item for item in held if history.has(item.index) or (item.kind, item.index) in standing
+                 or (item.kind == HELD_NEW and item.index in taken))
+    gone, ask = compare_questions(held, marks)
+    return (held, history) if gone or ask else None
+
+
+def _ask_again(uow, project: PartnerProject, kitset: Kitset, now: datetime) -> tuple[HeldKb, ...]:
+    """Every poll, whatever version is applied. The card read before the poll tells whether there is anything to do; the
+    project lock is taken only then, and everything is read again under it."""
+    if _held_now(uow, project, kitset) is None:
+        return ()
+    lock_project_run(uow.session, kitset.project)
+    current = uow.kitsets.get(kitset.project)
+    found = _held_now(uow, project, current) if current is not None else None
+    return () if found is None else _ask(uow, project, current, now, *found)
+
+
+def _audit_held(uow, project: PartnerProject, ours: str, now: datetime, held: tuple[HeldKb, ...],
+                history: KbHistory) -> None:
     _audit(uow, SKIPPED_EVENT, ours, now, {
         "partner": project.number, "version": project.version, "flag": NOT_APPLIED,
-        "kbs": _skipped_text(skipped), "changes": str(sum(len(item.changes) for item in skipped)),
-        "why": "; ".join(f"{item.index}: {history.why(item.index)}" for item in skipped)[:2000],
-        "summary": _summary(change for item in skipped for change in item.changes),
+        "kbs": _held_text(held), "changes": str(sum(len(item.changes) for item in held)),
+        "why": "; ".join(f"{item.index}: {why_held(item, history)}" for item in held)[:2000],
+        "summary": _summary(change for item in held for change in item.changes),
     })
 
 
-def _log_skipped(project: str, skipped: tuple[SkippedKb, ...]) -> None:
+def _log_held(project: str, held: tuple[HeldKb, ...]) -> None:
     """The worker keeps no poll report: this line is what the server says about a change that was not applied."""
-    _log.warning("%s: %s — КБ %d: %s", NOT_APPLIED, project, len(skipped), _skipped_text(skipped))
+    _log.warning("%s: %s — КБ %d: %s", NOT_APPLIED, project, len(held), _held_text(held))
 
 
-def _held_by_history(uow, project: PartnerProject) -> tuple[tuple[SkippedKb, ...], KbHistory]:
+def _held_by_history(uow, project: PartnerProject) -> tuple[tuple[HeldKb, ...], KbHistory]:
     """The КБ of a partner-only project that already have work here: its card was deleted, the work was not."""
     history = kb_history(uow.session, project.number)
-    return tuple(SkippedKb(item.index, (RowChange(ASSEMBLY_ADDED, item.index, detail=f"новая КБ партнёра «{item.name}»"),))
-                 for item in project.assemblies if history.has(item.index)), history
+    return tuple(held_new(item) for item in project.assemblies if history.has(item.index)), history
 
 
-def _creation_held(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[SkippedKb, ...]:
+def _creation_held(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[HeldKb, ...]:
     """Not created over work of the same number and КБ. Told once per partner version: the project stays partner-only, so
     every poll comes here again."""
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         lock_project_run(uow.session, project.number)
-        skipped, history = _held_by_history(uow, project)
-        if not skipped:
+        held, history = _held_by_history(uow, project)
+        if not held:
             return ()
         told = uow.session.scalars(select(AuditEventRow.details).where(AuditEventRow.event_type == SKIPPED_EVENT))
         if not any(details.get("project") == project.number and details.get("version") == project.version for details in told):
-            _audit_skipped(uow, project, project.number, now, skipped, history)
+            _audit_held(uow, project, project.number, now, held, history)
             uow.commit()
-            _log_skipped(project.number, skipped)
-    return skipped
-
-
-def _reserved_rows(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[tuple[str, str]]]:
-    """Our project → the rows (`kitset_reserve.row_key`: КБ, article) holding an active techcard reserve in
-    fulfillment — the same source `_resync_reserves` (`kitset_reserve.sync_rows`) releases from. Read before the
-    write transaction; a КБ that holds a reserve is not rewritten at all (`kb_history`, read inside it)."""
-    if not projects:
-        return {}
-    from app.modules.fulfillment.application import active_kit_reserves
-    from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
-    from app.workflows.kitset_reserve import row_key
-
-    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
-        return {
-            project: {row_key(reserve.item_index, reserve.article) for reserve in active_kit_reserves(uow, project)}
-            for project in projects
-        }
-
-
-def _holds(keys: set[tuple[str, str]]):
-    """`write_from_partner(reserved=…)`: does this row (КБ, article) hold a reserve."""
-    from app.workflows.kitset_reserve import row_key
-
-    return lambda index, article: row_key(index, article) in keys
+            _log_held(project.number, held)
+    return held
 
 
 def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kitset],
