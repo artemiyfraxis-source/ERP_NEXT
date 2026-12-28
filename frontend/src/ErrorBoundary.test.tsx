@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { Suspense, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
-import type { Principal } from "./api";
+import { READ_DEADLINE_MS, type Principal } from "./api";
 import { isChunkLoadError, rememberBuild, reloadOnceForStaleBuild, SectionErrorBoundary, STALE_BUILD_EVENT, watchStaleBuild } from "./ErrorBoundary";
 import { DraftProvider, DraftStore } from "./formDrafts";
 import { lazySection } from "./lazySection";
@@ -31,6 +31,7 @@ function serveVersion(version: string | null) {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(window.navigator, "onLine");
@@ -120,8 +121,24 @@ describe("SectionErrorBoundary", () => {
     serveVersion(null);
     const reload = stubReload();
     render(<SectionErrorBoundary><Boom message={STALE} /></SectionErrorBoundary>);
-    expect(await screen.findByRole("alert")).toHaveTextContent("ERP не отвечает");
+    expect(await screen.findByRole("alert")).toHaveTextContent("ERP не отвечает. Когда связь вернётся, откройте раздел ещё раз или обновите страницу.");
     expect(screen.getByRole("alert")).not.toHaveTextContent("новая версия");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("a hung connection: «Загрузка…» only until a read's deadline, then «ERP не отвечает» and no reload", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let signal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => { signal = init?.signal ?? undefined; return new Promise<Response>(() => {}); }));
+    const reload = stubReload();
+    render(<SectionErrorBoundary><Boom message={STALE} /></SectionErrorBoundary>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(READ_DEADLINE_MS - 1); });
+    expect(screen.getByText("Загрузка…")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByRole("alert")).toHaveTextContent("ERP не отвечает");
+    expect(signal?.aborted).toBe(true);
     expect(reload).not.toHaveBeenCalled();
   });
 

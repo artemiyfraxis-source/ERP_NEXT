@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { READ_DEADLINE_MS } from "./api";
 import { hasUnsentDrafts } from "./formDrafts";
 import { wallParts } from "./serverTime";
 
@@ -23,8 +24,23 @@ export type ServerBuild = "down" | "same" | "new";
 /** Why a chunk did not load: the server is silent, it still serves this tab's build, or a newer one (also when it cannot
  *  be told apart: no `version.json`). */
 export async function askServerBuild(): Promise<ServerBuild> {
+  // A hung connection (not a dropped one) would keep «Загрузка…» until the browser's own timeout: a read's usual
+  // deadline, and no answer by then is no answer.
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<ServerBuild>((resolve) => {
+    timer = setTimeout(() => { abort.abort(); resolve("down"); }, READ_DEADLINE_MS);
+  });
   try {
-    const response = await fetch("/version.json", { cache: "no-store" });
+    return await Promise.race([readServerBuild(abort.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readServerBuild(signal: AbortSignal): Promise<ServerBuild> {
+  try {
+    const response = await fetch("/version.json", { cache: "no-store", signal });
     if (response.status >= 500) return "down";
     const body = response.ok ? await response.json().catch(() => null) as { version?: unknown } | null : null;
     return runningBuild !== null && body?.version === runningBuild ? "same" : "new";
@@ -36,7 +52,7 @@ export async function askServerBuild(): Promise<ServerBuild> {
 const CHUNK_TEXT: Record<ServerBuild, string> = {
   new: "Вышла новая версия — обновите страницу",
   same: "Раздел не загрузился. Обновите страницу.",
-  down: "Раздел не загрузился: ERP не отвечает. Когда связь вернётся, обновите страницу.",
+  down: "Раздел не загрузился: ERP не отвечает. Когда связь вернётся, откройте раздел ещё раз или обновите страницу.",
 };
 
 /** A chunk that was not asked for: there is no connection (lazySection). */
