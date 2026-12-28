@@ -3119,8 +3119,15 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .etk-title .muted { font-size: 12.5px; }
 .etk-schema { border: 1px solid var(--border); border-radius: 12px; background: var(--card); padding: 8px 12px; }
 .etk-schema summary, .etk-revs summary, .etk-warnings summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.etk-harness { display: flex; justify-content: center; overflow-x: auto; }
-.etk-harness svg { max-width: 900px; width: 100%; height: auto; }
+/* Схема жгута по центру блока: не крупнее 1,4 своего размера (на широком экране 1,7) и не выше 36 % экрана (от 300 px), но
+   и не мельче 0,834 — тогда подписи разъёмов (12 px рисунка, etkDrawHarness) не мельче 10 px. Уже этого — только когда
+   уже сам блок: телефон, узкое окно. Крупно — щелчком по рисунку. */
+.etk-harness { --fig-cap: 1.4; --fig-read: .834; display: flex; justify-content: center; overflow-x: auto; }
+@media (min-width: 2000px) { .etk-harness { --fig-cap: 1.7; } }
+.etk-harness .etk-zoom-figure svg { width: min(100%, calc(var(--fig-w, 640px) * var(--fig-cap)), max(calc(var(--fig-w, 640px) * var(--fig-read)), calc(max(300px, 36vh) * var(--fig-ratio, 3)))); margin: 0 auto; }
+/* На странице; в окне листа каждый пиксель высоты — схеме: на 1366 правка с отступом сворачивала бы блоки. */
+.etk-sheet-shell > .etk-scheme-panel > .etk-schema { margin-bottom: 10px; }
+.page-window .etk-sheet-shell > .etk-scheme-panel > .etk-schema { margin-bottom: 0; }
 .etk-link-scheme { margin-top: 8px; }
 .etk-warnings { border-radius: 10px; padding: 8px 12px; color: var(--fg-orange-8); background: var(--bg-orange-4); font-size: 12.5px; }
 .etk-warnings > div { margin-top: 4px; white-space: pre-line; }
