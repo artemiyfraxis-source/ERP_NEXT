@@ -1,4 +1,4 @@
-import { createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { TcGenerator } from "./TcGenerator";
 import {
   ApiError,
@@ -149,6 +149,12 @@ function topology(document: ProjectTechcard["document"]): EtkTopology | null {
   return value && typeof value === "object" ? value as EtkTopology : null;
 }
 
+/** Свой размер рисунка (viewBox) — для правила `.etk-harness` в styles.css: по нему рисунок вписан в блок. */
+function figureSize(svg: string): CSSProperties | undefined {
+  const [, width, height] = /viewBox="\S+ \S+ (\S+) (\S+)"/.exec(svg)?.map(Number) ?? [];
+  return width > 0 && height > 0 ? { "--fig-w": `${width}px`, "--fig-ratio": String(Math.round(width / height * 1000) / 1000) } as CSSProperties : undefined;
+}
+
 /** Схема жгута один раз, компактной SVG-картинкой, как в SUPPLYMAP (etkDrawHarness_): разъёмы, пучок жил, число
     проводов и длина. Раскладку контактов показывает только операция монтажа, где она нужна. Под схемой — таблица
     соединений провод за проводом, когда распиновка задана на обоих концах (перекрёст виден по номерам контактов).
@@ -197,7 +203,7 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
   const svg = etkDrawHarness(value as EtkTopologyData | null, harnessPins(list), document);
   if (!svg && !connections.length) return null;
   return <EtkFold block="schema" className="etk-schema" summary={`${svg ? "Схема жгута" : "Таблица соединений"}${svg && connections.length > 0 ? " и таблица соединений" : ""}`}>
-    {svg && <div className="etk-harness"><EtkFigureZoom title="Схема жгута" svg={svg} /></div>}
+    {svg && <div className="etk-harness" style={figureSize(svg)}><EtkFigureZoom title="Схема жгута" svg={svg} /></div>}
     {table}
   </EtkFold>;
 }

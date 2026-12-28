@@ -126,7 +126,11 @@ it("an old ETK with neither pinout nor connections keeps the 3D harness scheme; 
   const topology = { ...simple().topology, nodes: simple().topology.nodes.map(({ id, conn, side, depth }) => ({ id, conn, side, depth })) };
   const { container } = render(<EtkSheet card={card({ topology, operations: [] })} principal={principal} onChange={() => undefined} />);
   fireEvent.click(screen.getByText("Схема жгута"));
-  expect(container.querySelector(".etk-harness svg")).not.toBeNull();
+  const harness = container.querySelector<HTMLElement>(".etk-harness")!;
+  const [, , width, height] = harness.querySelector("svg")!.getAttribute("viewBox")!.split(" ").map(Number);
+  // Размер рисунка — правилу .etk-harness (styles.css): по центру блока, не крупнее предела и не выше доли экрана.
+  expect(harness.style.getPropertyValue("--fig-w")).toBe(`${width}px`);
+  expect(Number(harness.style.getPropertyValue("--fig-ratio"))).toBeCloseTo(width / height, 2);
   expect(container.querySelector(".pin-links")).toBeNull();
 });
 
