@@ -289,6 +289,17 @@ it("refetches a КБ only when its own data changed or its task card reported a 
   await waitFor(() => expect(spy).toHaveBeenCalledTimes(3));
 });
 
+it("refetches a КБ when a box was closed in the background: only the closed-box count changed", async () => {
+  const spy = qualityApi.task as ReturnType<typeof vi.fn>;
+  const props = { board: board(), canQuality: true, close: vi.fn(), onOpenTask: vi.fn(), onOpenBatch: vi.fn() };
+  const { rerender } = render(<QcProjectWindow {...props} project={project([kb({ boxes_closed: 1 })])} />);
+  await screen.findByRole("table");
+  rerender(<QcProjectWindow {...props} project={project([kb({ boxes_closed: 1 })])} />);
+  expect(spy).toHaveBeenCalledTimes(1);
+  rerender(<QcProjectWindow {...props} project={project([kb({ boxes_closed: 2 })])} />);
+  await waitFor(() => expect(spy).toHaveBeenCalledTimes(2));
+});
+
 it("shows a loading line, then the КБ's own error line", async () => {
   vi.spyOn(qualityApi, "task").mockImplementation((id) => id === "t4" ? new Promise<QcTaskCard>(() => {}) : Promise.reject(new Error("Нет связи с ERP")));
   show({ project: project([kb(), kb({ task_id: "t5", kb: "КБ3" })]) });

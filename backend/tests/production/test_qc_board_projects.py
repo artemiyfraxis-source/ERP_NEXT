@@ -125,10 +125,11 @@ def test_today_counts_an_item_once_by_its_decision_and_a_box_closing_never():
     assert today_counts(now, [_review(ReviewState.ACCEPTED, morning - timedelta(days=2))], [late]) == {"checked": 0, "rejected": 0}
     # Коробка, принятая числом, — её штуки; брак в ней — один раз.
     assert today_counts(now, [], [_inspection(noon, 4, 1)]) == {"checked": 5, "rejected": 1}
-    # Одно изделие, два решения за день: считается один раз, по последнему.
+    # Одно изделие, два решения за день: проверено один раз, а найденный брак из счёта дня не пропадает.
     first = _review(ReviewState.REJECTED, morning)
     again = replace(first, id=uuid4(), attempt=2, state=ReviewState.ACCEPTED, decided_at=noon)
-    assert today_counts(now, [again, first], []) == {"checked": 1, "rejected": 0}
+    assert today_counts(now, [again, first], []) == {"checked": 1, "rejected": 1}
+    assert today_counts(now, [replace(first, state=ReviewState.REWORK), again], []) == {"checked": 1, "rejected": 0}   # доработка — не брак
     assert today_counts(now, [first, replace(again, state=ReviewState.REJECTED)], []) == {"checked": 1, "rejected": 1}
 
 

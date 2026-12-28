@@ -30,6 +30,11 @@ def _board(client):
     return board["today"], {kb["task_id"]: kb["last_accepted_at"] for project in board["projects"] for kb in project["kbs"]}, board["batch_history"]
 
 
+def _kb(client, task):
+    _as(QUALITY)
+    return next(kb for project in client.get("/api/production/qc/board").json()["projects"] for kb in project["kbs"] if kb["task_id"] == task["id"])
+
+
 def test_a_good_item_that_closes_its_box_counts_once_and_a_reject_once(production_api):  # noqa: F811
     client, _ = production_api
     task = _task(client, OPERATOR, "today-1", (1, 1), launched=_etk_task(client, OPERATOR, "today-1", 2, False))
@@ -45,6 +50,35 @@ def test_a_good_item_that_closes_its_box_counts_once_and_a_reject_once(productio
     assert _state(UUID(task["id"])).boxes == [] and _board(client)[0] == {"checked": 2, "rejected": 1}
 
 
+def test_two_decisions_on_one_item_in_a_day_are_one_checked_item_and_the_found_reject_stays(production_api):  # noqa: F811
+    """Утром «Брак», мастер — «Доработка», днём «Годен»: проверено одно изделие, брак дня — одно. «На доработку» — не брак."""
+    client, _ = production_api
+    task = _task(client, OPERATOR, "today-5", (2, 1), launched=_etk_task(client, OPERATOR, "today-5", 3, False))
+    first, second = [item.id for item in _state(UUID(task["id"])).serials][:2]
+    _saved(lambda uow: holds._reject(uow, first))
+    assert _board(client)[0] == {"checked": 1, "rejected": 1}
+    _saved(lambda uow: (holds._dispose(uow, first, holds.DefectDisposition.REWORK), holds._back(uow, first), holds._good(uow, first)))
+    assert _board(client)[0] == {"checked": 1, "rejected": 1}
+    _saved(lambda uow: (holds._decide_item(uow, second, "rework", holds.ACTOR, holds.NOW), holds._back(uow, second), holds._good(uow, second)))
+    assert _board(client)[0] == {"checked": 2, "rejected": 1}
+
+
+def test_an_item_taken_as_is_dates_the_kb_and_its_box_by_the_masters_decision_and_is_not_checked_that_day(production_api, monkeypatch):  # noqa: F811
+    """Брак — вчера, «Использовать как есть» — сегодня: контролёр сегодня ничего не проверял, а приняты КБ и коробка — сегодня, одной датой."""
+    client, _ = production_api
+    task = _task(client, OPERATOR, "today-6", (1, 1), launched=_etk_task(client, OPERATOR, "today-6", 2, False))
+    first = _state(UUID(task["id"])).serials[0].id
+    with monkeypatch.context() as patch:
+        patch.setattr(holds, "NOW", NOW - timedelta(days=1))
+        _saved(lambda uow: holds._reject(uow, first))
+    before = _kb(client, task)
+    _saved(lambda uow: holds._dispose(uow, first, holds.DefectDisposition.USE_AS_IS))
+    today, last, [box] = _board(client)
+    assert today == {"checked": 0, "rejected": 0}
+    assert last[task["id"]] == box["inspected_at"] == (NOW - timedelta(hours=1)).isoformat()
+    assert (before["boxes_closed"], _kb(client, task)["boxes_closed"]) == (0, 1)
+
+
 def test_a_box_closed_by_the_check_two_days_later_moves_neither_the_counter_nor_the_date(production_api, monkeypatch):  # noqa: F811
     client, _ = production_api
     with monkeypatch.context() as patch:
@@ -52,9 +86,10 @@ def test_a_box_closed_by_the_check_two_days_later_moves_neither_the_counter_nor_
         task, task_id, _ids = _accepted_without_place(client, "today-2", False)
         _hand_in(client, task)
     app.dependency_overrides[shop_now] = lambda: NOW + timedelta(days=2)
-    before = _board(client)
+    before, closed = _board(client), _kb(client, task)["boxes_closed"]
     assert before[0] == {"checked": 0, "rejected": 0}
     assert _sweep(NOW + timedelta(days=2)).closed == 1 and _state(task_id).boxes == []
+    assert _kb(client, task)["boxes_closed"] == closed + 1   # открытое окно КБ узнаёт о закрытии по этому числу, а не по дате
     today, last, history = _board(client)
     assert (today, last) == before[:2] and last[task["id"]] == (NOW - timedelta(hours=1)).isoformat()
     assert {entry["inspected_at"] for entry in history} == {(NOW - timedelta(hours=1)).isoformat()} and len(history) == 2

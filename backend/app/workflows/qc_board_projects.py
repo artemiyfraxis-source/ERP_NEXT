@@ -24,7 +24,7 @@ from app.modules.production.baseline import moment
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import BoxInspectionRecord
 from app.modules.production.qc_pieces import BoxRejectCounts, box_reject_counts
-from app.modules.production.qc_items import QcReview, ReviewState, final_boxes, task_queue
+from app.modules.production.qc_items import QcReview, ReviewState, final_boxes, outcome_at, task_queue
 from app.modules.production.traceability import SerialStatus
 from app.shared.clock import shop_day, shop_midnight
 from app.shared.project_number import normalize_project_number
@@ -130,6 +130,7 @@ class KbFacts:
     handed_at: datetime | None = None
     last_accepted_at: datetime | None = None
     shop: int = 0   # брак цеха, ждущий решения, штук — отдельно от счётчиков КБ (Q11)
+    boxes_closed: int = 0   # принятых коробок КБ: меняется с каждым закрытием, и фоновым (дату приёмки оно не двигает)
     to_measure: int = 0   # из ждущих ОТК — без годного замера КСВН, которого требует ЭТК («Ждёт замера», «Ждёт подтверждения замера»)
 
 
@@ -145,6 +146,7 @@ def kb_row(facts: KbFacts) -> dict[str, Any]:
             "escalated": facts.escalated, "vswr_mode": facts.vswr_mode,
             "vswr_norm": facts.vswr_norm if facts.vswr_mode != "none" else None, "batch": facts.batch,
             "counts": dict(facts.counts), "shop": facts.shop, "to_measure": facts.to_measure, "last_accepted_at": _iso(facts.last_accepted_at),
+            "boxes_closed": facts.boxes_closed,
             "done": is_done(facts.counts)}
 
 
@@ -203,19 +205,22 @@ def decision_at(item: BoxInspectionRecord) -> datetime:
 
 def today_counts(now: datetime, reviews: Iterable[QcReview], inspections: Iterable[BoxInspectionRecord]) -> dict[str, int]:
     """Что контролёр решил за сегодняшнее число цеха (по времени цеха): изделие — один раз, по дате своего решения (решили
-    дважды — по последнему); коробка, принятая числом, — её штуки. Закрытие коробки с изделиями, решёнными по номерам, не решение
-    и ничего не прибавляет. «Брак» — брак изделия и брак в коробке, принятой числом."""
+    дважды — тоже один); коробка, принятая числом, — её штуки. Закрытие коробки с изделиями, решёнными по номерам, не решение
+    и ничего не прибавляет. «Брак» — изделия, которым сегодня поставили «Брак», каждое один раз, хоть его в тот же день переделали и
+    приняли, и брак в коробке, принятой числом; «На доработку» — не брак. Решение мастера по вчерашнему браку — не проверка."""
     today = shop_day(now)
     start, end = shop_midnight(today), shop_midnight(today + timedelta(days=1))
-    last: dict[UUID, QcReview] = {}
+    checked: set[UUID] = set()
+    bad: set[UUID] = set()
     for review in reviews:
         if review.state is ReviewState.OPEN or review.decided_at is None or not start <= moment(review.decided_at) < end:
             continue
-        if review.serial_id not in last or review.attempt > last[review.serial_id].attempt:
-            last[review.serial_id] = review
+        checked.add(review.serial_id)
+        if review.state is ReviewState.REJECTED:
+            bad.add(review.serial_id)
     boxes = [item for item in inspections if item.decided_at is None and start <= moment(item.inspected_at) < end]
-    return {"checked": len(last) + sum(item.accepted + item.rejected for item in boxes),
-            "rejected": sum(review.state is ReviewState.REJECTED for review in last.values()) + sum(item.rejected for item in boxes)}
+    return {"checked": len(checked) + sum(item.accepted + item.rejected for item in boxes),
+            "rejected": len(bad) + sum(item.rejected for item in boxes)}
 
 
 def history_rows(inspections: Iterable[BoxInspectionRecord]) -> list[dict[str, Any]]:
@@ -346,7 +351,7 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 finals = [r for r in queue.latest.values() if r.final and r.accepted_outcome]
                 # И приёмка коробкой (коробка R брака, принятая числом): у её штук попыток ОТК нет, а КБ принят недавно. Закрытие
                 # коробки с изделиями, решёнными по номерам, даты не двигает: их решения — выше.
-                last = _latest([*(r.disposed_at or r.decided_at for r in finals),
+                last = _latest([*(outcome_at(r) for r in finals),
                                 *(item.inspected_at for item in inspections_by_task.get(task_id, []) if item.accepted and item.decided_at is None)])
                 handed = handed or _latest(r.opened_at for r in reviews)
             if task_id in loaded.shipped:  # и изделия без заводского номера: их тоже отгрузили
@@ -356,7 +361,7 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 task=task, counts=counts, control=" · ".join(p for p in (rules.control_text(document), otk.board_text) if p),
                 escalated=otk.escalated, vswr_mode=(progress or {}).get("mode") or "none",
                 vswr_norm=(progress or {}).get("norm_vswr_max"), batch=batch, handed_at=handed, last_accepted_at=last,
-                shop=shop, to_measure=to_measure.get(task_id, 0))))
+                shop=shop, to_measure=to_measure.get(task_id, 0), boxes_closed=len(inspections_by_task.get(task_id, [])))))
         first = loaded.tasks[ids[0]] if ids else None
         if first is None:
             continue
