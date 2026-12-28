@@ -40,6 +40,13 @@ const open = async (canEdit = true) => {
   return screen.getByRole("dialog");
 };
 
+/** Ответ на вопрос «своё у КБ» держит или подменяет сам тест — по адресу, а не «следующим запросом»: окно ещё спрашивает
+ *  справочник заказчика своим эффектом, и тот может уйти уже после того, как поле показано. */
+const onKbCheck = (answer: () => Promise<Response>) => {
+  const rest = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation((input, init) => String(input).startsWith("/api/shipping/item-addressees?") ? answer() : rest(input, init));
+};
+
 describe("Данные отправки", () => {
   it("saves the recipient separately from the organization", async () => {
     await open();
@@ -148,7 +155,8 @@ describe("Данные отправки", () => {
   it("самовывоз проекта: до сохранения называет КБ, чьи адрес и перевозчик будут убраны; пока не знает — не сохраняет", async () => {
     await open();
     let answer: (value: Response) => void = () => undefined;
-    vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    const held = new Promise<Response>((resolve) => { answer = resolve; });
+    onKbCheck(() => held);
     fireEvent.change(screen.getByLabelText("Адрес доставки"), { target: { value: "Пермь" } });
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
     expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
@@ -162,7 +170,7 @@ describe("Данные отправки", () => {
 
   it("не смогли проверить КБ — предупреждает и сохранять даёт", async () => {
     await open();
-    vi.mocked(fetch).mockResolvedValueOnce(json({ detail: "нет" }, 500));
+    onKbCheck(async () => json({ detail: "нет" }, 500));
     fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
     expect(await screen.findByText(/Не удалось проверить доставку КБ/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Сохранить" })).toBeEnabled();

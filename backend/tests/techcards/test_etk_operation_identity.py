@@ -157,22 +157,26 @@ def test_save_api_rejects_shrink_before_label_without_changing_revision(project_
     _, _, document = legacy()
     created = client.post("/api/techcards/projects", json={
         "project": "708К.1", "item_index": "КБ1", "product_name": "Кабель", "source_calculation": "",
-    }).json()
-    base = f"/api/techcards/projects/{created['id']}"
+    })
+    assert created.status_code == 201, created.text
+    card = created.json()
+    base = f"/api/techcards/projects/{card['id']}"
     # The technologist accepted the document's warnings as they are: issuing is refused otherwise (RD9).
     accepted = [{"key": text, "text": text, "reason": "Проверено"} for text in document.get("warnings") or []]
-    built = client.put(f"{base}/etk", json={"version": created["version"],
+    built = client.put(f"{base}/etk", json={"version": card["version"],
                                             "document": {**document, "accepted_warnings": accepted}})
-    assert built.status_code == 200
+    assert built.status_code == 200, built.text
     issued = client.post(f"{base}/issue", json={"version": built.json()["version"]})
-    assert issued.status_code == 200
+    assert issued.status_code == 200, issued.text
     before = issued.json()
     route = deepcopy(document["route"])
     final = next(block for block in route["blocks"] if block["final"])
     final["ops"][0], final["ops"][1] = final["ops"][1], final["ops"][0]
     rejected = client.put(f"{base}/route", json={"version": before["version"], "route": route})
     assert rejected.status_code == 422 and "Наклейка этикеток" in rejected.json()["detail"]
-    after = client.get(base).json()
+    read = client.get(base)
+    assert read.status_code == 200, read.text
+    after = read.json()
     assert (after["version"], after["revision"], after["document"]["route"]) == (
         before["version"], before["revision"], before["document"]["route"])
 
