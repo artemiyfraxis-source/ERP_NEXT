@@ -159,7 +159,7 @@ def test_a_finished_task_still_waiting_for_the_box_is_checked(otk, monkeypatch):
     assert _sweep().closed == 1
 
 
-def test_a_run_is_bounded_goes_on_from_where_it_stopped_and_one_broken_task_stops_nobody(otk, monkeypatch):  # noqa: F811
+def test_a_run_is_bounded_goes_on_from_where_it_stopped_and_one_broken_task_stops_nobody(otk, monkeypatch, caplog):  # noqa: F811
     client, _sessions, _warehouse = otk
     made = []
     with monkeypatch.context() as patch:
@@ -173,11 +173,42 @@ def test_a_run_is_bounded_goes_on_from_where_it_stopped_and_one_broken_task_stop
     run = _sweep(limit=1)
     assert (run.closed, run.after) == (1, first) and _state(first).boxes == [] and len(_state(second).boxes) == 1
     real = qc_box_sweep.close_task
-    monkeypatch.setattr(qc_box_sweep, "close_task", lambda *_args: (_ for _ in ()).throw(RuntimeError("проект 591К")))
+    secret = "проект 591К"
+
+    def fails(*_args):
+        raise RuntimeError(secret)
+
+    monkeypatch.setattr(qc_box_sweep, "close_task", fails)
+    caplog.clear()
     broken = _sweep()
-    assert (broken.closed, broken.after, broken.errors) == (0, None, ("RuntimeError",))
+    assert (broken.closed, broken.after, broken.errors) == (0, None, ("RuntimeError",)) and _sweep().errors == ("RuntimeError",)
+    # Раз в сутки на задание, с местом ошибки и без её текста: в нём бывают имена.
+    [line] = [record.getMessage() for record in caplog.records if record.levelno == logging.ERROR]
+    assert str(second) in line and "ошибка RuntimeError" in line and "in fails" in line and "591К" not in line
     monkeypatch.setattr(qc_box_sweep, "close_task", real)
     assert _sweep(limit=1, after=first) == qc_box_sweep.SweepRun(1, second) and _state(second).boxes == []
+
+
+def test_a_run_stops_when_its_time_is_out_and_the_next_one_goes_on(monkeypatch):
+    """Чтение ЭТК полусотни заданий не держит общий цикл воркера: ~2 секунды, начатое задание доделано, дальше — с того же места."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    tasks, clock, seen = [holds.UUID(int=number) for number in range(1, 6)], [0.0], []
+    monkeypatch.setattr(qc_box_sweep, "candidates", lambda _session, after, limit: [item for item in tasks if after is None or item > after][:limit])
+
+    def slow(_uow, _techcards, task_id, _now):
+        seen.append(task_id)
+        clock[0] += 0.9
+        return 1
+
+    monkeypatch.setattr(qc_box_sweep, "close_task", slow)
+    factory = lambda: nullcontext(SimpleNamespace(session=SimpleNamespace(rollback=lambda: None)))  # noqa: E731
+    run = lambda after, **options: qc_box_sweep.sweep(factory, None, NOW, after=after, clock=lambda: clock[0], **options)  # noqa: E731
+    assert run(None) == qc_box_sweep.SweepRun(3, tasks[2])       # 0,9 + 0,9 + 0,9 с: четвёртое — уже не в этот раз
+    assert run(tasks[2]) == qc_box_sweep.SweepRun(2, None) and seen == tasks
+    clock[0], seen[:] = 0.0, []
+    assert run(None, seconds=0).after == tasks[0] and seen == tasks[:1]   # хотя бы одно задание проход делает всегда
 
 
 def test_the_worker_runs_the_check_every_five_minutes_and_the_switch_turns_it_off(otk, monkeypatch):  # noqa: F811
@@ -194,9 +225,8 @@ def test_the_worker_runs_the_check_every_five_minutes_and_the_switch_turns_it_of
     clock = [1000.0]
     monkeypatch.setattr(outbox_worker.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(qc_box_sweep, "qc_box_sweep_tick", tick)
-    assert (outbox_worker.run_qc_boxes(sessions), outbox_worker.run_qc_boxes(sessions)) == (2, 0)   # не чаще раза в 5 минут
-    clock[0] += outbox_worker.QC_BOXES_INTERVAL_SECONDS
-    assert outbox_worker.run_qc_boxes(sessions) == 2 and runs == [None, FIRST.id]                    # с того места, где остановилась
+    # Не успел за проход — продолжает на следующем круге воркера, с того же места; обошёл все — следующий обход через 5 минут.
+    assert [outbox_worker.run_qc_boxes(sessions) for _ in range(3)] == [2, 2, 0] and runs == [None, FIRST.id]
     beat = lambda: next(row for row in _rows(sessions, WorkerHeartbeatRow) if row.job_group == "qc_boxes")  # noqa: E731
     assert "qc_boxes" in JOB_GROUP_KEYS and "заданий с ошибкой: 1 (OperationalError)" in beat().error
     monkeypatch.setenv(qc_box_sweep.ENV_FLAG, "0")

@@ -521,7 +521,7 @@ def test_the_reworked_piece_accepted_before_its_hand_in_is_recorded_again_closes
         [last] = end.boxes
         refused = _return(client, last)
         assert refused.status_code == 422 and refused.json()["detail"].endswith(
-            "коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача; принятому без годного замера КСВН сначала нужен замер")
+            "коробку закроет проверка (раз в 5 минут), следующее «Годен» ОТК по этому заданию или следующая сдача; принятому без годного замера КСВН сначала нужен замер")
         return
     assert box["status"] == "Подтверждена" and end.boxes == [] and str(end.serials[1].current_box_id) == box["id"]
     assert (inspection.accepted, inspection.rejected, inspection.inspector_id) == (1, 0, ACTOR.id)

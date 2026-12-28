@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import date, datetime
 import logging
 import os
+import time
+import traceback
 from typing import Any
 from uuid import UUID
 
@@ -34,6 +36,7 @@ log = logging.getLogger(__name__)
 ENV_FLAG = "ERP_QC_BOX_SWEEP"
 CLOSED_BY_SWEEP = "закрыта проверкой"
 TASKS_PER_RUN = 50
+SECONDS_PER_RUN = 2.0   # цикл воркера общий: дольше проход других не держит, остальное — на следующем круге
 
 
 def enabled() -> bool:
@@ -42,7 +45,7 @@ def enabled() -> bool:
 
 @dataclass(frozen=True)
 class SweepRun:
-    """Итог прохода: закрыто коробок; с какого задания продолжать (None — с начала); ошибки по заданиям (виды, без имён)."""
+    """Итог прохода: закрыто коробок; с какого задания продолжать (None — обошли все); ошибки по заданиям (виды, без имён)."""
     closed: int = 0
     after: UUID | None = None
     errors: tuple[str, ...] = ()
@@ -75,14 +78,16 @@ def candidates(session: Session, after: UUID | None, limit: int) -> list[UUID]:
 _told: dict[tuple[UUID, str], date] = {}
 
 
-def _tell(task_id: UUID, what: str, now: datetime) -> None:
-    """Без проекта, КБ и заказчика: только id задания и вид причины."""
+def _tell(task_id: UUID, what: str, now: datetime, error: Exception | None = None) -> None:
+    """Без проекта, КБ и заказчика: id задания и вид причины; у ошибки — где она случилась. Текст ошибки не пишется: в нём бывают
+    имена и значения из базы."""
     today = now.date()
     for key in [key for key, day in _told.items() if day != today]:
         del _told[key]
     if (task_id, what) not in _told:
         _told[(task_id, what)] = today
-        log.warning("Проверка коробок ОТК: задание %s — %s; коробка остаётся открытой", task_id, what)
+        log.log(logging.WARNING if error is None else logging.ERROR, "Проверка коробок ОТК: задание %s — %s; коробка остаётся открытой%s",
+                task_id, what, "" if error is None else "\n" + "".join(traceback.format_tb(error.__traceback__)).rstrip())
 
 
 def close_task(uow_factory: Callable[[], Any], techcards_factory, task_id: UUID, now: datetime) -> int:
@@ -105,21 +110,27 @@ def close_task(uow_factory: Callable[[], Any], techcards_factory, task_id: UUID,
         return len(closed)
 
 
-def sweep(uow_factory: Callable[[], Any], techcards_factory, now: datetime, *, after: UUID | None = None, limit: int = TASKS_PER_RUN) -> SweepRun:
-    """Один проход: до `limit` заданий по порядку id после `after` — задания, которым закрываться рано, остальных не заслоняют."""
+def sweep(uow_factory: Callable[[], Any], techcards_factory, now: datetime, *, after: UUID | None = None, limit: int = TASKS_PER_RUN,
+          seconds: float = SECONDS_PER_RUN, clock: Callable[[], float] = time.perf_counter) -> SweepRun:
+    """Один проход: до `limit` заданий и не дольше `seconds` (начатое задание доделывается), по порядку id после `after` — задания,
+    которым закрываться рано, остальных не заслоняют."""
+    until = clock() + seconds
     with uow_factory() as uow:
         found = candidates(uow.session, after, limit)
         uow.session.rollback()
-    closed, errors = 0, []
+    closed, errors, last = 0, [], None
     for task_id in found:
+        if last is not None and clock() >= until:
+            break
+        last = task_id
         try:
             closed += close_task(uow_factory, techcards_factory, task_id, now)
         except Exception as error:  # noqa: BLE001 — одно задание не держит остальные; следующий проход попробует снова
             errors.append(type(error).__name__)
-            _tell(task_id, f"ошибка {type(error).__name__}", now)
+            _tell(task_id, f"ошибка {type(error).__name__}", now, error)
     if closed:
         log.info("Проверка коробок ОТК: закрыто %d", closed)
-    return SweepRun(closed, found[-1] if len(found) == limit else None, tuple(errors))
+    return SweepRun(closed, last if len(found) == limit or last != (found[-1] if found else None) else None, tuple(errors))
 
 
 def qc_box_sweep_tick(now: datetime, sessions: sessionmaker[Session], after: UUID | None = None) -> SweepRun:

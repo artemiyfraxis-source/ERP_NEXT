@@ -151,7 +151,7 @@ def test_an_unread_etk_is_named_in_the_refusal_and_the_next_hand_in_closes_the_b
     refused = _return(client, box)
     assert refused.status_code == 422 and refused.json()["detail"].endswith(
         "ОТК уже принял изделий: 1, а их коробки не закрыты. ЭТК задания не прочиталась (документ не разбирается): откройте техкарту задания "
-        "и проверьте её; коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача"), refused.json()
+        "и проверьте её; коробку закроет проверка (раз в 5 минут), следующее «Годен» ОТК по этому заданию или следующая сдача"), refused.json()
     defect = _defect(client, task)
     cancelled = _cancel(client, defect["hand_ins"][0], defect["version"])
     assert cancelled.status_code == 422 and "ЭТК задания не прочиталась (документ не разбирается)" in cancelled.json()["detail"]

@@ -102,7 +102,7 @@ _last_invoice_status = float("-inf")
 # qc_box_sweep.py; ERP_QC_BOX_SWEEP=0 turns it off). A box waits for a shipment, not for seconds.
 QC_BOXES_INTERVAL_SECONDS = 300.0
 _last_qc_boxes = float("-inf")
-_qc_boxes_after: UUID | None = None  # where the next run goes on when there are more tasks than one run takes
+_qc_boxes_after: UUID | None = None  # a run stops at 50 tasks or 2 s; the next loop pass goes on from here, not in 5 min
 # «Взять в работу» → name / manufacturer / country from the supplier's page (Guards.gs inWorkSideEffects_) run on their
 # own thread too, but on a short beat: the buyer is looking at the line while it fills, so the minute of the tail
 # group would be too slow, and a dead supplier site (15 s timeout) must not hold the outbox dispatch either.
@@ -334,18 +334,20 @@ def run_timers(sessions: sessionmaker[Session]) -> int:
 
 
 def run_qc_boxes(sessions: sessionmaker[Session]) -> int:
-    """The ОТК box check (workflows/qc_box_sweep.py), at most every QC_BOXES_INTERVAL_SECONDS. A task that failed is retried
-    on the next pass and marks the heartbeat; nothing is raised. Switched off, it still stamps the heartbeat."""
+    """The ОТК box check (workflows/qc_box_sweep.py), at most every QC_BOXES_INTERVAL_SECONDS. One run is short (SECONDS_PER_RUN):
+    what is left goes on in the next loop pass, after the other jobs and messages. A task that failed is retried on the next
+    round and marks the heartbeat; nothing is raised. Switched off, it still stamps the heartbeat."""
     global _last_qc_boxes, _qc_boxes_after
-    if time.monotonic() - _last_qc_boxes < QC_BOXES_INTERVAL_SECONDS:
+    if _qc_boxes_after is None and time.monotonic() - _last_qc_boxes < QC_BOXES_INTERVAL_SECONDS:
         return 0
     _last_qc_boxes = time.monotonic()
     with _GroupRun(sessions, "qc_boxes") as run:
+        after, _qc_boxes_after = _qc_boxes_after, None  # a crash starts the next round from the beginning, in 5 min
         if not qc_box_sweep.enabled():
             run.warned("qc boxes", f"выключена ({qc_box_sweep.ENV_FLAG}=0)")
             return 0
         try:
-            result = qc_box_sweep.qc_box_sweep_tick(shop_now(), sessions, _qc_boxes_after)
+            result = qc_box_sweep.qc_box_sweep_tick(shop_now(), sessions, after)
         except Exception as error:  # noqa: BLE001 — one broken job must not stop the worker
             logging.exception("ОТК box check failed; retrying next pass")
             run.failed("qc boxes", error)
