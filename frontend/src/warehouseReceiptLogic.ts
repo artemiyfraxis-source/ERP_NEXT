@@ -826,7 +826,7 @@ export const colorRefusal = (text: string): boolean => COLOR_ASK.test(text);
 /** Such a refusal on the row: the document's own name comes back, the row asks for a look. */
 export const doubtColor = (line: ReceiptLine, why: string): ReceiptLine =>
   applyWire({ ...line, error: "", problem: undefined }, {
-    name: "", source: "document", doubt: why.replace(COLOR_ASK, ""), said: why.startsWith("Цвет по ") ? why.split(",")[0] : "" });
+    name: "", source: "document", doubt: why.replace(COLOR_ASK, ""), said: why.startsWith("Цвет по ") ? why.split(", в наименовании")[0] : "" });
 
 /** «Верно»: the storekeeper looked at the name, it stays as it is. */
 export function confirmColor(line: ReceiptLine): ReceiptLine {
