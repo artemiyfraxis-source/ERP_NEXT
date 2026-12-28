@@ -367,8 +367,9 @@ export function endJoined(S: Pick<GenState, "splices" | "tails">, idx: number, u
 export type WiringGaps = {
   /** Провода без контакта на всех разъёмах: строка «Кабели», номера, как на схеме («1.2»), и марка. */
   loose: Array<{ idx: number; nums: string[]; name: string }>;
-  /** Концы с обжимом по `per` проводов в терминал, где в терминале один провод: контакты; пусто — номеров контактов нет, `wires` проводов на `per` не делятся. */
-  singles: Array<{ epId: string; end: string; conn: string; per: number; wires: number; contacts: number[] }>;
+  /** Концы с обжимом по `per` проводов в терминал, где в терминале один провод: контакты; пусто — номеров контактов нет, `wires` проводов на `per` не делятся. `paired` — в скольких
+   *  контактах того же разъёма проводов два и больше: двойным нужен не весь разъём. */
+  singles: Array<{ epId: string; end: string; conn: string; per: number; wires: number; contacts: number[]; paired?: number }>;
 };
 
 export type GenState = {
@@ -2123,7 +2124,8 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       // Контакт назван не у всех проводов: кто из них второй в контакте — неизвестно, известно только число.
       if (named.length < wires) return ep.double && wires % per === 1 ? [{ ...head, contacts: [] }] : [];
       const contacts = [...new Set(named)].filter((pin) => (ep.double || doubled.includes(pin)) && named.filter((p) => p === pin).length === 1).sort((a, b) => a - b);
-      return contacts.length ? [{ ...head, contacts }] : [];
+      const paired = ep.double ? new Set(named).size - contacts.length : 0;
+      return contacts.length ? [{ ...head, contacts, ...(paired ? { paired } : {}) }] : [];
     });
     return { loose: pinned ? loose : [], singles };
   }

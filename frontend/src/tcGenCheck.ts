@@ -84,9 +84,11 @@ export function wiringWarnings(gaps: WiringGaps, firstEnd?: string): Array<{ tex
     ...(count ? [{ text: checkId(`${NOT_CONNECTED[count > 1 ? 1 : 0]}: ${rows.join("; ")} — на схеме нет контакта ни на одном разъёме`), ...(firstEnd ? { id: firstEnd } : {}) }] : []),
     ...gaps.singles.map((end) => {
       const title = `${end.per > 2 ? `Групповой обжим по ${end.per}` : "Двойной обжим"} ${WITH_ONE_WIRE}`;
+      // Два провода только в части контактов: отметка на весь разъём лишняя — двойным отмечают сам контакт на схеме (так — только по два).
+      const mark = end.paired && end.per === 2 ? ` или отметьте двойным только ${end.paired > 1 ? "нужные контакты" : "нужный контакт"} на схеме` : "";
       const where = `${end.end}${end.conn ? ` (${end.conn.slice(0, 60)})` : ""}`;
       return { id: end.epId, text: checkId(`${title}: ${end.contacts.length
-        ? `${where}, ${end.contacts.length > 1 ? "контакты" : "контакт"} ${listed(end.contacts)} — подключите второй провод или снимите ${end.per > 2 ? "групповой" : "двойной"} обжим`
+        ? `${where}, ${end.contacts.length > 1 ? "контакты" : "контакт"} ${listed(end.contacts)} — подключите второй провод${mark ? "," : " или"} снимите ${end.per > 2 ? "групповой" : "двойной"} обжим${mark}`
         : `${where} — проводов ${end.wires}, по ${end.per} в терминал: в одном терминале останется один провод`}`) };
     }),
   ];

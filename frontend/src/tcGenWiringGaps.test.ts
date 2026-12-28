@@ -2,10 +2,10 @@
 import { describe, expect, it } from "vitest";
 import golden from "./fixtures/gen713k4Rev17.json";
 import { restoreFromSnapshot, snapshotFromConfig } from "./genBuildState";
-import { doublePin } from "./pinoutCheck";
+import { doublePin, syncRoutes } from "./pinoutCheck";
 import { acceptedEntries, checkId, collectChecks, openDocumentWarnings, splitFormWarnings, wiringWarnings } from "./tcGenCheck";
 import { D663, harness663, harness663Wrap, harness708k5, harnessKb14 } from "./tcGenComplex663.fixture";
-import { cableRecFromFields, initState, makeGen, switchGenTab, updateEndpoint, updateWire, type Comp, type GenData, type GenState, type TerRec } from "./tcGenLogic";
+import { addEndpoint, cableRecFromFields, initState, makeGen, switchGenTab, updateEndpoint, updateWire, type Comp, type GenData, type GenState, type TerRec } from "./tcGenLogic";
 import { pickData, pickHarness } from "./tcGenOpsPick.fixture";
 import { D as REAL, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
 import { setTail } from "./tcGenSplices";
@@ -63,6 +63,39 @@ describe("провод схемы никуда не идёт", () => {
   });
 });
 
+describe("«Сложная сборка»: несколько разъёмов на стороне, контакты уже заданы", () => {
+  const conns: Comp[] = [{ id: "rj", type: "Соед", name: "Вилка RJ45 8P8C", art: "RJ45", qty: 2 }, { id: "xt", type: "Соед", name: "Колодка VH 2", art: "VHR-2", qty: 2 }];
+  const dataOf = (last: string[]): GenData => ({ ...FOUR, components: [wire("r", "UL1007 20 AWG красный"), wire("k", "UL1007 20 AWG чёрный"), ...last.map((name, i) => wire(`x${i}`, name)), ...parts, ...conns] });
+  /** А1–Б1 разведены («r» и «k»); вторые разъёмы (А2, Б2) и остальные провода — без контактов. */
+  function harnessOf(data: GenData, connId: string): GenState {
+    let S = switchGenTab(made(data, { r: "1", k: "2" }, { r: "1", k: "2" }), "complex");
+    for (const side of ["A", "B"] as const) { S = addEndpoint(S, side); S = updateEndpoint(data, S, S.endpoints[S.endpoints.length - 1].id, { connId, termId: "ta", termAuto: false }); }
+    return syncRoutes(data, S);
+  }
+
+  it.each([
+    ["RJ", "rj", ["UL1007 22 AWG белый", "UL1007 22 AWG синий"], "Провода не подключены: № 3 UL1007 22 AWG белый; № 4 UL1007 22 AWG синий"],
+    ["один провод", "xt", ["UL1007 22 AWG белый"], "Провод не подключён: № 3 UL1007 22 AWG белый"],
+    ["силовая пара", "xt", ["НВ4 1,5 красный", "НВ4 1,5 чёрный"], "Провода не подключены: № 3 НВ4 1,5 красный; № 4 НВ4 1,5 чёрный"],
+  ])("%s: провод без контакта карта ни к одному разъёму не ведёт — строка есть и верна", (_name, connId, names, start) => {
+    const data = dataOf(names), S = harnessOf(data, connId), gen = makeGen(data, S);
+    expect(S.endpoints).toHaveLength(4);
+    expect(warned(data, S)).toEqual([`${start} — на схеме нет контакта ни на одном разъёме`]);
+    // Правда карты: `syncRoutes` оставил разъёму только провода с контактом — ни опрессовка, ни монтаж этих проводов не получают.
+    const own = S.wires.filter((w) => w.compId.startsWith("x")).map((w) => w.idx);
+    expect(S.endpoints.flatMap((ep) => gen.routedWireIdxs_(ep)).filter((idx) => own.includes(idx))).toEqual([]);
+    const ends = (gen.buildConfig().ops as Array<{ type: string; wires?: Array<{ art: string }> }>).filter((op) => op.type === "prsTerm" || op.type === "insTerm");
+    expect(ends.length).toBeGreaterThan(0);
+    expect(ends.flatMap((op) => (op.wires || []).map((w) => w.art)).filter((art) => names.includes(art))).toEqual([]);
+  });
+
+  it("контакт на втором разъёме задан — строки нет", () => {
+    const data = dataOf(["UL1007 22 AWG белый"]), S = harnessOf(data, "xt"), idx = S.wires.find((w) => w.compId === "x0")!.idx;
+    const second = S.endpoints.filter((ep) => ep.side === "A")[1].id;
+    expect(warned(data, syncRoutes(data, updateEndpoint(data, S, second, { pins: { [idx]: "1" } })))).toEqual([]);
+  });
+});
+
 describe("двойной обжим с одним проводом", () => {
   it("второй провод без контакта: контакт назван, сборка прежняя", () => {
     const S = made(ONE, { w: "1" }, { w: "1" }, { double: true }, 2);
@@ -93,6 +126,17 @@ describe("двойной обжим с одним проводом", () => {
     expect(warned(ONE, made(ONE, {}, {}, { double: true }, 3))).toEqual(["Двойной обжим с одним проводом: А1 (PHR-4) — проводов 3, по 2 в терминал: в одном терминале останется один провод"]);
     const S = switchGenTab(made(FOUR, { r: "1", k: "1", w: "1", g: "2" }, SPLIT, { double: true, perTerm: 3 }), "complex");
     expect(warned(FOUR, S)).toEqual(["Групповой обжим по 3 с одним проводом: А1 (PHR-4), контакт 2 — подключите второй провод или снимите групповой обжим"]);
+  });
+
+  it("два провода только в одном контакте разъёма — совет называет и отметку контакта на схеме", () => {
+    const S = made(FOUR, { r: "1", k: "1", w: "2", g: "3" }, SPLIT, { double: true });
+    const [text] = warned(FOUR, S);
+    expect(text).toBe("Двойной обжим с одним проводом: А1 (PHR-4), контакты 2, 3 — подключите второй провод, снимите двойной обжим или отметьте двойным только нужный контакт на схеме");
+    expect(collectChecks({ wiring: [{ text }] })[0].title).toBe("Двойной обжим с одним проводом");
+    // Совет выполним: отметка на контакте вместо всего разъёма — и строки нет.
+    const marked = updateEndpoint(FOUR, S, "a1", { double: false, doublePins: [1] });
+    expect(makeGen(FOUR, marked).epDoublePins_(marked.endpoints.find((ep) => ep.id === "a1")!)).toEqual([1]);
+    expect(warned(FOUR, marked)).toEqual([]);
   });
 
   it("контакт назван не у всех проводов — о том, кто второй, строка не гадает", () => {
