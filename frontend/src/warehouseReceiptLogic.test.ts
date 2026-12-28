@@ -653,3 +653,14 @@ it("the document's name put into the row is no edit of a person: the row is stil
   const other = applyHints(hinted, { info: { name: "Корпус XH", series: "", item_type: "", source: "справочник" }, wire: null });
   expect(other).toMatchObject({ name: "Корпус XH", color_doubt: undefined, auto: ["name"] });
 });
+
+it("a tube of another colour than the last lot keeps the document's name; the row is ready, nothing is asked", () => {
+  const read = { ...emptyLine(), article: "ТУТ 3/1,5", name: "Трубка 3/1,5", upd_name: "Трубка ТУТ 3/1,5 белая", model: ["name" as const] };
+  const lot = { series: "", item_type: "Термоусадка", unit: "м", manufacturer: "", name: "Трубка ТУТ 3/1,5 черная" };
+  const first = fillFromLot(read, lot);
+  expect(first.name).toBe("Трубка 3/1,5"); // a name with a colour waits for the server
+  const answered = applyHints(first, { info: { name: "", series: "", item_type: "Термоусадка", unit: "м", source: "партия" },
+    wire: { name: read.upd_name, source: "document", doubt: "", said: "Цвет по УПД: белый" } });
+  expect(answered).toMatchObject({ name: read.upd_name, color_doubt: undefined });
+  expect(answered.auto).not.toContain("name");
+});

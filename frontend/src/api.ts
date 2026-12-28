@@ -772,7 +772,7 @@ export interface WarehouseArticleHints {
   info: WarehouseArticleInfo | null;
   places?: string[];
   expected?: { order_number: string; supplier: string } | null;
-  /** a hookup wire named by its colour: `source` document — no name was taken, the row keeps the УПД's own; `doubt` — why
+  /** the name by the colour of the document (a hookup wire; any item the last lot of another colour would name): `source` document — no name was taken, the row keeps the УПД's own; `doubt` — why
    *  its colour is not known; `said` — «Цвет по УПД: чёрный». Null or absent (an old server) — the usual name */
   wire?: { name: string; source: "ref" | "stock" | "document"; doubt: string; said?: string } | null;
 }

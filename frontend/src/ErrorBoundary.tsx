@@ -94,7 +94,11 @@ export function watchStaleBuild(target: Window = window): () => void {
   return () => target.removeEventListener("vite:preloadError", listener);
 }
 
-type Props = { children: ReactNode; resetKey?: string };
+type Props = { children: ReactNode; resetKey?: string;
+  /** The message stands inside this (a window's own frame). */
+  frame?: (content: ReactNode) => ReactNode;
+  /** A part of a screen (lazySection `LazyPart`): never reloads the page by itself — what was typed around it stays. */
+  keepPage?: boolean };
 type State = { error: unknown; at: Date | null; build: ServerBuild | null; unsent: boolean };
 const NO_ERROR: State = { error: null, at: null, build: null, unsent: false };
 const UNSENT_TEXT = "Есть неотправленный ввод: при обновлении страницы он может пропасть. Сначала вернитесь в тот раздел и сохраните его.";
@@ -134,7 +138,7 @@ export class SectionErrorBoundary extends Component<Props, State> {
       if (!this.alive || this.state.error !== error) return;
       const unsent = hasUnsentDrafts();
       this.setState({ build, unsent });
-      if (build !== "down" && !unsent) reloadOnceForStaleBuild();
+      if (build !== "down" && !unsent && !this.props.keepPage) reloadOnceForStaleBuild();
     });
   }
 
@@ -145,24 +149,27 @@ export class SectionErrorBoundary extends Component<Props, State> {
   render() {
     const { error, at, build, unsent } = this.state;
     if (!error) return this.props.children;
+    const frame = this.props.frame ?? ((content: ReactNode) => content);
+    // Inside a window the frame brings its own margins: `.page` is for a section.
+    const box = this.props.frame ? "section-error" : "page section-error";
     if (isChunkLoadError(error)) {
-      return (
-        <section className="page section-error">
+      return frame(
+        <section className={box}>
           {/* Until the server answers: the reason is not yet known. */}
           {build ? <p className="error-banner" role="alert">{CHUNK_TEXT[build]}</p> : <p className="empty">Загрузка…</p>}
           {unsent && <p className="warning-inline" role="alert">{UNSENT_TEXT}</p>}
           <button type="button" className={unsent ? "secondary" : "primary"} onClick={() => window.location.reload()}>Обновить страницу</button>
-        </section>
+        </section>,
       );
     }
     // A bug in the section: a reload would crash again — the technical department needs the time to find it in the log.
-    return (
-      <section className="page section-error">
+    return frame(
+      <section className={box}>
         <p className="error-banner" role="alert">
           Раздел не открылся из-за ошибки. Сообщите в техотдел{at ? ` — время ошибки ${stamp(at)}` : ""}.
         </p>
         <button type="button" className="secondary" onClick={() => window.location.reload()}>Обновить страницу</button>
-      </section>
+      </section>,
     );
   }
 }

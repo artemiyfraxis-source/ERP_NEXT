@@ -1,3 +1,4 @@
+import { FOCUS_OF, type FocusField } from "./intakeFocus";
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { shippingApi, type ShipmentLine } from "./api";
 import { ActState, OtkFactsText } from "./IntakeOtk";
@@ -39,9 +40,6 @@ import { useConfirm } from "./useConfirm";
 
 const dash = <span className="muted">—</span>;
 const UPD_WORDS = ["тип УПД", "№ УПД", "файл УПД", "разрешение на отгрузку без УПД"];
-/** Что в окне открыть сразу: подпись поля, у которого стоит карандаш, или «file» — выбор файла УПД. */
-export type FocusField = string;
-export const FOCUS_OF: Partial<Record<ActionId, FocusField>> = { "enter-upd": "УПД", "enter-upd-number": "№ УПД", "enter-upd-file": "file", "enter-track": "Трек" };
 /** Куда ведёт главная кнопка карточки в окне: «Заполнить данные…» — на первое пустое поле. */
 export function focusOf(action: CardAction, shipment: DispatchShipment | undefined): FocusField | null {
   return FOCUS_OF[action.id] ?? (action.id === "fill" && shipment ? firstGapField(shipment) : null);
@@ -313,7 +311,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const printed = (document: string, error: string, press: number) => { const key = `print-${document}:${about.id}`; if (error) outcomes.tell(key, about, { error }, press); else outcomes.drop(key, press); };
   const edited = (next: DispatchShipment) => { outcomes.begin(); onShipment(next); };
   /** Перевыпуск и откат уводят от полей: несохранённую правку сначала спрашиваем. */
-  const openRare = (next: Rare) => (next === "reissue" || next === "rollback" || next === "history" || rare === "history" ? leave(() => setRare(next), shipment?.id) : setRare(next));
+  const openRare = (next: Rare) => (next === "reissue" || next === "rollback" || next === "history" || rare === "history" ? leave(() => setRare(next), shipment?.id ?? "") : setRare(next));
   const [history, setHistory] = useState({ dirty: false, busy: false });
   useUnsavedGuard(rare === "history" && history.dirty, "Исправление истории", shipment?.id);
   const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.started.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
@@ -328,7 +326,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   useEffect(() => { if (focus) focusField(focus); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const notUpd = useNotClosed(shipment);  // уехала со всеми данными, но файл — не УПД: причина стоит, пока его не заменят
   const [leave, leaveWindow] = useLeaveAsk();
-  const guardedClose = () => { if (!(rare === "history" && history.busy)) leave(close, shipment?.id); };
+  const guardedClose = () => { if (!(rare === "history" && history.busy)) leave(close, shipment?.id ?? ""); };
   const banners = (more: string[] = []) => <OutcomeLines outcomes={outcomes} own={about.id} more={more} reads={reads} />;
 
   const bulk = takeable.filter((kb) => chosen.has(kb.item_index));
@@ -373,13 +371,13 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const corrections = shipment ? shipment.corrections : correctionsOfActs(card.kbs);
   const undoing = canFix ? corrections?.find((note) => note.id === undoingId) : undefined;
   const fixed = (message: string) => { setFixing(null); setUndoingId(""); void mutate("item-fix", async () => null, message); };
-  const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id);
+  const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id ?? "");
   const fixWindows = <>
     {confirmWindow}
     {fixing && <ItemCorrectionWindow {...fixing} shipmentId={shipment?.id} stageOf={stageOf} close={() => setFixing(null)} onDone={fixed} />}
     {undoing && <UndoCorrectionWindow note={undoing} close={() => setUndoingId("")} onDone={fixed} onStale={onReload} />}
   </>;
-  const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id) : undefined}
+  const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id ?? "") : undefined}
     hint={past ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />;
 
   if (!shipment) {
@@ -533,3 +531,5 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     {foot}
   </section></div></PageWindow></FieldScope.Provider>;
 }
+
+export { FOCUS_OF, type FocusField };

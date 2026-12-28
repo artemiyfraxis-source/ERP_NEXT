@@ -67,16 +67,27 @@ export const applyUpdAnswer = (shipment: Pick<Shipment, "id" | "version">, answe
     invoice_number: (answer.recognised.invoice_number ?? "").trim(), number, ...(edo ? { edo } : {}),
   });
 
+/** Страницы, которая ждала чтения, больше нет: сервер не спрашиваем и в отправку не пишем. */
+export class ReadingDropped extends Error {}
+/** Пауза между вопросами «прочитали?». Таймер — у страницы (`signal`): ушли с неё — его нет, и дальше ничего не делается. */
+export const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal?.aborted) { reject(new ReadingDropped()); return; }
+  const drop = () => { clearTimeout(timer); reject(new ReadingDropped()); };
+  const timer = setTimeout(() => { signal?.removeEventListener("abort", drop); resolve(); }, ms);
+  signal?.addEventListener("abort", drop, { once: true });
+});
+
 /** Файл УПД → распознавание (очередь отправки, как у «Файл…» окна отправки) → ответ; ждёт до 4 минут. */
-export async function readUpdFile(shipmentId: string, file: File, signal?: { stopped: boolean }): Promise<WarehouseReceiptScan> {
+export async function readUpdFile(shipmentId: string, file: File, signal?: AbortSignal): Promise<WarehouseReceiptScan> {
   const api = shippingApi.updScan(shipmentId);
   let job = await api.scanFile(file);
   const deadline = Date.now() + 240_000;
   for (;;) {
+    if (signal?.aborted) throw new ReadingDropped();
     if (job.result) return job.result;
     if (job.status === "failed") throw new Error(job.error || "Не удалось распознать УПД");
-    if (signal?.stopped || Date.now() >= deadline) throw new Error("УПД не распознан вовремя");
-    await new Promise((resolve) => window.setTimeout(resolve, 1500));
+    if (Date.now() >= deadline) throw new Error("УПД не распознан вовремя");
+    await pause(1500, signal);
     job = await api.scanJob(job.id);
   }
 }
@@ -84,18 +95,34 @@ export async function readUpdFile(shipmentId: string, file: File, signal?: { sto
 export interface AttachedUpd { shipment: Shipment; recognised: boolean; number: string; date: string; fresh: boolean;
   /** Среди листов — не УПД: файл приложен, № и дату сервер не внёс — его словами, почему. */
   remark?: string }
+/** Прочитанное после того, как окно, из которого загрузили, закрыли: вносит страница — поверх нынешней отправки и со своими вопросами. */
+export interface LateUpd {
+  lay: (answer: WarehouseReceiptScan, edo: boolean) => Promise<AttachedUpd>;
+  /** Не прочиталось: файл прикладывается, № и дата остаются «внести». */
+  keep: (file: { name: string; type: string; base64: string }) => Promise<Shipment>;
+}
+/** Хозяин чтения (`updReadings.tsx`): `takeOver` — окна уже нет, дальше ведёт страница; `null` — окно на месте, всё как без неё.
+ *  `read` — прочитано: дальше что бы ни случилось, второй раз не читаем. */
+export interface ReadingOwner { signal: AbortSignal; takeOver: () => LateUpd | null; read?: (answer: WarehouseReceiptScan, edo: boolean) => void }
 /** Среди листов документа есть не УПД (`foreign` ответа чтения): № и даты из него не будет, спрашивать о них не о чем. */
 export const hasForeign = (answer: WarehouseReceiptScan) => Boolean((answer as { foreign?: unknown }).foreign);
 /** «Загрузить» файл УПД: читаем, вносим файл, № и дату одним запросом. Другой уже внесённый № молча не затирается:
  *  `ask(внесённый, найденный)` — «заменить?» (сервер при гонке тоже отвечает конфликтом). Не прочиталось — файл всё равно
  *  прикладывается, № и дата остаются «внести». */
-export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed: string, found: string) => boolean | Promise<boolean>): Promise<AttachedUpd> {
+export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed: string, found: string) => boolean | Promise<boolean>, owner?: ReadingOwner): Promise<AttachedUpd> {
   let answer: WarehouseReceiptScan;
-  try { answer = await readUpdFile(shipment.id, file); }
-  catch {
-    const kept = (await shippingApi.uploadUpd(shipment.id, shipment.version, await readDataUrl(file))).shipment;
+  try { answer = await readUpdFile(shipment.id, file, owner?.signal); }
+  catch (reason) {
+    if (reason instanceof ReadingDropped) throw reason;
+    const data = await readDataUrl(file);
+    if (owner?.signal.aborted) throw new ReadingDropped();
+    const late = owner?.takeOver();
+    const kept = late ? await late.keep(data) : (await shippingApi.uploadUpd(shipment.id, shipment.version, data)).shipment;
     return { shipment: kept, recognised: false, number: "", date: "", fresh: false };
   }
+  owner?.read?.(answer, isEdoFile(file) || shipment.upd_type === "ЭДО");
+  const late = owner?.takeOver();
+  if (late) return late.lay(answer, isEdoFile(file) || shipment.upd_type === "ЭДО");
   const found = (answer.recognised.upd_number ?? "").trim();
   const typed = shipment.upd_number.trim();
   let number: "replace" | "keep" = hasForeign(answer) || found && typed && typed !== found && !await ask(typed, found) ? "keep" : "replace";

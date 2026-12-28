@@ -1074,7 +1074,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       let accepted = 0;
       // the wires whose colour needs a look: they never stop the others, the note names them
       const look = row === null ? snapshot.flatMap((line, index) => (line.color_doubt && !line.accepted ? [index] : [])) : [];
-      const lookNote = () => (look.length ? `Проверьте цвет провода: ${look.length > 1 ? "строки" : "строка"} ${[...look].sort((a, b) => a - b).map((at) => at + 1).join(", ")}` : "");
+      const lookNote = () => (look.length ? `Проверьте цвет: ${look.length > 1 ? "строки" : "строка"} ${[...look].sort((a, b) => a - b).map((at) => at + 1).join(", ")}` : "");
       try {
         // the window took over another delivery since the click: the storekeeper presses «Принять» again
         if (epoch.current !== queuedAt) return;

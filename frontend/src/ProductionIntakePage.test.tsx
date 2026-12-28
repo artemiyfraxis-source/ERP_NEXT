@@ -1113,3 +1113,142 @@ describe("карточка отправки с любого вида и итог
     expect(await screen.findByText(/^PL сформирован/)).toBeInTheDocument();
   });
 });
+
+describe("файл УПД читается дольше, чем открыто окно: хозяин чтения — страница", () => {
+  const pdf = new File(["%PDF"], "upd.pdf", { type: "application/pdf" });
+  /** Чтение кончается, когда скажут; отправка на сервере — со своей нынешней версией. */
+  const slowReading = () => {
+    let ready = false;
+    const now = shipment({ version: 9, upd_type: "БУМАГА" });
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input);
+      const upload = url.endsWith("/upd-scan/file");
+      const answer = upload ? (calls.push({ url, method: "POST", body: undefined }), json({})) : await plain(input, init);  // тело загрузки — форма, а не JSON
+      if (upload || url.includes("/upd-scan/jobs/")) return json(ready ? { id: "j", status: "done", result: { scan_file: "scan.pdf", recognised: { upd_number: "498", upd_date: "2026-11-08", invoice_number: "" } } } : { id: "j", status: "recognising", error: "" });
+      if (url.startsWith("/api/shipping/shipments?shipment=")) return json({ shipments: [now] });
+      if (url.endsWith("/upd-scan/apply")) return json({ status: "applied", invoice: "", shipment: { ...now, version: 10, upd_number: "498", upd_url: "/f/1" } });
+      return answer;
+    });
+    return () => { ready = true; };
+  };
+  const applied = () => calls.filter((call) => call.url.endsWith("/upd-scan/apply"));
+  const reading = () => calls.some((call) => call.url.endsWith("/upd-scan/file"));
+
+  it("загрузили в карточке и закрыли её: итог — строкой на доске, один раз; № внесён поверх нынешней версии", async () => {
+    shipments = [shipment({ upd_type: "БУМАГА", missing_ship: ["№ УПД", "файл УПД"], missing_ship_codes: ["upd_number", "upd_file"] })];
+    const finish = slowReading();
+    await load(both);
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Открыть/ }));
+    const dialog = await screen.findByRole("dialog", { name: /Карточка/ });
+    fireEvent.change(within(dialog).getByLabelText(/^Файл УПД/), { target: { files: [pdf] } });
+    await waitFor(() => expect(reading()).toBe(true));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.queryByRole("dialog")).toBeNull();  // закрыть карточку чтение не мешает
+    finish();
+    expect(await screen.findByText(/УПД № 498 внесён из файла/, undefined, { timeout: 4000 })).toHaveClass("success-banner");
+    expect(applied()).toHaveLength(1);
+    expect(applied()[0].body).toMatchObject({ version: 9, seen: { upd_number: "" } });
+    expect(screen.getAllByText(/УПД № 498 внесён из файла/)).toHaveLength(1);
+  });
+
+  it("загрузили в «Отправках» и ушли на «Доску»: итог — на странице; вернулись раньше — ячейка всё ещё «Распознаём…»", async () => {
+    shipments = [shipment({ upd_type: "БУМАГА", missing_ship: ["файл УПД"], missing_ship_codes: ["upd_file"] })];
+    const finish = slowReading();
+    await load(both);
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    fireEvent.change(await screen.findByLabelText(/^Файл: Файл УПД/), { target: { files: [pdf] } });
+    await waitFor(() => expect(reading()).toBe(true));
+    fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    const cell = document.querySelector<HTMLElement>('td[data-key="upd_url"]')!;
+    expect(within(cell).getByRole("button")).toBeDisabled();
+    expect(cell).toHaveTextContent("Распознаём…");
+    fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+    finish();
+    expect(await screen.findByText(/УПД № 498 внесён из файла/, undefined, { timeout: 4000 })).toBeInTheDocument();
+    expect(applied()).toHaveLength(1);
+  });
+
+  /** Загрузили файл в «Отправках» и вернулись на «Доску»: он читается дальше. */
+  const readOn = async (pl: string) => {
+    fireEvent.click(screen.getByRole("tab", { name: "Отправки" }));
+    fireEvent.change(await screen.findByLabelText(new RegExp(`^Файл: Файл УПД .*${pl}$`)), { target: { files: [pdf] } });
+    await waitFor(() => expect(reading()).toBe(true));
+    fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+  };
+  const own = (over: Record<string, unknown>) => shipment({ upd_type: "БУМАГА", missing_ship: ["файл УПД"], missing_ship_codes: ["upd_file"], ...over });
+
+  it("над карточкой проекта окно упаковки, а файл другой отправки читается: PL открывается без вопроса о несохранённом", async () => {
+    intakeRows = [row({ project: "591К.3", customer: "Заказчик", item_index: "КБ1", name: "Жгут", needed: "10", launched: "10", delivered: "10", accepted: "10", packed: "2", remaining: "0", stage: "Принято складом", project_stage: "Принято складом",
+      good_id: "g1", good_version: 1, pack_permission_remaining: "5", pack_allowed: true })];
+    shipments = [own({}), shipment({ id: "s2", pl_number: "PL591К.3-2", dn_number: "DN591К.3-2", lines: [line({ id: "l2", project: "591К.3", item_index: "КБ1" })] })];
+    slowReading();
+    await load(both);
+    await readOn("PL828К\\.-1");
+    fireEvent.click(within(cardsIn("Принято")[0]).getByRole("button", { name: /^Открыть 591К\.3/ }));
+    const under = await screen.findByRole("dialog", { name: /^Карточка 591К\.3/ });
+    fireEvent.click(within(under).getByRole("button", { name: /^Упаковать/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Открыть 591К\.3 · КБ1 · PL591К\.3-2/ }));
+    expect(await screen.findByRole("dialog", { name: /^Карточка 591К\.3 · КБ1 · PL591К\.3-2/ })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: /уйти\?|Несохранённые/ })).toBeNull();
+  });
+
+  it("отказ позднего чтения назван «Загрузить УПД», а «Внести ещё раз» стоит на странице под чужой карточкой и в своей", async () => {
+    shipments = [own({})];
+    const finish = slowReading();
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    let offline = true;
+    vi.mocked(fetch).mockImplementation(async (input, init) => { if (offline && String(input).startsWith("/api/shipping/shipments?shipment=")) throw new TypeError("Failed to fetch"); return plain(input, init); });
+    await load(both);
+    await readOn("PL828К\\.-1");
+    finish();
+    const again = await screen.findByRole("button", { name: "Внести ещё раз" }, { timeout: 4000 });
+    expect(again.closest('.upd-kept [role="status"]')).toHaveTextContent(/^Загрузить УПД · 828К\. · КБ3 · PL828К\.-1: УПД № 498 прочитана, но не внесена — Нет связи с ERP/);
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Открыть/ }));
+    const dialog = await screen.findByRole("dialog", { name: /^Карточка/ });
+    expect(screen.getAllByRole("button", { name: "Внести ещё раз", hidden: true })).toHaveLength(1);
+    offline = false;
+    fireEvent.click(within(dialog).getByRole("button", { name: "Внести ещё раз" }));
+    expect(await screen.findByText(/УПД № 498 внесён из файла/)).toBeInTheDocument();
+    expect(applied()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Внести ещё раз", hidden: true })).toBeNull();
+  });
+
+  it("сервер отказал позднему чтению: строка отказа названа «Загрузить УПД», а не «Сканировать УПД»", async () => {
+    shipments = [own({})];
+    const finish = slowReading();
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => String(input).endsWith("/upd-scan/apply") ? json({ detail: "Закрытую отправку не меняют" }, 422) : plain(input, init));
+    await load(both);
+    await readOn("PL828К\\.-1");
+    finish();
+    const refusal = await screen.findByText(/Закрытую отправку не меняют/, undefined, { timeout: 4000 });
+    expect(refusal).toHaveTextContent(/^Загрузить УПД · 828К\. · КБ3 · PL828К\.-1: Закрытую отправку не меняют$/);
+    expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+  });
+
+  it("пока файл читается, УПД внесли сканером: обе строки на месте, № скана без вопроса не заменён", async () => {
+    shipments = [own({})];
+    const finish = slowReading();
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    const now = own({ version: 12, upd_number: "С-1", upd_url: "/f/скан" });
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = String(input), body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (url.startsWith("/api/shipping/shipments?shipment=")) return json({ shipments: [now] });
+      if (url.endsWith("/upd-scan/apply")) { calls.push({ url, method: "POST", body }); return json(body.agreed ? { status: "applied", invoice: "", shipment: { ...now, version: 13, upd_number: "498" } }
+        : { status: "held", changes: [{ field: "number", before: "С-1", after: "498", changed: true, by: "Склад", at: null }, { field: "file", before: "/f/скан", after: null, changed: true, by: "Склад", at: null }] }); }
+      return plain(input, init);
+    });
+    await load(both);
+    await readOn("PL828К\\.-1");
+    finish();
+    const question = await screen.findByRole("dialog", { name: "Заменить то, что внесли, пока читался файл УПД?" }, { timeout: 4000 });
+    expect(question).toHaveTextContent("№: С-1 → 498");
+    expect(question).toHaveTextContent("Файл: приложенный → этот скан");
+    await new Promise((done) => setTimeout(done, 450));  // сразу после появления вопрос нажатий не принимает
+    fireEvent.click(within(question).getByRole("button", { name: "Отмена" }));
+    expect(await screen.findByRole("button", { name: "Внести ещё раз" })).toBeInTheDocument();
+    expect(applied().map((call) => Boolean((call.body as Record<string, unknown>).agreed))).toEqual([false]);
+  });
+});

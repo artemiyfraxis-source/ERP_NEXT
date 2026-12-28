@@ -161,6 +161,9 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
   // по `hidden`) — фокус на неё.
   const restoreTo = useRef<HTMLElement | null>(null);
   const scrolled = useRef<Array<{ element: HTMLElement; top: number; left: number }>>([]);
+  /** Отложенный возврат фокуса: окно закрыли раньше — возвращать некуда. */
+  const refocus = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(refocus.current), []);
   const sync = () => {
     const own = overlay.current;
     if (!own) return;
@@ -179,9 +182,11 @@ export function PageWindow({ label, close, size, width, dismissable = false, rep
       scrolled.current = [];
       own.hidden = false;
       for (const { element, top, left } of positions) if (element.isConnected) { element.scrollTop = top; element.scrollLeft = left; }
-      setTimeout(() => {
-        const active = document.activeElement;
-        if (target?.isConnected && (!active || active === document.body)) target.focus();
+      const page = own.ownerDocument;
+      clearTimeout(refocus.current);
+      refocus.current = setTimeout(() => {
+        const active = page.activeElement;
+        if (target?.isConnected && (!active || active === page.body)) target.focus();
       }, 0);
     }
     own.hidden = hide;
