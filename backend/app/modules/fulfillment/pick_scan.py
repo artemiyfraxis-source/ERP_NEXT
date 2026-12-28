@@ -5,6 +5,9 @@
 Заявка без проекта («708К.2 / КБ1», заведена вручную) набирается сама по себе — `PickLotCommand.request_id`; такой скан
 отменяют снятием партии в окне заявки (записи скана для «отменить» нет: отмена идёт по проекту).
 
+Партия другого цвета, чем названо в позиции, — не та же деталь, хотя артикул один (28.12.2026): скан её не берёт и
+называет оба цвета, человек может взять её через «Выбрать…» (тогда она помечена «замена»).
+
 Партии, которой не хватает, резервируется сколько есть; ответ говорит, сколько ещё ждёт («КБ5 ждёт ещё 12»). Партия,
 которой нет ни в одной ждущей позиции проекта, в другой единице или не выдаваемая (удержание, карантин, срок, чужое
 давальческое), отклоняется — тогда позицию подбирают вручную. Отмена (`undo_pick`) — одна транзакция
@@ -46,6 +49,8 @@ from .domain import (
     kb_number, kb_of, kit_title, project_of, shown_quantity,
 )
 
+from .pick_relation import other_colour
+
 ZERO = Decimal("0")
 
 
@@ -62,7 +67,7 @@ class ScanReason(str, Enum):
     REQUEST_GONE = "request_gone"  # заявки без проекта уже нет среди открытых
     NO_WAITING_POSITION = "no_waiting_position"  # в открытых заявках такой позиции нет
     ALREADY_PICKED = "already_picked"  # позиция здесь есть, но ни одна КБ её больше не ждёт
-    LOOKALIKE = "lookalike"  # партия только похожа на ждущую позицию
+    LOOKALIKE = "lookalike"  # партия только похожа на ждущую позицию (в том числе другого цвета)
     UNIT_MISMATCH = "unit_mismatch"  # ждут, но в другой единице
     NO_FREE_STOCK = "no_free_stock"  # ждут, но партия вся в резерве
     HELD_BY_OTHER_KB = "held_by_other_kb"  # ждут, но партию держит резерв техкарты другой КБ этого проекта
@@ -71,11 +76,13 @@ class ScanReason(str, Enum):
 
 class PickScanRefused(FulfillmentValidationError):
     """Скан не набран: текст для кладовщика («подберите вручную») и код причины, HTTP 422 как любая ошибка проверки
-    комплектации. Без кода отказ не создать."""
+    комплектации. Без кода отказ не создать. `rule` — правило сопоставления, когда отказ в нём (`other_colour`): текст
+    тогда сам говорит, что делать, и экран свою подсказку не добавляет."""
 
-    def __init__(self, text: str, reason: ScanReason):
+    def __init__(self, text: str, reason: ScanReason, rule: str = ""):
         super().__init__(text)
         self.reason = ScanReason(reason)
+        self.rule = rule
 
 
 @dataclass(frozen=True)
@@ -180,6 +187,31 @@ def unit_mismatch(lot: StockLot, requests: Sequence[FulfillmentRequest]) -> str 
     )
 
 
+def other_colour_refused(lot: StockLot, request: FulfillmentRequest, line: FulfillmentLine, where: str) -> PickScanRefused:
+    """Отказ скана партии другого цвета, один на окно и доску: «…: партия синяя, в КБ1 красный — возьмите через
+    «Выбрать…»»; `where` — чья это позиция («КБ1», на доске — «728К.2 · КБ1»)."""
+    text = f"{_label(lot)}: {other_colour(line.article, line.name, lot.article, lot.name, where)}"
+    if not same_lot_unit(lot, line):
+        text += f", единица партии ({lot.unit or '—'}) не совпадает с позицией ({line.unit or '—'}) — подберите вручную"
+    else:  # кнопка окна проекта — «Выбрать…», окна заявки без проекта — «Выбрать ГРН»
+        text += f" — возьмите через {'«Выбрать…»' if project_of(request.purpose) else '«Выбрать ГРН»'}"
+    return PickScanRefused(text, ScanReason.LOOKALIKE, article_match.OTHER_COLOUR)
+
+
+def other_colour_refusal(lot: StockLot, requests: Sequence[FulfillmentRequest]) -> PickScanRefused | None:
+    """Партия — та же деталь другого цвета, чем ждёт первая по порядку КБ (сначала — строки в единице партии). None —
+    цвет ни при чём."""
+    waiting = [
+        (request, line) for request in requests for line in request.lines
+        if line.waiting and (found := article_match.match_lot(line.article, line.name, lot.article, lot.name)) is not None
+        and found.rule == article_match.OTHER_COLOUR
+    ]
+    if not waiting:
+        return None
+    request, line = min(waiting, key=lambda pair: not same_lot_unit(lot, pair[1]))
+    return other_colour_refused(lot, request, line, kb_of(request.purpose) or "КБ")
+
+
 def _has_position(lot: StockLot, requests: Sequence[FulfillmentRequest]) -> bool:
     return any(_exact(lot, line) for request in requests for line in request.lines)
 
@@ -258,6 +290,16 @@ def pick_message(project: str, lot: StockLot, bindings: Sequence[ProjectBinding]
     return text
 
 
+def _spent(lot: StockLot, project: str, requests: Sequence[FulfillmentRequest], uow_factory) -> str:
+    """Кто держит партию, из которой этим заявкам больше ничего не взять, — словами строки окна; «» — взять ещё можно."""
+    from .pick_found import _Holders  # pick_found сам берёт заявки проекта отсюда
+
+    with uow_factory() as uow:
+        if lot.available > 0 or any(kit_held_on_lot(uow, lot, request.purpose) > 0 for request in requests):
+            return ""
+        return _Holders(uow, [lot]).why(lot, project, requests)[1]
+
+
 def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> PickScanResult:
     """Партия `lot_id` → ждущая позиция проекта с тем же артикулом и в той же единице, КБ по порядку; резерв —
     `bind_project_lots` (одна транзакция на все КБ позиции). Нет такой позиции, другая единица, партия не выдаётся —
@@ -283,11 +325,18 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
         mismatch = unit_mismatch(lot, requests)
         if mismatch is not None:
             raise PickScanRefused(mismatch, ScanReason.UNIT_MISMATCH)
-        if _has_position(lot, requests):
+        colour = other_colour_refusal(lot, requests)
+        # Другой цвет, который человек уже взял сюда через «Выбрать…»: повторный скан той же коробки.
+        taken = any(line.lot is not None and line.lot.lot_id == lot.id for request in requests for line in request.lines)
+        if taken and colour is not None and (spent := _spent(lot, project, requests, uow_factory)):
+            raise PickScanRefused(f"{_label(lot)}: {spent}", ScanReason.ALREADY_PICKED)
+        if _has_position(lot, requests) or taken and colour is None:
             raise PickScanRefused(
                 f"{_label(lot)}: в {where or f'проекте {project}'} эта позиция уже набрана — ни одна КБ её не ждёт",
                 ScanReason.ALREADY_PICKED,
             )
+        if colour is not None:
+            raise colour
         raise PickScanRefused(
             f"{_label(lot)}: в {f'заявке {where}' if where else f'заявках проекта {project}'} нет ждущей позиции "
             "с этим артикулом — подберите позицию вручную", ScanReason.NO_WAITING_POSITION,

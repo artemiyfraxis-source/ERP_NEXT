@@ -159,8 +159,11 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
    переносились бы и меняли высоту схемы (правило — у footHigh в PfScheme.tsx). То же у окна задания, пока в нём схема
    (data-pf-fit ставит PfScheme). Chrome до 94 — полоса видна всегда. */
 .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"], .page-window[data-pf-fit] { scrollbar-gutter: stable; }
+/* Правка схемы вкладку не листает — полосы там не бывает. */
+.page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"]:has(> .pfe) { scrollbar-gutter: auto; }
 @supports not (scrollbar-gutter: stable) {
   .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"], .page-window[data-pf-fit] { overflow-y: scroll; }
+  .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"]:has(> .pfe) { overflow-y: hidden; }
 }
 
 @media (max-width: 640px) {
