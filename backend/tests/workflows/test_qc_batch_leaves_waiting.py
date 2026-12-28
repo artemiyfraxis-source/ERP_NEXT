@@ -143,6 +143,11 @@ def test_the_screen_cannot_accept_an_unmeasured_item_by_leaving_it_out_of_the_wa
     done = _post(client, task, version, items=[first["serial_id"], second["serial_id"]], waiting=[second["serial_id"]])
     assert done.status_code == 200 and (done.json()["accepted"], done.json()["waiting"]) == (1, 1)
     assert _reviews(second["serial_id"]) == []
+    # Замер ждёт подтверждения, а окно его не назвало: 409 без совета отсеять — после обновления он просто ждёт.
+    _hold(task, 2)
+    held = _post(client, task, _window(client, task)["task"]["version"], waiting=[])
+    assert held.status_code == 409 and _code(held) == "version"
+    assert _message(held).startswith("Партия изменилась — обновите окно.") and "ждёт подтверждения" in _message(held) and "Отсейте" not in _message(held)
 
 
 def test_an_item_waiting_for_a_measurement_can_still_be_sifted_and_a_batch_of_sifted_only_is_recorded(production_api):  # noqa: F811
@@ -179,7 +184,7 @@ def test_every_kind_of_a_measurement_that_does_not_count_waits_in_its_own_word_o
     assert [_card(client, item["serial_id"])["item"]["state_name"] for item in tiles] == shown
     board = {item["position"]: item["state_name"] for group in _board(client)["groups"] for item in group["items"]}
     assert [board[position] for position in range(1, 7)] == shown
-    assert _kb(client, task)["to_measure"] == 3   # ждущее подтверждения уже измерено
+    assert _kb(client, task)["to_measure"] == 4   # и ждущее подтверждения: то же число, что в «Принять партию»
 
 
 class _Dry:

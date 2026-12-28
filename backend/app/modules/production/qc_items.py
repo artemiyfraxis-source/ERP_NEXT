@@ -1648,12 +1648,15 @@ def _batch_checks(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | 
     return tuple(rows)
 
 
+SIFT_ADVICE = ". Отсейте их с дефектом"
+
+
 def _changed(command: AcceptBatchCommand, refusal: QcRefused) -> Exception:
     """Окно назвало, кто ждёт замера, и остальных обещало принять: отказ по изделию значит, что с тех пор его перемерили или
-    проверили, — окно устарело (показать новое), а не «отсейте»."""
+    проверили, — окно устарело (показать новое), а не «отсейте»: совет прежнего окна в текст не идёт."""
     if command.waiting is None:
         return refusal
-    return ConcurrentProductionUpdate(f"Партия изменилась — обновите окно. {refusal}")
+    return ConcurrentProductionUpdate(f"Партия изменилась — обновите окно. {str(refusal).removesuffix(SIFT_ADVICE)}")
 
 
 def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
@@ -1706,7 +1709,7 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             # Отказ по состоянию изделий (409, как и `VswrMissing` этого же POST): 422 — только неверный ввод.
             raise _changed(command, QcRefused(
                 "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
-                + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + ". Отсейте их с дефектом"))
+                + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + SIFT_ADVICE))
         if command.vswr.refusal and any(serial.id not in sifted for serial in remaining):
             raise VswrMissing(command.vswr.refusal)   # отсеять с дефектом можно, принять — нет
         witnesses = vswr_witnesses(list(serials.values()), reviews, measurements,

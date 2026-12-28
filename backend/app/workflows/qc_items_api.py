@@ -44,7 +44,6 @@ from app.modules.production.qc_items import (
     NotTaskMember,
     VswrMissing,
     VswrRule,
-    WAIT_MEASURE,
     accepted_by_batch,
     accepted_by_sample,
     coverable,
@@ -692,7 +691,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
             etk_seen[task.id] = (document, otk if otk is not None else otk_state(factory, task, {}))
         return etk_seen[task.id]
 
-    to_measure: dict[UUID, int] = {}   # задание → сколько его сданных изделий ждёт замера
+    to_measure: dict[UUID, int] = {}   # задание → сколько его сданных изделий ждёт замера (или его подтверждения)
 
     def mark_waiting(task_id: UUID, items: list[dict[str, Any]], serials, reviews, latest) -> None:
         """«Ждёт замера» у изделий доски: замеры задания — один запрос, и только когда ждущие ОТК у него есть."""
@@ -704,7 +703,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         for item in items:
             serial_id = UUID(item["serial_id"])
             _wait_for_measure(item, latest.get(serial_id), witnesses.get(serial_id))
-        to_measure[task_id] = sum(item.get("waits") == WAIT_MEASURE for item in items)
+        to_measure[task_id] = sum("waits" in item for item in items)
 
     groups: list[dict[str, Any]] = []
     for task_id, (task_boxes, serials, reviews, verdicts) in per_task.items():

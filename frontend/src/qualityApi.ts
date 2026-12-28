@@ -24,6 +24,8 @@ export interface QcBoardItem {
   short: string;
   state: QcItemState;
   state_name: string;
+  /** «Ждёт замера» / «Ждёт подтверждения замера» — то же, что `state_name`; ключа нет — замера не ждёт (или старый сервер). */
+  waits?: string;
   attempt: number;
   /** Версия открытой попытки (0 — попытки ещё нет): её шлёт запись проверки и решения. */
   version: number;
@@ -83,6 +85,8 @@ export interface QcProjectKb {
   batch: boolean; counts: QcCounts; last_accepted_at: string | null; done: boolean;
   /** Брак цеха, ждущий решения, штук — отдельно от `counts` (единицы операции, не КБ); старый сервер не шлёт. */
   shop?: number;
+  /** Из `counts.waiting` ждут замера КСВН, которого требует ЭТК; старый сервер не шлёт. */
+  to_measure?: number;
 }
 
 /** Проект на доске ОТК: строка таблицы «Проекты в ОТК» и содержимое карточки проекта. */
@@ -91,6 +95,8 @@ export interface QcProject {
   key: string; project: string; customer: string; deadline: string | null; last_handed_at: string | null; active: boolean; counts: QcCounts; kbs: QcProjectKb[];
   /** Брак цеха, ждущий решения, штук: проект с ним остаётся на доске; в `counts` не входит. */
   shop?: number;
+  /** Сумма `to_measure` по КБ. */
+  to_measure?: number;
 }
 
 /** Приёмка коробки партией (последние `accepted_days` дней). */
@@ -245,12 +251,16 @@ export interface QcBatchAcceptItem {
   missing: string[];
   /** Почему изделие не принять по КСВН (нет годного замера, которого требует ЭТК); null — можно. Измерить или отсеять. */
   vswr_gap?: string | null;
+  /** «Ждёт замера» / «Ждёт подтверждения замера»: партией не принимается и остаётся в ней; "" — решается сейчас. */
+  waits?: string;
 }
 export interface QcBatchAcceptDefect { code: string; name: string; class: string; action: string; decision: "rework" | "reject"; quick: boolean }
 export interface QcBatchAcceptCard {
   task: { id: string; number: string; version: number; project: string; kb: string; name: string };
   control_text: string;
   not_handed: number;
+  /** Сервер оставляет ждущих замера в партии (`waiting` запроса). Старый не шлёт: без годного замера — отказ, как раньше. */
+  leaves_waiting?: boolean;
   /** ЭТК задания не прочитана: принять нельзя (сервер отвечает 409), отсеять брак и доработку — можно; "" — прочитана. */
   etk_unread?: string;
   columns: Array<{ key: string; title: string }>;
@@ -262,7 +272,9 @@ export interface QcBatchAcceptSifted {
   defects: Array<{ code: string | null; name?: string; location: string }>;
 }
 export interface QcDecisionDefect { code: string | null; name?: string; location: string }
-export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; unmeasured: number; defect_numbers: string[]; passport: string }
+export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; unmeasured: number; defect_numbers: string[]; passport: string;
+  /** Остались в партии ждать замера; старый сервер не шлёт. */
+  waiting?: number }
 
 /** Состояние изделия брака коробки (журнал 0269, `qc_pieces.piece_word`): ждёт решения, на доработке, сдано после
  *  доработки, принято после доработки, снова брак, допущено по акту, списано; `use_as_is` — «как есть» до 22.12.2026. */
@@ -334,9 +346,10 @@ export const qualityApi = {
   acceptBatch: (taskId: string, version?: number) =>
     api<{ accepted: number; serial_ids: string[]; passport: string }>(`/api/production/qc/tasks/${taskId}/accept-batch`, json({ version })),
   getBatchAccept: (taskId: string) => api<QcBatchAcceptCard>(`/api/production/qc/tasks/${taskId}/batch-accept`),
-  /** `items` — изделия, которые контролёр видел в окне: другой набор на сервере — 409 «Партия изменилась». */
-  postBatchAccept: (taskId: string, version: number, sifted: QcBatchAcceptSifted[], items: string[]) =>
-    api<QcBatchAcceptResult>(`/api/production/qc/tasks/${taskId}/batch-accept`, json({ version, sifted, items })),
+  /** `items` — изделия, которые контролёр видел в окне: другой набор на сервере — 409 «Партия изменилась». `waiting` — кто
+   *  остаётся ждать замера; старому серверу ключ не шлём (лишних он не принимает). */
+  postBatchAccept: (taskId: string, version: number, sifted: QcBatchAcceptSifted[], items: string[], waiting?: string[]) =>
+    api<QcBatchAcceptResult>(`/api/production/qc/tasks/${taskId}/batch-accept`, json({ version, sifted, items, ...(waiting ? { waiting } : {}) })),
   printBatchPassport: (taskId: string, key: string) =>
     api<{ job: PassportPrintJob }>(`/api/production/qc/tasks/${taskId}/batch-passport/print`, json({ idempotency_key: key })),
   dispose: (serialId: string, version: number, disposition: QcDisposition, actReference: string) =>

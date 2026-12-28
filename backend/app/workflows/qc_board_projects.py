@@ -130,7 +130,7 @@ class KbFacts:
     handed_at: datetime | None = None
     last_accepted_at: datetime | None = None
     shop: int = 0   # брак цеха, ждущий решения, штук — отдельно от счётчиков КБ (Q11)
-    to_measure: int = 0   # из ждущих ОТК — без годного замера КСВН, которого требует ЭТК («Ждёт замера»)
+    to_measure: int = 0   # из ждущих ОТК — без годного замера КСВН, которого требует ЭТК («Ждёт замера», «Ждёт подтверждения замера»)
 
 
 def kb_label(item: str) -> str:
