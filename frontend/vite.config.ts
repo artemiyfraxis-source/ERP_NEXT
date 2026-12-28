@@ -84,7 +84,11 @@ export default defineConfig({
   ],
   // Один файл стилей, его подключает <link> из index.html. Иначе старый бандл (SystemJS) вставляет CSS каждого куска, и
   // входного тоже, тегом <style>, который CSP блокирует. Порядок правил — src/entryStyles.ts.
-  build: { cssTarget: "chrome64", cssCodeSplit: false },
+  build: { cssTarget: "chrome64", cssCodeSplit: false,
+    // Меню, «несохранённые правки» и метка статуса нужны первой загрузке. Без подсказки сборщик разносит их по трём
+    // файлам (их берут и отложенные окна), и «Сегодня» просит на два файла больше (28.12.2026).
+    rolldownOptions: { output: { codeSplitting: { includeDependenciesRecursively: false,
+      groups: [{ name: "navigation", test: /[\\/]src[\\/](navigation|EditSection|statusTone)\.tsx?$/ }] } } } },
   server: {
     host: "127.0.0.1",
     port: 5176,

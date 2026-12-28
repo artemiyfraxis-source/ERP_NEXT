@@ -1,22 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnalyserCard, drivesBench } from "./AnalyserCard";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { failureText, productionApi } from "./api";
 import { EMPTY, formatMoment } from "./format";
 import { equipmentSetupApi, type SetupViewer } from "./equipmentSetupApi";
-import { EquipmentSetupPage } from "./EquipmentSetupPage";
 import { machinesApi, usePolled, type MachineRow, type MachineTaskContext, type Tone } from "./machinesApi";
 import { MachineSetupPart } from "./MachineSetup";
-import { MachineSetupWindow } from "./MachineSetupWindow";
-import { MachineWorkCard } from "./MachineWorkCard";
-import { WorkJournal } from "./ManualJobsPage";
-import { MarkingMachineCard } from "./MarkingMachineCard";
-import { Ob019Card } from "./Ob019Card";
 import { urlParam } from "./navigation";
 import { Ob019SetupPanel } from "./Ob019SetupPanel";
 import { PageWindow } from "./PageWindow";
 import { vnaBenchApi } from "./vnaBenchApi";
-import { WarehouseDeviceCard } from "./WarehouseDeviceCard";
+import { drivesBench } from "./analyserBench";
+import { LazyPart, lazyPart, whenIdle } from "./lazySection";
 import "./machines.css";
+
+// Карточки станков и приборов и «Запросы на наладку» — по щелчку: список оборудования их не ждёт.
+const WorkJournal = lazyPart(() => import("./ManualJobsPage"), (module) => module.WorkJournal);
+const AnalyserCard = lazyPart(() => import("./AnalyserCard"), (module) => module.AnalyserCard);
+const EquipmentSetupPage = lazyPart(() => import("./EquipmentSetupPage"), (module) => module.EquipmentSetupPage);
+const MachineSetupWindow = lazyPart(() => import("./MachineSetupWindow"), (module) => module.MachineSetupWindow);
+const MachineWorkCard = lazyPart(() => import("./MachineWorkCard"), (module) => module.MachineWorkCard);
+const MarkingMachineCard = lazyPart(() => import("./MarkingMachineCard"), (module) => module.MarkingMachineCard);
+const Ob019Card = lazyPart(() => import("./Ob019Card"), (module) => module.Ob019Card);
+const WarehouseDeviceCard = lazyPart(() => import("./WarehouseDeviceCard"), (module) => module.WarehouseDeviceCard);
 
 /** «Оборудование» (Производство; бывшие «Станки», владелец 19.11.2026): «Запросы на наладку» — список заданий наладки
  *  с окном задания (все шаги бывшего экрана «Наладка оборудования»: назначить, начать, продолжить, подтвердить
@@ -305,6 +309,11 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   const opened = equipment ? (sourceReady ? rows.find((row) => row.equipment_id === equipment) ?? null : null)
     : hasSource ? null : open === "bench" ? null : open && (rows.find((row) => row.key === open.key) ?? open);
   const benchOpen = open === "bench" || opened?.vna === "s2vna";
+  // Стенд ВАЦ слушает сканер: есть в списке анализатор — его карточка качается заранее, открытая сразу слышит скан.
+  const hasBench = rows.some((row) => row.vna);
+  useEffect(() => {
+    if (hasBench) return whenIdle(() => { AnalyserCard.preload().catch(() => undefined); });
+  }, [hasBench]);
   // Ни одного анализатора (ни S2VNA, ни Arinst) агенты не видят и рабочее место ВАЦ не отвечает; пропадает, когда прибор появился.
   const noAnalyser = analyserLink && !opened && !benchNumber && !rows.some((row) => row.vna);
   useEffect(() => {
@@ -370,41 +379,49 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
           {view === "equipment" && <input className="search" type="search" name="equipment-search" autoComplete="off" spellCheck={false} aria-label="Поиск оборудования" placeholder="№, название, артикул, ПК или IP"
             value={query} onChange={(event) => setQuery(event.target.value)} />}
         </div>
-        {view === "setup" && <EquipmentSetupPage embedded />}
+        {view === "setup" && <LazyPart><EquipmentSetupPage embedded /></LazyPart>}
         {view === "equipment" && !shown.length && (query.trim() ? <p className="empty">Ничего не найдено по «{query.trim()}»</p> : <p className="empty">{empty}</p>)}
         {groups.map(([title, group]) => group.length > 0 && <section key={title} className="machine-group" aria-label={title}>
           <h2>{title} <span className="machine-muted">· {group.length}</span></h2>
           <div className="machine-tiles">{group.map((row) => <MachineTile key={row.key} row={row} open={openMachine} />)}</div>
         </section>)}
       </>}
-    {view === "journal" && <WorkJournal />}
+    {view === "journal" && <LazyPart><WorkJournal /></LazyPart>}
     {/* Карточка по признакам строки, без пересечений: живая ОБ.019 → станок маркировки → анализатор цепей → принтер или МФУ склада → паспорт. */}
     {opened?.card && opened.equipment_id
-      ? <Ob019Card key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} equipmentId={opened.equipment_id} title={[titleOf(opened), opened.article].filter(Boolean).join(" · ")}
+      ? <LazyPart key={`${opened.equipment_id}:${route}`} frame={cardFrame(titleOf(opened), closeMachine)}><Ob019Card key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} equipmentId={opened.equipment_id} title={[titleOf(opened), opened.article].filter(Boolean).join(" · ")}
         close={closeMachine} openJournal={() => setJournalOf(opened)} canWrite={canWrite}
         actions={<>
           <button type="button" className="secondary small machine-manual" onClick={() => setSetupOf(opened)}>
             Наладка{opened.pending_setup ? " · ждёт" : ""}</button>
-        </>} />
+        </>} /></LazyPart>
       : opened?.marking && opened.equipment_id
-        ? <MarkingMachineCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openJournal={() => setJournalOf(opened)} />
+        ? <LazyPart key={`${opened.equipment_id}:${route}`} frame={cardFrame(titleOf(opened), closeMachine)}>
+          <MarkingMachineCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openJournal={() => setJournalOf(opened)} /></LazyPart>
         : open === "bench" || opened?.vna
-          ? <AnalyserCard key={otkSerial ?? ""} row={opened} benchNumber={benchNumber} canQuality={canQuality} close={closeMachine} otkSerial={otkSerial} />
-          : opened?.station ? <WarehouseDeviceCard row={opened} station={opened.station} close={closeMachine} />
+          ? <LazyPart key={otkSerial ?? ""} frame={cardFrame(opened ? titleOf(opened) : `${benchNumber ?? ""} · Анализатор цепей`, closeMachine)}>
+            <AnalyserCard key={otkSerial ?? ""} row={opened} benchNumber={benchNumber} canQuality={canQuality} close={closeMachine} otkSerial={otkSerial} /></LazyPart>
+          : opened?.station ? <LazyPart key={opened.key} frame={cardFrame(titleOf(opened), closeMachine)}><WarehouseDeviceCard row={opened} station={opened.station} close={closeMachine} /></LazyPart>
           : opened && hasWorkCard(opened)
             // Карточка «счёт вручную» уступает место «Наладке» и «Журналу», а не лежит под ними (окно на окне — только подтверждение).
-            ? !setupOf && !journalOf && <MachineWorkCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openSetup={() => setSetupOf(opened)} openJournal={() => setJournalOf(opened)} />
+            ? !setupOf && !journalOf && <LazyPart key={`${opened.equipment_id}:${route}`} frame={cardFrame(titleOf(opened), closeMachine)}><MachineWorkCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openSetup={() => setSetupOf(opened)} openJournal={() => setJournalOf(opened)} /></LazyPart>
             : opened && <MachineInfo row={opened} close={closeMachine} canWrite={canWrite} saved={() => undefined} journal={opened.equipment_id ? () => setJournalOf(opened) : undefined} />}
     {setupOf && (hasWorkCard(setupOf)
       // Станок без связи: наладка одним окном — нужно по ЭТК с допуском, стоит сейчас, настроено, итог (RD7).
-      ? <MachineSetupWindow row={setupOf} canWrite={canWrite} close={() => setSetupOf(null)} />
+      ? <LazyPart key={setupOf.key} frame={cardFrame(`Наладка ${setupOf.inventory}`, () => setSetupOf(null))}><MachineSetupWindow row={setupOf} canWrite={canWrite} close={() => setSetupOf(null)} /></LazyPart>
       : <SetupWindow row={setupOf} canWrite={canWrite} setupViewer={setupViewer} close={() => setSetupOf(null)} saved={() => undefined} />)}
     {journalOf?.equipment_id && <PageWindow label={`Журнал · ${titleOf(journalOf)}`} close={() => setJournalOf(null)} size="table" dismissable>
       <section className="panel machine-card">
       <header className="machine-card-head"><strong>Журнал · {titleOf(journalOf)}</strong>
         <button type="button" className="secondary machine-x" aria-label="Закрыть журнал" title="Закрыть (Esc)" onClick={() => setJournalOf(null)}>×</button></header>
-      <WorkJournal equipmentId={journalOf.equipment_id} />
+      <LazyPart><WorkJournal equipmentId={journalOf.equipment_id} /></LazyPart>
       </section>
     </PageWindow>}
   </section>;
 }
+
+/** Рамка карточки, пока её код качается: то же название и «Закрыть». */
+const cardFrame = (label: string, close: () => void) => (content: ReactNode) =>
+  <PageWindow label={label} size="table" close={close}><div className="panel">
+    <header className="machine-card-head"><h2>{label}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+    {content}</div></PageWindow>;

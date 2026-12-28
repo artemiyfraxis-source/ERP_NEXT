@@ -1,6 +1,6 @@
-import { lazy, useState, type ComponentType } from "react";
+import { lazy, Suspense, useState, type ComponentType, type ReactNode } from "react";
 import { isConnectionLost } from "./api";
-import { askServerBuild, ChunkNotRequested, renewOnNextOpen } from "./ErrorBoundary";
+import { askServerBuild, ChunkNotRequested, renewOnNextOpen, SectionErrorBoundary } from "./ErrorBoundary";
 
 /* Раздел — отдельный кусок сборки (27.12.2026: один скрипт на 5,6 МБ шёл по внешнему адресу 4–8 с после каждого релиза).
    `React.lazy` и для уже скачанного куска один раз показывает «Загрузка…» (и держит её 300 мс), а до показа раздел не
@@ -38,4 +38,40 @@ export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, p
     return <Component {...props} />;
   }
   return Object.assign(Section, { preload: fetchChunk }) as unknown as LazySection<C>;
+}
+
+/* Часть раздела (28.12.2026): окно или вкладка, чей код нужен только после щелчка, — ЭТК, генератор, доска, карточка
+   станка. Тот же `lazySection`; части названы поимённо, чтобы тесты скачивали их заранее и экран открывался тем же
+   рендером. */
+const parts: Array<() => Promise<unknown>> = [];
+
+export function lazyPart<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C): LazySection<C> {
+  const part = lazySection(load, pick);
+  parts.push(part.preload);
+  return part;
+}
+
+/** Скачать все объявленные части (и те, что объявит уже скачанная часть). */
+export async function preloadParts() {
+  for (let index = 0; index < parts.length; index += 1) await parts[index]();
+}
+
+/** Run once the browser has nothing more urgent (jsdom and Safari have no `requestIdleCallback`); returns the cancel. */
+export function whenIdle(run: () => void): () => void {
+  if (typeof window.requestIdleCallback === "function") {
+    const handle = window.requestIdleCallback(run, { timeout: 2000 });
+    return () => window.cancelIdleCallback(handle);
+  }
+  const timer = window.setTimeout(run, 200);
+  return () => window.clearTimeout(timer);
+}
+
+const bare = (content: ReactNode) => content;
+
+/** Место части: «Загрузка…» и сообщение о сбое стоят там же, где будет часть, — для окна `frame` даёт его рамку. Сама
+ *  страницу не перезагружает: в окне и на экране вокруг может лежать набранное. */
+export function LazyPart({ frame = bare, children }: { frame?: (content: ReactNode) => ReactNode; children: ReactNode }) {
+  return <SectionErrorBoundary frame={frame} keepPage>
+    <Suspense fallback={frame(<p className="empty">Загрузка…</p>)}>{children}</Suspense>
+  </SectionErrorBoundary>;
 }

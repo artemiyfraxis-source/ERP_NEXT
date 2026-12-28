@@ -1,0 +1,9 @@
+import type { ProductionOperator, ProductionTask } from "./api";
+
+// Отдельно от карточки задания: список исполнителей нужен странице до того, как карточку открыли.
+
+export function ownSite(operators: ProductionOperator[], site: string, task: ProductionTask | null) {
+  if (!site) return operators;
+  const assigned = new Set(task?.operations.flatMap((operation) => operation.operator_ids) ?? []);
+  return operators.filter((operator) => operator.site === site || assigned.has(operator.id));
+}

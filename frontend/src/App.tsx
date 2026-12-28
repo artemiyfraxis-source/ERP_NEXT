@@ -52,7 +52,7 @@ import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPa
 import { UpdateFailure } from "./UpdateBanner";
 import { hasUnsaved, isAskingItself, useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
-import { lazySection } from "./lazySection";
+import { lazySection, whenIdle } from "./lazySection";
 import { HomeToday, myDeeds, sectionCounts, useToday } from "./HomeToday";
 import { equipmentSetupApi } from "./equipmentSetupApi";
 import { NotificationBell } from "./NotificationBell";
@@ -772,16 +772,6 @@ function placeTitle(place: Place, principal: Principal | null, blocks: VisibleBl
     return PROCUREMENT_TABS.find(([key]) => key === tab)?.[1] ?? "Снабжение";
   }
   return NAV.find(({ id }) => id === place.section)?.label ?? "Fraxis ERP";
-}
-
-/** Run once the browser has nothing more urgent (jsdom and Safari have no `requestIdleCallback`); returns the cancel. */
-function whenIdle(run: () => void): () => void {
-  if (typeof window.requestIdleCallback === "function") {
-    const handle = window.requestIdleCallback(run, { timeout: 2000 });
-    return () => window.cancelIdleCallback(handle);
-  }
-  const timer = window.setTimeout(run, 200);
-  return () => window.clearTimeout(timer);
 }
 
 /** How often the numbers of «Моя работа» are read again while the person works elsewhere. */
