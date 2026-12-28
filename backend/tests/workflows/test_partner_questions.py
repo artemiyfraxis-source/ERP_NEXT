@@ -549,11 +549,23 @@ def test_the_dry_run_counts_the_questions_the_poll_would_open_and_writes_nothing
     feed = _case_feed(theirs={key: CHANGED[key] for key in ("КБ1", "КБ2", "КБ3")})
     state = _state(sessions)
     text = _reconcile(sessions, feed, pp.Mode.REPORT, dry_run=True)
-    assert ("Вопросов встанет: 2 по 1 проектам\n  название / обозначение: 1 · тираж: 0 · строки состава: 1 · партнёр убрал КБ: 1 · "
+    assert ("Вопросов встанет: 2 по 1 проектам; уже открыто, ждут решения: 0 по 0 проектам\n  название / обозначение: 1 · тираж: 0 · строки состава: 1 · партнёр убрал КБ: 1 · "
             "новая КБ на занятом номере: 0\n") in text and _state(sessions) == state and _rows(sessions) == []
     _poll(sessions, feed), _poll(sessions, feed, 5)  # the КБ only ours is asked about by the second poll
     assert len(_rows(sessions)) == 2
-    assert "Вопросов встанет: 0 по 0 проектам" in _reconcile(sessions, feed, pp.Mode.REPORT, dry_run=True)
+
+    def said(sent=feed):
+        text = _reconcile(sessions, sent, pp.Mode.REPORT, dry_run=True)
+        return next(line for line in text.splitlines() if line.startswith("Вопросов встанет")), [
+            line for line in text.splitlines() if line.startswith(f"  {PROJECT} — ")]
+
+    assert said() == ("Вопросов встанет: 0 по 0 проектам; уже открыто, ждут решения: 2 по 1 проектам", [f"  {PROJECT} — КБ2 (4), КБ4 (3)"])
+    version, items = _open(sessions)
+    _decide(sessions, items["changed", "КБ2"], False, version)  # decided on the same variant: neither new nor open
+    assert said() == ("Вопросов встанет: 0 по 0 проектам; уже открыто, ждут решения: 1 по 1 проектам", [f"  {PROJECT} — КБ4 (3)"])
+    other = _case_feed("v2", {"КБ1": CHANGED["КБ1"], "КБ2": ("205", "Z2"), "КБ3": CHANGED["КБ3"]})  # and another one is new again
+    assert said(other)[0] == "Вопросов встанет: 1 по 1 проектам; уже открыто, ждут решения: 1 по 1 проектам"
+    assert len(_rows(sessions)) == 2
 
 
 def test_the_dry_run_works_on_a_base_without_the_table_yet(sessions):

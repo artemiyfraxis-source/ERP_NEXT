@@ -746,7 +746,7 @@ const VALUE_WORDS: Record<string, string> = {
   RELEASED: "допущено", QTN: "карантин", IQH: "входной контроль", REJECTED: "отклонено", NOT_REQUIRED: "не требуется",
   created: "создан", updated: "обновлён", unchanged: "без изменений", archived: "в архиве", closed: "закрыт", cancelled: "отменён",
   manual: "вручную", exact: "точно", ambiguous: "неоднозначно", auto: "автоматически", scan_undo: "отмена скана",
-  project: "проект", name: "наименование", output: "выработка", rotation: "ротация", regrouped: "перегруппировано",
+  project: "проект", name: "наименование", other_colour: "другой цвет", output: "выработка", rotation: "ротация", regrouped: "перегруппировано",
   project_deleted: "проект удалён", new: "новый", arrival: "приход", delivery: "поставка", stock: "склад",
   pending: "ждёт", done: "выполнено", failed: "ошибка", queued: "в очереди", ok: "в порядке",
   true: "да", false: "нет",
