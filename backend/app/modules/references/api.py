@@ -409,7 +409,8 @@ def resolve_terminal_norm(
         payload.article,
         sections,
     )
-    # `gap` — why the cells of the base give the wires nothing: only then the key, and no number beside it. `note` — the mark of a height that is not the maker's own: it stands beside the number.
+    # `gap` — why the base gives the wire nothing: only then the key, and no number beside it in its row (the terminal's one plain height above stays for a wire outside the range).
+    # `note` — the mark of a height that is not the maker's own: it stands beside the number.
     return {
         "applicator": result.applicator,
         "crimp_height": result.crimp_height,
@@ -423,7 +424,7 @@ def resolve_terminal_norm(
                 "applicator": item.applicator,
                 "range_only": item.range_only,
                 "found": item.found,
-                **({"gap": item.gap} if item.gap else {}),
+                **({"gap": item.gap or item.outside} if item.gap or item.outside else {}),
                 **({"note": item.height_note} if item.height_note else {}),
             }
             for item in result.by_section
