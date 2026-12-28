@@ -18,6 +18,9 @@ waiting, the other is refused whole, and the box stays open. And that press agai
 against the acceptance of the piece it is for: both go through, and the second one closes the box. And the worker's
 closing after a late measurement and its check of open boxes (`qc_box_sweep`) against each of them.
 
+Order of inserts (28.12.2026): a box's inspection row is in the database before the rows that reference it (decision, instruments,
+journal) — SQLite tests do not enforce the foreign key, PostgreSQL refused «Списание» that closes the box.
+
 And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
 review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
 """
@@ -33,7 +36,7 @@ import time
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
@@ -49,7 +52,9 @@ from app.modules.production.infrastructure import (
     ProductionBoxRow,
     ProductionInstrumentRow,
     ProductionOperationRow,
+    ProductionQcDecisionRow,
     ProductionQcInspectionRow,
+    ProductionQcInstrumentRow,
     ProductionQcRejectedPieceRow,
     ProductionQcReviewRow,
     ProductionSerialRow,
@@ -72,7 +77,8 @@ from app.modules.production.qc_pieces import (
     scrap_box_rework_rest,
 )
 from app.modules.production.qc_items import (
-    NO_VSWR, AcceptBatchCommand, DecideItemCommand, ReviewCheck, VswrRule, accept_batch, decide_item, full_box_closing, rework_done,
+    NO_VSWR, AcceptBatchCommand, DecideItemCommand, DisposeItemCommand, ReviewCheck, VswrRule, accept_batch, decide_item, dispose_item,
+    full_box_closing, latest_reviews, rework_done,
 )
 from app.modules.production.quality import DecideQcRejectionCommand, InspectBoxCommand, decide_qc_rejection, inspect_box
 from app.modules.production.traceability import DefectDisposition, DefectRecord, ProductionBox, ProductionOutput
@@ -809,3 +815,121 @@ def test_the_check_skips_a_task_whose_project_or_row_is_locked_now(engine, held)
     assert close_task(factory, None, task_id, NOW) == 1
     with Session(engine) as session:
         assert session.scalar(select(ProductionQcInspectionRow.accepted).where(ProductionQcInspectionRow.box_id == box_id)) == 1
+
+
+@pytest.fixture
+def ordered():
+    """Без relationship SQLAlchemy вставляет строки одного flush в произвольном порядке, и верный может выпасть случайно. Поэтому
+    приёмка коробки не делит flush ни со своей новой коробкой, ни со строками, которые на приёмку ссылаются."""
+    def check(session, _context, _instances):
+        new = {type(row): row for row in session.new}
+        if ProductionQcInspectionRow in new:
+            assert not {ProductionBoxRow, ProductionQcDecisionRow, ProductionQcInstrumentRow, ProductionQcRejectedPieceRow} & set(new)
+
+    event.listen(Session, "before_flush", check)
+    yield
+    event.remove(Session, "before_flush", check)
+
+
+@pytest.mark.parametrize("closer", ["scrap", "accept", "hand_in", "measured", "sweep"])
+def test_a_box_with_a_written_off_item_closes_with_its_scrap_decision(engine, ordered, closer):
+    """В коробке списанное изделие: кто бы её ни закрыл — само «Списание», «Годен» соседнего, сдача после доработки, поздний замер или
+    проверка воркера — приёмка пишется раньше решения «Списание» и журнала брака, которые на неё ссылаются."""
+    own = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: serial.position)
+    old = VswrRule(planned=own.planned)   # решение до 09.12.2026: принято без замера, в коробку не идёт
+    check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=False)
+    factory, _ = _factory(engine)
+    pieces = 1 if closer == "hand_in" else 2
+    task_id, box_id = _handed(engine, pieces)
+    with Session(engine) as session:
+        bad, *rest = session.scalars(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id).order_by(ProductionSerialRow.position))
+
+    def decide(serial_id, how, version=0, vswr=NO_VSWR, **extra):
+        decide_item(DecideItemCommand(serial_id, how, version, (check,), None, ACTOR, NOW, vswr=vswr, **extra), factory())
+
+    def scrap(version=0):
+        decide(bad, "reject", version, defect_character="Обрыв", defect_description="жила")
+        with factory() as uow:
+            version = latest_reviews(uow.qc_reviews.for_serial(bad))[bad].version
+        if closer == "scrap":   # второе уже принято: коробку закрывает само «Списание»
+            decide(rest[0], "accept")
+        assert _inspections(engine, task_id) == []
+        dispose_item(DisposeItemCommand(bad, DefectDisposition.SCRAP, "Акт 7", version, ACTOR, NOW, vswr=NO_VSWR), factory())
+
+    if closer == "hand_in":   # мест нет: коробку вернули, изделие списали без неё, а место даёт сдача
+        defect = _rework_defect(factory, task_id, box_id)
+        decide(bad, "rework", reason="Перепаять")
+        return_box(ReturnBoxCommand(box_id, 1, ACTOR, NOW, "пересчитать"), factory())
+        rework_done(bad, ACTOR, NOW, factory(), checklist=(check,), etk_revision=None, privileged=True)
+        scrap(1)
+        with factory() as uow:
+            version = uow.defects.get(defect.id).version
+        hand_in_rework(ReworkHandInCommand(defect.id, version, Decimal(1), ACTOR, NOW, master=True,
+                                           close_full_boxes=lambda uow, task: full_box_closing(uow, task, lambda: NO_VSWR)), factory())
+    else:
+        scrap()
+        if closer == "accept":
+            decide(rest[0], "accept")
+        elif closer != "scrap":   # принято без замера и в коробку не встало; замер пришёл позже
+            decide(rest[0], "accept", vswr=old)
+            assert _inspections(engine, task_id) == []
+            _measured(factory, rest[0])
+            assert (close_measured_boxes if closer == "measured" else close_task)(factory, None, task_id, NOW) == 1
+    good = pieces - 1
+    [(inspection, accepted, rejected)] = _inspections(engine, task_id)
+    assert (accepted, rejected) == (good, 1)
+    assert {key: outcome for key, (outcome, _box) in _rows(engine, inspection).items()} == {bad: "scrapped"}
+    with Session(engine) as session:
+        assert list(session.execute(select(ProductionQcDecisionRow.inspection_id, ProductionQcDecisionRow.disposition,
+                                           ProductionQcDecisionRow.act_reference))) == [(inspection, "Списание", "Акт 7")]
+
+
+def test_a_box_accepted_by_count_writes_its_instruments_and_rejects_after_the_inspection(engine, ordered):
+    factory, _ = _factory(engine)
+    task_id, box_id = _handed(engine, 2)
+    instrument = _instrument(factory)
+    _box, inspection, _serials_ = inspect_box(InspectBoxCommand(
+        box_id=box_id, expected_version=1, accepted=1, rejected=1, defect_character="4.1.1 Длина провода", defect_description="короче",
+        instrument_ids=(instrument,), actor=ACTOR, now=NOW), factory())
+    with Session(engine) as session:
+        assert list(session.scalars(select(ProductionQcInstrumentRow.instrument_id).where(
+            ProductionQcInstrumentRow.inspection_id == inspection.id))) == [instrument]
+    assert [outcome for outcome, _box in _rows(engine, inspection.id).values()] == [None]
+
+
+def test_a_concession_writes_its_new_box_its_inspection_and_the_decision_in_order(engine, ordered):
+    """«Использовать как есть» браку коробки: новая коробка C, её приёмка и решение — одной транзакцией."""
+    factory, _ = _factory(engine)
+    task_id, _box_id, inspection_id = _seed(engine, rework=False)
+    decide_qc_rejection(DecideQcRejectionCommand(
+        inspection_id=inspection_id, disposition=DefectDisposition.USE_AS_IS, act_reference="Акт 1", actor=ACTOR, now=NOW), factory())
+    assert sorted(row[1:] for row in _inspections(engine, task_id)) == [(0, 2), (2, 0)]
+    with Session(engine) as session:
+        assert list(session.scalars(select(ProductionQcDecisionRow.inspection_id))) == [inspection_id]
+
+
+def _inspections(engine, task_id):
+    with Session(engine) as session:
+        return [tuple(row) for row in session.execute(select(
+            ProductionQcInspectionRow.id, ProductionQcInspectionRow.accepted, ProductionQcInspectionRow.rejected).where(
+            ProductionQcInspectionRow.box_id.in_(_boxes(engine, task_id))))]
+
+
+def _instrument(factory) -> UUID:
+    with factory() as uow:
+        row = ProductionInstrumentRow(id=uuid4(), version=1, inventory_number="СИ.902", name="ВАЦ", instrument_type="ВАЦ", kind="Средство измерений",
+                                      category="СИ", status="Действует", article="A", serial_number="S", verification_number="С-1",
+                                      verified_at=NOW, verification_due=NOW + timedelta(days=90))
+        uow.session.add(row)
+        uow.commit()
+        return row.id
+
+
+def _measured(factory, serial_id) -> None:
+    instrument = _instrument(factory)
+    with factory() as uow:
+        uow.vswr.add(VswrMeasurement(
+            id=uuid4(), serial_id=serial_id, attempt=1, instrument_id=instrument, band_from_mhz=Decimal(10), band_to_mhz=Decimal(3000),
+            max_vswr=Decimal("1.1"), max_vswr_mhz=Decimal(1000), norm={}, norm_vswr_max=Decimal("1.35"), verdict=VswrVerdict.PASS,
+            verdict_manual=False, verdict_reason="", inspector_id=USER, inspector_name="Мастер", measured_at=NOW, file_name="x.csv", points=2), b"x")
+        uow.commit()
