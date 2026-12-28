@@ -75,6 +75,32 @@ describe("physical topology", () => {
     expect(keys.indexOf("tube.tail.preload")).toBeLessThan(keys.indexOf("prsLugF1"));
     expect(keys.indexOf("prsLugF1")).toBeLessThan(keys.indexOf("tube.tail.position"));
   });
+  it("a lug of a physical end: the stripper gets one number, the larger of the base's range; a number that is not one stops the card", () => {
+    const at = (strip: string) => ({ ...withTopology({ version: 1, ends: [{ end: end(W.mgtf, 0, "A"), at: { kind: "lug", material: { art: "L-A", name: "Lug A" }, crimp: "lug", strip } }] }), measureMode: "cut" as const });
+    const op = (strip: string) => { const spec = makeGen(D663, at(strip)).getActiveOps().find((o) => o.opKey === `end.${W.mgtf}.0.A.strip`)!; return [spec.label, spec.strip!.lenA]; };
+    expect([op("5–6"), op("3,0 - 3,5 (справочно)"), op("4")]).toEqual([["Зачистка под наконечник L-A — конец А, 6 мм", "6"], ["Зачистка под наконечник L-A — конец А, 3,5 мм", "3,5"], ["Зачистка под наконечник L-A — конец А, 4 мм", "4"]]);
+    expect(JSON.stringify(makeGen(D663, at("5–6")).buildConfig())).not.toContain("5–6");
+    for (const strip of ["3,5,", "по месту 5", "5–6–7"]) expect(makeGen(D663, at(strip)).validate().error).toBe(`Конец ${W.mgtf}.0.A, длина зачистки наконечника: «${strip}» — не число: введите число, например 150,5.`);
+    expect(makeGen(D663, at("")).validate().error).toBe(`Конец ${W.mgtf}.0.A: укажите способ обжима и длину зачистки наконечника.`);
+  });
+
+  it("a hand card chosen for the strip of a physical end keeps the base's range: a person works inside it", () => {
+    const key = `end.${W.mgtf}.0.A.strip`, data = { ...D663, templates: [...D663.templates, { id: "t-hand", title: "STRIP_CABLE | Разделка", category: "Разделка" }] };
+    const S: GenState = { ...withTopology({ version: 1, ends: [{ end: end(W.mgtf, 0, "A"), at: { kind: "lug", material: { art: "L-A", name: "Lug A" }, crimp: "lug", strip: "5–6" } }] }), measureMode: "cut" };
+    const by = (state: GenState) => { const gen = makeGen(data, state), spec = gen.getActiveOps().find((o) => o.opKey === key)!; return [spec.label, spec.strip!.lenA, gen.endStripByHand_(end(W.mgtf, 0, "A"))]; };
+    expect(by(S)).toEqual(["Зачистка под наконечник L-A — конец А, 6 мм", "6", false]);
+    expect(by({ ...S, selectedTemplates: { ...S.selectedTemplates, [key]: "t-hand" }, manualTemplates: [...S.manualTemplates, key] })).toEqual(["Зачистка под наконечник L-A — конец А, 5–6 мм", "5–6", true]);
+  });
+
+  it("the cores on a physical end are stripped by STRIP_WIRE: the base's range is one number there too", () => {
+    const base = harness663();
+    const S: GenState = { ...base, endpoints: base.endpoints.filter((e) => e.id === "a1"), wires: [{ idx: 0, compId: "kit-8", qty: 1, cores: 2, length: 80 }], splices: [], tails: [], measureMode: "cut",
+      topology: { version: 1, ends: [0, 1].map((unit) => ({ end: end(0, unit, "A"), at: { kind: "pin" as const, epId: "a1", pin: unit + 1 } })) } };
+    const term = makeGen(D663, S).getCompById(S.endpoints[0].termId)!.art, row = D663.terRecords.find((r) => r.article === term)!;
+    const cores = (strip: string) => { const data = { ...D663, terRecords: D663.terRecords.map((r) => (r === row ? { ...r, strip } : r)) }, gen = makeGen(data, S), spec = gen.getActiveOps().find((o) => o.opKey === "cable.0.A.cores.a1")!; return [spec.label, spec.strip!.lenA, gen.stripTaker_(S.endpoints[0])]; };
+    expect([cores("3,0 - 3,5"), cores("3")]).toEqual([["Зачистка жил кабеля 1, конец А — 3,5 мм", "3,5", "machine"], ["Зачистка жил кабеля 1, конец А — 3 мм", "3", "machine"]]);
+  });
+
   it("exports a segment between two distinct splices without collapsing it", () => {
     const base = harness663();
     const S: GenState = { ...base, topology: { version: 1 }, splices: base.splices!.map((s, i) => i === 1

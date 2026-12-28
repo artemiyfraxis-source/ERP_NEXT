@@ -1,0 +1,7 @@
+{
+ "_comment": "What the generator answers instead of a card when it has no number to set the stripper to. `rows`, `words` — the bulk run (tcGenBatch.runBatch): several rows of the terminal fit the wire and give different lengths; words stand where the length should be. `jacket`, `braid` — a rebuild of a saved card (tcGenRebuild.runRebuild): a wrong number typed in «Разделка оболочки» or «Оплётка». Kept equal to the generator by tcGenStripStops.test.ts; backend/tests/workflows/test_techcards_all.py runs the bulk generation on them.",
+ "rows": "Поле «Зачистка А1»: в БД.ТЕР несколько строк «X» (0,2–0,35 мм² — 2,0–2,5 мм; 0,25–0,5 мм² — 3,0–3,5 мм), и какая из них для провода «LiYY 2x0,25», по сечению не определить. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.",
+ "words": "Поле «Зачистка А1»: «по месту» — не число: введите число, например 150,5.",
+ "jacket": "Поле «Разделка оболочки А1»: «15,,» — не число: введите число, например 150,5.",
+ "braid": "Поле «Оплётка А1»: «8–9» — не число: введите число, например 150,5."
+}

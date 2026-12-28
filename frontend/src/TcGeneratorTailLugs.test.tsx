@@ -17,7 +17,7 @@ vi.setConfig({ testTimeout: 150_000 });
  */
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const LUGS = [
-  { terComponent: "НШВИ", terArticle: "НШВИ 0.25-8", mm2From: "0,2", mm2To: "0,2", terStrip: "10", terLPlus: "2" },
+  { terComponent: "НШВИ", terArticle: "НШВИ 0.25-8", mm2From: "0,2", mm2To: "0,2", terStrip: "9 - 10", terLPlus: "2" },
   { terComponent: "НКИ", terArticle: "НКИ 1.5-4", mm2From: "0,5", mm2To: "1,5", terApplicator: "M31" },
 ];
 
@@ -82,9 +82,9 @@ it("«Наконечник» on the free ends: type from the reference, a lug pe
   const type = screen.getByLabelText("Тип наконечника") as HTMLSelectElement;
   expect([...type.options].map((o) => o.value)).toEqual(["НШВИ", "НКИ"]);
   expect(type.value).toBe("НШВИ");
-  // 0,2 мм² — НШВИ 0.25-8 (зачистка и L+ из справочника), 0,12 мм² — нет наконечника.
+  // 0,2 мм² — НШВИ 0.25-8 (зачистка и L+ из справочника), 0,12 мм² — нет наконечника. Диапазон базы — рядом с числом, которое получит полуавтомат.
   expect(rows()).toHaveLength(4);
-  expect(rows()[0]).toEqual(["НВ4 0,2 красный0,2 мм²", "1", expect.stringContaining("по сечению: НШВИ 0.25-8"), "10 мм", "2 / —"]);
+  expect(rows()[0]).toEqual(["НВ4 0,2 красный0,2 мм²", "1", expect.stringContaining("по сечению: НШВИ 0.25-8"), "10 ммиз БД 9–10", "2 / —"]);
   expect(rows()[2]).toEqual(["НВ4 0,12 белый0,12 мм²", "1", expect.stringContaining("нет наконечника под сечение"), "—", "—"]);
   expect(document.querySelectorAll(".lug-problem.tone-danger")).toHaveLength(2);
   // Свой наконечник на белый 0,12: НКИ (в справочнике нет длины зачистки — из поля формы, отмечено).
@@ -102,5 +102,6 @@ it("«Наконечник» on the free ends: type from the reference, a lug pe
   expect(lugOps.map((o) => [o.opKey, o.ep?.termArt ?? ""])).toEqual([
     ["stripLugF", ""], ["prsLugF1", "НШВИ 0.25-8"], ["stripLugL", ""], ["prsLugL1", "НКИ 1.5-4"]]);
   expect(lugOps.find((o) => o.opKey === "prsLugL1")!.templateId).toBe("t-nki");
+  expect(lugOps[0].label).toBe("Зачистка под наконечники НШВИ (10 мм) — 2 конц.");
 
 });
