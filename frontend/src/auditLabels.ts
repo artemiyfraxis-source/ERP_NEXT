@@ -454,7 +454,8 @@ const EVENT_NAMES: Record<string, string> = {
   "techcards.harness_route_saved": "Маршрут жгута сохранён",
   "techcards.kitset_harness_checkpoint": "Контрольная точка чертежа жгута",
   "techcards.kitset_harness_revision_restored": "Ревизия чертежа жгута восстановлена",
-  "techcards.kitset_partner_changed": "Партнёр проекта изменён",
+  "techcards.kitset_partner_changed": "Состав проекта изменён из ERP партнёра",
+  "techcards.partner_change_skipped": "Изменение партнёра не применено: КБ с историей",
   "techcards.kitset_run_changed": "Тираж проекта изменён",
   "techcards.operation_created": "Операция ТК создана",
   "techcards.operation_template_created": "Шаблон ТК создан для операции справочника",
@@ -873,7 +874,8 @@ function wireColour(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
   const { question, name, document, wire } = value as Record<string, unknown>;
   const said = [question, name, document].map((item) => typeof item === "string" ? item.trim() : "");
-  return said[1] ? `${wire === false ? "цвет" : "цвет провода"}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
+  const about = wire === false ? "цвет" : /проверьте (размер|марку)/.test(said[0]) ? "провод" : "цвет провода";
+  return said[1] ? `${about}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
 }
 
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */
@@ -957,6 +959,10 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
         : details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : "начата новая"].filter(Boolean)
       : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
   }
+  if (eventType === "techcards.partner_change_skipped") {
+    return [`проект: ${shown(details.project)}`, `КБ и число изменений: ${shown(details.kbs)}`, details.why ? `почему: ${shown(details.why)}` : "",
+      details.summary ? `партнёр хотел: ${shown(details.summary)}` : ""].filter(Boolean);
+  }
   if (eventType === "production.vna_check_piece_removed") return [`снято: ${shown(details.piece)}`];
   if (eventType === "warehouse.agent_bench_key_recovered") {
     const state = String(details.key_state ?? "");
@@ -1022,7 +1028,7 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   }
   if (Array.isArray(details.lines)) for (const line of details.lines as unknown[]) {
     const item = line && typeof line === "object" ? line as Record<string, unknown> : {};
-    const text = quantityAnswer(item.reading);
+    const text = [quantityAnswer(item.reading), wireColour(item.wire_colour)].filter(Boolean).join(", ");
     if (text) parts.push([shown(item.legacy_id), text].filter(Boolean).join(": "));
   }
   if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);

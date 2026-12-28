@@ -4442,6 +4442,13 @@ export interface DeliveryLinePayload extends GrnInput {
 /** A line of «Принять по УПД»; `read_quantity` — the doubtful quantity as it was read, answered in the window: for the journal. */
 export interface UpdDeliveryLinePayload extends DeliveryLinePayload {
   read_quantity?: string;
+  /** the УПД rows on this line as printed: the server compares the colour of a wire with the name the lot will get; absent —
+   *  only from a window older than the field */
+  upd_rows?: Array<{ article: string; name: string }>;
+  /** the storekeeper answered about the colour of a wire: the ordered one came */
+  confirm_color?: boolean;
+  /** …the ordered mark and size; sent for every wire: absent — a window that does not ask about them */
+  confirm_size?: boolean;
 }
 
 export interface DeliveryPayload {
@@ -4466,6 +4473,15 @@ export interface UpdProposalLine {
   /** the quantity read is doubtful: `document_quantity` is empty, `read_quantity` is what was read — to confirm or retype */
   check?: boolean;
   read_quantity?: string;
+  /** a hookup wire: the colours of the name its LOT will get (`colors`), of each text of the order (`says`: «артикуле»,
+   *  «заказе», «счёте»); `ticks` — nothing but the colour holds the tick back */
+  wire?: boolean;
+  colors?: string[];
+  says?: Array<[string, string[]]>;
+  ticks?: boolean;
+  /** the series and size the lot will be called by; the printed marks that are another wire, each with its question */
+  mark?: string;
+  another_wire?: Record<string, string>;
   /** the УПД rows (indexes into `rows`) this line takes, with their share */
   rows: { index: number; quantity: string }[];
   warnings: string[];
@@ -4481,6 +4497,10 @@ export interface UpdProposalRow {
   invoice_quantity: string;
   invoice_unit: string;
   check?: boolean;
+  /** a hookup wire, the colours, the series and size printed */
+  wire?: boolean;
+  colors?: string[];
+  mark?: string;
   /** receiving line ids the row went to */
   lines: string[];
   confidence: UpdConfidence;
@@ -6274,6 +6294,9 @@ export interface KitsetDocument {
   kind?: "harness" | "harness_unlinked" | "file";
 }
 
+/** Файл КД для общего PDF «Открыть КД»: `reason` — почему точно не войдёт; пусто — войдёт, если файл читается. */
+export interface KdFileInOne { id: string; reason: string }
+
 /** Чертёж жгута позиции (документ TECHMAP-GRAPHER, schemaVersion 1) — строка КД с текущим чертежом и история версий.
  *  `revision` — номер версии, с которым сохранять: чужое сохранение после него даёт 409. Чертежа нет — всё null.
  *  `version` — прежнее имя того же номера (текстом), сервер отдаёт его один выпуск для открытых вкладок. */
@@ -6683,6 +6706,9 @@ export const kitsetsApi = {
   addDocument: (project: string, payload: { index: string; file_name: string; content_type: string; content_b64: string }) =>
     api<{ res: KitsetDocument }>(`${kitsetPath(project)}/documents`, { method: "POST", body: JSON.stringify(payload) }),
   documentUrl: (project: string, id: string) => `${kitsetPath(project)}/documents/${encodeURIComponent(id)}`,
+  /** «Открыть КД» — вся КД КБ одним PDF, собирает сервер. */
+  kdUrl: (project: string, index: string) => `${kitsetPath(project)}/kd/${encodeURIComponent(index)}`,
+  kdFiles: (project: string, index: string) => api<{ files: KdFileInOne[] }>(`${kitsetPath(project)}/kd/${encodeURIComponent(index)}/files`),
   removeDocument: (project: string, id: string) =>
     api<{ res: { deleted: number } }>(`${kitsetPath(project)}/documents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   openTechcard: (project: string, index: string) =>

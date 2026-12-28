@@ -617,6 +617,8 @@ ASSEMBLY_KEPT = "assembly_kept"  # first contact: a КБ only ours stays as it i
 # («замена: наша строка с ГРН оставлена»); one without either is zeroed like a dropped row (`DROPPED`).
 ROW_KEPT = "row_kept"
 
+RENAMED = "renamed"  # the partner's name of a КБ whose change was not applied (`SkippedKb`)
+
 COMPOSITION_CHANGES = frozenset({ADDED, UPDATED, ADOPTED, DROPPED, REPLACED, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, RUN})
 
 
@@ -629,9 +631,19 @@ class RowChange:
 
 
 @dataclass(frozen=True)
+class SkippedKb:
+    """A КБ with a history (`write_from_partner(protected=…)`), in our card or not any more, and what the partner's change
+    would have done to it."""
+
+    index: str
+    changes: tuple[RowChange, ...]
+
+
+@dataclass(frozen=True)
 class PartnerMerge:
     kitset: Kitset
     changes: tuple[RowChange, ...]
+    skipped: tuple[SkippedKb, ...] = ()
 
     @property
     def changed(self) -> bool:
@@ -867,9 +879,29 @@ class _Merge:
         )
 
 
+def _skipped(previous: KitAssembly, partner: PartnerAssembly | None, first_contact: bool,
+             reserved: Callable[[str, str], bool] | None) -> SkippedKb | None:
+    """What the merge would have done to a КБ nobody may rewrite; None — nothing: its name, rows and run stay as they are
+    either way. Words of a merge that keeps our value (a diverged norm, a loose spelling) are no change."""
+    trial = _Merge(first_contact, reserved)
+    renamed: list[RowChange] = []
+    if partner is not None:
+        after = trial.assembly(previous, partner)
+        if after.name != previous.name:
+            renamed.append(RowChange(RENAMED, previous.index, detail=f"название: «{previous.name}» → «{after.name}»"))
+    elif not first_contact:
+        for row in previous.components:
+            trial.dropped_row(previous.index, row)
+        if trial.changes:
+            renamed.append(RowChange(ASSEMBLY_DROPPED, previous.index, detail="партнёр убрал КБ"))
+    changes = (*renamed, *(change for change in trial.changes if change.kind in COMPOSITION_CHANGES))
+    return SkippedKb(previous.index, changes) if changes else None
+
+
 def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: str, now: datetime,
                        first_contact: bool = False,
-                       reserved: Callable[[str, str], bool] | None = None) -> PartnerMerge:
+                       reserved: Callable[[str, str], bool] | None = None,
+                       protected: Callable[[str], bool] | None = None) -> PartnerMerge:
     """The partner project merged into our kitset (not `write_from_calc`: the partner, not a Google calc).
 
     Rows match on КБ + article. «На 1 шт» and «% брака»: the partner's value, unless the ERP value differs from the
@@ -883,11 +915,26 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     left as it is (`ASSEMBLY_KEPT`). In a shared КБ a row of ours the partner does not match (or matches ambiguously)
     is zeroed like a dropped row, unless it holds a ГРН (`lot`) or a reserve (`reserved(КБ, article)` — the caller
     reads the fulfillment reserves): then it stays as it is, reported as «замена» (`ROW_KEPT`). The partner's unmatched
-    rows are added either way."""
+    rows are added either way.
+
+    `protected(КБ)` — the КБ has a history (`workflows.kb_history`): it stays exactly as it is, name, rows and run, on
+    any contact, and what the partner would have changed comes back in `skipped`. The КБ index is no identity: the
+    partner may number the same КБ otherwise (28.12.2026). A КБ the card does not have is not added over a history
+    either. A project with such a КБ keeps its calculation link too: the cut lengths of a КБ that never read them are
+    still behind it."""
     merge = _Merge(first_contact, reserved)
     assemblies: list[KitAssembly] = []
+    skipped: list[SkippedKb] = []
+    kept = {previous.index for previous in current.assemblies if protected(previous.index)} if (
+        current is not None and protected is not None) else set()
     for previous in current.assemblies if current is not None else ():
         partner = project.assembly(previous.index)
+        if previous.index in kept:
+            assemblies.append(previous)
+            change = _skipped(previous, partner, first_contact, reserved)
+            if change is not None:
+                skipped.append(change)
+            continue
         if partner is not None:
             assemblies.append(merge.assembly(previous, partner))
             continue
@@ -904,6 +951,11 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     for partner in project.assemblies:
         if partner.index in have:
             continue
+        if protected is not None and protected(partner.index):
+            # The card lost this КБ, its work did not: the partner's КБ of the same index is another one until a person says so.
+            skipped.append(SkippedKb(partner.index, (RowChange(
+                ASSEMBLY_ADDED, partner.index, detail=f"новая КБ партнёра «{partner.name}»"),)))
+            continue
         merge.note(ASSEMBLY_ADDED, partner.index, detail=partner.name)
         assemblies.append(KitAssembly(
             index=partner.index, name=partner.name, run=partner.run, calc_ops=(),
@@ -916,12 +968,15 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
         customer=(current.customer if current is not None and (
             customer_is_placeholder(project.customer) or not customer_is_placeholder(current.customer))
                   else project.customer or (current.customer if current is not None else "")),
-        calc_source=CALC_SOURCE_PREFIX + project.number,
+        calc_source=current.calc_source if current is not None and kept else CALC_SOURCE_PREFIX + project.number,
         assemblies=tuple(assemblies),
         updated_at=now,
         updated_by=who,
         created_at=current.created_at if current is not None else now,
         version=current.version + 1 if current is not None else 1,
         folder_url=current.folder_url if current is not None else "",
+        # «Снята с заказа» lives in its own rows: without them the card would never read as unchanged, and the shipping
+        # queue would take the КБ back.
+        exclusions=current.exclusions if current is not None else (),
     )
-    return PartnerMerge(kitset=kitset, changes=tuple(merge.changes))
+    return PartnerMerge(kitset=kitset, changes=tuple(merge.changes), skipped=tuple(skipped))

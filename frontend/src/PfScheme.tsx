@@ -163,6 +163,11 @@ const INPUTS_SHOWN = 3;
 const FIT: PfFitOptions = { ...PF_FIT_PADS };
 /** Меньше этого окно схемы в листе не считается (рамка вкладки ещё не разложена). */
 const PF_AVAIL_MIN = 240;
+/** Лист ТК на странице (вкладка карточки проекта): окно схемы не ниже этого — карточке выбранного блока хватает места. */
+const PF_PAGE_MIN = 430;
+/** Окно схемы на странице уменьшается, только когда стало лишним больше ширины полосы прокрутки: иначе схема, из-за которой
+ *  у страницы появилась полоса, стала бы ниже, полоса пропала бы, схема выросла — и так по кругу. */
+const PF_PAGE_SLACK = 24;
 /** Окно задания совсем низкое: схема не ниже этого, строка «Получить / Сдать» её не закрывает — схема листается внутри окна. */
 const PF_AVAIL_FIT_MIN = 120;
 const FIT_PHONE: PfFitOptions = { padX: 12, padTop: 14, padBottom: 14 };
@@ -255,10 +260,16 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   // Видимая высота под окно схемы в листе ТК (вкладка «Схема ПФ»): низ окна листа минус верх окна схемы и строка легенды —
   // схема вписывается в неё, а не в CSS-высоту, которую плашка предупреждений и свёрнутая «Схема связей» уводят за экран.
   const [avail, setAvail] = useState(0);
+  // Лист ТК на странице, не в окне: у вкладки нет своей высоты, её растягивает сама схема — мерить по ней нечего
+  // (замер ходил бы по кругу, React #185 при открытой «Схеме жгута», 28.12). Схема — по ширине, не крупнее 100 %, окно схемы — по ней.
+  const [pageSheet, setPageSheet] = useState(false);
   // Высота карточки выбранного блока — с экрана (для выбора места рядом с блоком).
   const [popHigh, setPopHigh] = useState(160);
   // Эскиз ПФ в карточке — по кнопке «Эскиз» (карточка маленькая, как в макете 05); открытый остаётся открытым.
   const [sketchOpen, setSketchOpen] = useState(false);
+
+  // Скрытая вкладка не разложена (ширина 0): мерить нечего, правило страницы действует с показа.
+  const onPage = pageSheet && view.width > 0;
 
   // Окно схемы: ширина и высота — от рамки (ResizeObserver); скрытая вкладка — 0, схема ждёт.
   useEffect(() => {
@@ -273,7 +284,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     return () => watcher.disconnect();
   }, []);
 
-  // Видимая высота: панель вкладки листа — прокручиваемая рамка; верх окна считается внутри неё (не зависит от прокрутки).
+  // Видимая высота: панель вкладки листа в окне — прокручиваемая рамка своей высоты; верх окна схемы считается внутри неё
+  // (не зависит от прокрутки).
   const measureAvail = useCallback(() => {
     const node = canvas.current, section = node?.parentElement;
     if (fitVisible) {
@@ -287,11 +299,15 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       return Math.max(PF_AVAIL_FIT_MIN, Math.floor(win.clientHeight - top - below - bench - 2));
     }
     const panel = section?.parentElement;
-    if (!node || !section || !panel || !panel.classList.contains("etk-scheme-panel") || panel.clientHeight <= 0) return 0;
+    if (!node || !section || !panel || !panel.classList.contains("etk-scheme-panel") || !panel.closest(".page-window") || panel.clientHeight <= 0) return 0;
     const top = node.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
     const foot = section.querySelector<HTMLElement>(".pfs-foot")?.offsetHeight ?? 0;
     return Math.max(PF_AVAIL_MIN, Math.floor(panel.clientHeight - top - foot - 2));
   }, [fitVisible]);
+  useLayoutEffect(() => {
+    const panel = canvas.current?.parentElement?.parentElement;
+    setPageSheet(Boolean(panel?.classList.contains("etk-scheme-panel") && !panel.closest(".page-window")));
+  }, []);
   useLayoutEffect(() => {
     const next = measureAvail();
     if (Math.abs(next - avail) > 1) setAvail(next);
@@ -309,7 +325,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       return () => watcher.disconnect();
     }
     const panel = section?.parentElement;
-    if (!panel || !section || !panel.classList.contains("etk-scheme-panel") || typeof ResizeObserver === "undefined") return undefined;
+    if (!panel || !section || !panel.classList.contains("etk-scheme-panel") || !panel.closest(".page-window") || typeof ResizeObserver === "undefined") return undefined;
     const watcher = new ResizeObserver(() => setAvail((previous) => (Math.abs(measureAvail() - previous) > 1 ? measureAvail() : previous)));
     watcher.observe(panel);
     [...panel.children].forEach((child) => { if (child !== section) watcher.observe(child); });
@@ -352,7 +368,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         }
         return undefined;
       };
-      const fitOptions: PfFitOptions = { ...(size === "phone" ? FIT_PHONE : FIT), max: view.width >= 1800 ? 1.4 : 1.15, ...(tall ? { byWidthOnly: true } : {}) };
+      const fitOptions: PfFitOptions = { ...(size === "phone" ? FIT_PHONE : FIT), max: onPage ? 1 : view.width >= 1800 ? 1.4 : 1.15, ...(tall || onPage ? { byWidthOnly: true } : {}) };
       const fitView = avail > 0 ? { width: view.width, height: avail } : view;
       const chosen = pfSchemeChoose(graph, view.width > 0 ? fitView : { width: 0, height: 0 }, {
         orientation, size, compact: compactProp === "auto" ? undefined : compactProp, fit: fitOptions, sizes, measure, previous: lastMode.current,
@@ -384,7 +400,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (view.width > 0) { lastMode.current = { compact: result.compact, split: result.layout.split }; lastOrientation.current = result.orientation; }
     return result;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [graph, baseOrientation, orientationProp, minScale, compactProp, fullSizes, compactSizes, mixedSizes, mine, fitVisible, view.width, view.height, avail, measure]);
+  }, [graph, baseOrientation, orientationProp, minScale, compactProp, fullSizes, compactSizes, mixedSizes, mine, fitVisible, view.width, view.height, avail, onPage, measure]);
   const { layout, fit, compact, orientation, size, mixed } = scheme;
 
   // Масштаб и сдвиг: выбранный (кнопки, колесо; помнится) или «вписать»; сдвиг — рукой, от центра схемы.
@@ -466,6 +482,11 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const width = view.width || layout.width + 64;
     // Задание монтажника (`minScale`): окно схемы — по самой схеме, листается окно, а не схема.
     const natural = tall ? layout.height * Math.max(fit.scale, minScale ?? 0) + padsHigh : layout.height * Math.min(1, (width - 64) / Math.max(1, layout.width)) + 48;
+    if (onPage) {
+      const page = Math.round(Math.max(PF_PAGE_MIN, layout.height * fit.scale + padsHigh));
+      if (page > autoHeight || autoHeight - page > PF_PAGE_SLACK) setAutoHeight(page);
+      return;
+    }
     const next = Math.round(tall ? Math.max(natural, 200) : clamp(natural, 280, screen));
     if (Math.abs(next - autoHeight) > 2) setAutoHeight(next);
   });
