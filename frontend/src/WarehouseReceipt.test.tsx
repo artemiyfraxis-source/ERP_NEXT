@@ -1581,11 +1581,13 @@ it("the colour typed into the name is the storekeeper's: the mark goes and no la
 
 it("a late answer goes to the row it was asked for: the row above was removed meanwhile", async () => {
   const waiting: Array<() => void> = [];
-  await scanWires([BLACK, GREEN], () => ({}));
-  vi.mocked(globalThis.fetch).mockImplementation((input) => new Promise((done) => {
-    const document = new URLSearchParams(String(input).split("?")[1]).get("document");
-    waiting.push(() => done(json({ info: { ...info, name: `для ${document}` }, places: [], expected: null, wire: { name: `для ${document}`, source: "stock", doubt: "" } })));
-  }));
+  await scanWires([BLACK, GREEN], () => null, {
+    // the answers are held from the first lookup on: nothing depends on when its timer fires
+    "GET /api/stock/article-info": (call) => new Promise<Response>((done) => {
+      const name = `для ${new URLSearchParams(call.path.split("?")[1]).get("document")}`;
+      waiting.push(() => done(json({ info: { ...info, name }, places: [], expected: null, wire: { name, source: "stock", doubt: "" } })));
+    }) as unknown as Response,
+  });
   await waitFor(() => expect(waiting).toHaveLength(2));
   fireEvent.click(screen.getByRole("button", { name: "Убрать строку 1" }));
   expect(cellOf("Наименование", 1)).toHaveValue(GREEN);
