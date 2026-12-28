@@ -14,7 +14,7 @@ The run a write-off frees (`launchable.launch_facts`): an item written off by it
 launches of the one replacement at once — the project lock is taken before the run is checked, so one of them is refused.
 
 «Принять партию» twice (28.12.2026): two inspectors press the same window; one accepts the measured and leaves the rest
-waiting, the other is refused whole, and the box stays open.
+waiting, the other is refused whole, and the box stays open. And that press against «Вернуть…» of the same box: whichever is second is refused.
 
 And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
 review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
@@ -53,6 +53,7 @@ from app.modules.production.infrastructure import (
     ProductionTaskRow,
     SqlAlchemyProductionUnitOfWork,
 )
+from app.modules.production.execution import ReturnBoxCommand, return_box
 from app.modules.production.plan import kit_stage_key
 from app.modules.production.qc_pieces import (
     CancelHandInCommand,
@@ -604,3 +605,31 @@ def test_two_presses_of_the_same_batch_one_accepts_and_the_other_is_refused_whol
         reviews = list(session.scalars(select(ProductionQcReviewRow)))
         assert sorted((str(row.serial_id), row.state, row.box_id) for row in reviews) == sorted((str(item), "accepted", None) for item in ids[:2])
         assert session.get(ProductionBoxRow, box_id).status == "Закрыта оператором"
+
+
+def test_a_press_against_returning_the_box_one_wins_in_either_order(engine):
+    check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=True)
+    for first_is_press in (True, False):
+        task_id, box_id = _handed(engine, 3)
+        with Session(engine) as session:
+            ids = list(session.scalars(select(ProductionSerialRow.id).where(ProductionSerialRow.task_id == task_id).order_by(ProductionSerialRow.position)))
+        needs = lambda serial, last=ids[2]: serial.position if serial.id == last else None  # noqa: E731 — КСВН ждёт третье
+
+        def press(factory):
+            return accept_batch(AcceptBatchCommand(
+                task_id=task_id, expected_version=1, sifted=(), checklist_of=lambda _serial: (check,), etk_revision=None,
+                actor=ACTOR, now=NOW, expected_items=frozenset(ids), waiting=frozenset(ids[2:]),
+                vswr=VswrRule(witness=needs, planned=needs)), factory())
+
+        def give_back(factory):
+            return return_box(ReturnBoxCommand(box_id, 1, ACTOR, NOW, "пересчитать"), factory())
+
+        first, second = _race(engine, *((press, give_back) if first_is_press else (give_back, press)))
+        assert not isinstance(first, Exception) and isinstance(second, REFUSED), (first, second)
+        with Session(engine) as session:
+            accepted = session.scalars(select(ProductionQcReviewRow).where(ProductionQcReviewRow.serial_id.in_(ids))).all()
+            status = session.get(ProductionBoxRow, box_id).status
+        if first_is_press:
+            assert "ОТК уже принял изделий: 2" in str(second) and (len(accepted), status) == (2, "Закрыта оператором")
+        else:
+            assert (accepted, status) == ([], "Возвращена")

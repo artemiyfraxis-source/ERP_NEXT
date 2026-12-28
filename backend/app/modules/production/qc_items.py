@@ -596,6 +596,39 @@ def _queue(uow, task: ProductionTask) -> TaskQueue:
                       uow.qc_reviews.for_task(task.id))
 
 
+def hand_in_hold(uow, task: ProductionTask, box: ProductionBox) -> str:
+    """Почему сданную коробку последней операции нельзя забрать из очереди ОТК («Отменить сдачу после доработки…», «Вернуть…»);
+    "" — можно. Одно правило у каждого действия, убирающего места; звать под замком задания.
+    Какие изделия в какой коробке, ERP не знает, а мест в очереди ровно столько, сколько сдано. Забрать место, пока принятые
+    изделия ждут закрытия своих коробок, — ждущее выпадет из очереди, а принятому может не хватить места: полная коробка не
+    закроется (координатор 28.12.2026). Начатая проверка держит так же, брак — если ему не хватит места: уйти могут только
+    нетронутые штуки. Остались одни изделия на доработке — можно: их сдадут заново (иначе ошибочную сдачу, чью штуку ОТК
+    вернул монтажнику, не отменить). Коробка не в очереди изделий (другая операция, коробка R, возвращена) — можно."""
+    if getattr(uow, "qc_reviews", None) is None:
+        return ""
+    boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
+    if all(item.id != box.id for item in boxes):
+        return ""
+    queue = task_queue(boxes, uow.serials.list_for_task(task.id), uow.qc_reviews.for_task(task.id))
+    here = [queue.latest[serial.id] for serial in queue.reviewed]
+    rework = [review for review in here if review.state is ReviewState.REWORK or review.disposition is DefectDisposition.REWORK]
+    undecided = sum(review.state is ReviewState.REJECTED and review.disposition is None for review in here)
+    if accepted := sum(review.accepted_outcome for review in here):
+        waiting = len(batch_candidates(queue))
+        first = [text for count, text in ((waiting, f"решите ждущие изделия в ОТК: {waiting}"),
+                                          (undecided, f"решите брак ОТК: {undecided}"),
+                                          (len(rework), f"дождитесь изделий с доработки: {len(rework)}")) if count]
+        return (f"ОТК уже принял изделий: {accepted}, а их коробки не закрыты — сначала "
+                + (", ".join(first) or "закройте коробку (принятому без годного замера КСВН нужен замер)"))
+    if checked := sum(review.state is ReviewState.OPEN for review in here):
+        return f"ОТК уже проверяет изделий: {checked} — сначала решите их в ОТК"
+    left = queue.capacity - int(box.available)
+    if len(here) > left and (rejected := len(here) - len(rework)):   # брак тоже занимает место: списанное закроет коробку
+        return (f"у ОТК изделий с браком: {rejected}, а мест без этой коробки останется {left} — сначала "
+                + (f"решите брак ОТК: {undecided}" if undecided else "закройте коробку"))
+    return ""
+
+
 def _validated_checklist(checklist: Sequence[ReviewCheck]) -> tuple[ReviewCheck, ...]:
     positions = [item.position for item in checklist]
     if not checklist or len(set(positions)) != len(positions):

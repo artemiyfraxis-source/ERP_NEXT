@@ -1056,9 +1056,11 @@ def confirm_box(command: BoxCommand, uow: ExecutionUnitOfWork) -> ProductionBox:
 def return_box(command: ReturnBoxCommand, uow: ExecutionUnitOfWork) -> ProductionBox:
     """«Вернуть…» — действие ОТК (владелец, 13.10.2026): сданная коробка, из которой ещё ничего не брали и которую ОТК
     не принимал, уходит монтажнику на исправление; после «Исправить» она снова «Закрыта оператором» (коробка последней
-    операции — снова в очереди ОТК). Взятую на вход или принятую ОТК вернуть нельзя (`return_to_operator`)."""
+    операции — снова в очереди ОТК). Взятую на вход или принятую ОТК вернуть нельзя (`return_to_operator`); коробку, чьё место
+    в очереди ОТК нужно принятым или проверяемым изделиям, — тоже (`qc_items.hand_in_hold`). Под замком задания, как решения ОТК."""
     with uow:
-        box = _box(command, uow)
+        uow.production.lock(_box(command, uow).task_id)
+        box = _box(command, uow, fresh=True)
         if uow.qc.by_box(box.id) is not None:
             raise ProductionValidationError("Коробка уже принята ОТК — вернуть её нельзя")
         # Коробка R «Сдать после доработки» брака коробки (`qc_pieces`): сдач у неё нет — «Исправить» её не исправит,
@@ -1068,6 +1070,10 @@ def return_box(command: ReturnBoxCommand, uow: ExecutionUnitOfWork) -> Productio
         if refusal := journal_box_refusal(uow, box):
             raise ProductionValidationError(refusal)
         updated = box.return_to_operator(command.reason)
+        from .qc_items import hand_in_hold
+
+        if hold := hand_in_hold(uow, uow.production.get(box.task_id), box):
+            raise ProductionValidationError(f"Коробку {box.code or box.number} не вернуть: {hold}")
         uow.boxes.save(updated)
         _audit(box.id, "production.box_returned", command.actor, command.now, {
             "number": box.number, "reason": str(command.reason or "").strip(),
@@ -1179,8 +1185,9 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
         return corrected_box, output, defect_record
 
 
-def _box(command: BoxCommand, uow: ExecutionUnitOfWork) -> ProductionBox:
-    box = uow.boxes.get(command.box_id)
+def _box(command: BoxCommand, uow: ExecutionUnitOfWork, *, fresh: bool = False) -> ProductionBox:
+    """`fresh` — значения после замка задания, а не прочитанные до него (`inspect_box_in_transaction`)."""
+    box = (getattr(uow.boxes, "fresh", uow.boxes.get) if fresh else uow.boxes.get)(command.box_id)
     if box is None:
         raise KeyError(f"Production box not found: {command.box_id}")
     if box.version != command.expected_version:
@@ -1401,7 +1408,8 @@ def cancel_rework_hand_in(command: CancelReworkCommand, uow: ExecutionUnitOfWork
     сдачу тестирующего, но командой с причиной и записью в журнал действий (`production.rework_cancelled`, всё о сдаче).
 
     Можно, пока на коробку никто не опирается: её не взял следующий этап (расход, вход работы), не принял ОТК, она не на
-    складе ГП, в ней нет серийных номеров (`holds`); задание в работе; решение по браку всё ещё «Доработка». Под замком
+    складе ГП, в ней нет серийных номеров (`holds`), её место в очереди ОТК не нужно принятым и проверяемым изделиям
+    (`qc_items.hand_in_hold`); задание в работе; решение по браку всё ещё «Доработка». Под замком
     проекта, как сдача; версия записи брака — защита от устаревшей формы."""
     reason = _reason(command.reason, "почему отменяется сдача после доработки")
     with uow:
@@ -1429,6 +1437,11 @@ def cancel_rework_hand_in(command: CancelReworkCommand, uow: ExecutionUnitOfWork
         if any(item.rework_of_defect_id != record.id for item in uow.outputs.active_for_box(box.id)):
             raise ProductionValidationError(f"В {label} есть не только эта сдача после доработки — отменить нельзя")
         reasons = list(uow.boxes.holds(box.id))
+        from .qc_items import hand_in_hold
+
+        # Место в очереди ОТК: принятые изделия, чьи коробки ещё не закрыты, его не теряют.
+        if hold := hand_in_hold(uow, task, box):
+            reasons.append(hold)
         if box.status not in _CANCELLABLE_BOX:
             reasons.insert(0, f"она «{box.status.value}»")
         elif box.consumed or box.reserved or box.rejected:
