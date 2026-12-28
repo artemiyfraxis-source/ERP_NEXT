@@ -297,7 +297,7 @@ it("MISS-1: a save over a colleague's rows keeps the typed ones, takes the fresh
   fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2\sправки/ }));
   expect(await screen.findByText("Справочники сохранены целиком")).toBeInTheDocument();
   expect(db.maps.suppliers).toEqual(pairs(["a.ru", "А2"], ["b.ru", "Б2"], ["чужой.рф", "Чужой"]).suppliers);
-  expect(hasUnsaved()).toBe(false);
+  await waitFor(() => expect(hasUnsaved()).toBe(false)); // отметку «не сохранено» экран снимает эффектом после ответа — не в том же тике, что текст итога
 });
 
 it("MISS-1: the typed rows go only when the person says so", async () => {
@@ -365,7 +365,7 @@ it("REF-W12 / REF-W04: the equipment form says the refusal in its window and ask
   fireEvent.click(within(form()).getByRole("button", { name: "Отмена" }));
   fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(hasUnsaved()).toBe(false);
+  await waitFor(() => expect(hasUnsaved()).toBe(false)); // отметку «не сохранено» экран снимает эффектом после ответа — не в том же тике, что текст итога
 });
 
 it("REF-W13: the article first, the maker, series and pitch once in the heading; a contact sold by the bag is named by the bag article", async () => {
