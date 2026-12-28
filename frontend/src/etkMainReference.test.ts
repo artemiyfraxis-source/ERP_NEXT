@@ -4,10 +4,9 @@
 // (`git worktree add <папка> origin/main`), там `cd frontend && ETK_REF_WRITE=src/test/etkMainReference.json npx vitest run
 // src/etkMainReference.test.ts`, перенести json в ветку и закоммитить. С ветки эталон не снимать: он потеряет main, поэтому запись
 // отказывает, когда HEAD не лежит на origin/main или файлы репозитория правлены. Осознанное исключение — ETK_REF_REASON="почему":
-// причина пишется в json рядом с SHA.
-// Сейчас эталон переснят с ветки etk-operation-print-1228 (REASON и TAKEN ниже). Сначала — «Вход», «Оснастка», «Проверить» и «Текст карты» на
-// экране (#1792, печати совпали с прежними); затем — печать листа операции с теми же строками «Проверить», что на экране: изменились только
-// «print station» у 713К.4 и ds1071. Экран, числа, чипы, комплект ЭТК и ТД — прежние.
+// причина пишется в json рядом с SHA main, от которого идёт ветка.
+// Сейчас эталон переснят с ветки etk-strip-tolerance-1228 (REASON и TAKEN ниже): допуск зачистки по умолчанию на экране и печати листа операции —
+// изменились конец В операции 3 карты 713К.4 (диапазон карты «2–3 мм») и карта «допуск зачистки», на которой видны все допуски по умолчанию. Комплект ЭТК, ТД и прочие карты — прежние.
 // Эталон временный: после репетиции букв концов на копии прода задача T5 заменит его обычным снимком.
 // @ts-ignore — типы node в проекте не подключены: хеш, запись эталона и SHA копии
 import { createHash } from "node:crypto";
@@ -21,13 +20,13 @@ import { ETK_REF_NOW, etkMainPlainRenders, etkMainRenders, etkRefDocs, freezeClo
 
 type Reference = { main: string; /** Почему снят не с main (ETK_REF_REASON). */ reason?: string; now: string; views: Record<string, Record<string, string>> };
 
-/** Сколько видов в эталоне: 8 документов и «оглавление и Э4». Лишний или пропавший вид — красный тест, а не тихий пропуск. */
-const VIEW_COUNT = 142;
+/** Сколько видов в эталоне: 9 документов и «оглавление и Э4». Лишний или пропавший вид — красный тест, а не тихий пропуск. */
+const VIEW_COUNT = 161;
 
 /** Единственное осознанное отличие от main, с которым эталон переснят. Причина действует только для этого снимка: TAKEN —
  *  отпечаток всех его видов, и следующий пересъём с ветки (любой изменившийся вид) снова красный. */
-const REASON = "ЭТК-ПЕЧАТЬ 28.12: лист операции печатает те же строки «Проверить», что экран; кабель: оболочка и жилы — под своими именами";
-const TAKEN = "953067ac2d98922a";
+const REASON = "ЭТК-ДОПУСК 28.12: зачистка на листе операции — ±1 мм у простого конца, ±0,2 мм под контакт, карта говорит сама — без допуска; 713К.4 (операция 3, конец В) и карта «допуск зачистки»";
+const TAKEN = "04413b16fe916ae7";
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const WRITE = env.ETK_REF_WRITE;
@@ -35,7 +34,7 @@ const git = (command: string): string => String(execSync(`git ${command}`, { std
 /** SHA, с которого снимают эталон: коммит main без правок в файлах репозитория, кроме самих файлов эталона. */
 function referenceHead(): Pick<Reference, "main" | "reason"> {
   const main = git("rev-parse HEAD"), reason = (env.ETK_REF_REASON ?? "").trim();
-  if (reason) return { main, reason };
+  if (reason) return { main: git("merge-base HEAD origin/main"), reason }; // main, с которым сравнивают, а не коммит ветки
   try {
     git("merge-base --is-ancestor HEAD origin/main");
     git(`diff --quiet HEAD -- ":(top)" ${["src/etkMainReference.test.ts", "src/test/etkMainRenders.ts", "src/test/etkMainReference.json"].map((file) => `":(top,exclude)frontend/${file}"`).join(" ")}`);

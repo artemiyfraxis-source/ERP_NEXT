@@ -5,6 +5,7 @@ import { EtkSheet } from "./ProjectEtk";
 import { etkStationDocumentHtml } from "./etkPrintStation";
 import controlSteps from "./__fixtures__/etkControlSteps.json";
 import { etkCheckNorm, etkStationNumbers } from "./etkStationData";
+import { withStripFacts } from "./etkStripTolerance";
 import { etkRefDocs } from "./test/etkMainRenders";
 import { etkCardLines, etkCheckRows, etkSheetCheckRows, etkShortSteps } from "./etkSheetModel";
 
@@ -379,8 +380,12 @@ describe("ни одна норма не теряется", () => {
     const pages = etkStationDocumentHtml("ТК", { ...card(), document: doc } as unknown as ProjectTechcard).split('<section class="op">').slice(1).map((page) => page.replace(/<svg[\s\S]*?<\/svg>/g, "").replace(/<[^>]+>/g, " ").replace(/&gt;/g, ">").replace(/&lt;/g, "<").replace(/&quot;/g, '"').replace(/\s+/g, " "));
     expect(pages).toHaveLength(operations.length);
     operations.forEach((operation, index) => {
-      for (const row of etkSheetCheckRows(operation)) for (const text of [row.what, ...row.norm.split("; "), row.rest]) expect(pages[index], `${name}, операция ${index + 1}`).toContain(text.replace(/\s+/g, " ").trim());
-      for (const row of etkCheckRows(operation)) for (const { end, value } of atoms(row.norm)) expect(pages[index], `${name}, операция ${index + 1}, конец «${end}»`).toContain(value.replace(/\s+/g, " "));
+      for (const row of etkSheetCheckRows(withStripFacts(operation, doc))) for (const text of [row.what, ...row.norm.split("; "), row.rest]) expect(pages[index], `${name}, операция ${index + 1}`).toContain(text.replace(/\s+/g, " ").trim());
+      // Число карты — как есть или со своим допуском по умолчанию; «2–3 мм» карты у лужёного конца 713К.4 — вместо «3 мм» (EtkStripTolerance.test.ts).
+      for (const row of etkCheckRows(operation)) for (const { end, value } of atoms(row.norm)) if (!(name === "713К.4" && index === 2 && end === "В")) {
+        const number = value.replace(/ мм$/, "");
+        expect([value, `${number} ±1 мм`, `${number} ±0,2 мм`].some((text) => pages[index].includes(text.replace(/\s+/g, " "))), `${name}, операция ${index + 1}: ${end} ${value}`).toBe(true);
+      }
     });
   });
 
