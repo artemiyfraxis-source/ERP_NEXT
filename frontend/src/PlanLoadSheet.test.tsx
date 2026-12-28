@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, popoverPlace, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetCustomers, sheetLayout, statusColumnWidth, statusMarks, groupSheetRows, statusKeys, withWritten, type ColumnKey } from "./PlanLoadSheet";
+import { MIN_VISIBLE_DAYS, MIN_VISIBLE_DAYS_TOUCH, PlanLoadSheet, SAVED_COLUMNS_WAIT, popoverPlace, arrivalShort, autoHiddenColumns, blockerSign, columnsOutOfView, columnsWord, hintsLeft, readyError, sheetCustomer, sheetCustomers, sheetLayout, statusColumnWidth, statusMarks, groupSheetRows, statusKeys, withWritten, type ColumnKey } from "./PlanLoadSheet";
 import { planStatusApi } from "./ProjectStatus";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
@@ -103,10 +103,80 @@ it("uses the stock chooser; hides and reorders headers, cells, widths and frozen
   expect(JSON.parse(window.localStorage.getItem(storageKey())!)).toEqual(saved);
 });
 
-it("keeps a newer local edit when the initial server answer arrives late", async () => {
+const ownSet = { order: ["project", "deadline"], hidden: ["customer"], autoFit: false };
+
+it("waits for the person's saved columns when this browser has no copy: the first header is already theirs", async () => {
+  const answer = deferred<Awaited<ReturnType<typeof identityApi.uiSettings>>>();
+  vi.mocked(identityApi.uiSettings).mockReturnValue(answer.promise);
+  render(<PlanLoadSheet {...props} />);
+  expect(headers()).toEqual([]);
+  expect(screen.getByRole("status", { name: "Загрузка…" })).toBeInTheDocument();
+  const seen: (string | null)[][] = [];
+  const watch = new MutationObserver(() => { if (headers().length) seen.push(headers()); });
+  watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+  await act(async () => answer.resolve({ views: { [view]: ownSet } }));
+  watch.disconnect();
+  expect(seen.length).toBeGreaterThan(0);
+  for (const names of seen) {
+    expect(names.slice(0, 2)).toEqual(["Проект", "Дедлайн"]);
+    expect(names).not.toContain("Заказчик");
+  }
+  expect(headers().slice(0, 2)).toEqual(["Проект", "Дедлайн"]);
+  expect(screen.queryByRole("status", { name: "Загрузка…" })).not.toBeInTheDocument();
+  expect(JSON.parse(window.localStorage.getItem(storageKey())!)).toMatchObject({ hidden: expect.arrayContaining(["customer"]) });
+  expect(identityApi.saveUiSetting).not.toHaveBeenCalled();
+});
+
+it("does not hold the sheet for a slow read: the default columns after the limit, then the saved set", async () => {
+  vi.useFakeTimers();
   const late = deferred<Awaited<ReturnType<typeof identityApi.uiSettings>>>();
   vi.mocked(identityApi.uiSettings).mockReturnValue(late.promise);
   render(<PlanLoadSheet {...props} />);
+  await act(() => vi.advanceTimersByTimeAsync(SAVED_COLUMNS_WAIT - 1));
+  expect(headers()).toEqual([]);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(headers().slice(0, 3)).toEqual(["Проект", "Заказчик", "Статус"]);
+  expect(window.localStorage.getItem(storageKey())).toBeNull();
+  await act(async () => late.resolve({ views: { [view]: ownSet } }));
+  expect(headers().slice(0, 2)).toEqual(["Проект", "Дедлайн"]);
+});
+
+it("a failed read shows the default columns at once and leaves them; the read is not repeated", async () => {
+  vi.useFakeTimers();
+  vi.mocked(identityApi.uiSettings).mockRejectedValue(new Error("offline"));
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  const names = headers();
+  expect(names.slice(0, 3)).toEqual(["Проект", "Заказчик", "Статус"]);
+  await act(() => vi.advanceTimersByTimeAsync(SAVED_COLUMNS_WAIT * 4));
+  expect(headers()).toEqual(names);
+  expect(identityApi.uiSettings).toHaveBeenCalledOnce();
+  expect(window.localStorage.getItem(storageKey())).toBeNull();
+});
+
+it("opened again on the same page, the sheet does not wait for an answer it already has", async () => {
+  const mounted = render(<PlanLoadSheet {...props} />);
+  await settle();
+  const names = headers();
+  mounted.unmount();
+  render(<PlanLoadSheet {...props} />);
+  expect(headers()).toEqual(names);
+  expect(identityApi.uiSettings).toHaveBeenCalledOnce();
+});
+
+it("with a copy in this browser the sheet does not wait for the read", () => {
+  vi.mocked(identityApi.uiSettings).mockReturnValue(deferred<Awaited<ReturnType<typeof identityApi.uiSettings>>>().promise);
+  window.localStorage.setItem(storageKey(), JSON.stringify(ownSet));
+  render(<PlanLoadSheet {...props} />);
+  expect(headers().slice(0, 2)).toEqual(["Проект", "Дедлайн"]);
+});
+
+it("keeps a newer local edit when the initial server answer arrives late", async () => {
+  vi.useFakeTimers();
+  const late = deferred<Awaited<ReturnType<typeof identityApi.uiSettings>>>();
+  vi.mocked(identityApi.uiSettings).mockReturnValue(late.promise);
+  render(<PlanLoadSheet {...props} />);
+  await act(() => vi.advanceTimersByTimeAsync(SAVED_COLUMNS_WAIT));
   fireEvent.click(chooser().getByLabelText("Комментарий"));
   await act(async () => late.resolve({ views: { [view]: { order: [], hidden: ["ready"], autoFit: false } } }));
   expect(headers()).not.toContain("Комментарий");
@@ -118,6 +188,7 @@ it("keeps a saved edit across remount when an older initial GET completes after 
   const late = deferred<Awaited<ReturnType<typeof identityApi.uiSettings>>>();
   vi.mocked(identityApi.uiSettings).mockReturnValue(late.promise);
   const mounted = render(<PlanLoadSheet {...props} />);
+  await act(() => vi.advanceTimersByTimeAsync(SAVED_COLUMNS_WAIT));
   fireEvent.click(chooser().getByLabelText("Комментарий"));
   await act(() => vi.advanceTimersByTimeAsync(SAVE_DELAY));
   expect(identityApi.saveUiSetting).toHaveBeenCalledOnce();
@@ -137,9 +208,12 @@ it("isolates accounts immediately and cancels A's pending save and late load bef
   vi.mocked(identityApi.uiSettings).mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise);
   window.localStorage.setItem("erp-zg-columns", JSON.stringify(["customer"]));
   const mounted = render(<PlanLoadSheet {...props} />);
+  await act(() => vi.advanceTimersByTimeAsync(SAVED_COLUMNS_WAIT));
   fireEvent.click(chooser().getByLabelText("Комментарий"));
   setPersonalViewsUser("b");
   mounted.rerender(<PlanLoadSheet {...props} userId="b" />);
+  expect(headers()).toEqual([]); // no copy of B's columns here: neither A's set nor a guess
+  await act(() => vi.advanceTimersByTimeAsync(SAVED_COLUMNS_WAIT));
   expect(headers()).toContain("Комментарий");
   expect(headers()).toContain("Заказчик");
   await act(async () => a.resolve({ views: { [view]: { order: [], hidden: ["status"], autoFit: false } } }));

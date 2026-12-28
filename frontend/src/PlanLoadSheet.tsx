@@ -9,6 +9,7 @@ import { STAGE_AUTO } from "./StageChangeDialog";
 import { statusLabel, statusTone, type Tone } from "./statusTone";
 import { ColumnChooserMenu } from "./WarehouseColumns";
 import { loadPersonalViews, savePersonalView } from "./personalViews";
+import { LoadSkeleton } from "./PlanLoadStates";
 import { projectColor } from "./projectColor";
 import { cellSource, hasCard, lateWords, overdueWork } from "./planSheetApi";
 import { isOpenRow, mainIssue, matchesException, rowIssues, type ExceptionKind, type Forecast, type IssueAction } from "./planExceptions";
@@ -500,7 +501,6 @@ function readColumns(saved: unknown): PersonalColumns | null {
     hidden: [...new Set([...hidden.filter(known), ...added])].filter((key) => key !== "project"), autoFit,
   };
 }
-const readPersonalColumns = (userId: string) => readStored(columnsKey(userId), readColumns) ?? defaultColumns();
 const readCollapsed = () => readStored<string[]>(COLLAPSED_KEY, (saved) => Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : null) ?? [];
 const readScale = () => readStored<SheetScale>(SCALE_KEY, (saved) => saved === "week" ? "week" : null) ?? "day";
 
@@ -617,6 +617,62 @@ export function PlanLoadSheet(props: PlanLoadSheetProps) {
   return <PersonalPlanLoadSheet key={props.userId} {...props} />;
 }
 
+/** Сколько лист ждёт сохранённые колонки человека, если в этом браузере их копии нет, мс. */
+export const SAVED_COLUMNS_WAIT = 500;
+type ColumnsAnswer = Awaited<ReturnType<typeof loadPersonalViews>>;
+/** Ответы, уже полученные на этой странице: `loadPersonalViews` держит один запрос на человека. */
+const columnAnswers = new WeakMap<Promise<ColumnsAnswer>, ColumnsAnswer>();
+
+/** Читает сохранённые колонки и запоминает ответ. Экран зовёт при открытии, вместе с планом: к показу листа ответ обычно
+ *  уже есть, и лист не ждёт второй запрос после первого. */
+export function readSavedColumns(userId: string) {
+  const read = loadPersonalViews(userId);
+  void read.then((views) => { columnAnswers.set(read, views); });
+  return read;
+}
+
+/** Колонки человека: копия этого браузера — сразу; копии нет — лист ждёт ответ сервера, чтобы заголовки не сменились на
+ *  глазах («Что решить» → «Блокер»). Ответа нет дольше `SAVED_COLUMNS_WAIT` или отказ — набор по умолчанию, поздний набор
+ *  встаёт, когда придёт. */
+function PersonalPlanLoadSheet(props: PlanLoadSheetProps) {
+  const { userId } = props;
+  const [columns, setColumns] = useState<PersonalColumns | null>(() => readStored(columnsKey(userId), readColumns));
+  const columnEdits = useRef(0);
+
+  // Before paint: a read already answered on this page (another tab, the way back) shows the sheet without a skeleton frame.
+  useLayoutEffect(() => {
+    let alive = true;
+    const apply = (views: ColumnsAnswer) => {
+      // A late read must not replace a choice already made here, or the next person's screen.
+      const restored = columnEdits.current || !views ? null : readColumns(views[PERSONAL_VIEW]);
+      setColumns((current) => restored ?? current ?? defaultColumns());
+      if (restored) writeStored(columnsKey(userId), restored);
+    };
+    const read = readSavedColumns(userId);
+    const answered = columnAnswers.get(read);
+    if (answered !== undefined) {
+      apply(answered);
+      return;
+    }
+    const limit = setTimeout(() => setColumns((current) => current ?? defaultColumns()), SAVED_COLUMNS_WAIT);
+    read.then((views) => {
+      if (!alive) return;
+      clearTimeout(limit);
+      apply(views);
+    });
+    return () => { alive = false; clearTimeout(limit); };
+  }, [userId]);
+
+  function choose(next: PersonalColumns) {
+    columnEdits.current += 1;
+    setColumns(next);
+    writeStored(columnsKey(userId), next);
+    savePersonalView(PERSONAL_VIEW, next, undefined, userId);
+  }
+
+  return columns ? <LoadSheet {...props} columns={columns} choose={choose} /> : <LoadSkeleton rows={6} />;
+}
+
 interface PlanLoadSheetProps {
   userId: string;
   rows: ProductionPlanRow[];
@@ -660,7 +716,7 @@ interface PlanLoadSheetProps {
 }
 const NO_FORECAST: Forecast = new Map();
 
-function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, canCloseProjects = true, busy, unread, onStatusChanged, onStatusWriting, onMark, onDeadline, onOpenProject, onOpenJournal, picked = null, waiting, forecast = NO_FORECAST, horizon = "", onShowHours, search, onSearch }: PlanLoadSheetProps) {
+function LoadSheet({ columns, choose, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, canCloseProjects = true, busy, unread, onStatusChanged, onStatusWriting, onMark, onDeadline, onOpenProject, onOpenJournal, picked = null, waiting, forecast = NO_FORECAST, horizon = "", onShowHours, search, onSearch }: PlanLoadSheetProps & { columns: PersonalColumns; choose: (next: PersonalColumns) => void }) {
   const [ownQuery, setOwnQuery] = useState("");
   const query = search ?? ownQuery;
   const setQuery = onSearch ?? setOwnQuery;
@@ -670,8 +726,6 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   const [editing, setEditing] = useState<Editing | null>(null);
   const editingRef = useRef(editing);
   editingRef.current = editing;
-  const [columns, setColumns] = useState(() => readPersonalColumns(userId));
-  const columnEdits = useRef(0);
   const [scale, setScale] = useState<SheetScale>(readScale);
   const [space, setSpace] = useState({ available: 0, day: 0 });
   const [coarse] = useState(isCoarse);
@@ -711,20 +765,6 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   const order = useMemo<ColumnKey[]>(() => tight ? ["project", "reason", ...columns.order.filter((key) => key !== "project" && key !== "reason")] : columns.order, [columns.order, tight]);
   const layout = useMemo(() => sheetLayout(hidden, order, coarse, statusWidth, space.available, space.day, minUnits, under), [hidden.join(","), order, coarse, statusWidth, space.available, space.day, minUnits, under]); // eslint-disable-line react-hooks/exhaustive-deps
   const units = scale === "week" ? weeks.length : days.length;
-
-  useEffect(() => {
-    let alive = true;
-    loadPersonalViews(userId).then((views) => {
-      // A late read must not replace a choice already made here, or the next person's screen.
-      if (!alive || columnEdits.current || !views) return;
-      const restored = readColumns(views[PERSONAL_VIEW]);
-      if (restored) {
-        setColumns(restored);
-        writeStored(columnsKey(userId), restored);
-      }
-    });
-    return () => { alive = false; };
-  }, [userId]);
 
   // Ширина листа решает, какие колонки скрыть по умолчанию; меряем до отрисовки, чтобы не мигало.
   useLayoutEffect(() => {
@@ -890,13 +930,6 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     // Пока шла запись, окно закрыли или открыли другое — ответ его не трогает.
     if (editingRef.current !== mine) return;
     closeEditor();
-  }
-
-  function choose(next: PersonalColumns) {
-    columnEdits.current += 1;
-    setColumns(next);
-    writeStored(columnsKey(userId), next);
-    savePersonalView(PERSONAL_VIEW, next, undefined, userId);
   }
 
   function moveColumn(key: ColumnKey, target: ColumnKey) {
