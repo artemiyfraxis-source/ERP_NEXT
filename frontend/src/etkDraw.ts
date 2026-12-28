@@ -1601,6 +1601,60 @@ function cut(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
+/* ── Подписи пучков схемы жгута («10 пров. · 440 мм») ──
+   Рисуются после всех пучков и разъёмов, каждая — на свободном месте своего пучка: не на чужом пучке, не на разъёме и не на
+   другой подписи. Чистая геометрия без замера экрана: одинаковая схема — одинаковые места, на экране и в печати. Свободного
+   места нет (пучки идут рядом или друг по другу) — место с наименьшим перекрытием, на белой подложке поверх пучков. */
+type Bundle = { x1: number; y1: number; x2: number; y2: number; /** Половина толщины пучка. */ half: number };
+type Area = { x: number; y: number; w: number; h: number };
+const LABEL_H = 16, LABEL_GAP = 2, BUNDLE_STEPS = 80, LABEL_PLACES = 200;
+
+/** Точка пучка — той же кривой, которой он нарисован: C(mx,y1)(mx,y2). */
+function bundleAt({ x1, y1, x2, y2 }: Bundle, t: number): { x: number; y: number } {
+  const u = 1 - t, middle = 3 * u * u * t + 3 * u * t * t;
+  return { x: u * u * u * x1 + middle * (x1 + x2) / 2 + t * t * t * x2, y: y1 + (y2 - y1) * t * t * (3 - 2 * t) };
+}
+
+/** Ширина подписи 10,5 px с полями — по знакам, без замера шрифта (с запасом: экран и печать берут разные шрифты). */
+function bundleLabelWidth(text: string): number {
+  return Math.ceil([...text].reduce((sum, char) => sum + (/[ .·]/.test(char) ? 3.2 : /[мМ]/.test(char) ? 7.3 : 5.9), 14));
+}
+
+const overlap = (a: Area, b: Area) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+
+/** Середины подписей по порядку пучков; `boxes` — разъёмы и сростки. */
+function bundleLabelPlaces(bundles: Bundle[], widths: number[], boxes: Area[]): Array<{ x: number; y: number }> {
+  const lines = bundles.map((bundle) => Array.from({ length: BUNDLE_STEPS + 1 }, (_, at) => bundleAt(bundle, at / BUNDLE_STEPS)));
+  const area = (index: number, point: { x: number; y: number }, gap = 0): Area =>
+    ({ x: point.x - widths[index] / 2 - gap, y: point.y - LABEL_H / 2 - gap, w: widths[index] + gap * 2, h: LABEL_H + gap * 2 });
+  // Чужие пучки: сколько точек их осей попало под подпись, раздвинутую на половину толщины пучка.
+  const crossed = (index: number, point: { x: number; y: number }) => lines.reduce((sum, line, other) => {
+    if (other === index) return sum;
+    const { x, y, w, h } = area(index, point, LABEL_GAP + bundles[other].half);
+    return sum + line.filter((dot) => dot.x > x && dot.x < x + w && dot.y > y && dot.y < y + h).length;
+  }, 0);
+  // Места подписи — вдоль своего пучка от середины к концам; разъёмы и чужие пучки от других подписей не зависят.
+  const places = bundles.map((bundle, index) => Array.from({ length: LABEL_PLACES - 1 }, (_, at) => {
+    const t = (at + 1) / LABEL_PLACES, point = bundleAt(bundle, t);
+    return { point, onBox: boxes.reduce((sum, box) => sum + overlap(area(index, point, LABEL_GAP), box), 0), onBundle: crossed(index, point), far: Math.abs(at + 1 - LABEL_PLACES / 2) };
+  }).sort((a, b) => a.onBox - b.onBox || a.onBundle - b.onBundle || a.far - b.far));
+  const chosen = places.map((list) => list[0].point);
+  // Подпись не ложится и на другую подпись: каждая ещё раз выбирает место при выбранных остальных.
+  for (let round = 0; round < 3; round += 1) {
+    chosen.forEach((_, index) => {
+      const onLabel = (point: { x: number; y: number }) => chosen.reduce((sum, other, at) => sum + (at === index ? 0 : overlap(area(index, point, LABEL_GAP / 2), area(at, other, LABEL_GAP / 2))), 0);
+      let best = places[index][0], cost = Infinity;
+      places[index].forEach((place) => {
+        // Разъём закрывать нельзя, подпись — хуже, чем чужой пучок под подложкой.
+        const now = place.onBox * 1e6 + onLabel(place.point) * 1e3 + place.onBundle * 100 + place.far;
+        if (now < cost) { cost = now; best = place; }
+      });
+      chosen[index] = best.point;
+    });
+  }
+  return chosen;
+}
+
 /** Схема жгута: разъёмы по слоям слева направо — рисунком своей серии (connectorArt), связи — пучок жил, число
  *  проводов и длина (etkDrawHarness_). `pins` — распиновка по узлу «разъём::сторона» из операций монтажа: провода
  *  видны цветом в своих гнёздах. `source` — документ ЭТК: буква стороны разъёма (`etkEndLetter`). */
@@ -1624,6 +1678,7 @@ export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: R
     });
   });
   let body = "";
+  const bundles: Bundle[] = [], labels: string[] = [];
   (topo?.edges ?? []).forEach((e) => {
     const a = pos[e.from], b = pos[e.to];
     if (!a || !b) return;
@@ -1634,9 +1689,8 @@ export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: R
       const d = (i - (strands.length - 1) / 2) * k;
       body += `<path d="M${x1},${y1 + d} C${mx},${y1 + d} ${mx},${y2 + d} ${x2},${y2 + d}" fill="none" stroke="${etkWireColor(wn)}" stroke-width="${k - 0.5}"/>`;
     });
-    body += `<rect x="${mx - 46}" y="${(y1 + y2) / 2 - 9}" width="92" height="16" rx="8" fill="#fff" stroke="#dbe7e5"/>` +
-      `<text x="${mx}" y="${(y1 + y2) / 2 + 3}" text-anchor="middle" font-size="10.5" fill="#17272b">` +
-      `${esc(`${e.count || (e.wires || []).length} пров.${e.length ? ` · ${e.length} мм` : ""}`)}</text>`;
+    bundles.push({ x1, y1, x2, y2, half: (strands.length * k + 1.6) / 2 });
+    labels.push(`${e.count || (e.wires || []).length} пров.${e.length ? ` · ${e.length} мм` : ""}`);
   });
   nodes.forEach((n) => {
     const p = pos[n.id], name = String(n.conn);
@@ -1670,6 +1724,12 @@ export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: R
         `${esc(name.length > 26 ? `${name.slice(0, 25)}…` : name)}${name.length > 26 ? `<title>${esc(name)}</title>` : ""}</text>` +
       lines.filter(Boolean).map((line, i) => `<text x="${p.x + bw / 2}" y="${ty + 18 + i * 12}" text-anchor="middle" font-size="10" fill="#5f7470">` +
         `${esc(cut(line, 36))}${line.length > 36 ? `<title>${esc(line)}</title>` : ""}</text>`).join("");
+  });
+  const widths = labels.map(bundleLabelWidth), round = (value: number) => Math.round(value * 10) / 10;
+  bundleLabelPlaces(bundles, widths, nodes.map((n) => ({ x: pos[n.id].x, y: pos[n.id].y, w: bw, h: bh }))).forEach((place, index) => {
+    const x = round(place.x), y = round(place.y), w = widths[index];
+    body += `<g data-bundle-label="${index}"><rect x="${round(x - w / 2)}" y="${round(y - LABEL_H / 2)}" width="${w}" height="${LABEL_H}" rx="8" fill="#fff" stroke="#dbe7e5"/>` +
+      `<text x="${x}" y="${round(y + 3.8)}" text-anchor="middle" font-size="10.5" fill="#17272b">${esc(labels[index])}</text></g>`;
   });
   return svg(W, H, body);
 }
