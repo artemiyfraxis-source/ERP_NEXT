@@ -2782,18 +2782,20 @@ def _display_number(value: Decimal) -> str:
 # Печатные бланки (браузерная печать — см. app.shared.print_sheet). Портированы из SUPPLYMAP
 # Issue.gs: buildIssueDoc_ (295-308) — `issue_sheet.py` — и buildIssueReturnDoc (572-587). Чтение, без транзакции.
 
-def picked_differs(kd_article: str, lot_article: str) -> bool:
+def picked_differs(kd_article: str, lot_article: str, kd_name: str = "", lot_name: str = "") -> bool:
     """«Замена» (владелец 17.12.2026): взята партия другой детали — другой размер, сечение, число контактов или цвет,
     названные с обеих сторон, или другой код (`pick_relation`). То же написание иначе, уточнение артикула и «не
-    сравнить» заменой не считаются; у позиции без артикула КД сравнивать не с чем."""
+    сравнить» заменой не считаются; у позиции без артикула КД сравнивать не с чем. Другой цвет, названный в артикуле или
+    наименовании обеих сторон, — замена и при том же артикуле (28.12.2026)."""
     from .pick_relation import REPLACED, relation
-    return relation(kd_article, lot_article) == REPLACED
+    return relation(kd_article, lot_article, kd_name, lot_name) == REPLACED
 
 
-def picked_text(kd_article: str, lot_article: str) -> str:
-    """«Набрано» на печатном листе: артикул партии из базы, у замены — «(замена)»."""
-    lot_article = str(lot_article or "").strip()
-    return f"{lot_article} (замена)" if picked_differs(kd_article, lot_article) else lot_article
+def picked_text(kd_article: str, lot_article: str, kd_name: str = "", lot_name: str = "") -> str:
+    """«Набрано» на печатном листе: артикул партии из базы, у замены — «(замена)», у другого цвета — и цвет."""
+    from .pick_relation import picked_article
+    shown = picked_article(kd_article, kd_name, lot_article, lot_name)
+    return f"{shown} (замена)" if picked_differs(kd_article, lot_article, kd_name, lot_name) else shown
 
 
 def build_issue_return_sheet(request: FulfillmentRequest, now: datetime) -> PrintSheet:

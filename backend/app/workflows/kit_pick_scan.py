@@ -20,6 +20,7 @@ from app.modules.fulfillment.pick_scan import (
     _label,
     choose_position,
     lot_for_waiting,
+    other_colour_text,
     other_kb_refusal,
     pick_lot,
     project_requests,
@@ -122,7 +123,8 @@ def _waiting_where(lot: StockLot, ordered, wanted: tuple[str, str]) -> str:
 def lookalike_refusal(lot: StockLot, requests) -> str | None:
     """Партия только похожа на ждущую позицию (нечёткое совпадение `article_match`, как «на складе похожее» в окне):
     скан её сам не берёт (похожее проверяет человек), но отказ называет проект и КБ, где её ждут, и кнопку окна — «Выбрать…» (окно проекта) или «Выбрать ГРН» (окно заявки).
-    Не похожа ни на одну — None."""
+    Та же деталь другого цвета — отказ называет оба цвета (`other_colour_text`), а не «похожа»: по-настоящему похожая
+    позиция идёт первой. Не похожа ни на одну — None."""
     found = []
     for request in requests:
         for line in request.lines:
@@ -132,11 +134,14 @@ def lookalike_refusal(lot: StockLot, requests) -> str | None:
             if match is not None and match.kind != article_match.EXACT:
                 project = project_of(request.purpose)
                 order = (0, _project_order(project)) if project else _manual_order(request)
-                found.append(((order, kb_number(request.purpose) or 0, request.number), request, line))
+                colour = match.rule == article_match.OTHER_COLOUR
+                found.append(((colour, order, kb_number(request.purpose) or 0, request.number), request, line))
     if not found:
         return None
-    _key, request, line = min(found, key=lambda item: item[0])
+    (colour, *_order), request, line = min(found, key=lambda item: item[0])
     where = kit_title(request.purpose, request.number)
+    if colour:
+        return other_colour_text(lot, request, line, where)
     others = len({item[1].id for item in found}) - 1
     more = f" и ещё {plural(others, 'заявка', 'заявки', 'заявок')}" if others else ""
     # The kit window of a project names the button «Выбрать…», the window of a request without one — «Выбрать ГРН».

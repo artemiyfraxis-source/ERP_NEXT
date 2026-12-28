@@ -97,7 +97,8 @@ class _Sheet:
             else:
                 lot = self.stock.get(line.lot.lot_id)  # партию могли переложить после резерва: место — как сейчас
                 row = _Row(
-                    line, line.lot.grn, line.lot.package, picked_text(line.article, lot.article if lot else ""),
+                    line, line.lot.grn, line.lot.package,
+                    picked_text(line.article, lot.article, line.name, lot.name) if lot else "",
                     lot.warehouse if lot else line.lot.warehouse,
                     lot.storage_location if lot else line.lot.storage_location, on_shelf=True,
                 )

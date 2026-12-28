@@ -7,7 +7,7 @@
 только своего проекта), и строке хватает того, что даст ей `_reserve_for_kit`: ДОСТУПНО плюс «Со склада» её проекта
 плюс резерв техкарты ЕЁ КБ — резерв техкарты другой КБ этой строке не свободен. Строки идут КБ по порядку, партии по
 ГРН — как резервирует `_fill_line_fifo`, и найденная строка забирает свою часть у строк после неё. Короткая партия,
-другая единица или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но строке из неё
+другая единица, другой цвет или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но строке из неё
 не достанется ничего (вся уже взята, занята, не выдаётся) — `nothing_to_take`: выбирать нечего, а кто её держит, говорит
 `note` («вся партия уже взята в этот заказ», обход 26.12).
 
@@ -41,6 +41,7 @@ from .application import (
 from .domain import (
     FulfillmentLine, FulfillmentRequest, FulfillmentValidationError, item_index_key, kb_of, project_of, shown_quantity,
 )
+from .pick_relation import other_colour
 from .pick_scan import project_requests, same_lot_unit
 
 ZERO = Decimal("0")
@@ -299,10 +300,13 @@ def _project_positions(
                 ))
                 continue
             shown: list[FoundLot] = []
+            colour = ""  # первая из показанных — та же деталь другого цвета (они последние: других похожих нет)
             for match, lot in pool:
                 if len(shown) >= LOTS_SHOWN:
                     break
                 if free_here(lot):
+                    if not shown and match.rule == article_match.OTHER_COLOUR:
+                        colour = other_colour(line.article, line.name, lot.article, lot.name)
                     shown.append(_found_lot(lot, initial[lot.id], match=match))
             if named_busy:
                 nothing = not shown  # свободна партия того же артикула КД — выбрать есть из чего
@@ -318,7 +322,7 @@ def _project_positions(
             result.append(FoundPosition(
                 **base, group=SIMILAR if shown else ABSENT, lots=tuple(shown),
                 note=_similar_note(line, exact, [lot for lot in pool_exact if free_here(lot)], article_only, shown,
-                                   budget, kb_key) if shown
+                                   budget, kb_key, colour) if shown
                 else busy_note(pool_exact[0], "артикулу КД") if pool_exact else "",
                 match=shown[0].match if shown else "",
                 exact_lots=tuple(_found_lot(lot, initial[lot.id], match=item.match_of.get(lot.id)) for lot in exact),
@@ -329,11 +333,11 @@ def _project_positions(
 
 def _similar_note(
     line: FulfillmentLine, exact: Sequence[StockLot], exact_any_unit: Sequence[StockLot], article_only: Sequence[StockLot],
-    shown: Sequence[FoundLot], budget: _Budget, kb_key: str,
+    shown: Sequence[FoundLot], budget: _Budget, kb_key: str, colour: str = "",
 ) -> str:
     """Почему позиция «похоже», а не «найдено»: точной партии не хватает, она в другой единице, совпал только артикул КД
-    (наименование нашло другое — проверить глазами, владелец 13.10) или совпадение нечёткое — по наименованию или по
-    артикулу."""
+    (наименование нашло другое — проверить глазами, владелец 13.10), партия другого цвета (`colour`) или совпадение
+    нечёткое — по наименованию или по артикулу."""
     if exact:
         have = sum((budget.free(lot.id, kb_key) for lot in exact), ZERO)
         return f"не хватает: есть {_qty(have)} {line.unit}".strip()
@@ -341,6 +345,8 @@ def _similar_note(
         return "другая единица"
     if article_only:
         return "тот же артикул КД, наименование другое — проверьте"
+    if colour:
+        return f"другой цвет: {colour}"
     first = shown[0].match if shown else ""
     return "похоже по наименованию" if first.split("-", 1)[-1].startswith("name") and first.startswith("fuzzy") else "похожий артикул"
 
@@ -544,7 +550,7 @@ def _take_order(
             kbs = [kb for kb in (counted_for or {}).get(lot_id, ()) if kb and kb != position.kb]
             if kbs:
                 return f"партия уже посчитана для {', '.join(kbs)} — снимите её там или возьмите другую"
-            return "отсканированная партия не подходит строке (другой артикул, единица или не выдаётся) — выберите партию"
+            return "отсканированная партия не подходит строке (другой артикул, цвет, единица или не выдаётся) — выберите партию"
         if quantity is not None and not ZERO < quantity <= need:
             return "количество из партии — больше нуля и не больше нужного строке"
         order.append((lot_id, need if quantity is None else quantity))

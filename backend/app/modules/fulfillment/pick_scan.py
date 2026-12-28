@@ -5,6 +5,9 @@
 Заявка без проекта («708К.2 / КБ1», заведена вручную) набирается сама по себе — `PickLotCommand.request_id`; такой скан
 отменяют снятием партии в окне заявки (записи скана для «отменить» нет: отмена идёт по проекту).
 
+Партия другого цвета, чем названо в позиции, — не та же деталь, хотя артикул один (28.12.2026): скан её не берёт и
+называет оба цвета, человек может взять её через «Выбрать…» (тогда она помечена «замена»).
+
 Партии, которой не хватает, резервируется сколько есть; ответ говорит, сколько ещё ждёт («КБ5 ждёт ещё 12»). Партия,
 которой нет ни в одной ждущей позиции проекта, в другой единице или не выдаваемая (удержание, карантин, срок, чужое
 давальческое), отклоняется — тогда позицию подбирают вручную. Отмена (`undo_pick`) — одна транзакция
@@ -46,6 +49,8 @@ from .domain import (
     kb_number, kb_of, kit_title, project_of, shown_quantity,
 )
 
+from .pick_relation import other_colour
+
 ZERO = Decimal("0")
 
 
@@ -62,7 +67,7 @@ class ScanReason(str, Enum):
     REQUEST_GONE = "request_gone"  # заявки без проекта уже нет среди открытых
     NO_WAITING_POSITION = "no_waiting_position"  # в открытых заявках такой позиции нет
     ALREADY_PICKED = "already_picked"  # позиция здесь есть, но ни одна КБ её больше не ждёт
-    LOOKALIKE = "lookalike"  # партия только похожа на ждущую позицию
+    LOOKALIKE = "lookalike"  # партия только похожа на ждущую позицию (в том числе другого цвета)
     UNIT_MISMATCH = "unit_mismatch"  # ждут, но в другой единице
     NO_FREE_STOCK = "no_free_stock"  # ждут, но партия вся в резерве
     HELD_BY_OTHER_KB = "held_by_other_kb"  # ждут, но партию держит резерв техкарты другой КБ этого проекта
@@ -180,6 +185,30 @@ def unit_mismatch(lot: StockLot, requests: Sequence[FulfillmentRequest]) -> str 
     )
 
 
+def other_colour_text(lot: StockLot, request: FulfillmentRequest, line: FulfillmentLine, where: str) -> str:
+    """Отказ скана партии другого цвета, один на окно и доску: «…: партия синяя, в КБ1 красный — возьмите через
+    «Выбрать…»»; `where` — чья это позиция («КБ1», на доске — «728К.2 · КБ1»)."""
+    text = f"{_label(lot)}: {other_colour(line.article, line.name, lot.article, lot.name, where)}"
+    if not same_lot_unit(lot, line):
+        return f"{text}, единица партии ({lot.unit or '—'}) не совпадает с позицией ({line.unit or '—'}) — подберите вручную"
+    # Кнопка окна проекта — «Выбрать…», окна заявки без проекта — «Выбрать ГРН».
+    return f"{text} — возьмите через {'«Выбрать…»' if project_of(request.purpose) else '«Выбрать ГРН»'}"
+
+
+def other_colour_refusal(lot: StockLot, requests: Sequence[FulfillmentRequest]) -> str | None:
+    """Партия — та же деталь другого цвета, чем ждёт первая по порядку КБ (сначала — строки в единице партии). None —
+    цвет ни при чём."""
+    waiting = [
+        (request, line) for request in requests for line in request.lines
+        if line.waiting and (found := article_match.match_lot(line.article, line.name, lot.article, lot.name)) is not None
+        and found.rule == article_match.OTHER_COLOUR
+    ]
+    if not waiting:
+        return None
+    request, line = min(waiting, key=lambda pair: not same_lot_unit(lot, pair[1]))
+    return other_colour_text(lot, request, line, kb_of(request.purpose) or "КБ")
+
+
 def _has_position(lot: StockLot, requests: Sequence[FulfillmentRequest]) -> bool:
     return any(_exact(lot, line) for request in requests for line in request.lines)
 
@@ -288,6 +317,9 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
                 f"{_label(lot)}: в {where or f'проекте {project}'} эта позиция уже набрана — ни одна КБ её не ждёт",
                 ScanReason.ALREADY_PICKED,
             )
+        colour = other_colour_refusal(lot, requests)
+        if colour is not None:
+            raise PickScanRefused(colour, ScanReason.LOOKALIKE)
         raise PickScanRefused(
             f"{_label(lot)}: в {f'заявке {where}' if where else f'заявках проекта {project}'} нет ждущей позиции "
             "с этим артикулом — подберите позицию вручную", ScanReason.NO_WAITING_POSITION,

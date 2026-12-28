@@ -15,6 +15,10 @@ By name (``Match.basis == "name"``), the name against the lot's article:
 By the КД article (``basis == "article"``), the fallback: ``exact``; ``fuzzy`` with ``separators``, ``in_name`` (the
 article inside the lot's article or name, or the other way round), ``wire``, ``name`` (the lot's name is the same name).
 
+Another colour (28.12.2026): a lot any rule above found, when both sides name colours and share none, is
+``fuzzy-other_colour`` whatever the rule was — never exact, the last of the lookalikes. The lots of every colour carry one
+article, so an equal article alone took the blue lot for the red position. One side without a colour — as before.
+
 Pure rules, no I/O; the screen colours its rows by the kind, says by what the lot matched, and the binding log keeps
 the label next to the lot.
 """
@@ -45,17 +49,19 @@ _COLOR_PREFIX = 3
 # (owner 13.10: stock is matched by the NAME).
 _NAME_RULES = ("name_article", "name_kd", "name_separators", "name_in", "name_wire")
 _ARTICLE_RULES = ("", "separators", "in_name", "wire", "name")
+OTHER_COLOUR = "other_colour"  # any of the rules above, and the colours of the two sides differ
 
 
 @dataclass(frozen=True)
 class Match:
     kind: str  # exact | fuzzy
-    rule: str  # one of _NAME_RULES (by the name) or _ARTICLE_RULES ("" — the same КД article)
+    rule: str  # one of _NAME_RULES (by the name) or _ARTICLE_RULES ("" — the same КД article), or OTHER_COLOUR
+    named: bool = False  # OTHER_COLOUR only: the lot was found by the name, not by the КД article
 
     @property
     def basis(self) -> str:
         """What the lot matched by: «name» — the position's name, «article» — the КД article."""
-        return "name" if self.rule in _NAME_RULES else "article"
+        return "name" if self.named or self.rule in _NAME_RULES else "article"
 
     @property
     def label(self) -> str:
@@ -81,6 +87,72 @@ def _compact(text: str) -> str:
 def compact(value: object) -> str:
     """Only letters and digits of the folded value: hyphens, spaces, dots and slashes are not part of the article."""
     return _compact(str(value or ""))
+
+
+# The colours an article or a name may say: (name, the shortest abbreviation read, English words), base colours of a
+# two-colour wire first. The one palette of the kit desk («замена» in `fulfillment.pick_relation`, OTHER_COLOUR here);
+# `references.core_colors` is the wire base's own, this package may not import it — test_article_colours checks that its
+# colours are read here too. Gold, silver and natural are left out: in a contact's name they are the plating.
+_PALETTE: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("белый", "бел", ("white",)), ("чёрный", "черн", ("black",)), ("красный", "крас", ("red",)),
+    ("синий", "син", ("blue",)), ("голубой", "голуб", ()), ("жёлтый", "желт", ("yellow",)),
+    ("зелёный", "зел", ("green",)), ("серый", "сер", ("grey", "gray")), ("оранжевый", "оранж", ("orange",)),
+    ("коричневый", "коричн", ("brown",)), ("фиолетовый", "фиолет", ("violet", "purple")),
+    ("розовый", "розов", ("pink",)), ("бирюзовый", "бирюз", ("turquoise",)), ("бордовый", "бордов", ("burgundy",)),
+    ("бежевый", "бежев", ("beige",)), ("малиновый", "малинов", ()), ("сиреневый", "сиренев", ("lilac",)),
+    ("оливковый", "оливков", ("olive",)), ("прозрачный", "прозр", ("clear", "transparent")),
+)
+_ENDINGS = ("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие", "ого", "его", "ую", "юю", "ым", "им", "ых", "их",
+            "о", "е")  # the last two — the first half of «бело-синий», «сине-белый»
+Colour = tuple[str, ...]  # («синий»,), or the colours of one two-colour thing in the palette's order
+
+
+def _colour_words() -> dict[str, str]:
+    """Every whole word that names a colour → the colour. Whole words only: «серия», «серебро», «синхронный» are not."""
+    words: dict[str, str] = {}
+    for name, short, english in _PALETTE:
+        base = _fold(name)[:-2]
+        words.update({base[:length]: name for length in range(len(short), len(base) + 1)})
+        words.update({base + _fold(ending): name for ending in _ENDINGS})
+        words.update({word: name for word in english})
+    return words
+
+
+_COLOUR_WORDS = _colour_words()
+_COLOUR_ORDER = {name: index for index, (name, _short, _english) in enumerate(_PALETTE)}
+_SHADES = frozenset(_fold(shade) for shade in ("тёмно", "светло", "ярко", "бледно"))  # «тёмно-синий» is a blue
+_RUN = re.compile(r"[0-9a-zа-я]+(?:-[0-9a-zа-я]+)*")
+
+
+@lru_cache(maxsize=50_000)
+def _colours_of(text: str) -> frozenset[Colour]:
+    found: set[Colour] = set()
+    for run in _RUN.findall(_fold(text)):
+        names = [_COLOUR_WORDS.get(part) for part in run.split("-") if part not in _SHADES]
+        if names and all(names):
+            found.add(tuple(sorted(set(names), key=_COLOUR_ORDER.__getitem__)))
+    return frozenset(found)
+
+
+def colours(*texts: object) -> frozenset[Colour]:
+    """The colours the texts name as whole words («чёрная», «черн.», «black»); «бело-синий» is ONE colour, of a two-colour
+    wire, «белый/синий» and «белый, синий» are two. A colour glued into a code («TS-1-BLACK») is not read."""
+    return frozenset().union(*(_colours_of(str(text or "")) for text in texts))
+
+
+def differ(kd: frozenset[Colour], lot: frozenset[Colour]) -> bool:
+    """Both sides name colours and share none. «белый/синий» and «бело-синий» are the same two colours."""
+    return bool(kd and lot) and not kd & lot and {part for one in kd for part in one} != {part for one in lot for part in one}
+
+
+def colour_text(named: frozenset[Colour], feminine: bool = False) -> str:
+    """«красный», «бело-синий, чёрный»; `feminine` — «красная» (партия)."""
+    def shown(colour: Colour) -> str:
+        soft = [name.endswith("ний") for name in colour]
+        first = [name[:-2] + ("е" if soft[index] else "о") for index, name in enumerate(colour[:-1])]
+        last = colour[-1][:-2] + ("яя" if soft[-1] else "ая") if feminine else colour[-1]
+        return "-".join([*first, last])
+    return ", ".join(shown(colour) for colour in sorted(named, key=lambda one: [_COLOUR_ORDER[name] for name in one]))
 
 
 def _has_digit(value: str) -> bool:
@@ -193,7 +265,18 @@ def match_lot(kd_article: object, kd_name: object, lot_article: object, lot_name
     """How the lot (article, name) may be the КД position (article, name): by the name first, then by the КД article;
     None — it is not. A fuzzy name match of a lot with the same КД article is «name_kd», exact (warehouse walk 09.12:
     «Корпус JST XHP-4» / XHP-4 against the lot XHP-4 read «похоже по наименованию»); the КД article alone stays the
-    article match it was."""
+    article match it was. The colours of the two sides differ — OTHER_COLOUR, by whatever the lot was found."""
+    found = _by_rules(kd_article, kd_name, lot_article, lot_name)
+    if found is not None and differ(colours(kd_article, kd_name), colours(lot_article, lot_name)):
+        return _in_other_colour(found)
+    return found
+
+
+def _in_other_colour(found: Match) -> Match:
+    return Match(FUZZY, OTHER_COLOUR, named=found.basis == "name")
+
+
+def _by_rules(kd_article: object, kd_name: object, lot_article: object, lot_name: object) -> Match | None:
     by_name = _by_name(kd_name, lot_article, lot_name)
     if by_name is not None and by_name.kind == EXACT:
         return by_name
@@ -210,13 +293,14 @@ def binding_kind(kd_article: object, kd_name: object, lot_article: object, lot_n
     return found.label if found else MANUAL
 
 
-_RANK_ORDER = ("name_article", "name_kd", "", "name_separators", "name", "name_in", "name_wire", "separators", "in_name", "wire")
+_RANK_ORDER = ("name_article", "name_kd", "", "name_separators", "name", "name_in", "name_wire", "separators", "in_name", "wire",
+               OTHER_COLOUR)
 
 
 def rank(match: Match | None) -> int:
     """Sort key: exact by the name first (also «name_kd»), then the same КД article alone (shown first among what the
     storekeeper must check, never taken by itself), then the fuzzy rules in the order of trust — the lot's own name the
-    same as the position's right after the name without separators, the article rules last."""
+    same as the position's right after the name without separators, the article rules after them, another colour last."""
     if match is None:
         return 99
     return _RANK_ORDER.index(match.rule) if match.rule in _RANK_ORDER else len(_RANK_ORDER)
@@ -226,13 +310,15 @@ def narrow(found: Iterable[tuple[Match, object]]) -> list[tuple[Match, object]]:
     """Which matches stay offered (owner 13.10.2026: the name first, the КД article is the fallback). The name found a
     lot exactly — only the lots found by the name («BL2018P-04 / SMP-04V-BC» is the lot SMP-04V-BC, not a lot of the
     КД article); the name found only lookalikes — those plus the lots of the same КД article (warehouse walk 09.12: the
-    lot SMA-J-RG316 for «Разъём SMA вилка под RG-316» was hidden behind a lookalike cable RG316) and the lots named
-    exactly as the position (rule «name»); the name found nothing — every article match."""
+    lot SMA-J-RG316 for «Разъём SMA вилка под RG-316» was hidden behind a lookalike cable RG316), the lots named
+    exactly as the position (rule «name») and the same part in another colour; the name found nothing — every article
+    match."""
     found = list(found)
     if any(match.basis == "name" and match.kind == EXACT for match, _lot in found):
         return [pair for pair in found if pair[0].basis == "name"]
     if any(match.basis == "name" for match, _lot in found):
-        return [pair for pair in found if pair[0].basis == "name" or pair[0].kind == EXACT or pair[0].rule == "name"]
+        return [pair for pair in found
+                if pair[0].basis == "name" or pair[0].kind == EXACT or pair[0].rule in ("name", OTHER_COLOUR)]
     return found
 
 
@@ -406,4 +492,10 @@ class LotIndex:
         if len(names) >= _MIN_CODE:
             article_hit(self._cn.get(names, ()), "name")
         best.update(article_best)
-        return [(_RULE_MATCH[order[position]], self.lots[index]) for index, position in sorted(best.items())]
+        said, result = colours(kd_article, kd_name), []
+        for index, position in sorted(best.items()):
+            match, lot = _RULE_MATCH[order[position]], self.lots[index]
+            if said and differ(said, colours(lot.article, lot.name)):
+                match = _in_other_colour(match)
+            result.append((match, lot))
+        return result
