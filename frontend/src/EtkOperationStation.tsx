@@ -9,7 +9,7 @@ import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkEditedAt, etkOperationTitle } from "./etkOpHead";
 import { etkGroupColumns, etkGroupEnds, etkGroupTitleTail, type GroupEndRow } from "./etkFigOps";
-import { etkCardLines, etkHandoff, etkOpKind, etkOpLabel, etkScreenCheckRows, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
+import { etkCardLines, etkHandoff, etkOpKind, etkOpLabel, etkSheetCheckRows, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
   ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinkInfo, etkSolderLayoutNote, etkSolderParts, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
   etkHeadChips, type HeadChipGroup, type NumberRow, type StationNumbers,
@@ -181,8 +181,7 @@ function Checks({ rows, numbered }: { rows: EtkCheckRow[]; numbered: boolean }) 
       <thead><tr>{numbered && <th scope="col" className="etk-st-step">Шаг</th>}<th scope="col">Что проверить</th>{anyTool && <th scope="col">Чем</th>}<th scope="col">Норма</th></tr></thead>
       <tbody>{rows.map((row, index) => {
         // Величину проверяют (высота, отрыв, длина), а числа в карте нет — пробел технолога, а не пустая клетка.
-        const { what, more } = checkParts(row), gaps = row.gaps ?? [];
-        const norm = gaps.length ? { text: row.norm, gap: false, warn: false } : etkCheckNorm(row);
+        const { what, more } = checkParts(row), gaps = row.gaps ?? [], norm = etkCheckNorm(row);
         return <tr key={`${row.number}:${index}`} className={[row.measured ? "etk-st-measure" : "", row.note ? "etk-st-calc" : ""].filter(Boolean).join(" ") || undefined}>
           {numbered && <td className="etk-st-step">{row.number}</td>}
           <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{what}{more && !row.measured && !row.rest ? ": " : ""}
@@ -290,7 +289,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const safety = str(card?.safety).trim().replace(SAFETY_HEAD, "").trim();
   const generator = etkConfigOp(document)(operation);
   const short = etkShortSteps(operation, generator);
-  const checks = etkScreenCheckRows(operation, undefined, generator);
+  const checks = etkSheetCheckRows(operation, undefined, generator);
   const cardText = etkCardLines(operation).lines.some((line) => !line.lifted);
   const handoff = etkHandoff(operation, document);
   // Экран «У станка» — точное время резки («3,5 с») и «на отрез» / «на партию (по скорости станка)»; печать листа — как была (L17).

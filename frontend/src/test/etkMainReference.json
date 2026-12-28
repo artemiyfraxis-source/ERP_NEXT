@@ -1,6 +1,6 @@
 {
- "main": "9a96367a18721a1ea515b1841df3d46cd6b122d2",
- "reason": "ЭТК-ВХОД 28.12: «Вход», «Оснастка», «Проверить» и «Текст карты» на экране — лист «У станка», «Полный по СТО», окно правки; печати прежние",
+ "main": "70a0007db1619976dacd3c66ac3867fa5a9da895",
+ "reason": "ЭТК-ПЕЧАТЬ 28.12: лист операции печатает те же строки «Проверить», что экран; кабель: оболочка и жилы — под своими именами",
  "now": "2026-12-01T12:00:00Z",
  "views": {
   "713К.4": {
@@ -20,7 +20,7 @@
    "connections": "d63d92f4e7cb296a",
    "tubes": "afbea61fe97ee656",
    "pf art": "fa5f51fabfb19b41",
-   "print station": "0088892cb03c4c3f",
+   "print station": "dabd7a2cde8764b7",
    "print kit": "da139248f5a7239c",
    "td kit": "afcd59a941a197a9"
   },
@@ -84,7 +84,7 @@
    "connections": "be0445f205a6478d",
    "tubes": "afbea61fe97ee656",
    "pf art": "38aa129addb4c241",
-   "print station": "343e7527a0fc1207",
+   "print station": "57549209704d101c",
    "print kit": "8a14dea89aeabed0",
    "td kit": "285449b9fa36e2e1"
   },
