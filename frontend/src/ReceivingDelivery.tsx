@@ -20,7 +20,7 @@ import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
 import {
-  CONFIDENCE, colorQuestion, doubtful, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
+  CONFIDENCE, colorQuestion, sizeQuestion, wireQuestion, doubtful, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
 } from "./receivingByUpdLogic";
 
 /** Артикул · наименование; without a design article the order carries the name in both — show it once. */
@@ -170,6 +170,8 @@ interface DeliveryRow extends GrnInput {
   colors?: string[];
   says?: Array<[string, string[]]>;
   ticks?: boolean;
+  mark?: string;
+  another_wire?: Record<string, string>;
   color_checked?: boolean;
 }
 
@@ -308,7 +310,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
   const unknown = chosen.filter(noQuantity);
   const unchecked = unknown.filter((row) => toCheck(row) !== null);
   // a question on an unticked line does not hold the others back, but the foot names it: without an answer it stays awaited
-  const asked = done ? [] : rows.filter((row) => colorQuestion(row));
+  const asked = done ? [] : rows.filter((row) => wireQuestion(row));
   const uncolored = asked.filter((row) => row.ticked);
   const uncategorised = chosen.filter((row) => !grnOf(row, common).grn_category);
   const show = (selector: string) => {
@@ -351,6 +353,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
           fact_quantity: factOf(row),
           ...(upd ? { upd_rows: (row.shares ?? []).flatMap((share) => share.printed ? [share.printed] : []) } : {}),
           ...(row.color_checked && row.deviation !== "peresort" ? { confirm_color: true } : {}),
+          ...(row.wire || row.shares?.some((share) => share.wire) ? { confirm_size: Boolean(row.color_checked) } : {}),
           ...(read !== null ? { read_quantity: read } : {}), // for the journal: what was read beside what is accepted
           ...(place ? { storage_location: place } : {}),
           ...(row.deviation !== "none" ? { deviation: row.deviation } : {}),
@@ -397,7 +400,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
       {[
         unknown.length > unchecked.length && <span key="quantity" className="rcv-bad">не указано количество у <b>{unknown.length - unchecked.length}</b></span>,
         unchecked.length > 0 && <span key="check" className="rcv-warn">проверьте количество по документу у <b>{unchecked.length}</b></span>,
-        asked.length > 0 && <span key="color" className="rcv-warn">проверьте цвет провода у <b>{asked.length}</b></span>,
+        asked.length > 0 && <span key="color" className="rcv-warn">проверьте {asked.some(sizeQuestion) ? "провод" : "цвет провода"} у <b>{asked.length}</b></span>,
         uncategorised.length > 0 && <span key="category" className="rcv-warn">не задана категория у <b>{uncategorised.length}</b></span>,
         asOrdered > 0 && <span key="order">факт как в заказе у <b>{asOrdered}</b></span>,
         asDocument > 0 && <span key="document">факт как в УПД у <b>{asDocument}</b></span>,
@@ -461,7 +464,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
               const confidence = row.confidence ? CONFIDENCE[row.confidence as keyof typeof CONFIDENCE] : undefined;
               const check = deliveryCheck(row);
               const doubt = row.ticked && !done ? toCheck(row) : null;
-              const colour = done ? "" : colorQuestion(row);
+              const colour = done ? "" : wireQuestion(row);
               const grn = grnOf(row, common);
               const fields = row.ticked && !done && (needsFields(row.grn_category) || (opened.has(id) && Boolean(grn.grn_category)));
               const place = row.place.trim() || commonPlace.trim();
@@ -490,10 +493,10 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                         : <input type="number" className="qty" aria-label={`Факт: ${title}`} value="" readOnly disabled />}</td>
                     </>}
                     <td id={`check-${id}`} data-label="Сверка" className={doubt !== null || colour ? "mark rcv-check" : row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>
-                      {colour ? <ColourQuestion row={row} title={title} question={colour} disabled={lockedForm}
+                      {colour ? <WireQuestion row={row} title={title} question={colour} disabled={lockedForm}
                         onConfirm={() => edit(id, { color_checked: true, ...(row.ticks ? { ticked: true } : {}) })} />
-                        : row.color_checked && row.deviation !== "peresort" && !done && <><span className="muted">цвет — как в заказе</span>{" "}
-                          <button type="button" className="link-button" disabled={lockedForm} onClick={() => edit(id, { color_checked: false })}>изменить{" "}<span className="visually-hidden-text">цвет: {title}</span></button>{" "}</>}
+                        : row.color_checked && row.deviation !== "peresort" && !done && <><span className="muted">провод — как в заказе</span>{" "}
+                          <button type="button" className="link-button" disabled={lockedForm} onClick={() => edit(id, { color_checked: false })}>изменить{" "}<span className="visually-hidden-text">провод: {title}</span></button>{" "}</>}
                       {doubt !== null ? <>
                       <span>проверьте количество по документу</span>
                       {doubt && <ConfirmQuantity text={`${formatNumber(doubt)} ${row.line.unit}`} label={`Верно, ${doubt} ${row.line.unit}: ${title}`} disabled={locked} onConfirm={() => edit(id, { document: doubt })} />}
@@ -582,19 +585,23 @@ function UpdRowsTable({ rows, lines, disabled, foreign, onAssign }: {
   );
 }
 
-/** The question about the colour of a wire: one press says the ordered colour came — the lot is called as the order calls it.
- *  Another colour came — the line goes back by «Пересорт», or its УПД row is taken off it. Only a hand presses the button, not
+/** The question about a wire — its colour, its series and size: one press says the ordered one came, the lot is called as the
+ *  order calls it. Another one came — the line goes back by «Пересорт», or its УПД row is taken off it. Only a hand presses the button, not
  *  the end of a scan (HandKey). An unticked line is asked too: the answer ticks it, unless something else holds the tick back. */
-function ColourQuestion({ row, title, question, disabled, onConfirm }: {
+function WireQuestion({ row, title, question, disabled, onConfirm }: {
   row: DeliveryRow; title: string; question: string; disabled: boolean; onConfirm: () => void;
 }) {
   const lot = (row.line.document_name ?? "").trim(); // the lot is called by the invoice's name, the row above shows the order's
+  const [size, colour] = [sizeQuestion(row), colorQuestion(row)];
+  const nameless = colour && !row.colors?.length;
+  const came = size && !colour && row.mark ? `Пришёл ${row.mark} — верно` : !size && row.colors?.length === 1 ? `Пришёл ${row.colors[0]} — верно`
+    : nameless ? "Принять без цвета в названии" : "Верно: как в заказе";
   return <>
     <span>{question}</span>{" "}
     {lot && lot !== row.line.name.trim() && <small className="muted">партия: {lot}</small>}
     <HandKey className="secondary small" disabled={disabled} onPress={onConfirm}>
-      {row.colors?.length === 1 ? `Пришёл ${row.colors[0]} — верно` : row.colors?.length ? "Верно: как в заказе" : "Принять без цвета в названии"}<span className="visually-hidden-text">: {title}</span></HandKey>
-    <small className="muted">{row.colors?.length ? "Пришёл другой цвет — отметьте «Пересорт» или примите через «Склад → Поставка»"
+      {came}<span className="visually-hidden-text">: {title}</span></HandKey>
+    <small className="muted">{!nameless ? `Пришёл ${size ? "другой провод" : "другой цвет"} — отметьте «Пересорт» или примите через «Склад → Поставка»`
       : "Чтобы цвет остался в названии, примите строку во «Входном контроле»: «Паспорт и масса» → «Наименование по УПД»"}</small>
   </>;
 }

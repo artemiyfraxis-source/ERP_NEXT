@@ -873,7 +873,7 @@ function wireColour(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
   const { question, name, document } = value as Record<string, unknown>;
   const said = [question, name, document].map((item) => typeof item === "string" ? item.trim() : "");
-  return said[1] ? `цвет провода: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
+  return said[1] ? `${/проверьте (размер|марку)/.test(said[0]) ? "провод" : "цвет провода"}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
 }
 
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */

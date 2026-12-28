@@ -4447,6 +4447,8 @@ export interface UpdDeliveryLinePayload extends DeliveryLinePayload {
   upd_rows?: Array<{ article: string; name: string }>;
   /** the storekeeper answered about the colour of a wire: the ordered one came */
   confirm_color?: boolean;
+  /** …the ordered mark and size; sent for every wire: absent — a window that does not ask about them */
+  confirm_size?: boolean;
 }
 
 export interface DeliveryPayload {
@@ -4477,6 +4479,9 @@ export interface UpdProposalLine {
   colors?: string[];
   says?: Array<[string, string[]]>;
   ticks?: boolean;
+  /** the series and size the lot will be called by; the printed marks that are another wire, each with its question */
+  mark?: string;
+  another_wire?: Record<string, string>;
   /** the УПД rows (indexes into `rows`) this line takes, with their share */
   rows: { index: number; quantity: string }[];
   warnings: string[];
@@ -4492,9 +4497,10 @@ export interface UpdProposalRow {
   invoice_quantity: string;
   invoice_unit: string;
   check?: boolean;
-  /** a hookup wire and the colours printed */
+  /** a hookup wire, the colours, the series and size printed */
   wire?: boolean;
   colors?: string[];
+  mark?: string;
   /** receiving line ids the row went to */
   lines: string[];
   confidence: UpdConfidence;

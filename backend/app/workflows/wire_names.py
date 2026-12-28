@@ -197,18 +197,59 @@ def names_other_colour(name: object, item_type: object, article: object, *texts:
 # --- «Приёмка» по УПД: a printed row laid on an order line (the lot gets the ORDER's name) ---------------------------
 
 
-def series_and_size(text: object) -> tuple[str, tuple[float, ...]] | None:
-    """(«НВ-4», (600, 0.2)) of «Провод НВ-4 600, 0,20 мм2 черный, бухта 100 м»: the numbers right after the series name."""
+@dataclass(frozen=True)
+class Mark:
+    """The series and size a text names: «НВ-4 600 0,20»."""
+
+    series: str  # of `cables.HOOKUP_SERIES`; a mark of the base outside them — its whole key, `size` empty
+    size: tuple[float, ...]
+    awg: bool
+    shown: str
+
+
+def mark_of(text: object, rows: Sequence[WireRow] = ()) -> Mark | None:
+    """The mark in «Провод НВ-4 600, 0,20 мм2 черный, бухта 100 м»: the series and the numbers right after it; a mark of no
+    known series — by its `rows` of the base; None — the text names no wire with its size."""
     found = hookup_series_rest(str(text or ""))
-    if found is None:
-        return None
-    size: list[float] = []
-    for word in mark_words(found[1]):
-        number = re.fullmatch(r"(\d+(?:,\d+)?)(?:awg)?", word)
-        if number is None:
+    words: list[str] = []
+    awg = False
+    for word in mark_words(found[1]) if found else ():
+        awg = awg or word.endswith("awg")
+        if not re.fullmatch(r"\d+(?:,\d+)?(?:awg)?", word):
             break
-        size.append(float(number[1].replace(",", ".")))
-    return (found[0], tuple(size)) if size else None
+        words.append(word)
+    if words:
+        size = tuple(float(word.removesuffix("awg").replace(",", ".")) for word in words)
+        return Mark(found[0], size, awg, f"{found[0]} {' '.join(words).replace('awg', 'AWG')}")
+    return Mark(_key(rows[0].mark), (), False, rows[0].mark) if rows and found is None else None
+
+
+def series_and_size(text: object) -> tuple[str, tuple[float, ...]] | None:
+    found = mark_of(text)
+    return (found.series, found.size) if found else None
+
+
+def another_mark(one: Mark, other: Mark) -> bool:
+    """Two different wires. Not told apart: a size in AWG against one in mm², and a text that leaves a number out — the
+    voltage («НВ-4 600 0,20» and «НВ-4 0,20») or what follows the size («ПВАМ 0,35 100 м»)."""
+    if one.series != other.series:
+        return True
+    if one.awg != other.awg:
+        return False
+    short, long = sorted((one.size, other.size), key=len)
+    return long[:len(short)] != short and long[len(long) - len(short):] != short
+
+
+def size_question(printed: Mark | None, ordered: Sequence[tuple[str, Mark]]) -> str:
+    """The texts of the order that name another wire than the УПД row; '' — none does, or a side names no size."""
+    against = [(where, mark) for where, mark in ordered if printed is not None and another_mark(printed, mark)]
+    if not against:
+        return ""
+    # the article usually repeats the order's name: one mark is said once
+    against = [(where, mark) for where, mark in against if where != "артикуле" or not any(
+        other != "артикуле" and (mark.series, mark.size) == (same.series, same.size) for other, same in against)]
+    what = "марку" if any(mark.series != printed.series for _where, mark in against) else "размер"
+    return ", ".join([f"в УПД — {printed.shown}", *(f"в {where} — {mark.shown}" for where, mark in against)]) + f" — проверьте {what}"
 
 
 Says = Sequence[tuple[str, Sequence[str]]]

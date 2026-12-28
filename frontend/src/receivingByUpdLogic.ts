@@ -11,7 +11,7 @@ export const CONFIDENCE: Record<Exclude<UpdConfidence, "">, { label: string; ton
 };
 
 /** One УПД row's share on a waiting line. */
-export interface UpdShare { index: number; quantity: string; check?: boolean; wire?: boolean; colors?: string[]; printed?: { article: string; name: string } }
+export interface UpdShare { index: number; quantity: string; check?: boolean; wire?: boolean; colors?: string[]; mark?: string; printed?: { article: string; name: string } }
 
 /** What a pre-filled delivery row carries besides the hand-typed fields. */
 export interface UpdRowState {
@@ -25,16 +25,19 @@ export interface UpdRowState {
   colors?: string[];
   says?: Array<[string, string[]]>;
   ticks?: boolean;
-  /** the storekeeper answered about the colour of the rows on the line NOW: the ordered one came */
+  mark?: string;
+  another_wire?: Record<string, string>;
+  /** the storekeeper answered about the wire of the rows on the line NOW: the ordered one came */
   color_checked?: boolean;
 }
 
-/** What `colorQuestion` reads of a delivery row. */
-type Coloured = Partial<Pick<UpdRowState, "shares" | "wire" | "colors" | "says" | "color_checked">> & { deviation?: string };
+/** What the questions about a wire read of a delivery row. */
+type Coloured = Partial<Pick<UpdRowState, "shares" | "wire" | "colors" | "says" | "another_wire" | "color_checked">> & { deviation?: string };
 
 /** What of a УПД row goes with its share: a wire is compared by colour wherever the row is laid. */
 const ofRow = (row: UpdProposalRow | undefined): Partial<UpdShare> => row ? {
   ...(row.check ? { check: true } : {}), ...(row.wire ? { wire: true } : {}), ...(row.colors?.length ? { colors: row.colors } : {}),
+  ...(row.mark ? { mark: row.mark } : {}),
   printed: { article: row.article ?? "", name: row.upd_name || row.name || "" },
 } : {};
 
@@ -54,6 +57,16 @@ export function colorQuestion(row: Coloured): string {
   }).map((share) => `${told([["УПД", share.colors ?? []], ...says]).join(", ")} — проверьте цвет`);
   return [...new Set(asked)].join("; ");
 }
+
+/** Another series or size: «в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер». Which marks are another wire only the
+ *  server says (`another_wire`), for a row laid here by hand too. */
+export function sizeQuestion(row: Coloured): string {
+  if (row.color_checked || row.deviation === "peresort") return "";
+  return [...new Set((row.shares ?? []).flatMap((share) => row.another_wire?.[share.mark ?? ""] ?? []))].join("; ");
+}
+
+/** Everything the storekeeper is asked about the wire of the line; "" — nothing. */
+export const wireQuestion = (row: Coloured): string => [sizeQuestion(row), colorQuestion(row)].filter(Boolean).join("; ");
 
 const SCALE = 1_000_000;
 
@@ -107,7 +120,7 @@ export function initialRows(proposal: UpdProposal): UpdRowState[] {
     confidence: item.confidence,
     warnings: item.warnings,
     ...(item.wire ? { wire: true } : {}),
-    colors: item.colors, says: item.says, ticks: item.ticks,
+    colors: item.colors, says: item.says, ticks: item.ticks, mark: item.mark, another_wire: item.another_wire,
   }));
 }
 

@@ -59,7 +59,6 @@ from app.workflows.receiving_by_upd import (
     Waiting,
     color_question,
     header_from,
-    with_colours,
     proposal_view,
     propose,
     rows_from,
@@ -67,7 +66,10 @@ from app.workflows.receiving_by_upd import (
     supplier_book,
     upd_registry_header,
     waiting_lines,
+    wire_question,
+    with_colours,
 )
+from app.workflows.wire_names import size_question
 
 router = APIRouter(prefix="/api/receiving/upd", tags=["receiving"])
 Editor = Annotated[Principal, Depends(receiving_edit_principal)]
@@ -186,6 +188,7 @@ class UpdDeliveryLine(DeliveryLinePayload):
     # cannot ask about a wire's colour, so a wire waits for a reload.
     upd_rows: list[UpdPrinted] | None = Field(default=None, max_length=ROWS_LIMIT)
     confirm_color: bool = False  # the storekeeper looked: the ordered colour came
+    confirm_size: bool | None = None  # …the ordered mark and size; absent — a window that does not ask about them
 
 
 class UpdAcceptInput(DeliveryPayload):
@@ -213,7 +216,7 @@ def _scan_copy(request: Request, payload: UpdAcceptInput, principal: Principal, 
     return receiving_file_url(stored.id), file_id
 
 
-RELOAD = "Обновите страницу (вышла новая версия): перед приёмкой провода нужно проверить цвет"
+RELOAD = "Обновите страницу (вышла новая версия): перед приёмкой провода нужно проверить цвет и размер"
 
 
 def _wire_colours(request: Request, payload: UpdAcceptInput, receiving: Callable) -> dict[UUID, dict]:
@@ -237,11 +240,14 @@ def _wire_colours(request: Request, payload: UpdAcceptInput, receiving: Callable
         item = items[line.id]
         if item.upd_rows is None and waiting.colours.wire:
             raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {RELOAD}")
-        questions = {question: row for row in of_line[line.id] if (question := color_question(row, waiting))}
+        questions = {question: row for row in of_line[line.id] if (question := wire_question(row, waiting))}
         if not questions:
             continue
-        if not item.confirm_color:
-            raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {'; '.join(questions)}. Подтвердите цвет в строке, отметьте "
+        sizes = any(size_question(row.colours.mark, waiting.colours.marks) for row in of_line[line.id])
+        if sizes and item.confirm_size is None:
+            raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {'; '.join(questions)}. {RELOAD}")
+        if sizes and not item.confirm_size or any(color_question(row, waiting) for row in of_line[line.id]) and not item.confirm_color:
+            raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {'; '.join(questions)}. Подтвердите {'провод' if sizes else 'цвет'} в строке, отметьте "
                                                         "«Пересорт» или выберите для строки УПД другую позицию")
         asked[line.id] = {"question": "; ".join(questions), "name": line.lot_name,
                           "document": " · ".join(dict.fromkeys(row.name for row in questions.values()))}

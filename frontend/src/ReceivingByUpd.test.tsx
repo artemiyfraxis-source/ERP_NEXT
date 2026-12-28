@@ -492,6 +492,7 @@ it("another colour came: «Пересорт» takes the question away, ticks the
   const [sent] = calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as Record<string, unknown>[];
   expect(sent).toMatchObject({ id: "w1", deviation: "peresort" });
   expect(sent).not.toHaveProperty("confirm_color");
+  expect(sent).toMatchObject({ confirm_size: false }); // nothing was answered
 });
 
 it("«Пересорт» takes back «the ordered colour came»: with «—» again the question is there again", async () => {
@@ -532,7 +533,7 @@ it("a wire of two colours is confirmed as ordered; the answer falls when any row
   mockApi({ "POST /api/receiving/upd/proposal": () => json(two) });
   await scanInReceiving();
   fireEvent.click(screen.getByRole("button", { name: /^Верно: как в заказе/ }));
-  expect(screen.getByText("цвет — как в заказе")).toBeInTheDocument();
+  expect(screen.getByText("провод — как в заказе")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Позиция приёмки для строки УПД 2"), { target: { value: "" } });
   expect(screen.getByRole("button", { name: /^Верно: как в заказе/ })).toBeEnabled();
   fireEvent.click(screen.getByRole("button", { name: /^Верно: как в заказе/ }));
@@ -559,6 +560,45 @@ it("the answer about the colour does not tick a line held back by something else
   fireEvent.click(screen.getByRole("button", { name: /^Пришёл чёрный — верно/ }));
   expect(screen.queryByText(ASK)).toBeNull();
   expect(screen.getByLabelText("Пришло: НВ-4 600 0,20 · Провод черный")).not.toBeChecked();
+});
+
+// --- another series or size -----------------------------------------------------------------------------------------
+
+const OTHER_SIZE = "в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер";
+/** «0,20» on an order for «0,35», unticked by the server; the order for «0,20» is open too when `both`. */
+const wrongSize = (both = false, colour = "черный"): UpdProposal => ({ ...crossed(), rows: [{ ...wireRow(0, colour, [colour === "черный" ? "чёрный" : "зелёный"]), mark: "НВ-4 0,20" }], lines: [
+  { ...crossed().lines[0], mark: "НВ-4 0,35", another_wire: { "НВ-4 0,20": OTHER_SIZE } },
+  ...(both ? [{ ...crossed(true).lines[1], line: { ...greenLine, name: "Провод черный 0,20" }, colors: ["чёрный"], says: [["заказе", ["чёрный"]]] as Array<[string, string[]]>, mark: "НВ-4 0,20" }] : [])] });
+
+it("another size is asked about; one press answers it, the server hears both answers", async () => {
+  const calls = mockApi({ "POST /api/receiving/upd/proposal": () => json(wrongSize()), "POST /api/receiving/upd/accept": acceptedLines });
+  await scanInReceiving();
+  const title = "НВ-4 600 0,20 · Провод черный";
+  expect(screen.getByText(OTHER_SIZE)).toBeInTheDocument();
+  expect(screen.getByText(/проверьте провод у/)).toBeInTheDocument();
+  expect(screen.getByText(/^Пришёл другой провод — отметьте «Пересорт»/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: `Пришёл НВ-4 0,35 — верно: ${title}` }));
+  expect(screen.queryByText(OTHER_SIZE)).toBeNull();
+  fireEvent.change(screen.getByLabelText(`Категория ГРН: ${title}`), { target: { value: "PPM" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
+  await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
+  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).toMatchObject({ confirm_size: true, confirm_color: true });
+});
+
+it("another size and another colour are one question with one answer; the row laid on its own size is not asked about", async () => {
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(wrongSize(true, "зеленый")) });
+  await scanInReceiving();
+  expect(screen.getByText(`${OTHER_SIZE}; ${ASK}`)).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^Верно: как в заказе/ })).toHaveLength(1);
+  cleanup();
+  vi.restoreAllMocks();
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(wrongSize(true)) });
+  await scanInReceiving();
+  const target = screen.getByLabelText("Позиция приёмки для строки УПД 1");
+  fireEvent.change(target, { target: { value: "w2" } });
+  expect(screen.queryByText(/проверьте размер/)).toBeNull();
+  fireEvent.change(target, { target: { value: "w1" } });
+  expect(screen.getByText(OTHER_SIZE)).toBeInTheDocument();
 });
 
 type Says = Array<[string, string[]]>;

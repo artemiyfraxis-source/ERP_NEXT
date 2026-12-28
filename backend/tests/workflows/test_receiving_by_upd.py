@@ -217,7 +217,7 @@ def _colourless(proposal) -> dict:
     """The answer without what says the colours of a wire: it stands beside it for the window's question about a wire (28.12.2026)."""
     answer = _answer(proposal)
     for part in (*answer["lines"], *answer["rows"]):
-        for key in ("wire", "colors", "says", "ticks"):
+        for key in ("wire", "colors", "says", "ticks", "mark", "another_wire"):
             part.pop(key, None)
     return answer
 
