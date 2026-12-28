@@ -618,19 +618,22 @@ def hand_in_hold(uow, task: ProductionTask, box: ProductionBox, etk_unread: Call
                                       (undecided, f"решите брак ОТК: {undecided}"),
                                       (len(rework), f"дождитесь изделий с доработки: {len(rework)}")) if count]
     # Решать и ждать нечего — держит правило замера: ЭТК не прочиталась или у принятого нет годного замера КСВН.
-    first = "сначала " + ", ".join(steps) if steps else (
-        (f"ЭТК задания не прочиталась — {why}: откройте техкарту задания и проверьте её; " if (why := etk_unread(task) if etk_unread else "") else "")
-        + "коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача"
-        + ("" if why else "; принятому без годного замера КСВН сначала нужен замер"))
+    closes = "коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача"
+    if steps:
+        first = " — сначала " + ", ".join(steps)
+    elif why := etk_unread(task) if etk_unread else "":
+        first = f". ЭТК задания не прочиталась ({why}): откройте техкарту задания и проверьте её; {closes}"
+    else:
+        first = f" — {closes}; принятому без годного замера КСВН сначала нужен замер"
     if accepted := sum(review.accepted_outcome for review in here):
-        return f"ОТК уже принял изделий: {accepted}, а их коробки не закрыты — {first}"
+        return f"ОТК уже принял изделий: {accepted}, а их коробки не закрыты{first}"
     if checked := sum(review.state is ReviewState.OPEN for review in here):
         return f"ОТК уже проверяет изделий: {checked} — сначала решите их в ОТК"
     left = queue.capacity - int(box.available)
     if len(here) > left and (rejected := len(here) - len(rework)):   # брак тоже занимает место: списанное закроет коробку
-        return f"у ОТК изделий с браком: {rejected}, а мест без этой коробки останется {left} — {first}"
+        return f"у ОТК изделий с браком: {rejected}, а мест без этой коробки останется {left}{first}"
     if placed := sum(review.box_id == box.id for review in here):
-        return f"в ней уже списанные ОТК изделия: {placed} — {first}"
+        return f"в ней уже списанные ОТК изделия: {placed}{first}"
     return ""
 
 

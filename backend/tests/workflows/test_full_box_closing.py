@@ -16,8 +16,9 @@ from app.shared.persistence import AuditEventRow, OutboxMessageRow
 from app.workflows import otk_sample
 from app.workflows.otk_passport_print import dispatch_next_vswr_passed
 from tests.factories import Actor
-from tests.production import test_hand_in_holds as holds
+from tests.production import test_cutting_batch as combined, test_hand_in_holds as holds
 from tests.production.test_api import production_api  # noqa: F401
+from tests.production.test_cutting_batch_lines import harness
 from tests.production.test_cutting_execution import action, start
 from tests.production.test_cutting_groups import batch, document, groups
 from tests.production.test_cutting_queue import done, issue, queue
@@ -149,11 +150,11 @@ def test_an_unread_etk_is_named_in_the_refusal_and_the_next_hand_in_closes_the_b
     [box] = _state(task_id).boxes
     refused = _return(client, box)
     assert refused.status_code == 422 and refused.json()["detail"].endswith(
-        "ОТК уже принял изделий: 1, а их коробки не закрыты — ЭТК задания не прочиталась — документ не разбирается: откройте техкарту задания "
+        "ОТК уже принял изделий: 1, а их коробки не закрыты. ЭТК задания не прочиталась (документ не разбирается): откройте техкарту задания "
         "и проверьте её; коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача"), refused.json()
     defect = _defect(client, task)
     cancelled = _cancel(client, defect["hand_ins"][0], defect["version"])
-    assert cancelled.status_code == 422 and "ЭТК задания не прочиталась — документ не разбирается" in cancelled.json()["detail"]
+    assert cancelled.status_code == 422 and "ЭТК задания не прочиталась (документ не разбирается)" in cancelled.json()["detail"]
     # ЭТК снова читается: следующая сдача задания (здесь — ввод готовых) закрывает и ту коробку.
     monkeypatch.setattr(otk_sample, "read_task_etk", real)
     with app.state.production_uow_factory() as uow:
@@ -194,13 +195,18 @@ def cut_task_without_place(client, way):
 
     first = hand_in()
     assert first.status_code == 200, first.text
+    return task_id, _take_the_place_away(client, task_id), hand_in
+
+
+def _take_the_place_away(client, task_id):
+    """ОТК вернул сданную штуку монтажнику и её коробку — на исправление; штука снова на проверке, а места ей нет. → изделие."""
     [box] = _state(task_id).boxes
     piece = _state(task_id).serials[0].id
     _saved(lambda uow: _decide_item(uow, piece, "rework", FIRST, holds.NOW))
     assert _return(client, box).status_code == 200
     _saved(lambda uow: (_back(uow, piece), _check(uow, piece, FIRST, holds.NOW)))
     holds._as_master()
-    return task_id, piece, hand_in
+    return piece
 
 
 @pytest.mark.parametrize("way", ["queue", "submit"])
@@ -213,6 +219,74 @@ def test_a_cut_that_is_the_last_operation_closes_the_box_of_a_decided_piece(otk,
     end = _state(task_id)
     assert end.boxes == [] and end.serials[0].current_box_id is not None
     assert _acceptances(task_id) == [(FIRST.id, 1, "закрыта сдачей")]
+
+
+def _group_action(client, group, name, **payload):
+    response = action(client, OPERATOR, group, name, **payload)
+    assert response.status_code == 200, response.text
+    return response.json()["group"]
+
+
+def test_a_group_hand_in_of_one_kb_leaves_the_box_of_the_other_alone(otk, monkeypatch):  # noqa: F811
+    """В группе резки две КБ, у обеих решённые изделия: сдали одну — закрылась её коробка, коробка другой ждёт своей сдачи."""
+    client, _sessions, _warehouse = otk
+    first_task, piece, hand_in = cut_task_without_place(client, "submit")
+    _saved(lambda uow: _decide_item(uow, piece, "accept", FIRST, holds.NOW))
+    [group] = groups(client)
+    other = next(row for row in group["rows"] if row["task_id"] != str(first_task))
+    other_task = UUID(other["task_id"])
+    rows = [{"member_id": other["id"], "good_quantity": "1", "defect_quantity": "0"}]
+    group = _group_action(client, group, "submit", rows=rows)
+    other_piece = _take_the_place_away(client, other_task)
+    _saved(lambda uow: _decide_item(uow, other_piece, "accept", FIRST, holds.NOW))
+    # Коробка другой КБ — полная и решённая, но открытая (сдача мимо закрытия, как до 28.12.2026).
+    with monkeypatch.context() as patch:
+        patch.setattr(otk_sample, "full_box_closer", lambda _techcards: None)
+        group = _group_action(client, group, "submit", rows=rows)
+
+    mine = next(row for row in group["rows"] if row["task_id"] == str(first_task))
+    group = _group_action(client, group, "submit", rows=[{"member_id": mine["id"], "good_quantity": "1", "defect_quantity": "0"}])
+    assert _state(first_task).boxes == [] and len(_acceptances(first_task)) == 1
+    assert len(_state(other_task).boxes) == 1 and _acceptances(other_task) == []
+    _group_action(client, group, "submit", rows=rows)
+    assert _acceptances(other_task) == [(FIRST.id, 1, "закрыта сдачей")]
+
+
+def test_the_last_line_of_a_combined_group_closes_the_box(otk):  # noqa: F811
+    """«Готово» по строке группы: КБ сдаётся, когда готовы все её отрезы, — и коробка решённой штуки закрывается этой же строкой."""
+    client, _sessions, _warehouse = otk
+    doc = harness(marks=False, tubes=False)
+    for part in (doc["operations"], doc["build_config"]["ops"]):
+        del part[1:]
+    doc["route"] = {"source": "manual", "blocks": [{"key": "cut", "ops": [1], "name": "Нарезанные провода", "final": True}], "edges": []}
+    combined.launch(client, [combined.issue("КБ1", doc), combined.issue("КБ2", deepcopy(doc))])
+    holds._as_master()
+    [group] = combined.groups(client)
+    group = _group_action_plain(client, group)
+    _client, _operator, group = start((client, OPERATOR, group))
+    member = group["rows"][0]
+    task_id = UUID(member["task_id"])
+    lines = [(line["key"], line["plan"] // 4) for line in group["lines"] if line["member_id"] == member["id"]]   # тираж 4 шт
+    assert len(lines) == 2
+
+    def cut_one(group):
+        for at, (key, per_unit) in enumerate(lines, 1):
+            holds._as_master()
+            group = _group_action(client, group, "line", member_id=member["id"], line_key=key, quantity=per_unit)
+            assert len(_state(task_id).boxes) <= (at == len(lines))   # КБ сдана только с последним отрезом
+        return group
+
+    group = cut_one(group)
+    piece = _take_the_place_away(client, task_id)
+    _saved(lambda uow: _decide_item(uow, piece, "accept", FIRST, holds.NOW))
+    cut_one(group)
+    assert _state(task_id).boxes == [] and _acceptances(task_id) == [(FIRST.id, 1, "закрыта сдачей")]
+
+
+def _group_action_plain(client, group):
+    response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={"version": group["version"], "operator_ids": [str(OPERATOR)]})
+    assert response.status_code == 200, response.text
+    return response.json()["group"]
 
 
 @pytest.mark.parametrize("last", [FIRST, SECOND], ids=["first-last", "second-last"])
