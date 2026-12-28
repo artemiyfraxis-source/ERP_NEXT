@@ -456,6 +456,7 @@ const EVENT_NAMES: Record<string, string> = {
   "techcards.kitset_harness_revision_restored": "Ревизия чертежа жгута восстановлена",
   "techcards.kitset_partner_changed": "Состав проекта изменён из ERP партнёра",
   "techcards.partner_change_skipped": "Изменение партнёра не применено: КБ с историей",
+  "techcards.kitset_kb_from_snapshot": "Название и состав КБ возвращены к прежней карточке",
   "techcards.kitset_run_changed": "Тираж проекта изменён",
   "techcards.operation_created": "Операция ТК создана",
   "techcards.operation_template_created": "Шаблон ТК создан для операции справочника",
@@ -959,6 +960,10 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
         : details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : "начата новая"].filter(Boolean)
       : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
   }
+  if (eventType === "techcards.kitset_kb_from_snapshot") {
+    return [`проект: ${shown(details.project)}`, `КБ: ${shown(details.kbs)}`, `снимок: ${shown(details.snapshot)}`,
+      `версия карточки: ${shown(details.version)}`, `причина: ${shown(details.reason)}`, shown(details.summary)].filter(Boolean);
+  }
   if (eventType === "techcards.partner_change_skipped") {
     return [`проект: ${shown(details.project)}`, `КБ и число изменений: ${shown(details.kbs)}`, details.why ? `почему: ${shown(details.why)}` : "",
       details.summary ? `партнёр хотел: ${shown(details.summary)}` : ""].filter(Boolean);
@@ -1034,6 +1039,15 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);
   if (keyed) parts.push(`строк: ${keyed}`);
   return parts.join(" · ");
+}
+
+/** «Было → стало» по строкам состава: КБ и её строки (`techcards.kitset_kb_from_snapshot`). Другой вид — нет строк. */
+export function auditRows(details: Record<string, unknown>): Array<{ kb: string; lines: string[] }> {
+  const rows = details.rows;
+  if (!rows || typeof rows !== "object" || Array.isArray(rows)) return [];
+  return Object.entries(rows as Record<string, unknown>)
+    .map(([kb, lines]) => ({ kb, lines: Array.isArray(lines) ? lines.filter((line): line is string => typeof line === "string") : [] }))
+    .filter((item) => item.lines.length > 0);
 }
 
 /** Ошибка фонового задания одной русской строкой; сырой текст остаётся под «Подробнее». */
