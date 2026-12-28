@@ -253,7 +253,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
       // Полуфабрикаты — таблицей под шапкой, как боксы схемы ПФ на экране.
       ...pfTable(route, operations, batch),
       ...(linkSvg ? [{ heading: "Схема связей" }, { figure: linkSvg }] as PrintBlock[] : []),
-      ...(harness ? [{ heading: "Схема жгута" }, { figure: harness }] as PrintBlock[] : []),
+      ...(harness ? [{ figure: harness, caption: "Схема жгута" }] as PrintBlock[] : []),
       ...(connections.length ? [{ heading: "Таблица соединений" }, { table: { columns: ETK_CONNECTION_COLUMNS, rows: connections } }] as PrintBlock[] : []),
       ...(tubes.length ? [{ heading: "Размещение трубок" }, { table: { columns: ETK_TUBE_COLUMNS, rows: tubes } }] as PrintBlock[] : []),
       { heading: "Маршрут" },

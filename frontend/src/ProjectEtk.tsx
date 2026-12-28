@@ -168,6 +168,9 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
   value: EtkTopology | null; list: EtkOperation[]; connections: string[][]; raw?: unknown; task?: { project: string; index: string; taskId?: string };
   scheme?: EtkLinkScheme | null; document?: unknown;
 }) {
+  // Рисунок жгута считается заново, только когда сменилась ЭТК, а не на каждую перерисовку листа (блок чаще всего свёрнут).
+  const drawn = !scheme && !task;
+  const svg = useMemo(() => (drawn && !etkPhysicalConfig(document) ? etkDrawHarness(value as EtkTopologyData | null, harnessPins(list), document) : ""), [drawn, value, list, document]);
   const links = scheme ? <div className="etk-link-scheme"><EtkLinkSchemeView scheme={scheme} titled={false} /></div> : null;
   if (etkPhysicalConfig(document)) {
     const tubes = etkTubePlacementRows(document);
@@ -201,7 +204,6 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
       {table && <EtkFold block="links" className="etk-links-fold" summary={`Таблица соединений · ${connections.length}`}>{table}</EtkFold>}
     </EtkFold>;
   }
-  const svg = etkDrawHarness(value as EtkTopologyData | null, harnessPins(list), document);
   if (!svg && !connections.length) return null;
   return <EtkFold block="schema" className="etk-schema" summary={`${svg ? "Схема жгута" : "Таблица соединений"}${svg && connections.length > 0 ? " и таблица соединений" : ""}`}>
     {svg && <div className="etk-harness" style={figureSize(svg)}><EtkFigureZoom title="Схема жгута" svg={svg} /></div>}
@@ -1072,6 +1074,11 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
     group, inputs, document: card.document, pins, batch: parts, image: (item) => sketchOf(item as EtkOperation),
     operations: group.ops.map((position) => list[position - 1]).filter(Boolean) as Array<Record<string, unknown>>,
   }), [card.document, pins, parts, sketchOf, list]);
+  // Эскиз ПФ выбранной операции: у изделия это рисунок всего жгута — тоже не на каждую перерисовку.
+  const pfArtFound = useMemo(() => {
+    const at = Math.min(selected, list.length - 1);
+    return at < 0 ? null : stationPfArt(card, list, list[at].position || at + 1, sketchOf);
+  }, [card, list, selected, sketchOf]);
   if (!list.length) return null;
   const index = Math.min(selected, list.length - 1);
   const operation = list[index];
@@ -1208,10 +1215,8 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
   const opSketch = <OperationSketchView cardId={card.id} operationKey={etkOperationKey(operation)} canEdit={canEdit && mode !== "station"} url={sketchUrl}
     sketch={sketches.find((item) => item.operation_key === etkOperationKey(operation))} onChanged={onSketches} onStart={onAction} />;
   /** Эскиз ПФ операции «У станка», когда у самой операции рисунка нет. */
-  const pfArtOf = (item: EtkOperation): EtkStationSlots["pfArt"] => {
-    const found = stationPfArt(card, list, item.position || index + 1, sketchOf);
-    return found ? { title: `Эскиз ПФ ${found.group.label} «${found.group.name.trim()}» — на изделие`, node: <PfArtView art={found.art} /> } : null;
-  };
+  const operationPfArt: EtkStationSlots["pfArt"] = pfArtFound
+    ? { title: `Эскиз ПФ ${pfArtFound.group.label} «${pfArtFound.group.name.trim()}» — на изделие`, node: <PfArtView art={pfArtFound.art} /> } : null;
   // Оглавление — короткая строка на операцию («Резка трубок ТУТ»); полная метка — в подсказке и в шапке операции.
   const fullTitle = grouped ? pfTitle : etkTitle;
   const shortTitles = etkOpShortLabels(list.map((item) => fullTitle(item)));
@@ -1229,11 +1234,11 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
         ? <EtkOperationStation operation={operation as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>} archived={isArchivedOperation(operation as Record<string, unknown>, archivedCodes)}
           document={card.document as Record<string, unknown> | null} number={operation.position || index + 1} total={list.length}
           slots={{ ...stationSlots({ operation, number: operation.position || index + 1, batch, route, units, setupUnits }, serial),
-            actions: opActions, sketch: opSketch, pfArt: pfArtOf(operation),
+            actions: opActions, sketch: opSketch, pfArt: operationPfArt,
             print: onPrintSheet && !shell?.footer && !headMenu ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
         : <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
           batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
-          allOps={list as Array<Record<string, unknown>>} pfArt={pfArtOf(operation)}
+          allOps={list as Array<Record<string, unknown>>} pfArt={operationPfArt}
           actions={opActions} sketch={opSketch} document={card.document as Record<string, unknown> | null} />}
       {!task && <div className="etk-nav">
         <button className="secondary small" disabled={!index} onClick={() => setSelected(index - 1)}>← Назад</button>
@@ -1379,7 +1384,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
   // «ЭТК: правка размеров» also needs «Техкарты проектов» on view (backend techcards/api.py edit_project_etk_sizes).
   const canSizes = canEdit || (principal.permissions.etksizes === "edit" && principal.permissions.techcards === "view");
   const canGenerate = Boolean(principal.permissions.tcgen);
-  const list = operations(card.document);
+  const list = useMemo(() => operations(card.document), [card.document]);
   const issued = card.status === "Выдана";
   const [sketches, setSketches] = useState<OperationSketch[]>([]);
   // «Что изменилось» раскрыто в строке журнала (id ревизии); правка операции на месте листа.

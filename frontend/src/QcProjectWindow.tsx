@@ -310,7 +310,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   }, [highlightBox, board]);
 
   // Изделия КБ перечитываются, когда изменились её данные на доске, в её карточке задания или решение принято здесь.
-  const signature = kb ? `${JSON.stringify(kb.counts)}|${kb.handed_at ?? ""}|${kb.last_accepted_at ?? ""}` : "";
+  const signature = kb ? `${JSON.stringify(kb.counts)}|${kb.handed_at ?? ""}|${kb.last_accepted_at ?? ""}|${kb.boxes_closed ?? ""}` : "";
   const refresh = (refreshed?.taskId === kb?.task_id ? refreshed.n : 0) + bump;
   const allIdle = Boolean(kb && kb.counts.idle === kb.counts.items);
   const serialKb = Boolean(kb && !kb.batch && !allIdle);
