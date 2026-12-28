@@ -17,7 +17,10 @@ import { headerLabel, valueLabel } from "./referenceLabels";
 import { EquipmentUnlinked, ServesEditor } from "./EquipmentLinks";
 import { useLeaveAsk } from "./EditSection";
 import { countLabel, formatRecordedDay } from "./format";
-import { MarkingProfilesWindow } from "./MarkingProfilesWindow";
+import { LazyPart, lazyPart } from "./lazySection";
+
+// Окно профилей маркировки (и печати с ним) — по щелчку.
+const MarkingProfilesWindow = lazyPart(() => import("./MarkingProfilesWindow"), (module) => module.MarkingProfilesWindow);
 
 /** БД.ОБ: the list is one row per model (owner 12.10.2026: «дубли одного и того же свернуть»), a row opens the machine
     card in a window over the list (the pick lives in `?equipment=`) — instances with «Ещё такой же», the БД.ОП operations
@@ -487,7 +490,11 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
     </div>
     {panel}
     {askLeave}
-    {markingUnits.length > 0 && <MarkingProfilesWindow equipmentIds={markingUnits} canEdit={canEdit} close={() => setMarkingUnits([])} />}
+    {markingUnits.length > 0 && <LazyPart frame={(content) => <PageWindow label="Профили маркировки" size="table" close={() => setMarkingUnits([])}><div className="panel">
+      <div className="manual-stock-head"><div><h2>Профили маркировки</h2></div><button type="button" className="win-x" aria-label="Закрыть" onClick={() => setMarkingUnits([])}>×</button></div>
+      {content}</div></PageWindow>}>
+      <MarkingProfilesWindow equipmentIds={markingUnits} canEdit={canEdit} close={() => setMarkingUnits([])} />
+    </LazyPart>}
     {removal.dialog}
     {deleteId && <PageWindow label="Удалить экземпляр" size="confirm" close={() => setDeleteId("")}>
       <div className="panel"><p>Удалить {invOf(familyRecords.find((item) => item.id === deleteId) ?? records.find((item) => item.id === deleteId)!)}? Связанный с заданиями или оснасткой экземпляр удалить нельзя.</p>

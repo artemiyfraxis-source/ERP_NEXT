@@ -2,7 +2,7 @@
 // режим пайки (жало и температура — в шаблонах они только в тексте шагов) и типовые дефекты, разобранные из
 // текста в список (рисунки «Норма | Брак» — etkDefectArt.ts). Считается при показе и печати, поэтому выданные ТК перевыпускать не нужно.
 
-import { opTypeName } from "./tcGenLogic";
+import { opTypeName } from "./opTypeName";
 import { marksByLine } from "./crimpContact";
 import { countLabel, formatNumber } from "./format";
 import { markLabelList, type MarkSerialRange } from "./markSerial";
