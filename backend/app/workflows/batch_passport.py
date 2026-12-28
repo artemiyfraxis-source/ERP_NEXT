@@ -49,7 +49,9 @@ from app.modules.production.qc_items import (
     accepted_by_sample,
     conceded,
     covering_sample,
+    hand_in_waits,
     latest_reviews,
+    left_others_waiting,
     task_complete,
     vswr_witnesses,
 )
@@ -437,7 +439,9 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
                 continue
             tool = instrument_tool(instruments.get(check.instrument_id)) if check.instrument_id else ""
             when = day(_iso(_local(check.checked_at or review.decided_at)))
-            tool = tool or " ".join(str(check.tools or "").split()) or DASH
+            # Размер числом без прибора — средство из ЭТК за использованное не выдаём (как в паспорте изделия).
+            planned = "" if check.kind == "dimensions" and check.result == "ok" else check.tools
+            tool = tool or " ".join(str(planned or "").split()) or DASH
             own.append({"kind": check.kind, "title": label, "criterion": f"{check.title}: {check.criterion}",
                         "result": RESULTS.get(check.result or ""), "tool": f"{tool}, {when}" if when else tool})
         measurement = (accepted_measurement(review, measurements) if linked or not (batched or by_sample)
@@ -809,6 +813,19 @@ def print_batch_when_complete(task, actor: Actor, now: datetime, factory, techca
         log.exception("Паспорт на партию %s не собран для печати", task.number)
         return "print_failed"
     return "printed" if job else "print_off"
+
+
+def print_after_waiting(task, actor: Actor, now: datetime, factory, techcards, refs, warehouse) -> str:
+    """Партию приняли, часть осталась ждать замера (`left_others_waiting`) и теперь решена последняя — решением по изделию,
+    автоприёмкой по замеру или отсевом: паспорт партии печатается сейчас, один раз (ключ — версия паспорта)."""
+    if warehouse is None:
+        return "no_printer"
+    with factory() as uow:
+        if hand_in_waits(uow, uow.production.get(task.id)):
+            return "incomplete"
+        if not left_others_waiting(uow, latest_reviews(list(uow.qc_reviews.for_task(task.id))).values()):
+            return "not_batch"
+    return print_batch_when_complete(task, actor, now, factory, techcards, refs, warehouse, by_batch=True)
 
 
 # --- маршруты --------------------------------------------------------------------------------------------------------

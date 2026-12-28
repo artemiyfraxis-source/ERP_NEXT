@@ -53,7 +53,7 @@ class ReviewState(str, Enum):
 STATE_NAMES = {ReviewState.OPEN: "Ждёт ОТК", ReviewState.ACCEPTED: "Годен", ReviewState.REWORK: "На доработке",
                ReviewState.REJECTED: "Брак"}
 CHECK_KINDS = ("visual", "dimensions", "marking", "vswr", "continuity", "insulation", "passport")
-# Строки, где «годно» ставится только с действующим СИ (поверка не просрочена, подтверждена).
+# Строки, где «годно» ставится с действующим СИ (поверка не просрочена, подтверждена); «Размеры» — или с числом (`record_check`).
 MEASURED_KINDS = frozenset({"dimensions", "continuity", "insulation"})
 # Результат этих строк пишет не контролёр кнопкой: КСВН — из замера на ВАЦ, паспорт — при «Годен» (ОТК-3).
 AUTOMATIC_KINDS = frozenset({"vswr", "passport"})
@@ -65,6 +65,9 @@ _PLUS_MINUS = re.compile(_NUM + r"\s*±\s*" + _SIGNED + r"(\s*%)?")
 _PLUS_AND_MINUS = re.compile(_NUM + r"\s*\+\s*" + _SIGNED + r"\s*/\s*[-−–]\s*" + _SIGNED + r"(?![0-9,.]|\s*%)")
 _FROM_TO = re.compile(r"(?<![0-9.,-])от\s+" + _SIGNED + r"\s+до\s+" + _SIGNED + r"(?:\s*мм)?\s*$")
 _RANGE = re.compile(r"(?<![0-9A-Za-zА-Яа-я.,\-–−])" + _SIGNED + r"\s*[-–−]\s*" + _SIGNED + r"\s*мм\s*$")
+
+# Знак, за которым идёт отклонение: минус — только сразу после числа (иначе это тире), «+» и «±» — всегда.
+_DEVIATION = re.compile(r"(?:[+±]|[0-9]\s*[-–−])\s*$")
 
 
 def dimension_value(text: Any, stored: str = "") -> str:
@@ -100,6 +103,10 @@ def tolerance_range(criterion: str) -> tuple[float, float] | None:
         found.add((nominal - _to_float(match[3]), nominal + _to_float(match[2])))
     for pattern in (_FROM_TO, _RANGE):
         for match in pattern.finditer(criterion):
+            # «10 +0,2 -0,5 мм» — отклонения от числа, а не диапазон «от 0,2 до 0,5»: годный размер стал бы «вне допуска».
+            # «Высота обжима - 1,14 - 1,24 мм» — дефис отделяет название: числа перед ним нет, диапазон читается.
+            if pattern is _RANGE and _DEVIATION.search(criterion[:match.start()]):
+                return None
             low, high = _to_float(match[1]), _to_float(match[2])
             if low <= high:
                 found.add((low, high))
@@ -115,6 +122,22 @@ def out_of_tolerance(check: ReviewCheck) -> bool | None:
         return None
     measured = _to_float(check.value.strip())
     return not (limits[0] - 1e-9 <= measured <= limits[1] + 1e-9)
+
+
+def size_beyond(review: "QcReview | None") -> "ReviewCheck | None":
+    """Строка «Размеры» открытой попытки с числом вне допуска — без отметки или с «годно» (так записывали до 28.12.2026):
+    принять изделие нельзя, это дефект размера."""
+    return next((check for check in review.checks if out_of_tolerance(check)), None) if _is_open(review) else None
+
+
+def size_unmarked(review: "QcReview | None") -> "ReviewCheck | None":
+    """Строка «Размеры» открытой попытки: размер записан, решения нет (допуск не разобран) — ждёт отметки контролёра."""
+    return next((check for check in review.checks if check.kind == "dimensions" and check.value.strip()
+                 and check.result is None), None) if _is_open(review) else None
+
+
+def _is_open(review: "QcReview | None") -> bool:
+    return review is not None and review.state is ReviewState.OPEN
 
 
 FINAL_DISPOSITIONS = frozenset({DefectDisposition.SCRAP, DefectDisposition.USE_AS_IS})
@@ -188,6 +211,7 @@ class QcReviewRepository(Protocol):
     def set_serial_status(self, serial_id: UUID, status: SerialStatus, expected: SerialStatus) -> None: ...
     def add_defects(self, review_id: UUID, defects: Sequence["ReviewDefect"]) -> None: ...
     def defects(self, review_ids: Sequence[UUID]) -> Mapping[UUID, Sequence["ReviewDefect"]]: ...
+    def left_others_waiting(self, serial_ids: Sequence[UUID]) -> set[tuple[UUID, int]]: ...
 
 
 # --- Свидетель КСВН: одно правило для приёмки ОТК и паспорта ---------------------------------------------------------
@@ -412,6 +436,26 @@ def vswr_withheld(serials: Sequence[SerialUnit], reviews: Sequence["QcReview"], 
     return {serial_id for serial_id, item in found.items() if item is not None and not item.passes}
 
 
+# Изделие сдано в ОТК, а годного замера КСВН, которого требует ЭТК, у него нет: состояние экрана вместо «Ждёт ОТК» /
+# «Проверяется» — сначала замер, решать по нему нечего (владелец 28.12.2026).
+WAIT_MEASURE, WAIT_CONFIRM = "Ждёт замера", "Ждёт подтверждения замера"
+# Размер записан числом, а «годно» или «не годно» сказать может только контролёр (`size_unmarked`).
+WAIT_SIZE = "Ждёт отметки размера"
+
+
+def measure_wait(review: "QcReview | None", witness: "VswrWitness | None") -> str:
+    """`WAIT_MEASURE` / `WAIT_CONFIRM` / `WAIT_SIZE` у ждущего ОТК изделия; "" — ждать нечего или изделие негодно: свой замер
+    «брак», проверка «не годно» и размер вне допуска — это брак или доработка, а не ожидание. Одно правило у доски, карточек,
+    реестра и «Принять партию» — тот же свидетель (`witness_of`), что у приёмки."""
+    if _is_open(review) and (any(check.result == "fail" for check in review.checks) or size_beyond(review)):
+        return ""
+    if witness is None or witness.passes:
+        return WAIT_SIZE if size_unmarked(review) else ""
+    if witness.own and witness.outcome == VswrVerdict.FAIL.value and not witness.incomplete:
+        return ""
+    return WAIT_CONFIRM if witness.own and witness.outcome == VswrVerdict.HELD.value else WAIT_MEASURE
+
+
 class QcRefused(ResourceConflict):
     """Отказ по состоянию изделия или партии (а не по вводу): 409 (`production.api._execution`)."""
 
@@ -630,8 +674,17 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
         result = command.result
         if check.kind == "marking" and value:
             result = _marking_result(serial, value)
+        # «Размеры» — обоими способами (владелец 28.12.2026: «и так и так»): число или «годно» с прибором; в журнале — как дано.
+        # Число в допуске строки само значит «годно»; допуск не разобрать — решает контролёр. «Годно» против числа вне
+        # допуска не записывается никогда, с прибором тоже: паспорт напечатал бы «соответствует» с этим числом.
+        measured = check.kind == "dimensions" and _DIMENSION.fullmatch(value) is not None
+        beyond = out_of_tolerance(replace(check, value=value)) if measured else None
+        if result is None and beyond is False:
+            result = "ok"
         if result not in (None, "ok", "fail"):
             raise ProductionValidationError("Результат проверки — «годно» или «не годно»")
+        if result == "ok" and beyond:
+            raise ProductionValidationError(f"«{check.title}»: {value} мм вне допуска — отметьте «Не годно» или исправьте размер")
         instrument_id = command.instrument_id
         if instrument_id is not None:
             instrument = uow.instruments.get(instrument_id)
@@ -639,7 +692,10 @@ def record_check(command: RecordCheckCommand, uow) -> QcReview:
                 raise ProductionValidationError("Средство измерения не найдено")
             instrument.validate_for(command.now, allow_control=check.kind == "dimensions")
         elif result == "ok" and check.kind in MEASURED_KINDS:
-            raise ProductionValidationError(f"«{check.title}»: выберите действующее СИ, которым проверено")
+            if check.kind != "dimensions":
+                raise ProductionValidationError(f"«{check.title}»: выберите действующее СИ, которым проверено")
+            if not measured:
+                raise ProductionValidationError(f"«{check.title}»: впишите размер или выберите СИ, которым проверено")
         updated_check = replace(check, result=result, value=value, instrument_id=instrument_id,
                                 checked_by=command.actor.name if result else "", checked_at=command.now if result else None)
         updated = replace(review, version=review.version + 1,
@@ -705,6 +761,8 @@ def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[
                 problems.append("КСВН годен через переход без подтверждённых данных — нужно подтверждение контролёра")
             elif vswr.outcome is not VswrVerdict.PASS:
                 problems.append("Затухание выше нормы")
+        elif item.result == "ok" and out_of_tolerance(item):
+            problems.append(f"«{item.title}» — {item.value} мм вне допуска")
         elif item.result != "ok":
             problems.append(f"«{item.title}» — {'не годно' if item.result == 'fail' else 'не проверено'}")
     return problems
@@ -790,7 +848,8 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
         if command.decision in ("rework", "reject") and command.defects:
             uow.qc_reviews.add_defects(updated.id, defects)
         _audit(uow, serial.id, "production.qc_item_decided", command.actor, command.now, details)
-        if updated.final:
+        # Последнее ждавшее ушло на доработку или в брак — коробки, которые держала «Принять партию», закрываются сейчас.
+        if updated.final or _boxes_on_hold(uow, latest_reviews(uow.qc_reviews.for_task(task.id)).values()):
             finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
         uow.commit()
         return updated
@@ -1229,13 +1288,18 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, 
     этими номерами — годные и «использовать как есть» годными, списанные браком (решение «Списание» пишется и на
     коробку). Принятое изделие без годного замера, которого требует ЭТК (свидетель по плану ЭТК, `witness_of`: решение
     до 09.12.2026 или образец группы перемерен негодно), места не занимает — его коробка ждёт замера (поздний замер,
-    `vswr.record_vswr`), «Принято ОТК» без замера не ставится. Возвращает принятые коробки."""
+    `vswr.record_vswr`), «Принято ОТК» без замера не ставится. Возвращает принятые коробки.
+
+    Партия принята, а кто-то остался ждать (`left_others_waiting`) — ни одна коробка не закрывается, пока ждут: какие изделия в какой
+    коробке, ERP не знает, и принятые первыми закрыли бы коробку, в которой лежит неизмеренное (координатор 28.12.2026)."""
     boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
     if not boxes:
         return []
     serials = {item.id: item for item in uow.serials.list_for_task(task.id)}
     reviews = list(uow.qc_reviews.for_task(task.id))
     latest = latest_reviews(reviews)
+    if batch_candidates(task_queue(boxes, list(serials.values()), reviews)) and _boxes_on_hold(uow, latest.values()):
+        return []
     bound: dict[UUID, list[QcReview]] = {box.id: [] for box in boxes}
     for review in latest.values():
         if review.box_id in bound:
@@ -1296,7 +1360,9 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, 
 # --- Приёмка партией ОТК (владелец 07.12.2026: «принять партию, кроме отсеянных») -------------------------------------
 #
 # Одно действие на задание (КБ с заводскими номерами): ОТК принимает все сданные в ОТК и ещё не решённые изделия
-# (ждут или проверяются), кроме отсеянных. Отсеянное — 1–10 дефектов (СТО задания или свой текст) с местом и решение
+# (ждут или проверяются), кроме отсеянных и ждущих замера. Ждущее замера (`measure_wait`; владелец 28.12.2026: «принять
+# измеренные, а неизмеренные оставить ждать») решения не получает: остаётся в партии, коробка с ним не закрывается.
+# Отсеянное — 1–10 дефектов (СТО задания или свой текст) с местом и решение
 # «На доработку» / «Брак» — то же правило, что у решения по изделию (`_sift`). Любой режим «Контроля ОТК», и на
 # сплошном контроле тоже. Замер КСВН, которого требует ЭТК, обязателен (решение владельца 03.12.2026; исключение агента
 # от 07.12 снято координатором 08.12.2026 — `vswr_gaps`, 409); прозвонка и изоляция без записи — предупреждение и
@@ -1316,6 +1382,23 @@ FAILED_CHECK_CODES = {"continuity": "4.13.1", "insulation": "4.13.3"}
 def accepted_by_batch(review: QcReview | None) -> bool:
     """Изделие принято «партией ОТК» (а не своим чек-листом и не по выборке)."""
     return review is not None and review.state is ReviewState.ACCEPTED and review.reason.startswith(BY_BATCH)
+
+
+def left_others_waiting(uow, reviews: Collection[QcReview]) -> bool:
+    """Есть ли среди принятых изделий принятые партией, часть которой осталась ждать: коробки и паспорт партии — когда решены
+    остальные. Решает журнал приёмки (`waiting` события `production.qc_item_accepted_by_batch`), а не слова причины."""
+    accepted = {review.serial_id: review.attempt for review in reviews if review.state is ReviewState.ACCEPTED}
+    return bool(accepted) and any(accepted.get(serial_id) == attempt
+                                  for serial_id, attempt in uow.qc_reviews.left_others_waiting(list(accepted)))
+
+
+def _boxes_on_hold(uow, latest: Collection[QcReview]) -> bool:
+    return left_others_waiting(uow, [review for review in latest if review.box_id is None])
+
+
+def hand_in_waits(uow, task: ProductionTask) -> bool:
+    """Есть ли сданные в ОТК и ещё не решённые изделия задания."""
+    return bool(batch_candidates(_queue(uow, task)))
 
 
 @dataclass(frozen=True)
@@ -1373,7 +1456,7 @@ def _loss_place(measurement: VswrMeasurement) -> str:
 
 def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) -> BatchBlock | None:
     """Принять партией нельзя: замер текущей попытки негоден (КСВН или затухание), старый «на границе» (нужен новый замер) или ждёт
-    подтверждения ОТК (#1151), или проверка открытой попытки «не годно». `measurement` — замер текущей попытки
+    подтверждения ОТК (#1151), или проверка открытой попытки «не годно», или её размер вне допуска либо без отметки. `measurement` — замер текущей попытки
     (`attempt_measurement`): замер до «Сдать после доработки» не в счёт — изделие без замера."""
     if measurement is not None and measurement.outcome is VswrVerdict.BORDER:
         return BatchBlock(LEGACY_BORDER)
@@ -1392,6 +1475,10 @@ def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) ->
             code = FAILED_CHECK_CODES.get(failed.kind)
             return BatchBlock(f"«{failed.title}» — не годно", code,
                               (failed.value or f"{failed.title}: не годно") if code else "")
+    if (beyond := size_beyond(review)) is not None:
+        return BatchBlock(f"«{beyond.title}»: {beyond.value} мм вне допуска")
+    if (unmarked := size_unmarked(review)) is not None:
+        return BatchBlock(f"«{unmarked.title}»: {unmarked.value} мм без отметки — отметьте «Годно» или «Не годно»")
     return None
 
 
@@ -1426,7 +1513,7 @@ def batch_suggestions(review: QcReview | None, measurement: VswrMeasurement | No
         if measurement.loss_verdict is LossVerdict.FAIL:
             found.append(("5.8.2", "Затухание сборки выше нормы", _loss_place(measurement)))
     for check in review.checks if review is not None and review.state is ReviewState.OPEN else ():
-        if check.result != "fail":
+        if check.result != "fail" and not out_of_tolerance(check):
             continue
         if check.kind == "dimensions":
             found.append(dimension_defect(check, codes))
@@ -1535,6 +1622,10 @@ class AcceptBatchCommand:
     now: datetime
     # Изделия, которые контролёр видел в окне; None — без проверки. Другой набор — партия изменилась (409).
     expected_items: frozenset[UUID] | None = None
+    # Изделия, которые остаются ждать замера или отметки размера: решения по ним нет, в журнал не идут. None — окно до
+    # 28.12.2026: все не отсеянные принимаются, изделие без годного замера — отказ. Сервер проверяет обе стороны: оставленное
+    # и правда ждёт сейчас (`measure_wait`), принимаемое проходит то же правило; иначе — «партия изменилась», ничего не записано.
+    waiting: frozenset[UUID] | None = None
     # Чего из требуемого ЭТК не мерили у принимаемого изделия (`missing_measurements` с правилом задания) — в журнал.
     missing_of: Callable[[SerialUnit, Sequence[ReviewCheck], VswrMeasurement | None], tuple[str, ...]] = (
         lambda _serial, _checks, _measurement: ())
@@ -1548,6 +1639,8 @@ class BatchAcceptResult:
     rework: tuple[UUID, ...]
     rejected: tuple[UUID, ...]
     defect_numbers: tuple[str, ...]
+    # Остались ждать замера — решения по ним нет.
+    waiting: tuple[UUID, ...] = ()
     # Принятые без записи прозвонки / изоляции, которых требует ЭТК (`missing_measurements`; без КСВН партия не принимается).
     unmeasured: tuple[UUID, ...] = ()
 
@@ -1610,10 +1703,21 @@ def _batch_checks(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | 
     return tuple(rows)
 
 
+SIFT_ADVICE = ". Отсейте их с дефектом"
+
+
+def _changed(command: AcceptBatchCommand, refusal: QcRefused) -> Exception:
+    """Окно назвало, кто ждёт замера, и остальных обещало принять: отказ по изделию значит, что с тех пор его перемерили или
+    проверили, — окно устарело (показать новое), а не «отсейте»: совет прежнего окна в текст не идёт."""
+    if command.waiting is None:
+        return refusal
+    return ConcurrentProductionUpdate(f"Партия изменилась — обновите окно. {str(refusal).removesuffix(SIFT_ADVICE)}")
+
+
 def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
     """«Принять партию»: в одной транзакции под замком задания (версия задания — как на экране) отсеянные изделия —
-    «На доработку» / «Брак» с дефектами (`production_qc_review_defects`), остальные сданные в ОТК — «Годен» с причиной
-    «Принято партией ОТК»; журнал `production.qc_item_decided` (отсеянные, `batch`) и
+    «На доработку» / «Брак» с дефектами (`production_qc_review_defects`), ждущие замера (`command.waiting`) — без решения,
+    остальные сданные в ОТК — «Годен» с причиной «Принято партией ОТК»; журнал `production.qc_item_decided` (отсеянные, `batch`) и
     `production.qc_item_accepted_by_batch`; коробки — `finalize_task_boxes`."""
     with uow:
         uow.production.lock(command.task_id)
@@ -1642,26 +1746,41 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             sifted[item.serial_id] = (item, _validated_sift(item, serial))
         if not candidates:
             raise ProductionValidationError("Принимать нечего: сданных в ОТК и не решённых изделий задания нет")
+        left = command.waiting or frozenset()
+        if left - ids:
+            raise ConcurrentProductionUpdate("Партия изменилась — обновите окно")
+        if left & sifted.keys():
+            raise ProductionValidationError(f"{_number(serials[next(iter(left & sifted.keys()))])}: изделие и отсеяно, и оставлено "
+                                            "ждать замера")
+        if left and not sifted and left == ids:
+            raise ProductionValidationError("Принимать нечего: все сданные изделия ждут замера или отметки размера")
+        remaining = [serial for serial in candidates if serial.id not in left]
         measurements = list(uow.vswr.list_for_task(task.id))
         last = latest_measurements(measurements)
-        blocked = [(serial, block) for serial in candidates if serial.id not in sifted
+        blocked = [(serial, block) for serial in remaining if serial.id not in sifted
                    and (block := batch_block(queue.latest.get(serial.id), attempt_measurement(
                        serial, queue.latest.get(serial.id), reviews, last.get(serial.id)))) is not None]
         if blocked:
             # Отказ по состоянию изделий (409, как и `VswrMissing` этого же POST): 422 — только неверный ввод.
-            raise QcRefused(
+            raise _changed(command, QcRefused(
                 "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
-                + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + ". Отсейте их с дефектом")
-        if command.vswr.refusal and any(serial.id not in sifted for serial in candidates):
+                + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + SIFT_ADVICE))
+        if command.vswr.refusal and any(serial.id not in sifted for serial in remaining):
             raise VswrMissing(command.vswr.refusal)   # отсеять с дефектом можно, принять — нет
         witnesses = vswr_witnesses(list(serials.values()), reviews, measurements,
                                    command.vswr.locked(uow, task.id).witness)
-        gaps = vswr_gaps([serial for serial in candidates if serial.id not in sifted], witnesses)
+        waits = {serial.id: measure_wait(queue.latest.get(serial.id), witnesses.get(serial.id)) for serial in candidates if serial.id in left}
+        if resolved := [serial for serial in candidates if serial.id in left and not waits[serial.id]]:
+            raise ConcurrentProductionUpdate(f"Партия изменилась — обновите окно: уже не ждут {numbers_list(resolved)}")
+        gaps = vswr_gaps([serial for serial in remaining if serial.id not in sifted], witnesses)
         if gaps:
-            raise VswrMissing(vswr_gaps_message(gaps))
+            raise _changed(command, VswrMissing(vswr_gaps_message(gaps)))
         accepted, rework, rejected, numbers, unmeasured = [], [], [], [], []
-        reason = BY_BATCH + (f", отсеяно {len(sifted)} из {len(candidates)}" if sifted else "")
-        for serial in candidates:
+        reason = BY_BATCH + (f", отсеяно {len(sifted)} из {len(candidates)}" if sifted else "") + (
+            ", ждут " + ", ".join(f"{what} {count}" for what, count in (
+                ("отметки размера", sum(word == WAIT_SIZE for word in waits.values())),
+                ("замера", sum(word != WAIT_SIZE for word in waits.values()))) if count) if left else "")
+        for serial in remaining:
             latest = queue.latest.get(serial.id)
             review = latest if latest is not None and latest.state is ReviewState.OPEN else None
             if review is None:
@@ -1707,10 +1826,12 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             else:
                 uow.qc_reviews.save(updated, review.version)
             _audit(uow, serial.id, "production.qc_item_accepted_by_batch", command.actor, command.now, {
-                "attempt": review.attempt, "reason": reason, "accepted": len(candidates) - len(sifted),
-                "sifted": len(sifted), "vswr_measurement_id": str(measurement.id) if measurement else None,
+                "attempt": review.attempt, "reason": reason, "accepted": len(remaining) - len(sifted),
+                "sifted": len(sifted), **({"waiting": len(left)} if left else {}), "vswr_measurement_id": str(measurement.id) if measurement else None,
                 "unmeasured": list(missing)})
             accepted.append(serial.id)
-        finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
+        if not left:   # кто-то ждёт — ни одной коробки: их закроет нажатие, после которого ждущих нет
+            finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
         uow.commit()
-        return BatchAcceptResult(tuple(accepted), tuple(rework), tuple(rejected), tuple(numbers), tuple(unmeasured))
+        return BatchAcceptResult(tuple(accepted), tuple(rework), tuple(rejected), tuple(numbers),
+                                 waiting=tuple(serial.id for serial in candidates if serial.id in left), unmeasured=tuple(unmeasured))

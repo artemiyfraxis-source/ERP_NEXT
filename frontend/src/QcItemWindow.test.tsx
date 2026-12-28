@@ -1051,3 +1051,30 @@ it("does not call the reason of an acceptance a reject: it stands by «Изде�
   open(card({}, { ...accepted, reason: "", defect_number: "Б-7", defects: [{ code: null, name: "Царапина", class: null, location: "гайка" }], disposition: "Использовать как есть", act_reference: "акт 3" }));
   expect(await screen.findByLabelText("Брак изделия")).toHaveTextContent("Б-7 Царапина — гайка");
 });
+
+// Владелец 28.12.2026 («и так и так»): «Размеры» — числом или отметкой «Годно» с прибором; число в допуске судит сервер.
+it("sends a typed length by Enter for the server to judge, and nothing for a scanned number or an unchanged record", async () => {
+  const posted = vi.spyOn(qualityApi, "check").mockResolvedValue({ version: 2, attempt: 1 });
+  const noTool = (extra: Partial<QcItemCheck> = {}) => card({ checks: card().checks.map((row) => (row.kind === "dimensions" ? { ...row, suggested_instrument_id: null, ...extra } : row)) });
+  open(noTool());
+  const length = await screen.findByLabelText("Замер «Размеры»");
+  expect(screen.getByText("впишите размер или выберите СИ")).toBeInTheDocument();
+  expect(screen.queryByText(/нужно действующее СИ/)).not.toBeInTheDocument();
+  fireEvent.change(length, { target: { value: "FRX.831К.КБ1.3" } });
+  fireEvent.keyDown(length, { key: "Enter" });
+  expect(posted).not.toHaveBeenCalled();
+  fireEvent.change(length, { target: { value: "499,5" } });
+  expect(screen.queryByText("впишите размер или выберите СИ")).not.toBeInTheDocument();
+  vi.mocked(qualityApi.item).mockResolvedValue(noTool({ value: "499,5", result: null }));
+  fireEvent.keyDown(length, { key: "Enter" });
+  await waitFor(() => expect(posted).toHaveBeenCalledWith("s3", 2, { version: 0, result: null, value: "499,5", instrument_id: null }));
+  // Число вне допуска (или допуск не прочитан) — записано, но решения нет: окно так и говорит.
+  expect(await screen.findByText("размер записан — отметьте «Годно» или «Не годно»")).toBeInTheDocument();
+});
+
+it("marks «Размеры» good with the instrument and no number, as before", async () => {
+  const posted = vi.spyOn(qualityApi, "check").mockResolvedValue({ version: 2, attempt: 1 });
+  open(card());
+  fireEvent.click(await screen.findByRole("button", { name: "Годно: Размеры" }));
+  await waitFor(() => expect(posted).toHaveBeenCalledWith("s3", 2, { version: 0, result: "ok", value: "", instrument_id: "si10" }));
+});

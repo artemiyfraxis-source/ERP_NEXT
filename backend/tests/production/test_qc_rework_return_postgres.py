@@ -13,6 +13,9 @@ and leaves nothing half-written:
 The run a write-off frees (`launchable.launch_facts`): an item written off by its own check, «Вернуть в работу», and two
 launches of the one replacement at once — the project lock is taken before the run is checked, so one of them is refused.
 
+«Принять партию» twice (28.12.2026): two inspectors press the same window; one accepts the measured and leaves the rest
+waiting, the other is refused whole, and the box stays open.
+
 And one read: the marks every VSWR read puts on a measurement (`infrastructure.box_marks`) next to real journal and
 review rows — `timestamptz` comparisons and correlated subqueries PostgreSQL runs, not SQLite.
 """
@@ -62,6 +65,7 @@ from app.modules.production.qc_pieces import (
     replace_box_decision,
     scrap_box_rework_rest,
 )
+from app.modules.production.qc_items import AcceptBatchCommand, ReviewCheck, VswrRule, accept_batch
 from app.modules.production.quality import DecideQcRejectionCommand, InspectBoxCommand, decide_qc_rejection, inspect_box
 from app.modules.production.traceability import DefectDisposition, ProductionBox
 from app.modules.production.vswr import VswrMeasurement, VswrVerdict, valid_now
@@ -130,8 +134,8 @@ def _factory(engine):
     return lambda: SqlAlchemyProductionUnitOfWork(sessions), sessions
 
 
-def _seed(engine, *, pieces: int = 2, rework: bool = True) -> tuple[UUID, UUID, UUID]:
-    """A task (one operation), its box B with `pieces` pieces all rejected by ОТК and decided «Доработка»."""
+def _handed(engine, pieces: int) -> tuple[UUID, UUID]:
+    """A task (one operation) and its box with `pieces` pieces handed in to ОТК, nothing decided."""
     factory, _sessions = _factory(engine)
     task_id, operation_id = uuid4(), uuid4()
     with factory() as uow:
@@ -154,14 +158,21 @@ def _seed(engine, *, pieces: int = 2, rework: bool = True) -> tuple[UUID, UUID, 
                                       actor="Мастер", now=NOW)
         uow.boxes.save(box)
         uow.commit()
+    return task_id, box.id
+
+
+def _seed(engine, *, pieces: int = 2, rework: bool = True) -> tuple[UUID, UUID, UUID]:
+    """A task (one operation), its box B with `pieces` pieces all rejected by ОТК and decided «Доработка»."""
+    factory, _sessions = _factory(engine)
+    task_id, box_id = _handed(engine, pieces)
     _box, inspection, _serials = inspect_box(InspectBoxCommand(
-        box_id=box.id, expected_version=1, accepted=0, rejected=pieces, defect_character="4.1.1 Длина провода",
+        box_id=box_id, expected_version=1, accepted=0, rejected=pieces, defect_character="4.1.1 Длина провода",
         defect_description="короче", instrument_ids=(), actor=ACTOR, now=NOW), factory())
     if rework:
         decide_qc_rejection(DecideQcRejectionCommand(
             inspection_id=inspection.id, disposition=DefectDisposition.REWORK, act_reference="Акт 1", actor=ACTOR,
             now=NOW), factory())
-    return task_id, box.id, inspection.id
+    return task_id, box_id, inspection.id
 
 
 def _version(engine, inspection_id) -> str:
@@ -558,3 +569,38 @@ def test_a_correction_and_the_launch_of_a_replacement_at_once_never_miss_each_ot
         assert (late.overrun.launched, late.overrun.run, late.overrun.over) == (4, 2, 2), late
     else:
         assert done.overrun is None and isinstance(late, KbRunExceeded), (done, late)
+
+
+def test_two_presses_of_the_same_batch_one_accepts_and_the_other_is_refused_whole(engine):
+    task_id, box_id = _handed(engine, 3)
+    factory, _ = _factory(engine)
+    instrument = uuid4()
+    with factory() as uow:
+        uow.session.add(ProductionInstrumentRow(id=instrument, version=1, inventory_number="СИ.901", name="ВАЦ", instrument_type="ВАЦ",
+                                                kind="Принадлежность", category="ВО", status="Действует", article="A", serial_number="S"))
+        uow.session.flush()
+        serials = sorted(uow.serials.list_for_task(task_id), key=lambda item: item.position)
+        for serial in serials[:2]:
+            uow.vswr.add(VswrMeasurement(
+                id=uuid4(), serial_id=serial.id, attempt=1, instrument_id=instrument, band_from_mhz=Decimal(10),
+                band_to_mhz=Decimal(3000), max_vswr=Decimal("1.1"), max_vswr_mhz=Decimal(1000), norm={},
+                norm_vswr_max=Decimal("1.35"), verdict=VswrVerdict.PASS, verdict_manual=False, verdict_reason="",
+                inspector_id=USER, inspector_name="Мастер", measured_at=NOW, file_name="x.csv", points=2), b"x")
+        uow.commit()
+    ids = [serial.id for serial in serials]
+    own = lambda serial: serial.position  # noqa: E731
+    check = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=True)
+
+    def press(factory):
+        return accept_batch(AcceptBatchCommand(
+            task_id=task_id, expected_version=1, sifted=(), checklist_of=lambda _serial: (check,), etk_revision=None,
+            actor=ACTOR, now=NOW, expected_items=frozenset(ids), waiting=frozenset(ids[2:]),
+            vswr=VswrRule(witness=own, planned=own)), factory())
+
+    first, second = _race(engine, press, press)
+    assert not isinstance(first, Exception) and (set(first.accepted), first.waiting) == (set(ids[:2]), (ids[2],)), first
+    assert isinstance(second, ConcurrentProductionUpdate), second
+    with Session(engine) as session:
+        reviews = list(session.scalars(select(ProductionQcReviewRow)))
+        assert sorted((str(row.serial_id), row.state, row.box_id) for row in reviews) == sorted((str(item), "accepted", None) for item in ids[:2])
+        assert session.get(ProductionBoxRow, box_id).status == "Закрыта оператором"

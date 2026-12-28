@@ -10,6 +10,7 @@
 .qci-spacer { flex: 1; }
 .qci-tag { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 18px; background: var(--panel-soft); color: var(--seg-fg); border: 1px solid var(--border); }
 .qci-tag.state-accepted { background: var(--bg-green-2); color: var(--tone-ok); border-color: transparent; }
+.qci-tag.measure { background: color-mix(in srgb, var(--tone-info) 12%, var(--card)); color: var(--tone-info); border-color: transparent; }
 .qci-tag.state-rework { background: var(--warn-soft); color: var(--tone-warn); border-color: transparent; }
 .qci-tag:is(.state-rejected, .state-rejected_batch, .state-scrapped) { background: var(--danger-soft); color: var(--tone-danger); border-color: transparent; }
 /* Отгружено без решения ОТК: тот же приглушённый тон, что колонка «Без ОТК», и одна тихая строка вместо формы. */
