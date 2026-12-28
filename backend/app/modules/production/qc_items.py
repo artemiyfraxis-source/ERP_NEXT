@@ -200,6 +200,12 @@ class QcReview:
         return found
 
 
+def outcome_at(review) -> datetime | None:
+    """Когда решена судьба изделия (`QcReview` или строка попытки): допущено «как есть» — решением мастера (`disposed_at`), иначе —
+    решением контролёра (`decided_at`; списание брака — тоже: негодным его признал ОТК). Одно правило у даты приёмки КБ и коробки."""
+    return (review.disposed_at or review.decided_at) if review.disposition == DefectDisposition.USE_AS_IS else review.decided_at
+
+
 class QcReviewRepository(Protocol):
     def serial(self, serial_id: UUID) -> SerialUnit | None: ...
     def for_serial(self, serial_id: UUID) -> Sequence[QcReview]: ...

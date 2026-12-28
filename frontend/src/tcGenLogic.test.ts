@@ -763,6 +763,21 @@ it("applyOpOrder keeps new operations where the generator put them and moves «f
   expect(applyOpOrder(ops, [])).toBe(ops);
 });
 
+it("applyOpOrder puts an operation split from a known one right after it, and none before the ones it needs", () => {
+  const op = (opKey: string, tmplFrom?: string): OpSpec => ({ type: "x", opKey, label: opKey, ...(tmplFrom ? { tmplFrom } : {}) }), keys = (list: OpSpec[]) => list.map((item) => item.opKey);
+  const ops = [op("cut"), op("strip"), op("strip2", "strip"), op("strip3", "strip"), op("crimp1"), op("crimp2"), op("ins")];
+  expect(keys(applyOpOrder(ops, ["cut", "strip", "crimp1", "ins", "crimp2"]))).toEqual(["cut", "strip", "strip2", "strip3", "crimp1", "ins", "crimp2"]);
+  // Отделённая операция в сохранённом порядке уже есть — стоит, где её оставили.
+  expect(keys(applyOpOrder(ops, ["strip2", "cut", "strip", "crimp1", "crimp2", "ins"]))).toEqual(["strip2", "cut", "strip", "strip3", "crimp1", "crimp2", "ins"]);
+  // «× N» заменяет операцию, от которой взята её карта: той в сборке уже нет — место прежнее, генератора.
+  expect(keys(applyOpOrder([op("cut"), op("prsG", "prs"), op("ins")], ["ins", "prs", "cut"]))).toEqual(["ins", "prsG", "cut"]);
+  const after = new Map([["crimp1", ["strip2"]], ["crimp2", ["strip", "strip3"]]]);
+  expect(keys(applyOpOrder(ops, ["crimp2", "crimp1", "ins", "strip3", "strip2", "strip", "cut"], after))).toEqual(["ins", "strip3", "strip2", "crimp1", "strip", "crimp2", "cut"]);
+  expect(keys(applyOpOrder(ops, ["cut", "strip2", "crimp1", "strip3", "strip", "crimp2", "ins"], after))).toEqual(["cut", "strip2", "crimp1", "strip3", "strip", "crimp2", "ins"]);
+  // Зачистки в сборке нет — ждать нечего.
+  expect(keys(applyOpOrder([op("crimp1"), op("ins")], ["ins", "crimp1"], after))).toEqual(["ins", "crimp1"]);
+});
+
 it("finds a terminal by its BAG article too, spelled any way (protocol v5.2, owner 12.10)", () => {
   const card = terFromFields("t1", { terArticle: "39000038", terArticleBag: "39000039", terStep: "4.20", terApplicator: "M5" });
   const legacy = terFromFields("t2", { terArticle: "5556-T", "Артикул контакта (BAG)": "5556-TL ", terStep: "4.20" });

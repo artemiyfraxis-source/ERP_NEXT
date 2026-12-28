@@ -19,6 +19,7 @@ from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyFinishedGoodsRepository
 from app.shared.advisory_lock import lock_key, lock_project_run, try_lock_project_run
+from app.shared.clock import as_utc
 from app.shared.persistence import (
     AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository, purge_allowed,
 )
@@ -87,7 +88,7 @@ from .traceability import (
     operator_short_code,
 )
 from .vswr import LossVerdict, VswrFile, VswrMeasurement, VswrTrace, VswrVerdict, readiness
-from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewDefect, ReviewState
+from .qc_items import CHECK_KINDS as QC_CHECK_KINDS, QcReview, ReviewCheck, ReviewDefect, ReviewState, outcome_at
 from .worklog import SUMMARY_KEYS, WorkEvent, WorkTimeEntry
 
 # Закрытие задания (миграция 0239, её замороженная копия): «Выполнено» — с моментом, автором и основанием, любой
@@ -3352,7 +3353,9 @@ class SqlAlchemyVswrRepository:
 
 @dataclass(frozen=True)
 class BoxInspectionRecord:
-    """Приёмка коробки партией для доски ОТК: задание, код коробки, принято/брак, контролёр и время."""
+    """Приёмка коробки для доски ОТК: задание, код коробки, принято/брак, контролёр и время. `decided_at` — у коробки, чьи изделия
+    ОТК решал по номерам: последнее решение по ним (`qc_items.outcome_at`). Сама приёмка тогда — только закрытие (его делает и сдача, и проверка воркера,
+    хоть через день), а не решение контролёра; None — коробку приняли числом."""
     id: UUID
     task_id: UUID
     box: str
@@ -3361,6 +3364,7 @@ class BoxInspectionRecord:
     inspector: str
     inspected_at: datetime
     handed_at: datetime | None = None
+    decided_at: datetime | None = None
     box_id: UUID | None = None
 
 
@@ -3419,10 +3423,18 @@ class SqlAlchemyQcRepository:
             query = query.where(ProductionQcInspectionRow.inspected_at >= since)
         if task_ids is not None:
             query = query.where(ProductionBoxRow.task_id.in_(list(task_ids)))
-        rows = self.session.execute(query.order_by(ProductionQcInspectionRow.inspected_at, ProductionQcInspectionRow.id))
+        rows = self.session.execute(query.order_by(ProductionQcInspectionRow.inspected_at, ProductionQcInspectionRow.id)).all()
+        # Коробки, чьи изделия решали по номерам: последнее решение по ним (`qc_items.outcome_at`).
+        decided: dict[UUID, datetime] = {}
+        review, boxes = ProductionQcReviewRow, [row.box_id for row, *_rest in rows]
+        for begin in range(0, len(boxes), 500):
+            for item in self.session.execute(select(review.box_id, review.disposition, review.decided_at, review.disposed_at).where(
+                    review.box_id.in_(boxes[begin:begin + 500]))):
+                if (moment := outcome_at(item)) is not None and (item.box_id not in decided or as_utc(moment) > as_utc(decided[item.box_id])):
+                    decided[item.box_id] = moment
         return [BoxInspectionRecord(id=row.id, task_id=task_id, box=code or number or "", accepted=row.accepted,
                                     rejected=row.rejected, inspector=" ".join(str(name or "").split()),
-                                    inspected_at=row.inspected_at, handed_at=closed_at, box_id=row.box_id)
+                                    inspected_at=row.inspected_at, handed_at=closed_at, box_id=row.box_id, decided_at=decided.get(row.box_id))
                 for row, task_id, code, number, closed_at, name in rows]
 
     def decision_for(self, inspection_id: UUID) -> QcDecision | None:
@@ -3438,6 +3450,10 @@ class SqlAlchemyQcRepository:
         )
 
     def add(self, inspection: QcInspection) -> None:
+        """Приёмка пишется отдельным flush: после своей коробки (у допуска «как есть» она новая) и раньше строк, которые на неё
+        ссылаются (средства измерений, журнал брака, решение). relationship между ними нет, и порядок вставки SQLAlchemy не
+        обещает: «Списание», закрывающее коробку, PostgreSQL отвергал по внешнему ключу (28.12.2026)."""
+        self.session.flush()
         self.session.add(ProductionQcInspectionRow(
             id=inspection.id, box_id=inspection.box_id,
             inspector_id=inspection.inspector_id, inspected_at=inspection.inspected_at,
@@ -3446,6 +3462,7 @@ class SqlAlchemyQcRepository:
             defect_character=inspection.defect_character,
             defect_description=inspection.defect_description,
         ))
+        self.session.flush()
         self.session.add_all(ProductionQcInstrumentRow(
             inspection_id=inspection.id, instrument_id=instrument_id,
         ) for instrument_id in inspection.instrument_ids)

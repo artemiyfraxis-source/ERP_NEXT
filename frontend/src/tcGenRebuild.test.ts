@@ -8,8 +8,8 @@ import { toCheck } from "./test/pressBuild";
 import { formConfig } from "./genConfigRestore";
 import { genSnapshot } from "./genBuildState";
 import { generatorData, refsFromRecords } from "./tcGenBatch";
-import { opWithoutCardWarning } from "./tcGenCheck";
-import { addEndpoint, complexByHand, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, type GenData, type GenState } from "./tcGenLogic";
+import { acceptedEntries, collectChecks, openDocumentWarnings, opWithoutCardWarning, splitFormWarnings, wiringWarnings } from "./tcGenCheck";
+import { addEndpoint, complexByHand, GEN_RULES_LETTERS_, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, withEndNames_, type GenData, type GenState } from "./tcGenLogic";
 import { assignPinJoined } from "./tcGenSplices";
 import { rebuildRefs, runRebuild, timeFingerprint, type RebuildItem, type RebuildRefs, type RebuildResult } from "./tcGenRebuild";
 
@@ -57,14 +57,17 @@ const card = (build_config: Row | null, operations: Row[] = []): ProjectTechcard
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 const plain = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
+/** Справочники, которые форме отдаёт сервер. */
+let library: RebuildRefs = refs;
 beforeEach(() => {
+  library = refs;
   window.localStorage.clear();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: refs.templates.map((t) => ({ ...t, code: t.title.split(" | ")[0], name: "", steps: 1, tooling: 1 })) });
+    if (path.split("?")[0] === "/api/techcards/templates") return json({ metadata: null, items: library.templates.map((t) => ({ ...t, code: t.title.split(" | ")[0], name: "", steps: 1, tooling: 1 })) });
     if (path.startsWith("/api/references/tech-operations?")) {
       const tab = new URLSearchParams(path.split("?")[1]).get("tab");
-      const rows = tab === "ter" ? refs.ter : tab === "op" ? refs.op.map((fields, i) => ({ id: `op${i}`, fields })) : [];
+      const rows = tab === "ter" ? library.ter : tab === "op" ? library.op.map((fields, i) => ({ id: `op${i}`, fields })) : [];
       return json({ metadata: null, columns: [], records: rows.map((row) => ({ tab, display_text: "", source_sheet: "", ...row })) });
     }
     if (path === "/api/references/wire-dia") return json({ columns: [], series: [], records: refs.wire_dia.map((fields, i) => ({ id: `w${i}`, display_text: "", source_sheet: "", fields })) });
@@ -262,6 +265,109 @@ describe("введённое время у конца «Б» (правила 7) 
     const result = replay(issued, kit());
     expect([result.error, result.dropped, prepOf(result.config)]).toEqual(["", [], "77"]);
     expect(await formSends(issued, kit())).toEqual(result.config);
+  });
+});
+
+describe("провод без контакта и двойной обжим с одним проводом (#1812)", () => {
+  /** «Межплатная», два провода одной строкой, контакт — у первого, на А1 — двойной обжим. */
+  const issuedWith = (pins: string) => {
+    const D = data();
+    let S: GenState = { ...switchGenTab(initState(D), "inter"), wires: [{ idx: 0, compId: "kit-0", length: 180, qty: 2 }], nextWireIdx: 1, mark: false, markRows: [] };
+    for (const ep of S.endpoints) S = updateEndpoint(D, S, ep.id, { connId: "kit-2", termId: "kit-1", termAuto: false, method: "crimp", pins: { 0: pins }, ...(ep.side === "A" && pins === "1" ? { double: true } : {}) });
+    const items = collectChecks({ wiring: wiringWarnings(makeGen(D, S).wiringGaps_()) }), accepted = Object.fromEntries(items.map((item) => [item.id, "опытный образец"]));
+    // Так карту выпускает форма: строки — в `formWarnings` и предупреждениях ЭТК, принятое — рядом.
+    const sent = splitFormWarnings({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) }, acceptedEntries(accepted, items));
+    const { formWarnings = [], ...recipe } = sent.config as Row & { formWarnings?: string[] };
+    return { issued: card(recipe), formWarnings, accepted: sent.accepted };
+  };
+
+  it("пересборка называет те же строки, что записала форма, — слово в слово: они остаются в карте, и принятие при них", () => {
+    const { issued, formWarnings, accepted } = issuedWith("1"), result = replay(issued, kit());
+    expect(formWarnings).toEqual(["Провод не подключён: № 1.2 МГТФ 0,12 — на схеме нет контакта ни на одном разъёме",
+      expect.stringMatching(/^Двойной обжим с одним проводом: А1 \(XHP-2\), контакт 1 — /)]);
+    expect([result.error, result.lost, result.warnings.filter((text) => formWarnings.includes(text))]).toEqual(["", [], formWarnings]);
+    expect(openDocumentWarnings({ warnings: result.warnings.filter((text) => formWarnings.includes(text)), accepted_warnings: accepted })).toEqual([]);
+    // В самой сборке их нет — она та же, что у формы.
+    expect(JSON.stringify(result.config)).not.toMatch(/не подключён|с одним проводом/);
+  });
+
+  it("разводка полная — пересборка ничего не добавляет", () => {
+    const { issued, formWarnings } = issuedWith("1, 2"), result = replay(issued, kit());
+    expect([formWarnings, result.error, result.warnings.filter((text) => /не подключ|с одним проводом/.test(text))]).toEqual([[], "", []]);
+  });
+});
+
+describe("одна длина станку (23.12)", () => {
+  /** «SXH-001T-P0.6» с длиной `strip`: в базе одна строка этого артикула или несколько (`rows`). */
+  const base = (strip: string, rows = 1): RebuildRefs => ({ ...refs,
+    templates: [...refs.templates, { id: "rotor", title: "CUT_COAX+2strip | Резка с разделкой", category: "Резка" }, { id: "sw", title: "STRIP_WIRE | Разделка", category: "Разделка" }],
+    op: [...refs.op, { opNumber: "STRIP_WIRE", opName: "Зачистка", tPrep: "120", tOp: "5", tMachine: "2" }],
+    ter: Array.from({ length: rows }, (_, i) => ({ ...refs.ter[0], id: `t${i}`, fields: { ...refs.ter[0].fields, terArticle: "SXH-001T-P0.6", terStrip: strip } })) });
+  const crimped = (D: GenData, patch: Parameters<typeof updateEndpoint>[3]): GenState => {
+    let S: GenState = { ...withEndNames_({ ...initState(D), genRules: GEN_RULES_LETTERS_ }), tab: "inter" };
+    S.endpoints.forEach((ep) => { S = updateEndpoint(D, S, ep.id, { method: "crimp", connId: "kit-2", termId: "kit-1", ...patch }); });
+    return S;
+  };
+
+  it("время зачистки жил, введённое, пока в её названии стоял диапазон базы, остаётся — и в форме, и в пересборке", async () => {
+    library = base("3,0 - 3,5");
+    const bom: KitsetBom = { ...kit(), components: [{ id: "kit-0", kd: "", type: "Кабель", name: "LiYY 2x0,25", art: "LiYY 2x0,25", qty: 0.15 }, ...kit().components.slice(1)] };
+    const D = generatorData(refsFromRecords(library), bom as never), S = crimped(D, {}), spec = makeGen(D, S).getActiveOps().find((op) => op.opKey === "stripCoresA1")!;
+    expect(spec.label).toBe("Зачистка жил под обжим А1 (3,5 мм) — 2 шт");
+    // Отпечаток — какой форма ставила прежней операции: с диапазоном.
+    const saved = (label: string) => card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, { ...S,
+      times: { stripCoresA1: { tmpl: "sw", tPrep: "77", tOp: "5", tMachine: "2", fp: timeFingerprint({ ...spec, label }, S.endpoints) } as never } }, {}, {}) });
+    const time = (config: Row | null) => ((config!.ops as Row[]).find((op) => op.opKey === "stripCoresA1") as Row).tPrep;
+    for (const label of ["Зачистка жил под обжим А1 (3,0 - 3,5 мм) — 2 шт", "Зачистка жил под обжим А1 (3,5 мм) — 2 шт"]) {
+      const result = replay(saved(label), bom, library);
+      expect([result.error, result.dropped, time(result.config)]).toEqual(["", [], "77"]);
+      expect(result.config).toEqual(await formSends(saved(label), bom));
+    }
+    const other = replay(saved("Зачистка жил под обжим А1 (4,0 мм) — 2 шт"), bom, library);
+    expect([other.dropped.length, time(other.config)]).toEqual([1, "120"]);
+  });
+
+  it("диапазоны двух терминалов с одним верхним числом — одна наладка станка: двух резок больше нет, есть одна; время, введённое к ним, снято, и это сказано", async () => {
+    /** Два терминала стороны А с диапазонами `one` и `two`: пока станок получал их текстом, резок было две. */
+    const pair = (one: string, two: string): RebuildRefs => ({ ...refs, templates: [...refs.templates, { id: "strip1", title: "CUT_WIRE+1strip | Резка с разделкой", category: "Резка" }],
+      op: [...refs.op, { opNumber: "CUT_WIRE+1strip", opName: "Резка с разделкой", tOp: "5", tPrep: "600", tMachine: "5" }],
+      ter: refs.ter.map((record, i) => ({ ...record, fields: { ...record.fields, terStrip: i ? two : one } as Record<string, string> })) });
+    const bom = kit([{ id: "kit-3", kd: "", type: "Терминал", name: "Контакт SYM", art: "SYM-001T-P0.6", qty: 2 }, { id: "kit-4", kd: "", type: "Провод", name: "МГТФ 0,12 красный", art: "МГТФ 0,12 красный", qty: 0.3 }]);
+    const form = (given: RebuildRefs): [GenData, GenState] => {
+      const D = generatorData(refsFromRecords(given), bom as never);
+      let S = complexByHand(switchGenTab(initState(D), "complex"));
+      for (const side of ["A", "A", "B"] as const) S = addEndpoint(S, side);
+      S = { ...S, endpoints: [...S.endpoints.filter((e) => e.side === "A").slice(-2), S.endpoints.filter((e) => e.side === "B").slice(-1)[0]], wires: ["kit-0", "kit-4"].map((compId, idx) => ({ idx, compId, length: 200, qty: 1 })), nextWireIdx: 2, mark: false, markRows: [] };
+      const [a1, a2, b] = S.endpoints.map((e) => e.id);
+      for (const [id, termId, otp] of [[a1, "kit-1", true], [a2, "kit-3", true], [b, "kit-1", false]] as const) S = updateEndpoint(D, S, id, { connId: "kit-2", termId, termAuto: false, method: "crimp", otp });
+      return [D, ([[a1, 0, 1], [a2, 1, 1], [b, 0, 1], [b, 1, 2]] as const).reduce((state, [id, idx, pin]) => assignPinJoined(D, state, id, idx, 0, pin), S)];
+    };
+    const cuts = (config: Row) => (config.ops as Row[]).filter((op) => /^cutWire/.test(String(op.type))).map((op) => [op.opKey, (op.strip as Row).lenA, op.tPrep, op.tOp, (op.wires as Row[]).length]);
+    // Разные числа в базе — разные наладки, резок две: столько же давали два текста диапазонов. Время к обеим введено руками.
+    const [D, S] = form(pair("1,70", "1,80")), specs = makeGen(D, S).getActiveOps().filter((op) => op.type === "cutWireStrip");
+    expect(specs.map((op) => op.opKey)).toEqual(["cutWire", "cutWire1"]);
+    const typed = Object.fromEntries(specs.map((spec, i) => [spec.opKey, { tmpl: "strip1", tPrep: String(700 + i), tOp: "9", tMachine: "9", fp: timeFingerprint(spec, S.endpoints) } as never])), T: GenState = { ...S, times: typed };
+    const issued = card({ ...formConfig(D, T)!, gen_state: genSnapshot(D.components, T, {}, {}) });
+    expect(cuts(issued.document!.build_config as Row)).toEqual([["cutWire", "1,70", "700", "9", 1], ["cutWire1", "1,80", "701", "9", 1]]);
+
+    library = pair("1,30 - 1,80", "1,50 - 1,80");
+    const result = replay(issued, bom, library);
+    expect([result.error, cuts(result.config!)]).toEqual(["", [["cutWire", "1,80", "600", "5", 2]]]);
+    expect((result.config!.ops as Row[]).length).toBe((issued.document!.build_config as { ops: Row[] }).ops.length - 1);
+    expect(result.dropped).toEqual([expect.stringMatching(/^«Резка с разделкой .+»: изменились разъём, терминал или число — введённое время снято$/), "«cutWire1»: операции больше нет — введённое время снято"]);
+    // Форма делает то же и говорит об этом над списком операций.
+    const sent = await formSends(issued, bom, async () => { expect(screen.getByText(/изменились разъём, терминал или число — время взято из БД\.ОП, введённое снято.*операции больше нет в сборке — введённое время снято/)).toBeInTheDocument(); });
+    expect(cuts(sent)).toEqual(cuts(result.config!));
+  });
+
+  it("строк терминала на разные сечения несколько, и сечение провода не называет ни одной: пересборка карту не трогает и говорит почему; нашлась строка — собирает по ней", () => {
+    const D = generatorData(refsFromRecords(base("2,5")), kit() as never), S = crimped(D, { otp: true }), wire = String(D.components[0].art);
+    const withForm = card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) });
+    const rows = (first: Row, second: Row): RebuildRefs => { const own = base("2,5", 2); return { ...own, ter: own.ter.map((record, i) => ({ ...record, fields: { ...record.fields, awgFrom: "", awgTo: "", ...(i ? second : first) } as Record<string, string> })) }; };
+    const open = replay(withForm, kit(), rows({ mm2From: "0,2", mm2To: "0,35", terStrip: "2,5" }, { mm2From: "1", mm2To: "1,5", terStrip: "4" }));
+    expect([open.config, open.error]).toEqual([null, `Поле «Зачистка А1»: в БД.ТЕР несколько строк «SXH-001T-P0.6» (0,2–0,35 мм² — 2,5 мм; 1–1,5 мм² — 4 мм), и какая из них для провода «${wire}», по сечению не определить. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`]);
+    const taken = replay(withForm, kit(), rows({ mm2From: "0,2", mm2To: "0,35", terStrip: "2,5" }, { mm2From: "0,08", mm2To: "0,14", terStrip: "4" }));
+    expect([taken.error, taken.lost, ((taken.config!.ops as Row[])[0].strip as Row).lenA]).toEqual(["", [], "4"]);
   });
 });
 
