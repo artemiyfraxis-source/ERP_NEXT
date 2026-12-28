@@ -59,7 +59,7 @@ from .pick_found import (
     ABSENT, FOUND, PICKED, SIMILAR, FoundLot, FoundPosition, _Budget, _found_lot, _Holders, _lot_order, _Matches,
     _project_positions, _qty,
 )
-from .pick_relation import REPLACED, overall
+from .pick_relation import REPLACED, other_colour, picked_article, relation, worst
 from .pick_scan import project_requests, same_lot_unit
 
 ZERO = Decimal("0")
@@ -240,8 +240,7 @@ def _items(
             # продолжит с них), а не «партия занята» — её держат КБ этого же заказа. Выданная КБ тут не в счёт: партию
             # ждущей ещё выбирать, и «проверьте» / «другая единица» важнее.
             note = short_note(item_kbs, first.unit)
-        articles = _picked_articles(pairs, known)
-        relation_of = overall(first.article, articles)
+        articles, relation_of = _picked(first, pairs, known)
         result.append(FoundItem(
             key=key, article=first.article, name=first.name, unit=first.unit, kbs=item_kbs,
             need=sum((kb.need for kb in item_kbs), ZERO), taken=taken,
@@ -257,17 +256,19 @@ def _items(
     return result
 
 
-def _picked_articles(pairs, known: Mapping[UUID, StockLot]) -> tuple[str, ...]:
-    """Артикулы партий, взятых строками позиции, как их помнит склад (партия с нулевым остатком — тоже)."""
-    seen: dict[str, None] = {}
+def _picked(first: FulfillmentLine, pairs, known: Mapping[UUID, StockLot]) -> tuple[tuple[str, ...], str]:
+    """Артикулы партий, взятых строками позиции, как их помнит склад (партия с нулевым остатком — тоже; у другого цвета —
+    с цветом), и худшее из их сравнений с позицией."""
+    seen: dict[str, str] = {}
     for _request, line in pairs:
         if line.lot is None:
             continue
         lot = known.get(line.lot.lot_id)
-        article = str(lot.article if lot is not None else "").strip()
+        article = picked_article(first.article, first.name, lot.article, lot.name) if lot is not None else ""
         if article:
-            seen.setdefault(article, None)
-    return tuple(seen)
+            found = relation(first.article, lot.article, first.name, lot.name)
+            seen[article] = worst((seen.get(article, ""), found))
+    return tuple(seen), worst(seen.values())
 
 
 def _bound_lots(pairs, by_id: Mapping[UUID, StockLot]) -> tuple[FoundLot, ...]:
@@ -490,6 +491,9 @@ def take_items(command: TakeItemsCommand, uow: UnitOfWork) -> TakeItemsResult:
                 reason = refusal(chosen)
                 if reason is not None:
                     raise FulfillmentValidationError(f"«{label}», {chosen.grn}: {reason}")
+                colour = other_colour(first_line.article, first_line.name, chosen.article, chosen.name)
+                if colour and not item.only_lot:  # скан коробки; выбранную человеком партию берём
+                    raise FulfillmentValidationError(f"«{label}», {chosen.grn}: {colour} — возьмите через «Выбрать…»")
                 current_lots.setdefault(chosen.id, chosen)
                 order.append(chosen)
             if not item.only_lot:
