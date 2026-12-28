@@ -171,6 +171,6 @@ export function EtkPfSchemeHost<T extends EtkPfListOperation>({ card, route, lis
     return <>{notices}{editor}</>;
   }
   return <EtkRouteDiagram route={route} list={list} batch={batch} current={current} onPick={onPick} title={title} opNote={opNote} art={art}
-    onOpenPf={onOpenPf} taskHref={taskHref} progress={progress} headNote={headNote} zoomKey={card.id}
+    onOpenPf={onOpenPf} taskHref={taskHref} progress={progress} headNote={headNote} zoomKey={card.id} sketches
     actions={canEdit ? <button type="button" className="secondary small" onClick={start}>Править схему</button> : null} />;
 }
