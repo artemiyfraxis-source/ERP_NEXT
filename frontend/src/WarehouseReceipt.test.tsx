@@ -58,8 +58,9 @@ function mockApi(handlers: Record<string, (call: Call) => Response | undefined> 
 beforeEach(() => { forgetPersonalViews(); forgetScanDevice(); window.sessionStorage.clear(); });
 afterEach(() => { cleanup(); forgetPersonalViews(); forgetScanDevice(); vi.restoreAllMocks(); window.localStorage.clear(); window.sessionStorage.clear(); });
 
-async function openSupply() {
+async function openSupply(lotOnPage = "") {
   render(<WarehousePage />);
+  if (lotOnPage) await screen.findAllByText(lotOnPage); // the window knows the lots the list has loaded
   fireEvent.click(await screen.findByRole("button", { name: "+ Внести позиции" }));
   return screen.findByRole("dialog", { name: "Поставка" });
 }
@@ -1517,14 +1518,14 @@ const GREEN = "Провод НВ-4 600 0,20 зеленый";
 const DOUBT = "в УПД цвет не указан — проверьте";
 const wireLine = (name: string) => ({ article: "НВ-4 600 0,20", name, upd_name: name, item_type: "Провод Монтажный", quantity: "100", unit: "м" });
 /** The scan of a УПД with wires; `answer` — «article-info» by the document name of the row. */
-async function scanWires(names: string[], answer: (document: string) => unknown, handlers: Parameters<typeof mockApi>[0] = {}) {
+async function scanWires(names: string[], answer: (document: string) => unknown, handlers: Parameters<typeof mockApi>[0] = {}, lotOnPage = "") {
   const calls = mockApi({
     "POST /api/stock/receipts/scan": () => json({ id: "scan", status: "done", result: {
       scan_file: "/api/stock/receipts/files/f", note: "", recognised: { supplier: "ООО", upd_number: "5" }, lines: names.map(wireLine) } }),
     "GET /api/stock/article-info": (call) => json(answer(new URLSearchParams(call.path.split("?")[1]).get("document") ?? "")),
     ...handlers,
   });
-  await openSupply();
+  await openSupply(lotOnPage);
   fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
   await screen.findByLabelText(`Наименование, строка ${names.length}`);
   return calls;
@@ -1653,7 +1654,7 @@ it("the colourless name of a lot on the screen gives way to the server's name: t
   const known = { ...lot, article: "НВ-4 600 0,20", name: "Провод НВ-4 600, 0,20", item_type: "Провод Монтажный", unit: "м" };
   const calls = await scanWires([BLACK], () => ({ info: { ...info, name: right }, places: [], expected: null, wire: { name: right, source: "ref", doubt: "", said: "" } }), {
     "GET /api/stock": () => json({ lots: [known], total: 1, truncated: 0, next_cursor: null }),
-  });
+  }, known.name);
   await waitFor(() => expect(cellOf("Наименование")).toHaveValue(right));
   expect(cellOf("Наименование")).toHaveClass("wr-auto");
   type("Место", "1F4");
