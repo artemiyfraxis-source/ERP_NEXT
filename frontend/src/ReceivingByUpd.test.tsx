@@ -456,7 +456,7 @@ it("a wire of another colour is asked about: one press takes it as ordered, a sc
   fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
   await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
   expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).toMatchObject({
-    id: "w1", confirm_color: true, upd_rows: [{ article: "НВ-4 600 0,20", name: "Провод зеленый" }] });
+    id: "w1", confirm_color: true, confirm_size: false, upd_rows: [{ article: "НВ-4 600 0,20", name: "Провод зеленый" }] });
 });
 
 it("the row laid on the order of its own colour is asked about no more; laid on another one — asked again", async () => {
@@ -582,7 +582,8 @@ it("another size is asked about; one press answers it, the server hears both ans
   fireEvent.change(screen.getByLabelText(`Категория ГРН: ${title}`), { target: { value: "PPM" } });
   fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
   await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
-  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).toMatchObject({ confirm_size: true, confirm_color: true });
+  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).toMatchObject({ confirm_size: true });
+  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).not.toHaveProperty("confirm_color"); // it was not asked
 });
 
 it("another size and another colour are one question with one answer; the row laid on its own size is not asked about", async () => {

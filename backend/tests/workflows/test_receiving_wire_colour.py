@@ -20,7 +20,7 @@ from app.shared.persistence import AuditEventRow, OutboxMessageRow
 from app.workflows import receiving_by_upd, receiving_by_upd_api
 from app.workflows.item_names import ReferenceNames
 from app.workflows.receiving_by_upd import Waiting, propose
-from app.workflows.wire_names import pair_question, series_and_size
+from app.workflows.wire_names import pair_question
 from tests.warehouse.test_receipts import stand  # noqa: F401  (fixture)
 from tests.workflows.test_receiving_by_upd import (
     BOOK, HEADER, RECOGNISED, _answer, _as, _colourless, _main, _scan, _supplier, _waiting, by_id, line, row,
@@ -141,14 +141,6 @@ def test_a_question_does_not_tick_what_was_unticked_for_another_reason():
     five_reels = replace(printed(0, "зеленый", quantity="5"), unit="бухта")
     [item] = propose(HEADER, [five_reels], [order(1, "черный")], BOOK).lines
     assert item.rows and not item.ticks and _answer(propose(HEADER, [five_reels], [order(1, "черный")], BOOK))["lines"][0]["ticks"] is False
-
-
-@pytest.mark.parametrize(("text", "mark"), [
-    ("НВ-4 600 0,20 черный", ("НВ-4", (600, .2))), ("Провод НВ4 600, 0.2 мм2 зеленый, бухта 100 м", ("НВ-4", (600, .2))),
-    ("Провод UL1007 22 AWG красный", ("UL1007", (22,))), ("Провод", None), ("НВ-4 черный", None),
-])
-def test_series_and_size(text, mark):
-    assert series_and_size(text) == mark
 
 
 ZAKAZ = "заказе"

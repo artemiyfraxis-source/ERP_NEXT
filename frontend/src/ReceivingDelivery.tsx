@@ -352,8 +352,9 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
           document_quantity: documentOf(row),
           fact_quantity: factOf(row),
           ...(upd ? { upd_rows: (row.shares ?? []).flatMap((share) => share.printed ? [share.printed] : []) } : {}),
-          ...(row.color_checked && row.deviation !== "peresort" ? { confirm_color: true } : {}),
-          ...(row.wire || row.shares?.some((share) => share.wire) ? { confirm_size: Boolean(row.color_checked) } : {}),
+          // each answer only to what the screen asked
+          ...(row.color_checked && colorQuestion({ ...row, color_checked: false }) ? { confirm_color: true } : {}),
+          ...(row.wire || row.shares?.some((share) => share.wire) ? { confirm_size: Boolean(row.color_checked && sizeQuestion({ ...row, color_checked: false })) } : {}),
           ...(read !== null ? { read_quantity: read } : {}), // for the journal: what was read beside what is accepted
           ...(place ? { storage_location: place } : {}),
           ...(row.deviation !== "none" ? { deviation: row.deviation } : {}),

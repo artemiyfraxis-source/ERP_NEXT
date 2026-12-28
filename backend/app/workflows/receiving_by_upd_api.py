@@ -69,7 +69,7 @@ from app.workflows.receiving_by_upd import (
     wire_question,
     with_colours,
 )
-from app.workflows.wire_names import size_question
+from app.workflows.wire_read import wire_differs
 
 router = APIRouter(prefix="/api/receiving/upd", tags=["receiving"])
 Editor = Annotated[Principal, Depends(receiving_edit_principal)]
@@ -243,7 +243,7 @@ def _wire_colours(request: Request, payload: UpdAcceptInput, receiving: Callable
         questions = {question: row for row in of_line[line.id] if (question := wire_question(row, waiting))}
         if not questions:
             continue
-        sizes = any(size_question(row.colours.mark, waiting.colours.marks) for row in of_line[line.id])
+        sizes = any(wire_differs(row.colours.mark, waiting.colours.marks) for row in of_line[line.id])
         if sizes and item.confirm_size is None:
             raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {'; '.join(questions)}. {RELOAD}")
         if sizes and not item.confirm_size or any(color_question(row, waiting) for row in of_line[line.id]) and not item.confirm_color:

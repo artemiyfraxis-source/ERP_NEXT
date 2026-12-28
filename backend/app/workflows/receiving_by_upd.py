@@ -69,7 +69,8 @@ from app.modules.warehouse.upd_lines import contradicted_by_fraction
 from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
-from app.workflows.wire_names import Mark, Says, another_mark, is_wire, mark_of, pair_question, said_colours, size_question
+from app.workflows.wire_names import Says, is_wire, pair_question, said_colours
+from app.workflows.wire_read import WireRead, another_wire, read_mark, read_wire, wire_differs
 
 INVOICE_DAYS = 31
 WAITING_LIMIT = 5000
@@ -104,8 +105,8 @@ class Colours:
     wire: bool = False  # by its words, or «Монтажные провода» have its mark whatever it is called
     said: tuple[str, ...] = ()  # the row as printed; an order — the name its lot will get
     says: Says = ()  # an order: what each of its texts says, («артикуле», …), («заказе», …), («счёте», …)
-    mark: Mark | None = None  # a row: series and size, as its name says, else its article
-    marks: tuple[tuple[str, Mark], ...] = ()  # an order: the marks its texts name, («заказе», …)
+    mark: WireRead | None = None  # a row: series and size, as its name says, else its article
+    marks: tuple[tuple[str, WireRead], ...] = ()  # an order: the marks its texts name, («заказе», …)
 
 
 NO_COLOURS = Colours()
@@ -394,21 +395,20 @@ def with_colours(rows: Iterable[UpdRow], waiting: Iterable[Waiting], names: Call
     rows, waiting = list(rows), list(waiting)
     texts = [(row.article, printed_name(row), "") for row in rows] + [
         (item.line.article, f"{item.line.name}, {item.line.document_name}", item.line.item_type) for item in waiting]
-    if not any(is_wire(name, kind, article) or name_colours(f"{article}, {name}") for article, name, kind in texts):
+    if not any(is_wire(name, kind, article) or name_colours(f"{article}, {name}") or read_wire(name) or read_wire(article) for article, name, kind in texts):
         return rows, waiting
     book = names() if names is not None else None
 
     def base(*names_of: str):
         return next((found for name in names_of if book is not None and (found := book.wire_rows(name))), ())
 
-    def mark(name: str) -> Mark | None:
-        return mark_of(name, book.wire_rows(name) if book is not None else ())
+    def mark(name: str) -> WireRead | None:
+        return read_wire(name) or (read_mark(name, book.wire_rows(name)) if book is not None else None)
 
     def of_row(row: UpdRow) -> Colours:
         name = printed_name(row)
-        found = base(row.article, name)
-        return Colours(wire=bool(found) or is_wire(name, "", row.article), said=said_colours(found, row.article, name),
-                       mark=mark(name) or mark(row.article))
+        found, read = base(row.article, name), mark(name) or mark(row.article)
+        return Colours(wire=bool(found or read) or is_wire(name, "", row.article), said=said_colours(found, row.article, name), mark=read)
 
     def of_order(item: Waiting) -> Colours:
         line = item.line
@@ -420,10 +420,11 @@ def with_colours(rows: Iterable[UpdRow], waiting: Iterable[Waiting], names: Call
         if line.document_name.strip() and line.document_name.strip() != line.name.strip():
             texts_of.append(("счёте", line.document_name))
         says = [(where, said) for where, text in texts_of if (said := said_colours(found, text)) or where != "артикуле"]
+        marks = tuple((where, read) for where, text in texts_of if (read := mark(text)) is not None)
         return Colours(
-            wire=bool(found) or any(is_wire(name, line.item_type, line.article) for name in (line.name, line.document_name)),
+            wire=bool(found or marks) or any(is_wire(name, line.item_type, line.article) for name in (line.name, line.document_name)),
             said=said_colours(found, line.lot_name) or article, says=tuple(says),
-            marks=tuple((where, named) for where, text in texts_of if (named := mark(text)) is not None))
+            marks=marks)
 
     return [replace(row, colours=of_row(row)) for row in rows], [replace(item, colours=of_order(item)) for item in waiting]
 
@@ -435,10 +436,14 @@ def color_question(row: UpdRow, waiting: Waiting) -> str:
 
 def wire_question(row: UpdRow, waiting: Waiting) -> str:
     """Everything that speaks against the pair: another wire, another colour."""
-    return "; ".join(filter(None, (size_question(row.colours.mark, waiting.colours.marks), color_question(row, waiting))))
+    return "; ".join(filter(None, (wire_differs(row.colours.mark, waiting.colours.marks), color_question(row, waiting))))
 
 
 SURE, ANOTHER_WIRE = 0, 4
+
+
+def _one_wire(one: Colours, other: Colours) -> bool:
+    return one.said == other.said and not (one.mark and other.mark and another_wire(one.mark, other.mark))
 
 
 def _by_wire(row: UpdRow, scored: list[tuple[int, float, Candidate]]) -> tuple[int, list[tuple[int, float, Candidate]]]:
@@ -447,7 +452,7 @@ def _by_wire(row: UpdRow, scored: list[tuple[int, float, Candidate]]) -> tuple[i
     said = row.colours.said
 
     def far(waiting: Waiting) -> int:
-        if size_question(row.colours.mark, waiting.colours.marks):
+        if wire_differs(row.colours.mark, waiting.colours.marks):
             return ANOTHER_WIRE
         if not color_question(row, waiting):
             return SURE
@@ -461,7 +466,7 @@ def _by_wire(row: UpdRow, scored: list[tuple[int, float, Candidate]]) -> tuple[i
     best = max(item[0] for item in scored)
 
     def same_mark(candidate: Candidate) -> bool:
-        return row.colours.mark is not None and any(not another_mark(row.colours.mark, mark) for _where, mark in candidate.waiting.colours.marks)
+        return row.colours.mark is not None and any(not another_wire(row.colours.mark, mark) for _where, mark in candidate.waiting.colours.marks)
 
     for wanted in (0, 1):
         found = [item for distance, item in asked if distance == wanted and (item[0] == best or item[0] >= NAME and same_mark(item[2]))]
@@ -497,12 +502,11 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
     row_tiers: dict[int, int] = {}
     row_doubts: dict[int, str] = {}
     owner: dict[UUID, int] = {}
-    on_line: dict[UUID, tuple] = {}  # the wire of the rows a line has taken: colour, mark
+    on_line: dict[UUID, Colours] = {}  # the wire of the rows a line has taken
     for distance, tier, best, row, group in sorted(groups, key=lambda item: (item[0], -item[1], -item[2], item[3].index)):
         group = [item for item in group if owner.get(item.line.id, 0) <= tier]
-        wire = (row.colours.said, row.colours.mark and (row.colours.mark.series, row.colours.mark.size))
         if distance != SURE:  # rows of one wire add up; never on top of a row of another one
-            group = [item for item in group if on_line.get(item.line.id, wire) == wire]
+            group = [item for item in group if _one_wire(row.colours, on_line.get(item.line.id, row.colours))]
         if not group:
             continue
         group.sort(key=_arrival_order)
@@ -518,7 +522,7 @@ def match(rows: Sequence[UpdRow], pool: Sequence[Candidate]) -> tuple[dict[UUID,
         for item, share in allotted:
             proposal = proposals.setdefault(item.line.id, LineProposal(candidate=item))
             proposal.rows.append((row.index, share))
-            on_line[item.line.id] = wire
+            on_line[item.line.id] = row.colours
             proposal.tier = max(proposal.tier, tier)
             if quantity is None:
                 proposal.quantity_known = False
@@ -795,7 +799,7 @@ def proposal_view(proposal: Proposal, line_view: Callable[[ReceivingLine], dict]
         found = item.candidate.waiting.colours
         if not wires or not found.wire and not any(colours for _where, colours in found.says):
             return {}
-        against = {shown: question for shown, mark in printed.items() if (question := size_question(mark, found.marks))}
+        against = {shown: question for shown, mark in printed.items() if (question := wire_differs(mark, found.marks))}
         lot = next((mark for where in ("счёте", "заказе", "артикуле") for name, mark in found.marks if name == where), None)
         return {**of_row(found), "says": [[where, list(colours)] for where, colours in found.says],
                 **({"mark": lot.shown} if lot is not None else {}), **({"another_wire": against} if against else {}),
