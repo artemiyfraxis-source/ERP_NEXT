@@ -82,6 +82,7 @@ from app.modules.techcards.partner_feed import (
     HELD_CHANGED,
     HeldKb,
     answered_rows,
+    differing_rows,
     empty_articles,
     held_new,
     match_report,
@@ -250,6 +251,7 @@ Reconcile = Callable[[dict[str, Any], Mode, datetime, "sessionmaker[Session] | N
 
 PARTNER_WHO = "ERP партнёра"
 PARTNER_ACTOR = Actor(uuid5(NAMESPACE_URL, "erp-next:partner-projects"), PARTNER_WHO, "ERP")
+WORKED_MEANWHILE = "КБ переписана по варианту партнёра, а работа по ней записана во время опроса или сразу после"
 CHANGED_EVENT = "techcards.kitset_partner_changed"
 SKIPPED_EVENT = "techcards.partner_change_skipped"
 NOT_APPLIED = "Не применено: КБ с историей"
@@ -446,6 +448,7 @@ def _held_text(held: Iterable[HeldKb]) -> str:
 
 @dataclass(frozen=True)
 class _Applied:
+    before: Kitset
     merge: PartnerMerge
     saved: bool
     asked: tuple[HeldKb, ...]  # the changes a person is asked about since this poll
@@ -478,7 +481,7 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact
             "changes": str(_count(merge)),
             "summary": _summary(change for change in merge.changes if change.kind in COMPOSITION_CHANGES),
         })
-    return _Applied(merge, saved, _ask(uow, project, current, now, merge.held, guard))
+    return _Applied(current, merge, saved, _ask(uow, project, current, now, merge.held, guard))
 
 
 def _guard(uow, kitset: Kitset, marks: Iterable[QuestionMark] | None = None) -> Guard:
@@ -543,6 +546,29 @@ def _audit_held(uow, project: PartnerProject, ours: str, now: datetime, held: tu
 def _log_held(project: str, held: tuple[HeldKb, ...]) -> None:
     """The worker keeps no poll report: this line is what the server says about a change that was not applied."""
     _log.warning("%s: %s — КБ %d: %s", NOT_APPLIED, project, len(held), _held_text(held))
+
+
+def _rewritten(before: Kitset, after: Kitset) -> tuple[str, ...]:
+    """КБ whose name, run or rows a merge has changed; the partner's values noted next to ours are no change."""
+    old = {item.index: item for item in before.assemblies}
+    return tuple(item.index for item in after.assemblies if (was := old.get(item.index)) is None
+                 or (was.name, was.run) != (item.name, item.run) or differing_rows(was, item))
+
+
+def _log_worked_meanwhile(rewritten: Iterable[tuple[Kitset, tuple[str, ...]]], sessions: sessionmaker[Session]) -> None:
+    """After the poll's commit and before anything it queues (a reserve of ours is a history too). None of these КБ had a
+    history when the merge read it; a kit request typed by hand or a purchase takes no project lock and may be committed
+    in between. Read with the card as it was: a purchase is told by the articles the КБ had. Only said, nothing is written."""
+    for before, kbs in rewritten:
+        try:
+            with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+                history = kb_history(uow.session, before.project, before)
+        except Exception:  # noqa: BLE001 — a line in the log never stops the poll
+            _log.exception("partner project %s: check after the merge failed", before.project)
+            continue
+        late = [f"{index} ({history.why(index)})" for index in kbs if history.has(index)]
+        if late:
+            _log.warning("%s: %s — %s", WORKED_MEANWHILE, before.project, ", ".join(late))
 
 
 def _held_by_history(uow, project: PartnerProject) -> tuple[tuple[HeldKb, ...], KbHistory]:
@@ -866,6 +892,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                 unfinished.add(project.key)
 
     adopted, applied, asked, ship, names = [], [], [], [], []
+    rewritten: list[tuple[Kitset, tuple[str, ...]]] = []
     merge_notes: dict[str, list[str]] = {kind: [] for kind, _ in _MERGE_NOTES}
     deadlines: list[tuple[str, date]] = []
     register: list[Kitset] = []
@@ -922,6 +949,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                                              if part) + f": {change.detail}")
                         if saved:
                             resync.append(merge.kitset.project)
+                            if kbs := _rewritten(applied_now.before, merge.kitset):
+                                rewritten.append((applied_now.before, kbs))
                         if applied_now.asked:
                             asked.append((merge.kitset.project, applied_now.asked))
                         if merge.changed:
@@ -970,6 +999,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             if closed:
                 outcome.append(f"  вопросы закрыты — проекта нет в ленте: {_list(closed)}")
         uow.commit()
+    _log_worked_meanwhile(rewritten, sessions)
     for name, kbs in asked:
         _log_held(name, kbs)
 

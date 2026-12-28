@@ -560,6 +560,47 @@ def test_the_worker_log_says_what_was_not_applied_without_the_customer(sessions,
     assert "Заказчик" not in caplog.text
 
 
+@pytest.mark.parametrize("work, why", [(_kit, "есть заявка на комплектацию"), (_ordered, "материал заказан")])
+def test_work_written_while_the_poll_rewrote_its_kb_is_a_line_in_the_log(sessions, monkeypatch, caplog, work, why):
+    """Committed before the check that follows the poll's commit. B2 is bought for the КБ2 there was: his has only Z1."""
+    _case(sessions)
+    check, states = pp._log_worked_meanwhile, []
+
+    def after_the_commit(rewritten, factory):
+        work(sessions)
+        states.append((_state(sessions), len(_events(sessions))))
+        check(rewritten, factory)
+        states.append((_state(sessions), len(_events(sessions))))
+
+    monkeypatch.setattr(pp, "_log_worked_meanwhile", after_the_commit)
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    assert caplog.messages == [f"{pp.WORKED_MEANWHILE}: {PROJECT} — КБ2 ({why})"]  # КБ3 is rewritten too: no work, no word
+    assert "Заказчик" not in caplog.text and states[0] == states[1]
+
+
+def test_a_poll_nobody_raced_or_whose_check_failed_goes_on(sessions, monkeypatch, caplog):
+    _case(sessions)
+    _kit(sessions, kb="КБ1")  # a КБ with work that the poll has not touched
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    assert caplog.messages == [] and _state(sessions)[0][PROJECT].assembly("КБ2").name == _sb("205")
+
+    asked, read = [], pp.kb_history
+
+    def broken(session, project, kitset=None):
+        asked.append(project)
+        if len(asked) > 1:  # the first is the merge's own
+            raise RuntimeError("no connection")
+        return read(session, project, kitset)
+
+    monkeypatch.setattr(pp, "kb_history", broken)
+    _reconcile(sessions, _case_feed("v2", {**CHANGED, "КБ2": ("205", "Z2")}), pp.Mode.FULL, now=LATER)
+    assert len(asked) == 2 and caplog.messages == [f"partner project {PROJECT}: check after the merge failed"]
+    rows = _state(sessions)[0][PROJECT].assembly("КБ2").components
+    assert [row.article for row in rows if row.per_unit] == ["Z2"]
+
+
 # ── two writers ──
 
 
@@ -621,7 +662,7 @@ def test_an_issue_that_is_being_written_while_the_poll_runs_keeps_its_kb(postgre
     assert _events(postgres, pp.SKIPPED_EVENT)[0]["why"] == "КБ2: ЭТК выдана"
 
 
-def test_a_kit_request_typed_by_hand_while_the_poll_writes_waits_for_nobody_and_counts_from_the_next_poll(postgres, monkeypatch):
+def test_a_kit_request_typed_by_hand_while_the_poll_writes_waits_for_nobody_and_counts_from_the_next_poll(postgres, monkeypatch, caplog):
     """`POST /api/issues` takes no project lock: here it is committed inside the poll's transaction, right after the poll has
     read the history. What is left is what «the poll first, the request after» leaves — and nothing is changed under it since."""
     _case(postgres)
@@ -635,7 +676,9 @@ def test_a_kit_request_typed_by_hand_while_the_poll_writes_waits_for_nobody_and_
         return found
 
     monkeypatch.setattr(pp, "_guard", raced)
-    _reconcile(postgres, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        _reconcile(postgres, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    assert caplog.messages == [f"{pp.WORKED_MEANWHILE}: {PROJECT} — КБ2 (есть заявка на комплектацию)"]
     monkeypatch.undo()
     written = _state(postgres)[0][PROJECT]
     assert done == [True] and written.assembly("КБ2").name == _sb("205") and _events(postgres, pp.SKIPPED_EVENT) == []

@@ -351,7 +351,8 @@ def _sync_rows(
                     stock = None
                     if want is not None and want.lot is not None:
                         _lock_project(uow, project)
-                        # A kit request being created holds the project lock too: it is seen here once committed.
+                        # The lot first, the request second: a manual request with lots takes no project lock. Written
+                        # before the second read it is seen there, after it — it moved the lot, and our write is refused.
                         stock = _resolve_lot(uow, want.lot)
                         if stock is not None and _kit_sent(uow, project, key[0]):
                             stock = None
