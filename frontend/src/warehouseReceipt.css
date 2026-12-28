@@ -36,7 +36,17 @@
 .wr-window .wr-table-tools .rg-link { font-size: 13px; }
 .wr-window .wr-scroll { max-height: none; overflow: auto; }
 .wr-window .wr-table { min-width: 0; }
-.wr-window .wr-table.is-wide { min-width: 1660px; }
+.wr-window .wr-table.is-wide { min-width: 2320px; } /* the columns below + 240 px of «Наименование» */
+/* «Наименование» wraps, never «…»: the text area lies over a hidden copy of its text, which gives the height */
+.wr-grow { display: grid; }
+.wr-grow::after { content: attr(data-value) "\200b"; visibility: hidden; }
+.wr-grow::after, .wr-window .wr-table .wr-grow > textarea { grid-area: 1 / 1; box-sizing: border-box; width: 100%; min-width: 0; min-height: 32px; margin: 0;
+  padding: 7px 6px; border: 0; border-radius: 0; background: transparent; font: inherit; font-size: 13px; line-height: 18px; white-space: pre-wrap; word-break: break-word; resize: none; overflow: hidden; }
+.wr-window .wr-table .wr-grow > textarea.wr-auto, .wr-grow > textarea:disabled { color: var(--muted-foreground); }
+.wr-window .wr-table .wr-grow > textarea.wr-auto { font-style: italic; }
+.wr-window .wr-table .wr-grow > textarea:focus { color: var(--foreground); font-style: normal; background: var(--card); box-shadow: inset 0 0 0 2px var(--primary); outline: none; }
+.wr-window .wr-table .wr-grow > textarea.wr-check { background: var(--bg-orange-4); box-shadow: inset 0 0 0 1px var(--tone-warn); }
+.wr-window .wr-table .wr-grow > textarea.rg-bad { background: var(--bg-red-6); box-shadow: inset 0 0 0 1px var(--tone-danger); }
 .wr-window .wr-table th { font-size: 12px; font-weight: 500; color: var(--muted-foreground); text-align: left; }
 .wr-window .wr-table input, .wr-window .wr-table select { width: 100%; height: 32px; }
 .wr-window .wr-table input::placeholder { color: var(--muted-foreground); opacity: .6; font-style: normal; }
@@ -131,6 +141,7 @@
 .wr-count { color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
 .wr-count b { color: var(--foreground); font-weight: 600; }
 .wr-count b.wr-count-bad { color: var(--tone-danger); }
+.wr-count b.wr-count-ask { color: var(--tone-warn); }
 
 .page-window > .panel.wr-ask { margin: 0; padding: 24px; }
 .wr-ask h2 { margin: 0 0 8px; font-size: 18px; }
@@ -138,11 +149,18 @@
 .wr-ask-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 @media (max-width: 1600px) {
-  .wr-col-article { width: 140px; } .wr-col-item_type { width: 160px; } .wr-col-status { width: 260px; }
+  /* what the other columns do not need goes to «Наименование»; «Проверить правило» itself says the rule is not checked: a
+     scanned row keeps to two lines */
+  .wr-rule-idle { display: none; }
+  .wr-col-article { width: 130px; } .wr-col-quantity { width: 70px; } .wr-col-unit { width: 62px; } .wr-col-item_type { width: 140px; }
+  .wr-col-place { width: 160px; } .wr-col-labels { width: 140px; } .wr-col-expiry_date { width: 116px; } .wr-col-status { width: 244px; }
+  .wr-window .wr-table.is-wide { min-width: 2040px; }
 }
 @media (max-width: 1400px) {
-  .wr-col-article { width: 124px; } .wr-col-quantity { width: 68px; } .wr-col-unit { width: 76px; } .wr-col-item_type { width: 120px; }
-  .wr-col-place { width: 150px; } .wr-col-labels { width: 136px; } .wr-col-expiry_date { width: 116px; } .wr-col-status { width: 226px; }
+  .wr-col-article { width: 118px; } .wr-col-quantity { width: 68px; } .wr-col-unit { width: 54px; } .wr-col-item_type { width: 140px; }
+  .wr-col-place { width: 146px; } .wr-col-labels { width: 130px; } .wr-col-expiry_date { width: 108px; } .wr-col-status { width: 226px; }
+  .wr-window .wr-table { min-width: 1240px; }
+  .wr-window .wr-table.is-wide { min-width: 1950px; }
   /* a narrow «Проверка»: line 2 («Проверить правило» · ☐ запомнить) keeps to one line without the indent */
   .wr-rule-line.wr-rule-indent { padding-left: 0; }
 }
@@ -151,18 +169,26 @@
   .wr-head > .wr-scan-field { grid-column: span 2; }
   .wr-head > label:last-child { grid-column: span 2; }
   .wr-more-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .wr-window .wr-table { min-width: 1000px; }
+  .wr-col-article { width: 112px; } .wr-col-item_type { width: 92px; }
+  .wr-window .wr-table { min-width: 1166px; } /* № … «Место» with «Принять» stay in sight before any scrolling */
 }
 @media (max-width: 640px) {
   .wr-head { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .wr-head > .wr-supplier, .wr-head > .wr-scan-field, .wr-head > label:last-of-type, .wr-head > .wr-head-note { grid-column: 1 / -1; }
+  /* rows are cards here (responsive.css): no table width, nothing pinned over the card — «Проверка» with its buttons is read whole */
+  .wr-window .wr-table, .wr-window .wr-table.is-wide { min-width: 0; }
+  .wr-window .wr-table .wr-grow > textarea { border: 1px solid var(--border); border-radius: 6px; background: var(--card); }
+  .wr-window .wr-table .wr-stick { position: static; background: none; box-shadow: none; }
+  .wr-window .wr-table td.wr-col-article, .wr-window .wr-table td.wr-col-name, .wr-window .wr-table td.wr-col-place, .wr-window .wr-table td.wr-col-status { grid-column: 1 / -1; }
 }
 @media (pointer: coarse) {
   .wr-head input, .wr-head select, .wr-more input, .wr-window .wr-table input, .wr-window .wr-table select { min-height: 44px; height: 44px; }
+  .wr-grow::after, .wr-window .wr-table .wr-grow > textarea { min-height: 44px; padding: 13px 6px; }
   /* the scan's actions wrap: the box grows with them */
   .wr-scan { min-height: 44px; }
   .wr-ro { line-height: 44px; }
   .wr-scan .rg-link, .wr-status .rg-link, .wr-window .wr-table-tools .rg-link, .wr-del { min-height: 44px; padding: 0 8px; }
+  .wr-status-rule .rg-link { padding: 0; } /* «Проверить правило» and «запомнить» on one line */
   .wr-foot button { min-height: 44px; }
   .wr-del { opacity: 1; }
   .wr-window .wr-table .wr-row-btn { height: 40px; min-height: 40px; }

@@ -1,6 +1,6 @@
 """Warehouse HTTP contract for stock, movement, writeoff and its return."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, date as date_type, datetime
 from decimal import Decimal
 from typing import Annotated
@@ -26,12 +26,14 @@ from app.shared.http_auth import (
 from app.shared.events import AuditEvent
 from app.shared.warehouse_location import STORAGE_LOCATION_MAX_LENGTH, RackLayout, current_rack_layout, rack_layout_from_config
 from app.modules.references.domain import TERMINAL_TABS, TechOperationTab
+from app.workflows.item_names import ReferenceNames
 from app.workflows.lot_names_refresh import name_needs_full
 from app.workflows.stock_name import build_stock_name
 from app.workflows.stock_name_types import LotHints
 from app.workflows.stock_receipt import expected_in_receiving, placed_receiving_lines, procurement_line, purchasing_item
 from app.workflows.warehouse_article import infer_article_identity
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
+from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, said_words, worth_reading
 
 from .application import (
     MANUAL_STOCK_LIMIT,
@@ -66,14 +68,14 @@ from .application import (
     warehouse_totals,
     write_off,
 )
-from .domain import LOT_DETAIL_LIMITS, LOT_ROW_FIELDS, LOT_ROW_QUANTITIES, StockLot, WarehouseReceipt, WarehouseValidationError
+from .domain import LOT_DETAIL_LIMITS, LOT_ROW_FIELDS, LOT_ROW_QUANTITIES, UPD_NAME_LIMIT, StockLot, WarehouseReceipt, WarehouseValidationError
 from .grn import GrnCategory, GrnContext, GrnConflict, GrnCapacityExceeded
 from .item_types import ITEM_TYPE_MAX_LENGTH, ITEM_TYPES_MAX
 from .journal import warehouse_journal
 from .material_owners import create_owner, list_owners
 from .rack_check import plural
 from .rack_layout_save import save_rack_layout_checked
-from .receipts_application import article_facts, lot_receipts
+from .receipts_application import LOT_INFO_FIELDS, article_facts, lot_receipts
 from .reference_fields import (
     BULK_EDIT_FIELDS,
     BULK_EDIT_LIMIT,
@@ -702,6 +704,33 @@ def _with_full_name(
     return {**info, "name": built.name, "source": source}
 
 
+def _wire_offers(lots: Sequence[StockLot], others: Sequence[tuple[str, dict | None]]) -> list[Offer]:
+    """The names found by the article alone, in the order `article_facts` takes them (the last lot, the other sources),
+    then the older lots."""
+    named = [Offer(lot.name, f"партия {lot.grn}", lot.item_type) for lot in lots]
+    return [*named[:1], *(Offer(str(values.get("name") or ""), label, str(values.get("item_type") or ""))
+                          for label, values in others if values), *named[1:]]
+
+
+def wire_book(request: Request) -> ReferenceNames:
+    """«Монтажные провода» as names. The callers ask `worth_reading` first."""
+    factory = _factory(request, "references_uow_factory")
+    if factory is None:
+        return ReferenceNames()
+    with factory() as uow:
+        return ReferenceNames(uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=10_000))
+
+
+def _wire_named(info: dict | None, wire: WireChoice) -> dict | None:
+    """The lookup's answer with the wire's name: the one of its colour, or none — the line keeps the document's."""
+    if wire.source == DOCUMENT:
+        return {**info, "name": ""} if info else info
+    source = wire.label or "справочник монтажных проводов"
+    if info is None:
+        info = {**{name: "" for name in LOT_INFO_FIELDS}, "expiry_date": None, "source": ""}
+    return {**info, "name": wire.name, "source": ", ".join(dict.fromkeys(part for part in (*info["source"].split(", "), source) if part))}
+
+
 @router.get("/article-info")
 def article_info(
     request: Request,
@@ -711,12 +740,16 @@ def article_info(
     supplier: Annotated[str, Query(max_length=255)] = "",
     invoice_number: Annotated[str, Query(max_length=128)] = "",
     warehouse: Annotated[str | None, Query(pattern="^(ЦАР|ЖУК)$")] = None,
+    document: Annotated[str, Query(max_length=UPD_NAME_LIMIT)] = "",
 ) -> dict:
     """What «Внести позиции» / «Приход на склад» fill for a typed article. Sources in priority order, each filling
     only what is still empty: the last lot of the article, the reference DB (code rules, БД.ТЕР, БД.КОАКС), the
     purchasing nomenclature, the procurement line of the delivery's invoice. `places` — where the article lies with a
     balance (in `warehouse`), newest first, at most 5; `expected` — the line «Приёмка» is still waiting for.
-    «XHP-4@JST» is looked up as «XHP-4», and «JST» fills an empty «Производитель» (owner 23.10.2026)."""
+    «XHP-4@JST» is looked up as «XHP-4», and «JST» fills an empty «Производитель» (owner 23.10.2026).
+    `document` — the line as the УПД prints it: a hookup wire is named by its colour, never by the last lot's
+    (`wire_names`); `wire` — what the line is called then: `{name, source: ref | stock | document, doubt, said}`, null —
+    not a wire, or nothing speaks against the usual name."""
     split = split_article_cell(article)
     article = split.article or article
     records = []
@@ -733,18 +766,27 @@ def article_info(
     reference = None if identity is None else {
         "series": identity.series, "name": identity.name, "item_type": identity.item_type,
     }
-    facts = article_facts(uow_factory(), article, warehouse, (
+    others = (
         ("артикул", {"manufacturer": split.maker} if split.maker else None),
         (identity.source if identity is not None else "", reference),
         ("номенклатура закупок", item),
         (f"строка закупки {line['legacy_id']}" if line else "", line),
-    ))
+    )
+    facts = article_facts(uow_factory(), article, warehouse, others)
+    offers = _wire_offers(facts.lots, others)
+    wire, rows = None, ()
+    if worth_reading(article, document) or any(worth_reading("", offer.name, item_type=offer.item_type) for offer in offers):
+        book = wire_book(request)
+        rows = book.wire_rows(article)
+        wire = choose(article, (document,), rows, offers, book.wire_text)
     expected = expected_in_receiving(
         _factory(request, "receiving_uow_factory"), _factory(request, "procurement_uow_factory"),
         supplier=supplier, invoice_number=invoice_number, article=article,
     )
     return {
-        "info": _with_full_name(facts.info, article, records, identity, uow_factory),
+        "info": _with_full_name(facts.info, article, records, identity, uow_factory) if wire is None else _wire_named(facts.info, wire),
+        "wire": None if wire is None else {"name": wire.name, "source": wire.source, "doubt": wire.doubt,
+                                                   "said": said_words(article, document, rows)},
         "places": facts.places,
         "expected": None if expected is None else {"order_number": expected.order_number, "supplier": expected.supplier},
     }

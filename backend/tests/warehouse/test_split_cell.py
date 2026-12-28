@@ -45,7 +45,7 @@ def test_the_article_lookup_asks_for_the_same(monkeypatch, cell, article, maker)
 
     def facts(uow, looked, warehouse, sources):
         asked.append((looked, (sources[0][1] or {}).get("manufacturer", "")))
-        return SimpleNamespace(info=None, places=[])
+        return SimpleNamespace(info=None, places=[], lots=())
 
     monkeypatch.setattr(api, "article_facts", facts)
     monkeypatch.setattr(api, "_with_full_name", lambda info, *args: info)

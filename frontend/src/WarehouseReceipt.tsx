@@ -17,12 +17,13 @@ import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, fromShee
 import { sheetsRefusal, unglued, type LostScan } from "./useUpdScan";
 import { HandKey } from "./VnaHandKey";
 import { SuggestInput } from "./SuggestInput";
+import { hasColorWord } from "./wireColors";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 
 import {
-  GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
+  GRID_COLUMNS, LABELS_MAX, colorRefusal, confirmColor, doubtColor, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
   isEmptyLine, markAsRead, rereadRule, listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
-  DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
+  DEFAULT_PURPOSE, emptyHeader, emptyLine, fillFromLot, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
   labelCount, lineFromLot as lotLine, lineTitle, ruleWords, takeOffer, loadUnresolved, mergeHeader, refreshDoubts, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
 } from "./warehouseReceiptLogic";
@@ -233,7 +234,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
     return byKey;
   }, [knownLots]);
-  const knownArticles = useMemo(() => new Map([...knownByArticle.values()].map((lot) => [lot.article.trim(), lot.name])), [knownByArticle]);
+  const knownArticles = useMemo(() => new Map([...knownByArticle.values()].map((lot) => [lot.article.trim(), hasColorWord(lot.name) ? "" : lot.name])), [knownByArticle]);
   const suppliers = useMemo(() => {
     const names = [...recent.map((item) => item.supplier), ...knownLots.map((lot) => lot.receipt?.supplier ?? "")];
     return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
@@ -252,7 +253,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const unprintedLabels = unprinted.reduce((sum, line) => sum + (labelCount(line) ?? 0), 0);
   // the УПД header is the delivery's: fixed once a row of it is on stock (later edits — «Продолжить поставку»)
   const headerLocked = lines.some((line) => line.accepted) || Boolean(receipt?.lots_count);
-  const faulty = states.filter((state) => state.kind === "problem" && !state.header).length;
+  const colours = states.filter((state) => state.kind === "problem" && state.problem.color).length; // questions, not errors
+  const faulty = states.filter((state) => state.kind === "problem" && !state.header && !state.problem.color).length;
   const waiting = states.filter((state) => state.kind === "problem" && state.header).length;
   const acceptedCount = states.filter((state) => state.kind === "done").length;
   const filledCount = states.filter((state) => state.kind !== "blank").length;
@@ -278,7 +280,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     if (element) {
       pendingFocus.current = null;
       element.focus();
-      if (element instanceof HTMLInputElement) element.select();
+      if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) element.select();
     }
   });
 
@@ -339,22 +341,23 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
   }
 
-  /** Article lookup: a known lot at once, the catalog after 250 ms. Fills EMPTY cells only. */
-  function lookup(row: number, article: string) {
+  /** Article lookup: a known lot at once, the catalog after 250 ms. Fills EMPTY cells only. `document` — the row's УПД name:
+   *  two colours of a wire are two rows of one article, an answer goes only to the row it was asked for. */
+  function lookup(row: number, article: string, document: string) {
     const text = article.trim();
     window.clearTimeout(timers.current.get(row));
     timers.current.delete(row);
     if (!text) return;
-    const same = (line: ReceiptLine) => !line.accepted && norm(line.article) === norm(text);
+    const same = (line: ReceiptLine) => !line.accepted && norm(line.article) === norm(text) && line.upd_name === document;
     const known = knownByArticle.get(norm(text));
     if (known) {
       patchLine(row, (line) => same(line)
-        ? fillEmpty(line, { name: known.name, series: known.series, item_type: known.item_type, unit: known.unit, manufacturer: known.manufacturer }, "по уже внесённой партии")
+        ? fillFromLot(line, known)
         : line);
     }
     timers.current.set(row, window.setTimeout(() => {
       const { supplier, invoice_number, warehouse } = headerRef.current;
-      void warehouseApi.articleInfo(text, { supplier, invoice_number, warehouse }).then((hints) => {
+      void warehouseApi.articleInfo(text, { supplier, invoice_number, warehouse, document }).then((hints) => {
         patchLine(row, (line) => same(line) ? applyHints(line, hints) : line);
       }).catch(() => undefined);
     }, 250));
@@ -364,7 +367,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     patchLine(row, (line) => ({ ...editCell(line, key, value), expected_conflict: false, confirm_duplicate: false }));
     if (key === "article") {
       patchLine(row, (line) => ({ ...line, places: [], expected: "", confirm_expected: false }));
-      lookup(row, value);
+      lookup(row, value, lines[row]?.upd_name ?? "");
     }
   }
 
@@ -375,7 +378,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const next = splitArticleCell(line);
     if (next === line) return;
     patchLine(row, splitArticleCell);
-    lookup(row, next.article);
+    lookup(row, next.article, next.upd_name);
   }
 
   function move(row: number, key: LineKey | "labels", delta: number) {
@@ -383,7 +386,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     if (next < 0 || next >= lines.length) return;
     const element = cell(next, key);
     element?.focus();
-    if (element instanceof HTMLInputElement) element.select();
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) element.select();
   }
 
   /** Enter in «Место» (typed, or a scanned place label — the scanner ends with Enter): every following filled row without
@@ -422,7 +425,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       if (next.article === text.trim()) return;
       event.preventDefault();
       patchLine(row, () => ({ ...next, places: [], expected: "" }));
-      lookup(row, next.article);
+      lookup(row, next.article, next.upd_name);
       return;
     }
     event.preventDefault();
@@ -440,7 +443,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       + (result.unknown.length ? `. Не распознаны колонки: ${result.unknown.join(", ")}` : ""),
     );
     result.lines.forEach((line, index) => {
-      if (line !== lines[index] && !line.accepted && line.article.trim()) lookup(index, line.article);
+      if (line !== lines[index] && !line.accepted && line.article.trim()) lookup(index, line.article, line.upd_name);
     });
   }
 
@@ -691,7 +694,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setTrouble({ file: result.scan_file, text: why });
     setScanNote(why ? "" : result.note || `Распознано строк: ${next.added}`);
     setScanWarnings([result.missing, result.remark].flatMap((text) => text ? [text] : []));
-    next.lines.forEach((line, index) => { if (line !== before[index] && line.article.trim()) lookup(index, line.article); });
+    next.lines.forEach((line, index) => { if (line !== before[index] && line.article.trim()) lookup(index, line.article, line.upd_name); });
   }
 
   function noneLaid() {
@@ -1069,6 +1072,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const queuedAt = epoch.current;
     const run = async () => {
       let accepted = 0;
+      // the wires whose colour needs a look: they never stop the others, the note names them
+      const look = row === null ? snapshot.flatMap((line, index) => (line.color_doubt && !line.accepted ? [index] : [])) : [];
+      const lookNote = () => (look.length ? `Проверьте цвет провода: ${look.length > 1 ? "строки" : "строка"} ${[...look].sort((a, b) => a - b).map((at) => at + 1).join(", ")}` : "");
       try {
         // the window took over another delivery since the click: the storekeeper presses «Принять» again
         if (epoch.current !== queuedAt) return;
@@ -1095,6 +1101,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           const body: WarehouseReceiptAccept = line.unknown && line.sent ? line.sent
             : buildAccept(withGrn(line, grn), headerRef.current, line.place, 0, Boolean(line.confirm_expected));
           let refused = false;
+          let unclear = false;
           try {
             const result = await warehouseApi.acceptReceiptLot(saved.id, body);
             markAccepted(id, result, 0);
@@ -1117,18 +1124,23 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
               }
             } else {
               const text = failureText(reason, "Не удалось принять строку");
+              unclear = reason.status === 422 && colorRefusal(text);
+              if (unclear) look.push(at);
               const awaited = reason.status === 409 && text.startsWith(EXPECTED_409);
-              patchById(id, (current) => ({ ...current, error: text, problem: { text, cells: refusalCells(text) }, expected_conflict: awaited, unknown: false, sent: undefined }));
+              patchById(id, (current) => ({
+                // the colour of a wire: the document's name comes back and the row asks for a look, not for a correction
+                ...(unclear ? doubtColor(current, text)
+                  : { ...current, error: text, problem: { text, cells: refusalCells(text) }, expected_conflict: awaited }), unknown: false, sent: undefined }));
             }
           }
           if (row === null) setAccepting({ done: index + 1, total: rows.length });
-          if (refused && row === null) {
+          if (refused && !unclear && row === null) {
             // «Принять все» stops at the first refusal: it is shown in its row, the rows after it wait
-            setNote(`Принято: ${accepted} ${plural(accepted, POSITIONS)}; строка ${at + 1} не принята — причина в строке, остальные ждут`);
+            setNote(`Принято: ${accepted} ${plural(accepted, POSITIONS)}; строка ${at + 1} не принята — причина в строке, остальные ждут${look.length ? `. ${lookNote()}` : ""}`);
             return;
           }
         }
-        if (row === null) setNote(`Принято: ${accepted} ${plural(accepted, POSITIONS)} — напечатайте этикетки`);
+        if (row === null) setNote([accepted || !look.length ? `Принято: ${accepted} ${plural(accepted, POSITIONS)} — напечатайте этикетки` : "", lookNote()].filter(Boolean).join(". "));
       } finally {
         setAccepting(null);
         setInFlight((current) => new Set([...current].filter((id) => !taken.includes(id))));
@@ -1213,13 +1225,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   function control(row: number, key: LineKey, line: ReceiptLine, state: RowState) {
     const label = LABEL_OF[key];
     const muted = line.auto.includes(key) || line.model.includes(key);
-    const check = key === "quantity" && state.kind === "problem" && Boolean(state.problem.check);
+    const check = cellBad(state, key) && state.kind === "problem" && Boolean(state.problem.check);
     const bad = !check && cellBad(state, key);
     const common = {
       "data-cell": `${row}:${key}`,
       "aria-label": `${label}, строка ${row + 1}`,
-      // The printed УПД line stays on the lot («Наим. по УПД»); the storekeeper sees it on the name cell only. A long
-      // name cut by a narrow screen is read in full from the title.
+      // The printed УПД line stays on the lot («Наим. по УПД»); the storekeeper sees it on the name cell only.
       title: key === "name" ? [line.name.length > 24 ? line.name : "", line.upd_name ? `По УПД: ${line.upd_name}` : ""].filter(Boolean).join("\n") || undefined : undefined,
       "aria-invalid": bad ? true : undefined,
       // the lot may already be on stock (the answer did not arrive): the row goes again exactly as it went
@@ -1261,6 +1272,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           onClick={() => void acceptRows(row)}>{sending ? "Принимаем…" : "Принять"}</button>}
       </div>;
     }
+    if (key === "name") {
+      // the colour of a wire stands at the end of its name: the name wraps, it is never cut. The hidden copy (data-value)
+      // gives the height — Chrome 70 of the warehouse has no `field-sizing`; Enter moves down the grid as in any cell
+      return <div className="wr-grow" data-value={value}><textarea {...common} rows={1} value={value} onChange={(event) => set(event.target.value.replace(/\s*\n\s*/g, " "))} /></div>;
+    }
     return <input
       {...common}
       inputMode={key === "quantity" ? "decimal" : undefined}
@@ -1300,13 +1316,14 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const ruleText = learning.action === "deactivate" ? "правило будет отключено"
       : line.ruleApplied && line.rule ? ruleWords(line.rule) : line.ruleNote || "правило не проверено";
     const ruleBad = Boolean(line.ruleNote) && line.ruleNote !== NOT_FOUND_RULE;
+    const ruleIdle = ruleText === "правило не проверено";
     const noInn = !header.supplier_inn && !learning.confirm_supplier_name;
     return <>
       <span className="wr-rule-line">
         {mark}
         <span className="tabular">По УПД: {line.original?.invoice_quantity ? `${line.original.invoice_quantity} ${line.original.invoice_unit ?? ""}` : "не прочитано"}</span>
-        <span className="wr-rule-sep" aria-hidden="true">·</span>
-        <span className={ruleBad ? "wr-status-bad" : "wr-status-muted"}>{ruleText}</span>
+        <span className={`wr-rule-sep${ruleIdle ? " wr-rule-idle" : ""}`} aria-hidden="true">·</span>
+        <span className={`${ruleBad ? "wr-status-bad" : "wr-status-muted"}${ruleIdle ? " wr-rule-idle" : ""}`}>{ruleText}</span>
         {line.rule?.warning && <span className="wr-status-warn">{line.rule.warning}</span>}
       </span>
       <span className={`wr-rule-line${mark ? " wr-rule-indent" : ""}`}>
@@ -1360,7 +1377,14 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     } else if (state.kind === "problem" && state.problem.check) {
       head = <>
         <span className="wr-status-warn">{state.problem.text}</span>
-        {line.read_quantity && <ConfirmQuantity text={`${line.read_quantity} ${line.unit}`} label={`Верно, ${line.read_quantity} ${line.unit}, строка ${row + 1}`}
+        {state.problem.color && <>
+          {/* one press answers it; only a hand presses: the end of a scan does not (HandKey) */}
+          {line.name.trim() && <HandKey className="secondary small" disabled={rowLocked(line)} onPress={() => patchLine(row, confirmColor)}>
+            {line.color_said ? `${line.color_said} — верно` : "Верно: как в УПД"}<span className="visually-hidden-text">, строка {row + 1}</span></HandKey>}
+          <button type="button" className="rg-link" disabled={rowLocked(line)} onClick={() => cell(row, "name")?.focus()}>
+            {line.name.trim() ? "Другой цвет" : "Вписать"}<span className="visually-hidden-text">, строка {row + 1}</span></button>
+        </>}
+        {!state.problem.color && line.read_quantity && <ConfirmQuantity text={`${line.read_quantity} ${line.unit}`} label={`Верно, ${line.read_quantity} ${line.unit}, строка ${row + 1}`}
           disabled={rowLocked(line)} onConfirm={() => setCell(row, "quantity", line.read_quantity ?? "")} />}
       </>;
     } else if (state.kind === "problem") {
@@ -1385,7 +1409,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       : line.notice || (articleLooksLikeName(line) ? "артикул похож на наименование" : line.expected && !line.confirm_expected ? `ожидается в Приёмке: ${line.expected}` : "");
     const ok = ready ? <span className="wr-status-ok" aria-label="готова">✓</span> : null;
     const remark = warning ? <span className="wr-status-warn">{warning}</span> : null;
-    if (!line.learning) return <span className="wr-status">{head}{ok}{remark}</span>;
+    // the question about the colour first: the row cannot go before it is answered, then its supplier rule is back
+    if (!line.learning || state.kind === "problem" && state.problem.color) return <span className="wr-status">{head}{ok}{remark}</span>;
     const offer = line.ruleOffer && !line.accepted ? <>
       <span className="wr-status-warn">по правилу из прочитанного: {line.ruleOffer.quantity} {line.ruleOffer.unit}</span>
       <ConfirmQuantity text={`${line.ruleOffer.quantity} ${line.ruleOffer.unit}`} label={`Верно, ${line.ruleOffer.quantity} ${line.ruleOffer.unit}, строка ${row + 1}`}
@@ -1643,6 +1668,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             {acceptedCount > 0 && <> · принято <b>{acceptedCount}</b></>}
             {" "}· готовы <b>{ready.length}</b>
             {faulty > 0 && <> · с ошибкой <b className="wr-count-bad">{faulty}</b></>}
+            {colours > 0 && <> · проверить цвет <b className="wr-count-ask">{colours}</b></>}
             {waiting > 0 && <> · ждут {delivery?.field === "scan" ? "скан" : "№"} УПД <b>{waiting}</b></>}
             {places.length > 0 && <> · места: {places.slice(0, 6).join(", ")}{places.length > 6 ? ` и ещё ${places.length - 6}` : ""}</>}
           </span>

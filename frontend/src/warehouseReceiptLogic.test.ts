@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
-  applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
+  applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, colorRefusal, confirmColor, doubtColor, nameIsHis, fillEmpty, fillFromLot,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
   splitArticleCell, splitArticleMaker, refreshDoubts, markAsRead, rereadRule, takeOffer, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn, oldProblem,
 } from "./warehouseReceiptLogic";
@@ -172,7 +172,7 @@ it("builds the accept body: purpose falls back, an empty unit stays empty (#1297
   expect(body).toEqual({
     acceptance_id: undefined, grn_category: undefined, grn_context: {}, expiry_required: false,
     article: "A", quantity: "1500.5", unit: "", item_type: "", manufacturer: "", series: "", name: "", purpose: "Склад",
-    expiry_date: null, datasheet: "", certificate: "", storage_location: "1F4", labels: 3, confirm_expected: true, upd_name: "",
+    expiry_date: null, datasheet: "", certificate: "", storage_location: "1F4", labels: 3, confirm_expected: true, confirm_color: false, upd_name: "",
     maker_article: "", supplier_article: "",
   });
 });
@@ -593,4 +593,63 @@ it("«+ Страница» puts a read quantity in doubt: the document did it, t
   expect(doubted[0]).toMatchObject({ quantity: "", read_quantity: "200" });
   expect(rereadRule(doubted, laid, false)).toBe("ask");
   expect(rereadRule(refreshDoubts([{ ...lines[0], labels: "2" }], doubt), laid, false)).toBe("keep");
+});
+
+it("a lot already on the screen gives its name unless a colour stands in it: that one waits for the server", () => {
+  const lot = { series: "", item_type: "Провод Монтажный", unit: "м", manufacturer: "", name: "Провод НВ-4 600, 0,20, зеленый" };
+  expect(fillFromLot({ ...emptyLine(), article: "НВ-4 600 0,20" }, lot)).toMatchObject({ name: "", item_type: "Провод Монтажный", unit: "м" });
+  for (const name of ["Наконечник для провода", "M12 вилка 5pin, панельная, провода 0,5 м", "Провод НВ-4 0,20", "XH розетка (мама) 4pin (однорядный)", "Кабель SR-PVC 1 кор."]) {
+    expect(fillFromLot(emptyLine(), { ...lot, name }).name).toBe(name);
+  }
+  for (const name of ["ПВ-3 0,5 зеленый", "Кабель ПВС 3х1,5 белая", "МГТФ 0,12 бел.", "ПуГВ 1,0 ж/з", "Провод светло-зелёный", "UL1007 22AWG BK"]) {
+    expect(fillFromLot(emptyLine(), { ...lot, item_type: "Кабель", name })).toMatchObject({ name: "", item_type: "Кабель" });
+  }
+});
+
+it("the lot's name without a colour comes first, the server's name of the right colour replaces it — never a typed one", () => {
+  const lot = { series: "", item_type: "Провод Монтажный", unit: "м", manufacturer: "", name: "Провод НВ-4 600, 0,20" };
+  const read = { ...emptyLine(), article: "НВ-4 600 0,20", name: "Провод 0,20", upd_name: "Провод НВ-4 600 0,20 черный", model: ["name" as const] };
+  const right = "Провод НВ-4 600 0,20 мм² чёрный";
+  const info = { name: right, series: "", item_type: "Провод Монтажный", unit: "м", source: "партия" };
+  // `wire: null` — the last lot of the server is of this colour, though the list on the screen had another one first
+  for (const wire of [{ name: right, source: "ref", doubt: "" }, { name: right, source: "stock", doubt: "" }, null] as const) {
+    const first = fillFromLot(read, lot);
+    expect(first).toMatchObject({ name: lot.name, auto: expect.arrayContaining(["name"]) });
+    const answered = applyHints(first, { info, wire });
+    expect(answered).toMatchObject({ name: right, auto: expect.arrayContaining(["name"]) });
+    expect(answered.model).not.toContain("name");
+    expect(applyHints(answered, { info, wire })).toMatchObject({ name: right, auto: expect.arrayContaining(["name"]) });
+    expect(fillFromLot(answered, lot).name).toBe(right); // the other order
+    const typed = editCell(first, "name", "Провод НВ-4 синий");
+    expect(applyHints(typed, { info, wire }).name).toBe("Провод НВ-4 синий");
+  }
+  // the document's own name, when nothing of its colour is known, replaces the lot's too
+  expect(applyHints(fillFromLot(read, lot), { info: { ...info, name: "" }, wire: { name: read.upd_name, source: "document", doubt: "" } }))
+    .toMatchObject({ name: read.upd_name });
+  // another item: the name the lot gave at once stays, as before
+  const plain = fillFromLot({ ...emptyLine(), article: "XHP-4" }, { ...lot, item_type: "Соединитель", name: "Корпус XH" });
+  expect(applyHints(plain, { info: { ...info, name: "Корпус XH 4 конт." }, wire: null }).name).toBe("Корпус XH");
+});
+
+it("a wire without a type, a double space in the УПД, a refusal of an old request", () => {
+  const lot = { series: "", item_type: "", unit: "м", manufacturer: "", name: "МГТФ 0,12 белый" };
+  expect(fillFromLot({ ...emptyLine(), article: "МГТФ 0,12" }, lot).name).toBe("");
+  const line = { ...emptyLine(), article: "НВ-4 0,20", name: "Провод НВ-4 0,20 черный", upd_name: "Провод НВ-4  0,20 черный" };
+  expect(nameIsHis(line)).toBe(false);
+  expect(buildAccept(line, emptyHeader(), "1F4", 0, false).confirm_color).toBe(false);
+  expect(colorRefusal("В УПД цвет не указан — проверьте. Подтвердите цвет в строке или впишите другой. Обновите страницу (вышла новая версия): в строке появится подтверждение цвета")).toBe(true);
+  expect(doubtColor(line, "В УПД цвет не указан — проверьте. Подтвердите цвет в строке или впишите другой").color_doubt).toBe("В УПД цвет не указан — проверьте");
+  expect(colorRefusal("Укажите тип")).toBe(false);
+});
+
+it("the document's name put into the row is no edit of a person: the row is still as it was read", () => {
+  const scan = { ...sourceScan, lines: [{ article: "НВ-4 600 0,20", name: "Провод 0,20", upd_name: "Провод НВ-4 600 0,20", quantity: "5", unit: "м" }] } as typeof sourceScan;
+  const { lines, laid } = markAsRead([], applyScan(emptyHeader(), [], scan).lines);
+  const hinted = applyHints(lines[0], { info: null, wire: { name: "Провод НВ-4 600 0,20", source: "document", doubt: "в УПД цвет не указан — проверьте" } });
+  expect(hinted).toMatchObject({ name: "Провод НВ-4 600 0,20", color_doubt: "в УПД цвет не указан — проверьте" });
+  expect(rereadRule([hinted], laid, false)).toBe("ask");
+  expect(rereadRule([confirmColor(hinted)], laid, false)).toBe("keep");
+  // another article, no wire: the document's name gives way to the catalog's, the mark goes
+  const other = applyHints(hinted, { info: { name: "Корпус XH", series: "", item_type: "", source: "справочник" }, wire: null });
+  expect(other).toMatchObject({ name: "Корпус XH", color_doubt: undefined, auto: ["name"] });
 });

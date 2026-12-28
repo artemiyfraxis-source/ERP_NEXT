@@ -62,6 +62,15 @@ class ExpectedInReceiving(RuntimeError):
     """The line is already on its way through «Приёмка»: accepting it here too would count it twice (409)."""
 
 
+class WireColourUnclear(WarehouseValidationError):
+    """A hookup wire whose name nobody looked at says another colour than the document, or its colour is not known (422)."""
+
+
+# (the lot to be, the lots of its article) → the question about its colour, '' — none (`wire_names`). It reads nothing: it
+# runs in the acceptance's transaction, under the rack-layout lock.
+WireCheck = Callable[[StockLot, Sequence[StockLot]], str]
+
+
 # (delivery, article) → the receiving line awaiting it (anything with `order_number` and `supplier`) or None.
 ExpectedLookup = Callable[[WarehouseReceipt, str], object | None]
 
@@ -367,6 +376,7 @@ class AcceptLineCommand:
     now: datetime
     acceptance_id: UUID | None = None
     learning: receipt_learning.LearningChoice | None = None
+    confirm_color: bool = False  # the storekeeper typed or confirmed the name of the row himself
     reading: dict | None = None  # what the storekeeper answered about a doubtful quantity: for the journal only
 
 
@@ -413,7 +423,7 @@ def awaited_text(lines) -> str:
 
 def accept_receipt_line(
     command: AcceptLineCommand, uow: UnitOfWork, expected: ExpectedLookup | None = None,
-    *, context_validator=None, awaited: Callable[[str], list] | None = None,
+    *, context_validator=None, awaited: Callable[[str], list] | None = None, wire_check: WireCheck | None = None,
 ) -> AcceptedLine:
     """«Принять»: the line → one lot of the delivery (НАЗНАЧЕНИЕ: the line's, else the delivery's, else «Склад») and its
     labels into the print queue, one transaction. Row errors are WarehouseValidationError (422); the line awaited in
@@ -430,6 +440,8 @@ def accept_receipt_line(
         request_fingerprint = fingerprint_body({"receipt_id": str(command.receipt_id),
             "item": manual_command_fingerprint((command.item,)), "labels": command.labels,
             "confirm_expected": command.confirm_expected,
+            # only when given: a row sent before the flag existed replays by its old fingerprint
+            **({"confirm_color": True} if command.confirm_color else {}),
             "learning": receipt_learning.request_snapshot(command)["learning"]})
         replay = accepted_result(uow, command.acceptance_id)
         if replay is not None:
@@ -458,6 +470,11 @@ def accept_receipt_line(
             purpose=str(command.item.purpose or "").strip() or receipt.purpose,
         )
         draft = manual_lot(item, receipt)
+        question = ""
+        if wire_check is not None:
+            question = wire_check(draft, [lot for lot, _ in uow.warehouse.article_lots(draft.article)])
+            if question and not command.confirm_color:
+                raise WireColourUnclear(question)
         old = draft.grn_category == GrnCategory.OLD.value
         if (old or not command.confirm_expected) and expected is not None:
             found = expected(receipt, draft.article)
@@ -486,7 +503,10 @@ def accept_receipt_line(
             details={"receipt_id": str(receipt.id), "acceptance_id": str(command.acceptance_id),
                      "lot_id": str(placed.lot.id), "request_fingerprint": request_fingerprint,
                      "label_job_id": str(job_id) if job_id else "", "label_error": label_error,
-                     **({"reading": journal_note(command.reading, placed.lot.inbound)} if command.reading else {})}))
+                     **({"reading": journal_note(command.reading, placed.lot.inbound)} if command.reading else {}),
+                     # who (the actor) confirmed which name for which printed line, and what he was asked
+                     **({"wire_colour": {"question": question.rsplit(". ", 1)[0], "name": placed.lot.name,
+                                         "document": placed.lot.upd_name}} if question else {})}))
         uow.commit()
     return AcceptedLine(receipt=receipt, lot=placed.lot, label_job_id=job_id, label_error=label_error)
 
@@ -735,6 +755,7 @@ def save_upd_llm_settings(uow: UnitOfWork, values: dict, actor: Actor, now: date
 class ArticleFacts:
     info: dict | None
     places: list[str]
+    lots: tuple[StockLot, ...] = ()  # the lots of the article, the newest first
 
 
 def article_facts(
@@ -775,4 +796,5 @@ def article_facts(
         lot.storage_location for lot, _ in lots
         if lot.balance > 0 and lot.storage_location and (not warehouse or lot.warehouse == warehouse)
     ))[:PLACES_LIMIT]
-    return ArticleFacts(info={**info, "source": ", ".join(sources)} if sources else None, places=places)
+    return ArticleFacts(info={**info, "source": ", ".join(sources)} if sources else None, places=places,
+                        lots=tuple(lot for lot, _ in lots))
