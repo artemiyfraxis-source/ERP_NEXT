@@ -1108,6 +1108,19 @@ def _set_passport_states(rows: list[dict[str, Any]], uow_factory, techcards, rea
         row["passport_reason"] = passport_reason(row["passport_state"], row["vswr_gap"])
 
 
+def _set_open_words(rows: list[dict[str, Any]], uow_factory, techcards, etk_cache: dict[tuple, Any]) -> None:
+    """Начатая проверка ОТК — теми же словами, что на доске и в окне изделия («Ждёт замера», «Проверяется»): одно состояние —
+    одно слово (`qc_items_api.open_state_names`). Страница без начатых проверок не читает ничего."""
+    from app.workflows.qc_items_api import open_state_names
+
+    started = [row for row in rows if (row.get("qc") or {}).get("state") == ReviewState.OPEN.value and row["status"] == "В работе"]
+    if not started:
+        return
+    words = open_state_names(uow_factory, techcards, {UUID(row["serial_id"]): UUID(row["task_id"]) for row in started}, etk_cache)
+    for row in started:
+        row["qc"]["state_name"] = words[UUID(row["serial_id"])]
+
+
 def _items(session, ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
     """Изделия страницы карточки со всем, что о них известно (не больше `MAX_LIMIT` строк, чтение кусками по IN)."""
     if not ids:
@@ -1385,6 +1398,7 @@ def production_registry_kb(
                     quantity=int(entry["row"].ordered or 0) if not own and entry is not None else None, conflict=conflict)
     # Паспорт строк страницы — по правилу окна изделия; читаются только изделия страницы (в КБ их может быть 50 000).
     _set_passport_states(rows, uow_factory, techcards, reasons, checked, frozenset(), etk_cache)
+    _set_open_words(rows, uow_factory, techcards, etk_cache)
     # «ЭТК не прочитана» — изделия заданий КБ, чью ЭТК не прочитать (`otk_sample.read_task_etk`), в любом статусе. ЭТК
     # читается только у заданий, чьим изделиям нужен ответ про паспорт (решение ОТК без паспорта — `_held_reasons`,
     # строки страницы): их ЭТК уже в `etk_cache`; КБ без таких изделий — ни одного чтения техкарт, как на main.
@@ -1559,5 +1573,6 @@ def production_registry_items(
                        "accepted_by": "review" if row.by_review else "box" if row.qc_ok else None,
                        "awaiting_vswr": bool(row.awaiting_vswr)})
     _set_passport_states(result, uow_factory, techcards, reasons, checked, read_tasks, etk_cache)
+    _set_open_words(result, uow_factory, techcards, etk_cache)
     return {"rows": result, "total": total, "counts": counts, "offset": offset, "limit": limit,
             "exact": hit is not None and hit.key is not None}

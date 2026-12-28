@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import type { ProductionInstrument } from "./api";
 import { boxMatches } from "./BoxLabel";
-import { formatDayMonth, formatMoment, formatNumber } from "./format";
+import { formatDayMonth, formatMoment, formatNumber, plural } from "./format";
 import { PageWindow } from "./PageWindow";
 import { projectLabel, WITHOUT_QC } from "./QcBoard";
 import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
 import { QcBatchFilesWindow, etkHref, vswrFilesRefusal } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
 import { fullControlText } from "./QcRework";
-import { qualityApi, type QcBatchAcceptCard, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcRejectionRow, type QcTaskCard } from "./qualityApi";
+import { qualityApi, waitCounts, type QcBatchAcceptCard, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcRejectionRow, type QcTaskCard } from "./qualityApi";
 import { scanText } from "./vnaScan";
 
 type SerialRow = QcTaskCard["items"][number];
@@ -32,7 +32,7 @@ function stateTag(item: SerialRow): { cls: string; label: string; title?: string
   const tag = STATE_TAG[item.state] ?? STATE_TAG.idle;
   // Слова — сервера: у изделия брака коробки они говорят, где оно («Ждёт ОТК в коробке …», «Принято из доработки»).
   const name = item.state_name;
-  return name ? { cls: tag.cls, label: name[0].toLocaleLowerCase("ru") + name.slice(1) } : tag;
+  return name ? { cls: item.waits ? "prog" : tag.cls, label: name[0].toLocaleLowerCase("ru") + name.slice(1) } : tag;
 }
 /** Штука сдана после доработки и лежит в коробке: ждёт ОТК, но решает её коробка, а не изделие. */
 const inReworkBox = (item: SerialRow) => item.state === "waiting" && item.in_qc === false;
@@ -78,17 +78,23 @@ const historyKey = (entry: QcBatchInspection) => `${entry.box}:${entry.inspected
 const WAITING = new Set(["waiting", "open"]);
 
 /** «Принять партию · N из M»: N — изделия, которые сервер примет сейчас (не отсеяны заранее, замер КСВН, которого требует ЭТК,
- *  годен); почему не все — словами рядом. `closed` — в окне и отсеять нечего: каждое изделие уже отсеяно заранее. */
+ *  годен); почему не все — словами рядом: ждущие замера остаются в партии. `closed` — в окне нечего делать: каждое изделие уже
+ *  отсеяно заранее. */
 export function batchOffer(card: QcBatchAcceptCard): { n: number; m: number; why: string; closed: boolean } {
   const m = card.items.length;
-  const blocked = card.items.filter((item) => item.blocked);
-  const gaps = card.items.filter((item) => !item.blocked && item.vswr_gap).length;
+  const waits = card.leaves_waiting ? card.items.filter((item) => item.waits) : [];
+  const rest = card.items.filter((item) => !waits.includes(item));
+  const blocked = rest.filter((item) => item.blocked);
+  const gaps = rest.filter((item) => !item.blocked && item.vswr_gap).length;
   const closed = blocked.length === m;
   if (card.etk_unread) return { n: 0, m, closed, why: m ? "принять нельзя: ЭТК не прочитана" : "" };
-  const n = m - blocked.length - gaps;
+  const n = rest.length - blocked.length - gaps;
   // Окно не открыть — причины здесь же, словами сервера; иначе они стоят в окне у каждого изделия.
   if (closed) return { n, m, closed, why: m ? `принимать нечего: ${[...new Set(blocked.map((item) => item.blocked))].join("; ")}` : "" };
-  const why = [gaps ? `${gaps} шт без годного замера КСВН — измерьте или отсейте` : "",
+  const left = waitCounts(waits, " шт");
+  if (waits.length === m) return { n, m, closed, why: `принимать нечего: ${left}` };
+  const why = [left ? `${left} — ${plural(waits.length, ["останется", "останутся", "останутся"])} в партии` : "",
+    gaps ? `${gaps} шт без годного замера КСВН — измерьте или отсейте` : "",
     blocked.length ? `${blocked.length} шт принять нельзя — отсеяны, причина в окне` : ""].filter(Boolean).join(" · ");
   return { n, m, closed, why: why && n === 0 ? `принимать нечего: ${why}` : why };
 }
@@ -121,7 +127,7 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
     {kb.escalated ? <span className="c full tone-warn">сплошной — выборка не прошла, {fullControlText(kb).replace("сплошной — ", "")}</span> : controlText(kb) && <span className="c" title={controlText(kb)}>{controlText(kb)}</span>}
     <span className="q tabular">{counts.items} шт
       {counts.idle > 0 && <> · не сдано <b>{counts.idle}</b></>}
-      {counts.waiting > 0 && <> · ждут <b>{counts.waiting}</b></>}
+      {counts.waiting > 0 && <> · ждут <b>{counts.waiting}</b>{(kb.to_measure ?? 0) > 0 && <>, из&nbsp;них замера <b>{kb.to_measure}</b></>}</>}
       {counts.accepted > 0 && <> · годны <b className="tone-ok">{counts.accepted}</b></>}
       {(counts.without_qc ?? 0) > 0 && <> · без&nbsp;ОТК&nbsp;<b className="muted">{counts.without_qc}</b></>}
       {counts.rework > 0 && <> · дораб. <b className="tone-warn">{counts.rework}</b></>}
@@ -470,7 +476,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
         <span>Срок отгрузки <b className="tabular">{project.deadline ? formatDayMonth(project.deadline) : "—"}</b></span>
         <span>КБ <b className="tabular">{project.kbs.length}</b></span>
         <span>Изделий <b className="tabular">{counts.items}</b></span>
-        <span>Ждут ОТК <b className="tabular">{counts.waiting}</b></span>
+        <span>Ждут ОТК <b className="tabular">{counts.waiting}</b>{(project.to_measure ?? 0) > 0 && <>, из них замера <b className="tabular">{project.to_measure}</b></>}</span>
         <span className="tone-warn">На доработке <b className="tabular">{counts.rework}</b></span>
         <span className="tone-danger">Брак <b className="tabular">{counts.rejected}</b></span>
         <span className="tone-ok">Годны <b className="tabular">{counts.accepted}</b></span>

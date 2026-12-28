@@ -18,6 +18,8 @@ const fixed2 = (value: number) => formatNumber(value, { digits: 2, minDigits: 2 
  *  записанного раньше, — его решает новый замер изделия. */
 export const LEGACY_BORDER = "КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер";
 const NEEDS_INSTRUMENT = new Set(["dimensions", "continuity", "insulation"]);
+/** Размер числом — «500», «499,5»: им «Размеры» принимаются и без СИ (владелец 28.12.2026: «и так и так»). */
+const LENGTH = /^\s*\d{1,6}(?:[.,]\d{1,4})?\s*$/;
 
 /** «1,27 при 11 820 МГц · годно» — строка КСВН карточки изделия. */
 export function vswrLine(vswr: QcVswr): string {
@@ -77,7 +79,8 @@ export function acceptProblems(card: Pick<QcItemCard, "checks" | "vswr">): strin
       else if (card.vswr.verdict === "held") problems.push("КСВН ждёт подтверждения ОТК");
       else if (card.vswr.verdict === "border") problems.push(LEGACY_BORDER);
       else if (card.vswr.verdict !== "pass") problems.push("КСВН не годен");
-    } else if (check.result !== "ok") problems.push(`«${check.title}» — ${check.result === "fail" ? "не годно" : "не проверено"}`);
+    } else if (check.result === "ok" && beyond(check)) problems.push(`«${check.title}» — ${check.value} мм вне допуска`);
+    else if (check.result !== "ok") problems.push(`«${check.title}» — ${check.result === "fail" ? "не годно" : "не проверено"}`);
   }
   return problems;
 }
@@ -145,7 +148,7 @@ export function remainingText(card: Pick<QcItemCard, "checks" | "vswr">): string
       else if (verdict === "held") add(check.kind, `${name} (ждёт подтверждения)`);
       else if (verdict === "border") add(check.kind, `${name} (старый замер — перемерить)`);
       else if (verdict !== "pass") add(check.kind, `${name} (не годен)`);
-    } else if (check.result !== "ok") add(check.kind, check.result === "fail" ? `${name} (не годно)` : name);
+    } else if (check.result === "ok" ? beyond(check) : true) add(check.kind, beyond(check) ? `${name} (вне допуска)` : check.result === "fail" ? `${name} (не годно)` : name);
   }
   const words = left.map((entry) => {
     if (entry.count === 1) return entry.name;
@@ -187,9 +190,10 @@ function ResultText({ check, pressed = false }: { check: QcItemCheck; pressed?: 
   </span>;
 }
 
-/** «вне допуска» рядом со значением — и у свёрнутой строки: «Годно» нажато, а замер в допуск не попал. */
-const outOfTolerance = (check: QcItemCheck) => (check as QcItemCheck & { out_of_tolerance?: boolean | null }).out_of_tolerance === true
-  && <small className="tone-warn qci-oot" role="status">вне допуска — проверьте замер</small>;
+/** Размер вне допуска: «Годно» против числа сервер не примет — ошибка в числе или «Не годно». */
+const beyond = (check: QcItemCheck) => (check as QcItemCheck & { out_of_tolerance?: boolean | null }).out_of_tolerance === true;
+const outOfTolerance = (check: QcItemCheck, editable: boolean) => beyond(check)
+  && <small className="tone-warn qci-oot" role="status">{check.result === "fail" || !editable ? "вне допуска" : "вне допуска — отметьте «Не годно» или исправьте размер"}</small>;
 
 /** Ключ длины «Размеров» в рамках КБ: строка чек-листа ЭТК (номер и название проверки одинаковы у изделий одной КБ). */
 const lengthKey = (check: Pick<QcItemCheck, "position" | "title">) => `${check.position}:${check.title}`;
@@ -379,6 +383,12 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
       version: card.item.version, result, value: sent, instrument_id: instrument,
     }));
   };
+  /** Enter в поле «мм»: только число (сканер, набравший номер, ничего не запишет); в допуске сервер сам ставит «годно», вне
+   *  допуска число остаётся без решения — его даёт кнопка. */
+  const recordLength = (check: QcItemCheck) => {
+    const value = shownValue(check).trim();
+    if (LENGTH.test(value) && !(check.result && value === check.value.trim())) record(check, null, value);
+  };
   // «Годно» записано — строка свернулась в одну, следующая непроверенная показывается целиком.
   useEffect(() => {
     if (!scrollToNext.current || !card) return;
@@ -502,7 +512,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           {pane ? <h3 className="tabular">{number}</h3> : <h2 className="tabular">{number}</h2>}
           {blind ? <span className="qci-tag muted">Без ОТК · отгружено</span> : shippedRow
             ? <span className={`qci-tag ${regRow!.noQc ? "state-waiting" : "state-accepted"}`} title="Статус из реестра изделий (склад ГП)">{[regRow!.status, regRow!.date ? formatDay(regRow!.date) : "", regRow!.grn ? `ГРН ${regRow!.grn}` : "", regRow!.noQc ? "без ОТК" : ""].filter(Boolean).join(" · ")}</span>
-            : <span className={`qci-tag state-${item.state}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>}
+            : <span className={`qci-tag state-${item.state}${item.waits ? " measure" : ""}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>}
           <span className="qci-spacer" />
           {nav && nav.total > 1 && (pane ? <span className="qci-nav tabular">{nav.index} из {nav.total}</span> : <span className="qci-nav" role="group" aria-label="Изделия задания">
             <button type="button" className="secondary small" disabled={!nav.prev || busy} aria-label="Предыдущее изделие" onClick={() => nav.prev && onNavigate?.(nav.prev.serial_id, true)}>
@@ -547,7 +557,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             if (editable && check.result === "ok" && !reopened[check.position]) return <tr key={check.position} data-check={check.position} className="qci-row-ok qci-done">
               <td className="num">{check.position}</td>
               <th scope="row">{check.title}</th>
-              <td colSpan={3} className="qc-result"><ResultText check={check} />{outOfTolerance(check)}
+              <td colSpan={3} className="qc-result"><ResultText check={check} />{outOfTolerance(check, editable)}
                 <button type="button" className="link-button qci-reopen" aria-label={`Изменить: ${check.title}`} onClick={() => setReopened((current) => ({ ...current, [check.position]: true }))}>Изменить</button></td>
             </tr>;
             const { steps, gaps } = splitGaps(checkPoints(check));
@@ -571,7 +581,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
               </select>
               {tools.hidden > 0 && <button type="button" className="link-button" onClick={() => setShowAll((current) => ({ ...current, [check.position]: true }))}>
                 Показать все СИ ({tools.hidden})</button>}
-              {!instrumentOf(check) && <small className="tone-warn"> нужно действующее СИ</small>}</>
+              {!instrumentOf(check) && (check.kind !== "dimensions" ? <small className="tone-warn"> нужно действующее СИ</small>
+                : !LENGTH.test(shownValue(check)) && <small className="muted"> впишите размер или выберите СИ</small>)}</>
               : <ToolChips tools={check.tools} />}</td>
             <td className="qc-result">
               {editable && <span className="qc-result-actions">
@@ -579,7 +590,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
                   value={values[check.position] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))}
                   onKeyDown={(event) => { if (event.key === "Enter" && (values[check.position] ?? "").trim()) { event.preventDefault(); record(check, null, item.factory_number ? scanText(values[check.position]) : values[check.position]); } }} />}
                 {check.kind === "dimensions" && <input aria-label={`Замер «${check.title}»`} placeholder="мм" inputMode="decimal" className="qc-value" disabled={busy}
-                  value={shownValue(check)} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))} />}
+                  value={shownValue(check)} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))}
+                  onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); recordLength(check); } }} />}
                 {check.kind === "dimensions" && !shownValue(check) && carried(check) !== "" && <button type="button" className="secondary small qci-carried" disabled={busy}
                   onClick={() => setValues((current) => ({ ...current, [check.position]: carried(check) }))}>как у прошлого: {carried(check)} мм</button>}
                 <span className="qci-seg" role="group" aria-label={`Результат: ${check.title}`}>
@@ -590,7 +602,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
                 </span>
               </span>}
               <ResultText check={check} pressed={editable} />
-              {outOfTolerance(check)}
+              {editable && check.kind === "dimensions" && check.value && !check.result && !beyond(check) && <small className="tone-warn" role="status">размер записан — отметьте «Годно» или «Не годно»</small>}
+              {outOfTolerance(check, editable)}
               {!editable && !check.result && <span className="muted">{byBatchOnly(check) ? notCheckedText(check) : "—"}</span>}
             </td>
           </tr>; })}</tbody>
