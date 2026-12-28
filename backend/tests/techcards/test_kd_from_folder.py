@@ -187,7 +187,7 @@ def test_same_name_with_other_size_is_reported_not_replaced_and_bad_subfolder_is
 
 def test_designation_forms_the_six_part_one_and_the_classic_eskd_one():
     """389К.3 (owner 14.12.2026): «НСАМ.685621.028» is a designation too; the execution «-01» is part of it."""
-    find = workflow._designation
+    find = workflow.designation_of
     assert find("Кабельная сборка НСАМ.685621.028 KAB_LP_PWR_УНЗ") == "нсам.685621.028"
     assert find("НСАМ.685621.028 СБ.pdf") == "нсам.685621.028"
     assert find("НСАМ.685621.028Э4.pdf") == "нсам.685621.028"
