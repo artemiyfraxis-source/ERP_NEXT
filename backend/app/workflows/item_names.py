@@ -42,7 +42,7 @@ from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_names import clean_site_title
 from app.shared.article_match import compact
 from app.workflows.warehouse_article import LUG_ITEM_TYPE, infer_article_identity
-from app.workflows.wire_names import DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose, is_wire, said_colours
+from app.workflows.wire_names import DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose, is_wire, of_its_colour, other_colour, said_colours
 
 SPEC, SITE = "spec", "site"
 
@@ -336,6 +336,11 @@ def resolve_name(
     if wire is not None and wire.source == STOCK:
         return ItemName(wire.name, STOCK, wire.label)
     lot = stock.get(key) if stock is not None and wire is None else None
+    if lot is not None and other_colour(lot.name, key, "" if replaced else stored):  # any item: not the lot of another colour
+        own = of_its_colour(key, "" if replaced else stored, lot.name, stock.offers(key))
+        if own is not None and own.source == STOCK:
+            return ItemName(own.name, STOCK, own.label)
+        lot = None
     if lot is not None:
         return ItemName(lot.name, STOCK, _stock_hint(lot))
     domain = site_domain(link)

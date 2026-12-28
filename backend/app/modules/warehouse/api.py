@@ -33,7 +33,7 @@ from app.workflows.stock_name_types import LotHints
 from app.workflows.stock_receipt import expected_in_receiving, placed_receiving_lines, procurement_line, purchasing_item
 from app.workflows.warehouse_article import infer_article_identity
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
-from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, said_words, worth_reading
+from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, of_its_colour, said_words, worth_reading
 
 from .application import (
     MANUAL_STOCK_LIMIT,
@@ -749,7 +749,7 @@ def article_info(
     «XHP-4@JST» is looked up as «XHP-4», and «JST» fills an empty «Производитель» (owner 23.10.2026).
     `document` — the line as the УПД prints it: a hookup wire is named by its colour, never by the last lot's
     (`wire_names`); `wire` — what the line is called then: `{name, source: ref | stock | document, doubt, said}`, null —
-    not a wire, or nothing speaks against the usual name."""
+    nothing speaks against the usual name. Any other item is not named by a colour its document does not say either."""
     split = split_article_cell(article)
     article = split.article or article
     records = []
@@ -779,12 +779,18 @@ def article_info(
         book = wire_book(request)
         rows = book.wire_rows(article)
         wire = choose(article, (document,), rows, offers, book.wire_text)
+    info = facts.info
+    if wire is None:
+        info = _with_full_name(info, article, records, identity, uow_factory)
+        wire = of_its_colour(article, document, (info or {}).get("name"), offers)
+    if wire is not None:
+        info = _wire_named(info, wire)
     expected = expected_in_receiving(
         _factory(request, "receiving_uow_factory"), _factory(request, "procurement_uow_factory"),
         supplier=supplier, invoice_number=invoice_number, article=article,
     )
     return {
-        "info": _with_full_name(facts.info, article, records, identity, uow_factory) if wire is None else _wire_named(facts.info, wire),
+        "info": info,
         "wire": None if wire is None else {"name": wire.name, "source": wire.source, "doubt": wire.doubt,
                                                    "said": said_words(article, document, rows)},
         "places": facts.places,

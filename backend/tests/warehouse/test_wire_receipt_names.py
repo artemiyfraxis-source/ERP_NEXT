@@ -131,9 +131,28 @@ def test_one_colour_in_the_base_and_other_items_read_as_before(wires):
     for document in ("", f"Провод {MARK}", PHOTO["черный"]):
         found = _info(client, document)
         assert found["info"]["name"] == "Провод НВ-4 600, 0,20, черный" and found["wire"] is None
-    assert _accept(client, receipt, name="Корпус чёрный", upd_name="Корпус белый").status_code == 200
-    assert _info(client, "Корпус белый", "CON-001")["info"]["name"] == "Корпус чёрный"
-    assert _info(client, "Корпус белый", "CON-001")["wire"] is None
+    assert _accept(client, receipt, name="Корпус чёрный", upd_name="Корпус чёрный").status_code == 200
+    for document in ("", "Корпус", "Корпус чёрн.", "Корпус белый/чёрный"):
+        found = _info(client, document, "CON-001")
+        assert found["info"]["name"] == "Корпус чёрный" and found["wire"] is None
+
+
+def test_any_item_is_not_called_by_the_last_lot_of_another_colour(wires):
+    """A tube, a tie, a cable of no series: the red delivery got the black lot's name (coordinator, 28.12.2026)."""
+    client, _sessions, receipt, _add = wires
+    for article, title, kind in (("ТУТ 3/1,5", "Трубка ТУТ 3/1,5", "Термоусадка"), ("ПВ-3 0,5", "ПВ-3 0,5", "Кабель"), ("КК-7", "Стяжка КК-7", "Соединитель")):
+        line = {"article": article, "item_type": kind, "confirm_color": True}
+        for colour in ("красная", "черная"):  # the black one is the last
+            assert _accept(client, receipt, **line, name=f"{title} {colour}", upd_name=f"{title} {colour}").status_code == 200
+        red, white = _info(client, f"{title} красн.", article), _info(client, f"{title} белый", article)
+        assert red["info"]["name"] == f"{title} красная" and red["wire"]["source"] == "stock"
+        assert white["info"]["name"] == "" and white["info"]["item_type"]  # the rest of the last lot stays
+        assert white["wire"] == {"name": f"{title} белый", "source": "document", "doubt": "", "said": "Цвет по УПД: белый"}
+        line["confirm_color"] = False
+        refused = _accept(client, receipt, **line, name=f"{title} черная", upd_name=f"{title} белый")
+        assert refused.status_code == 422 and refused.json()["detail"].startswith("Цвет по УПД: белый, в наименовании — чёрный. ")
+        assert _accept(client, receipt, **line, name=f"{title} белый", upd_name=f"{title} белый").status_code == 200
+        assert _accept(client, receipt, **line, name=title, upd_name=f"{title} белый").status_code == 200  # no colour — no other colour
 
 
 def test_a_mark_of_one_base_colour_does_not_pass_the_last_lots_other_colour(wires):

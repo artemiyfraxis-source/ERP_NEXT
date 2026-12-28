@@ -15,7 +15,7 @@ from app.modules.references.core_colors import _PALETTE, colour_name, is_wire_na
 from app.modules.references.domain import TechOperationTab
 from app.workflows.item_names import REF, SITE, SPEC, STOCK, ReferenceNames, StockNames, resolve_name
 from app.workflows.lot_names_refresh import Catalog, plan_changes
-from app.workflows.wire_names import DOCUMENT, Offer, WireRows, choose, is_wire, name_problem, names_other_colour, worth_reading
+from app.workflows.wire_names import DOCUMENT, Offer, WireRows, choose, of_its_colour, is_wire, name_problem, names_other_colour, worth_reading
 from app.modules.warehouse.domain import StockLot
 
 MARK = "НВ-4 600 0,20"
@@ -139,7 +139,8 @@ def test_a_wire_of_one_base_colour_is_not_named_by_it_when_the_document_says_ano
 def test_other_items_are_not_asked_about_a_colour():
     tubes = [Offer("Трубка ТУТ 3/1,5 черная", "", "Термоусадка")]
     assert choose("ТУТ 3/1,5", ("Трубка ТУТ 3/1,5 красная",), (), tubes) is None
-    assert name_problem("XHP-4", "Корпус XHP-4 белый", "Корпус XH чёрный", "Корпус", ()) == ""
+    assert name_problem("XHP-4", "Корпус XHP-4", "Корпус XH чёрный", "Корпус", ()) == ""
+    assert name_problem("XHP-4", "Корпус XHP-4 белый", "Корпус XH", "Корпус", ()) == ""
     assert choose("0,5", ("Наконечник для провода синий",), (), [Offer("Наконечник для провода красный", "", "Наконечник")]) is None
 
 
@@ -275,3 +276,40 @@ def test_the_refresh_gives_a_lot_no_name_of_another_colour():
     twin = _stock_lot(MARK, "PPM.26.000001", f"Провод {MARK} зелен.")
     plan = plan_changes([green, black, unknown, twin], Catalog())
     assert {item.lot_id: item.now for item in plan.changes if item.field == "name"} == {twin.id: green.name}
+
+
+# ── any other item ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+ITEMS = {"tube": ("ТУТ 3/1,5", "Трубка термоусадочная ТУТ 3/1,5", "Термоусадка"), "housing": ("XHP-4", "Корпус JST XH", "Соединитель"),
+         "lug": ("НВИ 1,5-4", "Наконечник для провода", "Наконечник"), "mark of no series": ("ПВ-3 0,5", "ПВ-3 0,5", "Кабель"),
+         "multicore": ("ПВС 3x1,5", "Кабель ПВС 3x1,5", "Кабель"), "no type": ("Z-1", "Стяжка", "")}
+SAID = {**{name: name for name, *_ in _PALETTE}, "черная": "чёрный", "желто-зеленый": "жёлто-зелёный", "темно-красный": "темно-красный",
+        "": None, "красный, белый": None, "хаки": None}
+
+
+@pytest.mark.parametrize(("article", "title", "kind"), ITEMS.values(), ids=ITEMS)
+def test_no_item_is_named_by_a_colour_its_document_does_not_say(article, title, kind):
+    """The document names one colour → the name put is of that colour or of none; it names none or several → as on main."""
+    calls = ["", "черный", "красная", "белый", "ж/з", "красный с белой полосой", "хаки"]
+    for (written, said), last, older in product(SAID.items(), calls, calls):
+        document = f"{title} {written}".strip()
+        offers = [Offer(f"{title} {colour}".strip(), grn, kind) for colour, grn in ((last, "new"), (older, "old"))]
+        choice = of_its_colour(article, document, offers[0].name, offers)
+        name = offers[0].name if choice is None else choice.name
+        named = name_colours(name)
+        if said is None:
+            assert choice is None
+        else:
+            assert not named or said in named, (document, name)
+            if choice is not None:
+                assert said not in name_colours(offers[0].name) and name_colours(offers[0].name)
+                assert name in (offers[1].name, document) and not choice.doubt
+        assert name_problem(article, document, name, kind, (), offers) == ""  # what was put is not asked about again
+        for brought in (offer.name for offer in offers):  # a request that skips the screen
+            asked = name_problem(article, document, brought, kind, (), offers)
+            assert bool(asked) == bool(said and name_colours(brought) and said not in name_colours(brought)), (document, brought)
+        # the same in the spec and in the refresh of old names
+        shown = resolve_name(article, document, "https://shop.example/x", ReferenceNames(), StockNames([Lot(article, offer.name, offer.label, kind) for offer in offers]))
+        assert said is None or not name_colours(shown.name) or said in name_colours(shown.name)
+        assert not said or not name_colours(offers[0].name) or said in name_colours(offers[0].name) or names_other_colour(offers[0].name, kind, article, document)
