@@ -53,3 +53,50 @@ it("renders the harness editor and autosaves a placed connector as snapshot v1 i
   expect(screen.queryByText("Редактор не смог отобразить последнее изменение.")).toBeNull();
   expect(screen.queryByText(/Маршрут v2|UML/)).toBeNull();
 }, 30_000);
+
+/* Автосохранение ждёт 650 мс: с редактора уходят раньше — разделом меню, «Назад», закрытым окном. */
+const placeConnector = async (container: HTMLElement) => {
+  await waitFor(() => expect(container.querySelector(".harness-root .he-host")).not.toBeNull(), { timeout: 30_000 });
+  await waitFor(() => expect(screen.queryByText("Загружаем документ жгута…")).toBeNull());
+  const catalog = screen.getByRole("region", { name: "Каталог объектов" });
+  const toggle = within(catalog).getByRole("button", { name: /Объекты и материалы/ });
+  if (toggle.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle);
+  fireEvent.click(within(catalog).getByRole("button", { name: "Соединители" }));
+  fireEvent.doubleClick(await within(catalog).findByText("Свободный соединитель"));
+};
+const saved = (api: ReturnType<typeof createInMemoryHarnessDesignApi>) => { const json = api.exportSnapshot("p-1", "h-2"); return json ? JSON.parse(json) : null; };
+const editor = (api: ReturnType<typeof createInMemoryHarnessDesignApi>, readOnly = false) => <Suspense fallback={<div>Загрузка редактора…</div>}>
+  <HarnessEditorLazy projectId="p-1" harnessId="h-2" harnessDesignation="Ж-002" initialView="e4" readOnly={readOnly} {...inMemoryEditorPorts({}, api)} /></Suspense>;
+
+it("ушли раньше автосохранения: правка записана один раз, а открытый тут же редактор читает документ уже с ней", async () => {
+  const api = createInMemoryHarnessDesignApi();
+  const { container, unmount } = render(editor(api));
+  await placeConnector(container);
+  expect(saved(api)).toBeNull();  // пауза ещё идёт
+  const order: string[] = [];
+  const { save, get } = api;
+  api.save = async (...args) => { order.push("запись"); await new Promise((done) => setTimeout(done, 50)); const done = await save(...args); order.push("записано"); return done; };
+  api.get = async (...args) => { order.push("чтение"); return get(...args); };
+  unmount();
+  const second = render(editor(api));
+  await waitFor(() => expect(saved(api)?.content.connectors).toHaveLength(1));
+  await waitFor(() => expect(second.container.querySelector(".harness-root .he-host")).not.toBeNull());
+  // Первое чтение — список компонентов из тестового порта; сам документ читают после записи.
+  await waitFor(() => expect(order.lastIndexOf("чтение")).toBeGreaterThan(order.indexOf("записано")));
+  expect(order.filter((step) => step === "запись")).toHaveLength(1);
+  await new Promise((done) => setTimeout(done, 800));
+  expect(saved(api).revision).toBe(1);
+});
+
+it("правки нет или документ только для чтения — при уходе не пишется ничего", async () => {
+  for (const readOnly of [false, true]) {
+    const api = createInMemoryHarnessDesignApi();
+    const save = vi.spyOn(api, "save");
+    const { container, unmount } = render(editor(api, readOnly));
+    await waitFor(() => expect(container.querySelector(".harness-root .he-host")).not.toBeNull(), { timeout: 30_000 });
+    await waitFor(() => expect(screen.queryByText("Загружаем документ жгута…")).toBeNull());
+    unmount();
+    await new Promise((done) => setTimeout(done, 50));
+    expect(save).not.toHaveBeenCalled();
+  }
+});

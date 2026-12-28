@@ -31,6 +31,7 @@ import { shipmentTitle } from "./shipmentTitle";
 import "./productionIntake.css";
 import "./shipping.css";
 import { parseServerTime } from "./serverTime";
+import { KeptUpds, landedWords, UpdReadingsProvider, usePageUpdReadings } from "./updReadings";
 
 /* «Приёмка с производства» — доска по стадиям (владелец 27.11, вариант «В»): Производство → Принято → Упаковано →
    На отгрузку → Отгружено. Карточка — проект или отправка; главная кнопка двигает её дальше теми же запросами и
@@ -263,6 +264,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   }
   /** Итог маленького окна доски, которое уже закрылось. */
   const reportOf = (key: string, shipment: Shipment): Report => async (told, press) => { outcomes.tell(`${key}:${shipment.id}`, aboutOf(shipment), told, press); await reload(); };
+  /** Файлы УПД читает страница: карточку или таблицу закрыли — прочитанное всё равно ложится в отправку, итог — строкой. */
+  const [updReadings, updQuestion] = usePageUpdReadings({ onShipment: replaceShipment, report: (shipment, { result, error }, press) =>
+    reportOf("upd-file", shipment)(result ? { done: landedWords(result), said: [...serverWords(result), ...(result.remark ? [result.remark] : [])] } : { error }, press) });
   async function rolledBack(message: string, press: number) { setRollingBack(null); outcomes.begin(); outcomes.tell("rollback", undefined, { done: message }, press); await reload(); }
   async function accepted(pieceCount: number, press: number) { setAccepting(null); outcomes.begin(); outcomes.tell("accept", undefined, { done: `Принято на склад: ${pieceCount} шт` }, press); await reload(); }
 
@@ -376,7 +380,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
         return;
       }
       // Окно упаковки уже открыто под карточкой — возвращаемся к нему: набранное в нём цело, а адрес — отправка этой карточки.
-      case "pack": if (opened?.kind === "pack") leaveCard(() => { closeCard(); if (shipment) setOpened({ ...opened, shipmentId: shipment.id, aimed: (opened.aimed ?? 0) + 1 }); }, target.shipment?.id); else setOpened({ kind: "pack", project: target.project.split(" + ")[0], shipmentId: shipment?.id }); return;
+      case "pack": if (opened?.kind === "pack") leaveCard(() => { closeCard(); if (shipment) setOpened({ ...opened, shipmentId: shipment.id, aimed: (opened.aimed ?? 0) + 1 }); }, target.shipment?.id ?? ""); else setOpened({ kind: "pack", project: target.project.split(" + ")[0], shipmentId: shipment?.id }); return;
       case "permit": setPermissionProject({ project: target.project, items: action.items }); return;
       case "make-pl": if (shipment) void mutateFor(shipment, `pl:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "pl"), `PL сформирован: ${title}`); return;
       case "make-dn": if (shipment) void mutateFor(shipment, `dn:${shipment.id}`, () => shippingApi.issueDocument(shipment.id, shipment.version, "dn"), `DN сформирован: ${title}`); return;
@@ -431,7 +435,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
    *  несохранённой правке. */
   const openOverPack = (shipment: Shipment) => {
     const show = () => { setRaised((turn) => turn + 1); setCardOver(true); openShipment(shipment); };
-    if (open) leaveCard(show, open.shipment?.id); else show();
+    if (open) leaveCard(show, open.shipment?.id ?? ""); else show();
   };
   /** Свежая отправка для маленького окна доски: после отказа «изменилась» повторяют поверх неё. */
   const latestOf = (shipment: DispatchShipment) => shipments.find((item) => item.id === shipment.id) ?? shipment;
@@ -442,7 +446,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {JOURNAL_MODES.map(([mode, title]) => <button key={mode} type="button" role="tab" aria-selected={view === mode} className={view === mode ? "on" : undefined} onClick={() => choose(mode)}>{title}</button>)}
   </div>;
 
-  return <section ref={pageRef} className="page intake-page shipping-page ship-positions-page">
+  return <UpdReadingsProvider value={updReadings}><section ref={pageRef} className="page intake-page shipping-page ship-positions-page">
     <header className="page-head intake-head"><h1>Приёмка с производства</h1>
       <div className="seg-tabs" role="tablist" aria-label="Вид">
         {VIEW_TABS.map(([key, title]) => { const on = key === "journal" ? inJournal : view === key;
@@ -462,6 +466,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {/* Пока открыта карточка, итог действия говорит она: под окном его не видно. */}
     {lostLink && <div className="error-banner" role="alert">{lostLink}</div>}
     {!open && <OutcomeLines outcomes={packing ? covered(outcomes) : outcomes} reads={reads} onOpen={(id) => { const made = shipments.find((shipment) => shipment.id === id); if (made) openShipment(made); }} />}
+    {/* Прочитанная и не внесённая УПД: открыта карточка этой отправки — строка в ней. */}
+    <KeptUpds readings={updReadings} except={open?.shipment?.id} />
     {shipProgress && <div className="warning-inline" role="status">Отгружаем {shipProgress.done + 1} из {shipProgress.total}…</div>}
     {!loaded ? <div className="empty">Загрузка…</div> : <>
       {view === "data" && <ShipmentDataTable shipments={shipments} rights={{ canManage, canWarehouse }} reload={reload} onOpen={openShipment} />}
@@ -485,6 +491,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {beyondAsk && <BeyondOrderWindow info={beyondAsk.info} back={() => { beyondAsk.answer(false); setBeyondAsk(null); }}
       confirm={() => { beyondAsk.answer(true); setBeyondAsk(null); }} />}
     {leaveCardWindow}
+    {updQuestion}
     {opened?.kind === "pack" && <PackWindow outcomes={open && cardOver ? covered(outcomes) : outcomes} forShipment={opened.shipmentId} aimed={opened.aimed} onOpenShipment={openOverPack} project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}
     {opened?.kind === "noupd" && <NoUpdWindow shipment={latestOf(opened.shipment)} onStale={reload} report={reportOf("noupd", opened.shipment)} close={() => setOpened(null)} />}
     {opened?.kind === "bare" && <ShipWithoutDataWindow shipment={latestOf(opened.shipment)} gaps={latestOf(opened.shipment).missing_ship} onStale={reload} report={reportOf("bare", opened.shipment)} close={() => setOpened(null)} />}
@@ -494,5 +501,5 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {permissionProject && <PackingPermissionWindow project={permissionProject.project} items={permissionProject.items} editable={canDispatch} close={() => setPermissionProject(null)} saved={reload} />}
     {projectData && <DispatchCard project={projectData.project} stage={projectData.stage} customer={head[projectData.project]?.customer} canEdit={canDispatch} onSaved={() => void reload()} close={() => setProjectData(null)} />}
     {deliveryEdit && <ItemDeliveryWindow project={deliveryEdit.project} items={deliveryEdit.items} close={() => setDeliveryEdit(null)} onSaved={reload} />}
-  </section>;
+  </section></UpdReadingsProvider>;
 }
