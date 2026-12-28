@@ -354,12 +354,17 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const panel = canvas.current?.parentElement?.parentElement;
     setPageSheet(Boolean(panel?.classList.contains("etk-scheme-panel") && !panel.closest(".page-window")));
   }, []);
-  // Окно задания, пока в нём схема: место под полосу прокрутки занято всегда (PfScheme.css) — до первого замера.
+  // Окно задания, пока в нём видна схема: место под полосу прокрутки занято всегда (PfScheme.css) — до первого замера.
+  // Схема в закрытом блоке «Где эта операция в изделии» — не занято: раскрыт ли блок, решает сотрудник, а не вид схемы.
   useLayoutEffect(() => {
     const win = fitVisible ? canvas.current?.closest<HTMLElement>(".page-window") : null;
     if (!win) return undefined;
-    win.dataset.pfFit = "";
-    return () => { delete win.dataset.pfFit; };
+    const folds: HTMLDetailsElement[] = [];
+    for (let fold = canvas.current!.closest("details"); fold && win.contains(fold); fold = fold.parentElement?.closest("details") ?? null) folds.push(fold);
+    const mark = () => { if (folds.every((fold) => fold.open)) win.dataset.pfFit = ""; else delete win.dataset.pfFit; };
+    mark();
+    folds.forEach((fold) => fold.addEventListener("toggle", mark));
+    return () => { folds.forEach((fold) => fold.removeEventListener("toggle", mark)); delete win.dataset.pfFit; };
   }, [fitVisible]);
   useLayoutEffect(() => {
     const next = measureAvail();
