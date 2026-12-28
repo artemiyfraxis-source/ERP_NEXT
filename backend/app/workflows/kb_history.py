@@ -52,8 +52,11 @@ class KbHistory:
     def has(self, index: str) -> bool:
         return item_index_key(index) in self._reasons
 
+    def reasons(self, index: str) -> tuple[str, ...]:
+        return self._reasons.get(item_index_key(index), ())
+
     def why(self, index: str) -> str:
-        return ", ".join(self._reasons.get(item_index_key(index), ()))
+        return ", ".join(self.reasons(index))
 
 
 def kb_history(session: Session, project: str, kitset: Kitset | None = None) -> KbHistory:
