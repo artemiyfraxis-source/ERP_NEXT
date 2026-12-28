@@ -623,6 +623,14 @@ type ColumnsAnswer = Awaited<ReturnType<typeof loadPersonalViews>>;
 /** Ответы, уже полученные на этой странице: `loadPersonalViews` держит один запрос на человека. */
 const columnAnswers = new WeakMap<Promise<ColumnsAnswer>, ColumnsAnswer>();
 
+/** Читает сохранённые колонки и запоминает ответ. Экран зовёт при открытии, вместе с планом: к показу листа ответ обычно
+ *  уже есть, и лист не ждёт второй запрос после первого. */
+export function readSavedColumns(userId: string) {
+  const read = loadPersonalViews(userId);
+  void read.then((views) => { columnAnswers.set(read, views); });
+  return read;
+}
+
 /** Колонки человека: копия этого браузера — сразу; копии нет — лист ждёт ответ сервера, чтобы заголовки не сменились на
  *  глазах («Что решить» → «Блокер»). Ответа нет дольше `SAVED_COLUMNS_WAIT` или отказ — набор по умолчанию, поздний набор
  *  встаёт, когда придёт. */
@@ -640,7 +648,7 @@ function PersonalPlanLoadSheet(props: PlanLoadSheetProps) {
       setColumns((current) => restored ?? current ?? defaultColumns());
       if (restored) writeStored(columnsKey(userId), restored);
     };
-    const read = loadPersonalViews(userId);
+    const read = readSavedColumns(userId);
     const answered = columnAnswers.get(read);
     if (answered !== undefined) {
       apply(answered);
@@ -648,7 +656,6 @@ function PersonalPlanLoadSheet(props: PlanLoadSheetProps) {
     }
     const limit = setTimeout(() => setColumns((current) => current ?? defaultColumns()), SAVED_COLUMNS_WAIT);
     read.then((views) => {
-      columnAnswers.set(read, views);
       if (!alive) return;
       clearTimeout(limit);
       apply(views);
