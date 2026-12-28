@@ -1,0 +1,33 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Партнёр изменил КБ — макет</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css"><link rel="stylesheet" href="../../../frontend/src/projectCard.css"><link rel="stylesheet" href="../../../frontend/src/projectWindow.css">
+<style>
+body{margin:0;padding:24px;background:var(--background)} @media(max-width:640px){body{padding:12px}}
+.pq{background:var(--card);border:1px solid color-mix(in srgb,var(--tone-warn) 35%,var(--border));border-radius:8px;overflow:hidden}
+.pq-head{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:10px 16px;background:color-mix(in srgb,var(--tone-warn) 7%,var(--card));border-bottom:1px solid var(--border)}
+.pq-head h2{margin:0;font-size:15px;font-weight:600}.pq-head span{color:var(--muted-foreground);font-size:13px}
+.pq table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.pq td{padding:6px 16px;border-bottom:1px solid var(--border)}.pq tr:last-child td{border-bottom:0}.pq td:first-child{font-weight:600;white-space:nowrap;width:1%}.pq td:last-child{text-align:right;white-space:nowrap;width:1%}
+.pq .why{color:var(--muted-foreground)}
+@media(max-width:720px){.pq table,.pq tbody{display:block}.pq tr{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;padding:8px 16px;border-bottom:1px solid var(--border)}.pq tr:last-child{border-bottom:0}.pq td{padding:0;border:0;width:auto}.pq td:first-child{grid-row:1}.pq .why,.pq td:last-child{grid-column:1/-1}.pq td:last-child{width:100%;text-align:left;margin-top:4px}}
+.win.page-window{position:relative;width:auto;min-width:0;max-width:1180px;margin:24px auto 0;border-radius:12px;box-shadow:0 12px 40px rgba(0,26,24,.18)}
+mark{background:color-mix(in srgb,var(--tone-warn) 22%,transparent);color:inherit;border-radius:3px;padding:0 2px}.pqw-names{margin:0;display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;font-size:14px;align-items:baseline}.pqw-names dt{color:var(--muted-foreground);font-size:13px}.pqw-names dd{margin:0}.pqw-names .new{font-weight:600}
+.pqw-table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}.pqw-table th{padding:6px 8px;text-align:left;font-size:12px;font-weight:500;color:var(--muted-foreground);border-bottom:1px solid var(--border)}.pqw-table td{padding:5px 8px;border-bottom:1px solid var(--border)}.pqw-table .num{text-align:right;width:120px}@media(max-width:640px){.pqw-table .num{width:64px}.pw-foot{flex-wrap:wrap}.pw-foot>span,.pw-foot button{flex:1 1 100%}}
+.gone .now2{color:var(--tone-danger);font-weight:600}.add .now2{color:var(--tone-ok);font-weight:600}.chg .now2{font-weight:600}
+.pqw-note{font-size:13px;color:var(--muted-foreground);margin:0}
+</style></head><body>
+<section class="pq"><div class="pq-head"><h2>Партнёр изменил КБ, по которым уже работали</h2><span>Наш состав не тронут — решите по каждой: 3</span></div><table><tbody>
+<tr><td>КБ5</td><td>другое название, убрано строк 6, добавлено 3</td><td class="why">ЭТК выдана, есть задание цеха, есть движение готовой продукции</td><td><button class="secondary small">Сравнить и решить…</button></td></tr>
+<tr><td>КБ16</td><td>партнёр убрал эту КБ из своего списка</td><td class="why">ЭТК выдана</td><td><button class="secondary small">Сравнить и решить…</button></td></tr>
+<tr><td>Новая</td><td>КБ5 партнёра «Кабельная сборка АБВГ.001.02.00000.205.00» — у нас встанет как КБ19</td><td class="why">под этим индексом у нас другая КБ</td><td><button class="secondary small">Сравнить и решить…</button></td></tr>
+</tbody></table></section>
+<div class="win page-window" data-size="l"><div class="pw-form"><header class="pw-head"><h2>КБ5 · 777К.2: наш вариант и вариант партнёра</h2><button class="pw-close" aria-label="Закрыть">×</button></header>
+<div class="pw-body">
+<dl class="pqw-names"><dt>Сейчас у нас</dt><dd>Кабельная сборка АБВГ.001.02.00000.<mark>206</mark>.00 · 60 шт</dd><dt>У партнёра</dt><dd>Кабельная сборка АБВГ.001.02.00000.<mark>205</mark>.00 · 60 шт</dd><dt>Не применено</dt><dd>ЭТК выдана, есть задание цеха, есть движение готовой продукции</dd></dl>
+<table class="pqw-table"><thead><tr><th>Комплектующее</th><th>Ед.</th><th class="num">Сейчас на 1 шт</th><th class="num">Станет на 1 шт</th></tr></thead><tbody>
+<tr class="gone"><td>XT60H-M</td><td>шт</td><td class="num">1</td><td class="num now2">убрана</td></tr><tr class="gone"><td>XT60H-F</td><td>шт</td><td class="num">1</td><td class="num now2">убрана</td></tr>
+<tr class="gone"><td>Провод силиконовый 14AWG красный</td><td>м</td><td class="num">0,4</td><td class="num now2">убрана</td></tr><tr class="gone"><td>Провод силиконовый 14AWG чёрный</td><td>м</td><td class="num">0,4</td><td class="num now2">убрана</td></tr>
+<tr class="chg"><td>ТУТ 8/4 мм, белая</td><td>м</td><td class="num">0,1</td><td class="num now2">0,2</td></tr>
+<tr class="add"><td>Вентилятор 50×50×10, 24 В</td><td>шт</td><td class="num">—</td><td class="num now2">1</td></tr><tr class="add"><td>SMR-02V-B</td><td>шт</td><td class="num">—</td><td class="num now2">1</td></tr><tr class="add"><td>SYM-001T-P0.6</td><td>шт</td><td class="num">—</td><td class="num now2">2</td></tr>
+</tbody></table><p class="pqw-note">Без изменений строк: 2. ЭТК, КД и заявки на комплектацию останутся прежними — примете вариант партнёра, проверьте их.</p></div>
+<footer class="pw-foot"><span class="pw-foot-start"><button class="secondary danger">Принять вариант партнёра…</button></span><span class="pw-foot-end"><button class="secondary">Отмена</button><button class="primary">Оставить наш вариант</button></span></footer></div></div>
+</body></html>

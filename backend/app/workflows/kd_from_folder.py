@@ -9,7 +9,7 @@ import re
 from typing import Protocol
 
 from app.modules.requests.google_drive import DriveEntry, DriveError, drive_folder_id
-from app.modules.techcards.kitsets import KitDocument, KitsetNotFound, KitsetValidationError, item_id
+from app.modules.techcards.kitsets import KitDocument, KitsetNotFound, KitsetValidationError, designation_of, item_id
 from app.shared.identity import Actor
 from app.workflows.folders_from_calc import NO_CALC, FolderError, find_folder, save_folder
 from app.workflows import project_kitset as flow
@@ -17,14 +17,6 @@ from app.workflows import project_kitset as flow
 
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 PDF_MIME_TYPE = "application/pdf"
-# Two forms of a decimal designation in a name: the six-part one («БЦТС.002.02.00000.201.00») and the classic ЕСКД one —
-# developer code, six digits of the classifier, three of the serial, optionally the execution («НСАМ.685621.028»,
-# «НСАМ.685621.028-01»; owner 14.12.2026, 389К.3: the pull attached nothing and said nothing). The execution is part
-# of the designation: a «-01» drawing is not the drawing of the base assembly.
-DECIMAL_DESIGNATION_RE = re.compile(
-    r"(?<![А-ЯЁA-Z0-9])(?P<designation>[А-ЯЁA-Z]{2,6}\.(?:\d{3}\.\d{2}\.\d{5}\.\d{3}\.\d{2}|\d{6}\.\d{3}(?:-\d{2,3})?))(?!\d)",
-    re.IGNORECASE,
-)
 # A word starting with one of these (not a substring: «Folder», «Holder» stay in).
 SKIPPED_SUBFOLDER = re.compile(r"(?<![а-яёa-z])(стар|неакт|архив|old(?![a-z]))")
 
@@ -87,11 +79,6 @@ def _files_in_folder(reader: DriveFolderReader, folder_id: str, failed: list[str
     return sorted(found.values(), key=lambda entry: (entry.name.casefold(), entry.id))
 
 
-def _designation(name: str) -> str:
-    matched = DECIMAL_DESIGNATION_RE.search(name)
-    return matched.group("designation").casefold() if matched else ""
-
-
 def _same_file_attached(techcards_uow: Callable, project: str, documents: list[KitDocument], content: bytes) -> bool:
     """The same bytes already sit at this assembly under another name (e.g. uploaded by hand with «＋ файл»)."""
     candidates = [document for document in documents if document.size == len(content)]
@@ -138,14 +125,14 @@ def pull_kd(
     changed: list[str] = []
     files = _files_in_folder(reader, folder_id, failed)
     assembly_designations = {
-        assembly.index: _designation(assembly.name)
+        assembly.index: designation_of(assembly.name)
         for assembly in kitset.assemblies
-        if _designation(assembly.name)
+        if designation_of(assembly.name)
     }
     matched: dict[str, list[DriveEntry]] = {index: [] for index in assembly_designations}
     files_unmatched: list[str] = []
     for entry in files:
-        designation = _designation(entry.name)
+        designation = designation_of(entry.name)
         if not designation:
             continue
         indexes = [index for index, value in assembly_designations.items() if value == designation]
