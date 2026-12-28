@@ -8,6 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const file = (name: string, extra: object = {}) => ({ file: `assets/${name}.js`, ...extra });
 const MANIFEST = {
   "src/Part.tsx": file("Part-aaaa", { name: "OperationEtk", imports: ["_shared.js", "index.html"] }),
+  "src/Scan.tsx": file("Scan-1111", { name: "FulfillmentPage", imports: ["_shared.js", "_scan.js"] }),
+  "_scan.js": file("scan-2222", { imports: ["_more.js"] }),
+  "_more.js": file("more-3333"),
+  "src/Card.tsx": file("Card-4444", { name: "AnalyserCard", imports: ["_card.js"] }),
+  "_card.js": file("card-5555"),
   "src/Part-legacy.tsx": file("Part-legacy-bbbb", { name: "OperationEtk", imports: ["_shared-legacy.js"] }),
   "_shared.js": file("shared-cccc", { imports: ["_deep.js"] }),
   "_deep.js": file("deep-dddd", { imports: ["_shared.js"] }),
@@ -70,14 +75,92 @@ describe("downloadChunk", () => {
   });
 });
 
-describe("ahead()", () => {
-  function Window() { return <h1>Окно</h1>; }
-  function Opener({ Part }: { Part: () => React.ReactNode }) {
-    const [open, setOpen] = useState(false);
-    return <><button type="button" onClick={() => setOpen(true)}>Открыть</button>
-      {open && <Suspense fallback={<p>Загрузка…</p>}><Part /></Suspense>}</>;
+describe("the queue of the fetch ahead", () => {
+  /** Ответы приходят, только когда тест их отпустит. */
+  function hold() {
+    const asked: string[] = [];
+    const flying: Array<{ path: string; come: () => void; drop: () => void }> = [];
+    let most = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => new Promise<Response>((resolve, reject) => {
+      const path = String(input);
+      expect(init?.priority).toBe("low");
+      asked.push(path);
+      const one = { path,
+        come: () => { flying.splice(flying.indexOf(one), 1); resolve(new Response(path === "/.vite/manifest.json" ? JSON.stringify(MANIFEST) : "export {}")); },
+        drop: () => { flying.splice(flying.indexOf(one), 1); reject(new TypeError("Failed to fetch")); } };
+      flying.push(one);
+      most = Math.max(most, flying.length);
+    }));
+    const step = () => new Promise((resolve) => setTimeout(resolve, 0));
+    /** Отпускать по одному, пока есть что. */
+    const drain = async () => { for (await step(); flying.length; await step()) flying[0].come(); };
+    return { asked, flying, step, drain, most: () => most };
   }
 
+  it("never more than two requests at once across the parts; scan sections, then ЭТК, then the rest", async () => {
+    const server = hold();
+    const { downloadChunk } = await tab();
+    // Просят вразнобой: место в очереди даёт aheadChunks.json, а не порядок просьб.
+    const all = Promise.all([downloadChunk("AnalyserCard"), downloadChunk("OperationEtk"), downloadChunk("FulfillmentPage")]);
+    await server.step();
+    expect(server.asked).toEqual(["/.vite/manifest.json"]);  // один на всех
+    await server.drain();
+    await expect(all).resolves.toEqual([true, true, true]);
+    expect(server.most()).toBe(2);
+    const order = server.asked.slice(1).map((path) => path.replace(/^\/assets\/|-\w+\.js$/g, ""));
+    // Всё, что берёт раздел со сканом (и общее с «ЭТК» — один раз), потом остаток «ЭТК», потом карточка.
+    expect(order.slice(0, 5).sort()).toEqual(["Scan", "deep", "more", "scan", "shared"]);
+    expect(order.slice(5)).toEqual(["Part", "Card", "card"]);
+  });
+
+  it("a lost file frees its place and is asked again the next time", async () => {
+    const server = hold();
+    const { downloadChunk } = await tab();
+    const first = downloadChunk("FulfillmentPage");
+    const second = downloadChunk("AnalyserCard");
+    await server.step();
+    server.flying[0].come();
+    await server.step();
+    server.flying.find((one) => one.path === "/assets/shared-cccc.js")!.drop();
+    await expect(first).rejects.toThrow("Failed to fetch");
+    await server.drain();
+    await expect(second).resolves.toBe(true);
+    server.asked.length = 0;
+    const again = downloadChunk("FulfillmentPage");
+    await server.drain();
+    await expect(again).resolves.toBe(true);
+    expect(server.asked).toEqual(["/assets/shared-cccc.js"]);
+    expect(server.most()).toBe(2);
+  });
+
+  it("a click on a part still waiting in the queue imports at once, without waiting for it", async () => {
+    const server = hold();
+    const { lazySection } = await tab();
+    const scan = lazySection(async () => ({ Window }), (module) => module.Window, "FulfillmentPage");
+    const load = vi.fn(async () => ({ Window }));
+    const Part = lazySection(load, (module) => module.Window, "OperationEtk");
+    void scan.ahead().catch(() => undefined);
+    const coming = Part.ahead();
+    await server.step();
+    expect(load).not.toHaveBeenCalled();
+    render(<Opener Part={Part} />);
+    fireEvent.click(screen.getByRole("button", { name: "Открыть" }));
+    expect(await screen.findByRole("heading", { name: "Окно" })).toBeInTheDocument();
+    expect(server.asked).toEqual(["/.vite/manifest.json"]);  // очередь так и стоит
+    await server.drain();
+    await coming;
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+});
+
+function Window() { return <h1>Окно</h1>; }
+function Opener({ Part }: { Part: () => React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <><button type="button" onClick={() => setOpen(true)}>Открыть</button>
+    {open && <Suspense fallback={<p>Загрузка…</p>}><Part /></Suspense>}</>;
+}
+
+describe("ahead()", () => {
   it.each([["/assets/Part-aaaa.js"], ["/assets/deep-dddd.js"], ["/.vite/manifest.json"]])(
     "the connection drops on %s: import() is not tried, and the click opens", async (path) => {
       serve({ lost: [path] });
