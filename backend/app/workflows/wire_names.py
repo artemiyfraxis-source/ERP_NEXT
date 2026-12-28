@@ -237,3 +237,24 @@ def names_other_colour(name: object, item_type: object, article: object, *texts:
     named = name_colours(name)
     return bool(named) and named != tuple(dict.fromkeys(
         colour for text in (article, *texts) for colour in name_colours(text)))
+
+
+# --- «Приёмка» по УПД: a printed row laid on an order line (the lot gets the ORDER's name) ---------------------------
+
+
+Says = Sequence[tuple[str, Sequence[str]]]
+
+
+def pair_question(printed: Sequence[str], lot: Sequence[str], says: Says) -> str:
+    """Why a УПД row may not be the wire of the order line; '' — it is. `lot` — the colours of the name the LOT will get,
+    `says` — what each text of the order says («заказе», «счёте»). Agreed: the УПД names one colour, the lot will be called by
+    it and no text of the order speaks against it; or nobody names a colour."""
+    if not printed and not any(colours for _where, colours in says):
+        return ""
+    if len(printed) == 1 and tuple(lot) == tuple(printed) and all(not colours or tuple(colours) == tuple(printed) for _where, colours in says):
+        return ""
+    return f"{', '.join(told((('УПД', printed), *says)))} — проверьте цвет"
+
+
+def told(says: Says) -> list[str]:
+    return [f"в {where} — {', '.join(colours)}" if colours else f"в {where} цвет не указан" for where, colours in says]
