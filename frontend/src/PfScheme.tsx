@@ -294,13 +294,16 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const [avail, setAvail] = useState(0);
   // Лист ТК на странице, не в окне: у вкладки нет своей высоты, её растягивает сама схема — мерить по ней нечего
   // (замер ходил бы по кругу, React #185 при открытой «Схеме жгута», 28.12). Схема — по ширине, не крупнее 100 %, окно схемы — по ней.
-  const [onPage, setOnPage] = useState(false);
+  const [pageSheet, setPageSheet] = useState(false);
   // Высота экрана: лист на странице с эскизами вписан в неё (от самой схемы она не зависит).
   const [screenHigh, setScreenHigh] = useState(() => window.innerHeight);
   // Высота карточки выбранного блока — с экрана (для выбора места рядом с блоком).
   const [popHigh, setPopHigh] = useState(160);
   // Эскиз ПФ в карточке виден сразу (28.12), если его нет на самих блоках; «Скрыть эскиз» прячет его и у следующих блоков.
   const [sketchPick, setSketchPick] = useState<boolean | null>(null);
+
+  // Скрытая вкладка не разложена (ширина 0): мерить нечего, правило страницы действует с показа.
+  const onPage = pageSheet && view.width > 0;
 
   // Окно схемы: ширина и высота — от рамки (ResizeObserver); скрытая вкладка — 0, схема ждёт.
   useEffect(() => {
@@ -337,7 +340,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   }, [fitVisible]);
   useLayoutEffect(() => {
     const panel = canvas.current?.parentElement?.parentElement;
-    setOnPage(Boolean(panel?.classList.contains("etk-scheme-panel") && !panel.closest(".page-window")));
+    setPageSheet(Boolean(panel?.classList.contains("etk-scheme-panel") && !panel.closest(".page-window")));
   }, []);
   useLayoutEffect(() => {
     const next = measureAvail();
