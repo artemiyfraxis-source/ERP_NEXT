@@ -16,7 +16,7 @@ import { FIT_BUILDS, formConfig, restorable, restoreCheck, restoreDistance, rule
 import { documentMinutes, parseRoute, routePayload, routeProblem, type RouteOp } from "./routeLogic";
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
-import { opWithoutCardWarning } from "./tcGenCheck";
+import { opWithoutCardWarning, wiringWarnings } from "./tcGenCheck";
 import {
   endLettersAB_, ensureSeparateLengths, initState, KIT_NOT_IN_OPERATIONS_KEY_, makeGen, opOrderFromConfig, restoreCoaxState, savedComplex, splMethodFromConfig, switchGenTab,
   withCoaxVswrFromConfig, withOtkFromConfig, type Comp, type Endpoint, type Gen, type GenData, type GenState, type OpSpec, type OpTimes,
@@ -87,11 +87,12 @@ export function timeFingerprint(spec: OpSpec, endpoints: Endpoint[]): string {
 function settledTimes(D: GenData, gen: Gen, S: GenState, trusted: boolean): { times: GenState["times"]; notes: string[] } | null {
   const ops = gen.getActiveOps();
   // Правила 7 меняют в названии операции только букву конца («В1» → «Б1»): отпечаток — по прежней букве, как у формы (TcGenerator, sameLetters).
-  let labels: Map<string, string> | null = null;
+  let plain: Map<string, OpSpec> | null = null;
   const sameLetters = (spec: OpSpec): OpSpec => {
     if (!endLettersAB_(S)) return spec;
-    labels ??= new Map(makeGen(D, S, { oldLetters: true }).getActiveOps().map((op) => [op.opKey, op.label]));
-    return { ...spec, label: labels.get(spec.opKey) ?? spec.label };
+    plain ??= new Map(makeGen(D, S, { oldLetters: true }).getActiveOps().map((op) => [op.opKey, op]));
+    const own = plain.get(spec.opKey);
+    return own ? { ...spec, label: own.label, was: own.was } : spec;
   };
   const present = new Map(ops.map((spec) => [spec.opKey, spec]));
   const borrowed = new Set(ops.map((spec) => spec.tmplFrom).filter(Boolean));
@@ -104,10 +105,12 @@ function settledTimes(D: GenData, gen: Gen, S: GenState, trusted: boolean): { ti
     const name = `«${spec?.label || key}»`;
     if (!spec) { notes.push(`${name}: операции больше нет — введённое время снято`); continue; }
     if (own.tmpl !== gen.opRow(spec).templateId) { notes.push(`${name}: сменилась карта — введённое время снято`); continue; }
-    const print = timeFingerprint(sameLetters(spec), S.endpoints);
-    if (own.fp === undefined) {
-      if (trusted) stamped = true;
-      times[key] = trusted ? { ...own, fp: print } : own;
+    const same = sameLetters(spec), print = timeFingerprint(same, S.endpoints);
+    // Та же зачистка, только станку теперь одно число: время остаётся, отпечаток — новый.
+    const renamed = !!same.was && own.fp === timeFingerprint({ ...same, ...same.was }, S.endpoints);
+    if (own.fp === undefined || renamed) {
+      if (trusted || renamed) stamped = true;
+      times[key] = trusted || renamed ? { ...own, fp: print } : own;
     } else if (own.fp !== print) notes.push(`${name}: изменились разъём, терминал или число — введённое время снято`);
     else times[key] = own;
   }
@@ -177,7 +180,7 @@ export function replayCard(refs: ReturnType<typeof rebuildRefs>, item: RebuildIt
     [GEN_STATE_KEY]: genSnapshot(D.components, S, opened.terEdits, opened.coaxAdd), ...(route ? { route } : {}),
   };
   const bare = gen.getActiveOps().filter((spec) => !gen.opRow(spec).templateId).map((spec) => opWithoutCardWarning(spec.label || ""));
-  return { ...head, config, error: "", lost: [...opened.lost, ...lost], warnings: [...check.warnings, ...bare], outside };
+  return { ...head, config, error: "", lost: [...opened.lost, ...lost], warnings: [...check.warnings, ...wiringWarnings(gen.wiringGaps_()).map((row) => row.text), ...bare], outside };
 }
 
 export function runRebuild(input: RebuildInput): { items: RebuildResult[] } {

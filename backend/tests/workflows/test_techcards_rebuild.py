@@ -1286,6 +1286,28 @@ def test_a_new_warning_of_the_form_holds_a_card_that_records_them_and_is_only_sa
     assert "Изменить: 1" in text and "· форма предупреждает, в выданной ЭТК этого нет: Гильза не выбрана" in text
 
 
+def test_an_accepted_warning_of_the_wiring_stays_with_its_reason_through_a_written_replay(shop, tmp_path):
+    """«Провод не подключён», «Двойной обжим с одним проводом» (#1812): the generator names them in a replay as the screen wrote them
+    (tcGenRebuild.test.ts), so the card keeps the lines, their acceptance and who gave it."""
+    said = ["Провод не подключён: № 1.2 МГТФ 0,12 — на схеме нет контакта ни на одном разъёме",
+            "Двойной обжим с одним проводом: А1 (XHP-2), контакт 1 — подключите второй провод или снимите двойной обжим"]
+    issued = issue(shop, {**with_form(harness()), WORDING_KEY: 1, FORM_WARNINGS_KEY: said}, accept="опытный образец")
+    was = [item for item in issued.document["accepted_warnings"] if item["key"] in said]
+    assert [item["key"] for item in was] == said
+    changed = rebuilt(lambda r: r["ops"][7].update(tOp="4"))
+    text, code = replay(shop, lambda config: {"config": changed(config), "warnings": said}, ONE, tool.Writing("правила", tmp_path / "old.jsonl"))
+    assert code == 0 and "принятие" not in text, text
+    card = stored(shop)
+    assert card.revision == issued.revision + 1 and card.inputs[FORM_WARNINGS_KEY] == said
+    assert [line for line in card.document["warnings"] if line in said] == said
+    assert [item for item in card.document["accepted_warnings"] if item["key"] in said] == was
+
+    # A card issued before the check: the replay names the fault and leaves it to the technologist.
+    issue(shop, {**with_form(harness()), WORDING_KEY: 1}, item="КБ2")
+    text, _code = replay(shop, lambda config: {"config": changed(config), "warnings": said[:1]}, tool.Scope.of([], ["100К. КБ2"]))
+    assert "Держать: 1 — 100К. КБ2" in text and f"новое предупреждение формы: {said[0]}" in text, text
+
+
 def test_a_replay_of_a_card_that_waits_for_the_refresh_is_held(shop):
     issue(shop, with_form(harness()))
     change_template(shop, "INS_TUT")
