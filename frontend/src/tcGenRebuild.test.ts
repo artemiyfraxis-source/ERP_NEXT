@@ -327,6 +327,39 @@ describe("одна длина станку (23.12)", () => {
     expect([other.dropped.length, time(other.config)]).toEqual([1, "120"]);
   });
 
+  it("диапазоны двух терминалов с одним верхним числом — одна наладка станка: двух резок больше нет, есть одна; время, введённое к ним, снято, и это сказано", async () => {
+    /** Два терминала стороны А с диапазонами `one` и `two`: пока станок получал их текстом, резок было две. */
+    const pair = (one: string, two: string): RebuildRefs => ({ ...refs, templates: [...refs.templates, { id: "strip1", title: "CUT_WIRE+1strip | Резка с разделкой", category: "Резка" }],
+      op: [...refs.op, { opNumber: "CUT_WIRE+1strip", opName: "Резка с разделкой", tOp: "5", tPrep: "600", tMachine: "5" }],
+      ter: refs.ter.map((record, i) => ({ ...record, fields: { ...record.fields, terStrip: i ? two : one } as Record<string, string> })) });
+    const bom = kit([{ id: "kit-3", kd: "", type: "Терминал", name: "Контакт SYM", art: "SYM-001T-P0.6", qty: 2 }, { id: "kit-4", kd: "", type: "Провод", name: "МГТФ 0,12 красный", art: "МГТФ 0,12 красный", qty: 0.3 }]);
+    const form = (given: RebuildRefs): [GenData, GenState] => {
+      const D = generatorData(refsFromRecords(given), bom as never);
+      let S = complexByHand(switchGenTab(initState(D), "complex"));
+      for (const side of ["A", "A", "B"] as const) S = addEndpoint(S, side);
+      S = { ...S, endpoints: [...S.endpoints.filter((e) => e.side === "A").slice(-2), S.endpoints.filter((e) => e.side === "B").slice(-1)[0]], wires: ["kit-0", "kit-4"].map((compId, idx) => ({ idx, compId, length: 200, qty: 1 })), nextWireIdx: 2, mark: false, markRows: [] };
+      const [a1, a2, b] = S.endpoints.map((e) => e.id);
+      for (const [id, termId, otp] of [[a1, "kit-1", true], [a2, "kit-3", true], [b, "kit-1", false]] as const) S = updateEndpoint(D, S, id, { connId: "kit-2", termId, termAuto: false, method: "crimp", otp });
+      return [D, ([[a1, 0, 1], [a2, 1, 1], [b, 0, 1], [b, 1, 2]] as const).reduce((state, [id, idx, pin]) => assignPinJoined(D, state, id, idx, 0, pin), S)];
+    };
+    const cuts = (config: Row) => (config.ops as Row[]).filter((op) => /^cutWire/.test(String(op.type))).map((op) => [op.opKey, (op.strip as Row).lenA, op.tPrep, op.tOp, (op.wires as Row[]).length]);
+    // Разные числа в базе — разные наладки, резок две: столько же давали два текста диапазонов. Время к обеим введено руками.
+    const [D, S] = form(pair("1,70", "1,80")), specs = makeGen(D, S).getActiveOps().filter((op) => op.type === "cutWireStrip");
+    expect(specs.map((op) => op.opKey)).toEqual(["cutWire", "cutWire1"]);
+    const typed = Object.fromEntries(specs.map((spec, i) => [spec.opKey, { tmpl: "strip1", tPrep: String(700 + i), tOp: "9", tMachine: "9", fp: timeFingerprint(spec, S.endpoints) } as never])), T: GenState = { ...S, times: typed };
+    const issued = card({ ...formConfig(D, T)!, gen_state: genSnapshot(D.components, T, {}, {}) });
+    expect(cuts(issued.document!.build_config as Row)).toEqual([["cutWire", "1,70", "700", "9", 1], ["cutWire1", "1,80", "701", "9", 1]]);
+
+    library = pair("1,30 - 1,80", "1,50 - 1,80");
+    const result = replay(issued, bom, library);
+    expect([result.error, cuts(result.config!)]).toEqual(["", [["cutWire", "1,80", "600", "5", 2]]]);
+    expect((result.config!.ops as Row[]).length).toBe((issued.document!.build_config as { ops: Row[] }).ops.length - 1);
+    expect(result.dropped).toEqual([expect.stringMatching(/^«Резка с разделкой .+»: изменились разъём, терминал или число — введённое время снято$/), "«cutWire1»: операции больше нет — введённое время снято"]);
+    // Форма делает то же и говорит об этом над списком операций.
+    const sent = await formSends(issued, bom, async () => { expect(screen.getByText(/изменились разъём, терминал или число — время взято из БД\.ОП, введённое снято.*операции больше нет в сборке — введённое время снято/)).toBeInTheDocument(); });
+    expect(cuts(sent)).toEqual(cuts(result.config!));
+  });
+
   it("строк терминала на разные сечения несколько, и сечение провода не называет ни одной: пересборка карту не трогает и говорит почему; нашлась строка — собирает по ней", () => {
     const D = generatorData(refsFromRecords(base("2,5")), kit() as never), S = crimped(D, { otp: true }), wire = String(D.components[0].art);
     const withForm = card({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) });

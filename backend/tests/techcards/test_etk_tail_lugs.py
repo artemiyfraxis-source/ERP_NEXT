@@ -101,6 +101,25 @@ def test_lugs_of_two_lengths_are_two_strips_and_each_sheet_says_whose_ends_they_
     assert op_by_key(document, "stripLugL")["connector"] == "свободные концы под кабельные наконечники"
 
 
+def test_the_split_counts_the_setup_for_each_strip_and_the_work_as_before():
+    """What the sheets count today: the generator gives the second strip the card and the time of the first (typed or of the reference), so
+    a batch of 5 with 5 ends of 8 s and a setup of 600 s is 3,33 + 10 min as one strip and 1,33 + 2 + 2 × 10 min as two — the work is the
+    same, the setup is counted twice (the stripper is set to two lengths)."""
+    from app.workflows.techcards_rebuild import sheet
+
+    def minutes(recipe: dict[str, Any]) -> list[tuple[str, str]]:
+        for op in recipe["ops"]:
+            if str(op["opKey"]).startswith("stripLugF"):
+                op.update(tPrep="600", tOp="8", tMachine="")
+        rows = sheet(build_etk(recipe, CARDS)).ops
+        return [(f"{row.minutes:.2f}", f"{row.setup:g}") for row, op in zip(rows, recipe["ops"], strict=True) if str(op["opKey"]).startswith("stripLugF")]
+
+    one = config()
+    one["ops"][1].update(tutCount=5, strip={"a": False, "lenA": "", "b": True, "lenB": "8 / 10"})
+    assert minutes(one) == [("3.33", "10")]
+    assert minutes(two_lengths()) == [("1.33", "10"), ("2.00", "10")]
+
+
 def test_a_third_length_is_known_too_and_a_foreign_key_is_not():
     third = two_lengths()
     third["ops"][2]["opKey"] = "stripLugF3"
