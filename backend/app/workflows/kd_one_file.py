@@ -247,7 +247,7 @@ def _missing_page(title: str, missing: list[Placed]) -> bytes:
             pdf.set_text_color(0, 0, 0)
         pdf.ln(3)
     pdf.ln(2)
-    line("Каждый из них открывается отдельно: карточка проекта → «Где сейчас» → файлы КД этой КБ.", 10)
+    line("Каждый из них — в карточке проекта: «Где сейчас» → файлы КД этой КБ.", 10)
     return bytes(pdf.output())
 
 
