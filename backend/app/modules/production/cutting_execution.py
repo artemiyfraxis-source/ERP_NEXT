@@ -15,7 +15,7 @@ from .cutting_infrastructure import CuttingActionRow, CuttingOutputRow, CuttingW
 from .domain import ProductionStatus, ProductionValidationError
 from .downtime import Downtime, DowntimeReason
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
-from .execution import SessionCommand, SubmitWorkCommand, _card_versions, _log, end_own_downtime, operation_quantity, record_work_output
+from .execution import SessionCommand, SubmitWorkCommand, _card_versions, _log, closing_boxes, end_own_downtime, operation_quantity, record_work_output
 from .cutting_batch import good_allowed, units_ready
 from .traceability import MaterialInput, WorkSession, WorkStatus
 from .worklog import WorkEvent
@@ -111,7 +111,7 @@ def _materials(task, values, uow):
     return materials
 
 
-def _submit(group, members, work, session, payload, actor, worker, now, key, uow, *, fill_lines=True):
+def _submit(group, members, work, session, payload, actor, worker, now, key, uow, closing, *, fill_lines=True):
     if session.status is not WorkStatus.ACTIVE:
         raise ProductionValidationError("Сначала закончите простой группы")
     rows = payload["rows"]
@@ -151,6 +151,7 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
             idempotency_key=f"cut:{digest([key, str(member.id)])}")
         _, box, output, _ = record_work_output(command, uow, session, task, op,
             materials=_materials(task, row.get("materials", []), uow), close_session=False, running=seconds)
+        box = closing[task.id](box)   # резка — последняя операция КБ: место в очереди ОТК занято решённым сразу
         uow.session.flush()
         uow.session.add(CuttingOutputRow(output_id=output.id, session_id=session.id,
                                         member_id=member.id, action_key=key))
@@ -207,7 +208,7 @@ def line_floor(per_unit, target, posted):
     return min(per_unit * target, posted * per_unit)
 
 
-def _line(group, members, work, session, payload, actor, worker, now, key, uow):
+def _line(group, members, work, session, payload, actor, worker, now, key, uow, closing):
     """«Готово» / «Вернуть» on one line of a combined group: adds `quantity` pieces to the line, capped at its plan and
     never below 0 nor below what the КБ already handed in (good + defects, `line_floor`). The КБ's whole units the lines
     now cover (min over its lines of ⌊done ÷ per_unit⌋) that are not yet posted go through `_submit` as good output of
@@ -251,7 +252,7 @@ def _line(group, members, work, session, payload, actor, worker, now, key, uow):
         return []
     return _submit(group, members, work, session, {"rows": [{
         "member_id": str(member.id), "good_quantity": str(ready - posted), "defect_quantity": "0"}]},
-        actor, worker, now, key, uow, fill_lines=False)
+        actor, worker, now, key, uow, closing, fill_lines=False)
 
 
 def _downtime(group, members, work, session, action, payload, actor, worker, now, key, uow):
@@ -349,7 +350,7 @@ def _downtime_before_start(group, members, action, payload, actor, worker, now, 
         _downtime_event(uow, "production.downtime_ended", closed, actor, now)
 
 
-def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, current_cards=None):
+def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, current_cards=None, close_full_boxes=None):
     with uow:
         initial = uow.cutting.get(group_id)
         if initial is None:
@@ -376,6 +377,8 @@ def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, cu
             if any(member.task_id not in (current_cards or {}) or current_cards[member.task_id][1] !=
                    member.row_snapshot.get("validated_card_version") for member, _, _ in members):
                 raise ConcurrentProductionUpdate("ЭТК группы изменилась — требуется повторная проверка группы резки")
+        # До записей: правило замера КСВН — из ЭТК, а её читает другая база (`execution.closing_boxes`).
+        closing = {task.id: closing_boxes(close_full_boxes, task, now, uow) for _, task, _ in members} if action in ("submit", "line") else {}
         entry = CuttingActionRow(key=key, group_id=group.id, operator_id=worker.id, fingerprint=fingerprint, result={})
         uow.session.add(entry)
         uow.session.flush()
@@ -391,9 +394,9 @@ def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, cu
             elif session is None or session.operator_id != worker.id:
                 raise ProductionValidationError("Группа не начата этим исполнителем")
             elif action == "submit":
-                outputs = _submit(group, members, work, session, payload, actor, worker, now, key, uow)
+                outputs = _submit(group, members, work, session, payload, actor, worker, now, key, uow, closing)
             elif action == "line":
-                outputs = _line(group, members, work, session, payload, actor, worker, now, key, uow)
+                outputs = _line(group, members, work, session, payload, actor, worker, now, key, uow, closing)
             else:
                 _downtime(group, members, work, session, action, payload, actor, worker, now, key, uow)
         group.version += 1

@@ -169,6 +169,8 @@ class InspectBoxCommand:
     rejected_serial_ids: tuple[UUID, ...] = ()
     # Номер брака коробки, решённой по изделиям, — номер «Б-N» списанного изделия, а не новый.
     defect_number: str | None = None
+    # Чем закрыта коробка, если не решением ОТК («закрыта сдачей»), — в журнал приёмки; "" — решением.
+    note: str = ""
     # Проверка годных при приёмке коробки партией (в транзакции, после выбора номеров): исключение — отказ всей
     # приёмки. Сюда приходит запрет принимать сборку без годного замера КСВН, которого требует ЭТК
     # (`workflows/otk_sample.box_vswr_guard`): самому модулю ЭТК не видна.
@@ -661,6 +663,7 @@ def inspect_box_in_transaction(command: InspectBoxCommand, uow: QualityUnitOfWor
         "defect_number": defect_number,
         "instrument_ids": [str(value) for value in command.instrument_ids],
         **({"by_items": True} if by_items else {}),
+        **({"note": command.note} if command.note else {}),
         **({"after_rework": True} if returned else {}),
     }, uow)
     if not by_items:

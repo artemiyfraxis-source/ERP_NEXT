@@ -1980,10 +1980,12 @@ def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: A
 # Подтверждения мастером нет (владелец, 13.10.2026: «ОТК подтверждает и все»): маршрута /confirm больше нет,
 # «Вернуть…» — действие очереди ОТК, по правке «ОТК».
 @router.post("/boxes/{box_id}/return")
-def return_execution_box(box_id: UUID, payload: ReturnBoxPayload, principal: Annotated[Principal, Depends(production_quality_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)]) -> dict:
+def return_execution_box(box_id: UUID, payload: ReturnBoxPayload, principal: Annotated[Principal, Depends(production_quality_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)]) -> dict:
+    from app.workflows.otk_sample import etk_unread_why
+
     box = _execution(lambda: return_box(ReturnBoxCommand(
         box_id=box_id, expected_version=payload.version, actor=principal.actor,
-        now=now, reason=payload.reason,
+        now=now, reason=payload.reason, etk_unread=etk_unread_why(techcards_factory),
     ), uow_factory()))
     return {"box": _box_result(box)}
 
@@ -2063,11 +2065,15 @@ def cancel_rework_output(
     principal: Annotated[Principal, Depends(production_edit_principal)],
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
     """«Отменить сдачу после доработки…» (PB-2a-B2 п. 1): сдача по ошибке уходит с коробкой, штуки — снова «осталось
     доработать». Мастер (правка производства), причина обязательна, в журнал действий."""
+    from app.workflows.otk_sample import etk_unread_why
+
     defect, box, output = _execution(lambda: cancel_rework_hand_in(CancelReworkCommand(
         output_id=output_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor, now=now,
+        etk_unread=etk_unread_why(techcards_factory),
     ), uow_factory()))
     return {"defect": _defect_result(defect),
             "warnings": [f"Сдача после доработки {_number(output.good_quantity)} шт по браку {defect.number} отменена, "

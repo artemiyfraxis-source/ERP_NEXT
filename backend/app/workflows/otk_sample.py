@@ -448,10 +448,10 @@ MEASURE_AFTER_REWORK = ("пока изделие в браке коробки и
                         "доработки» → замер на стенде ВАЦ → приёмка коробки ОТК (паспорт без замера не выдаётся)")
 
 
-def full_box_closer(techcards_factory) -> Callable[[Any, Any], Callable[[datetime], object] | None]:
+def full_box_closer(techcards_factory) -> Callable[[Any, Any], Callable[[datetime, str], object] | None]:
     """`execution.BoxCloser`: место в очереди ОТК появляется — коробки, чьи изделия уже решены, закрываются
     (`qc_items.full_box_closing`). ЭТК читается, только когда такие изделия есть; не прочитана — принятое в коробку не идёт."""
-    def prepare(uow, task) -> Callable[[datetime], object] | None:
+    def prepare(uow, task) -> Callable[[datetime, str], object] | None:
         def rule() -> VswrRule:
             read = read_task_etk(techcards_factory, task)
             return read.rule(lambda: bool(list(uow.vswr.outcomes(task_id=task.id))))
@@ -459,6 +459,30 @@ def full_box_closer(techcards_factory) -> Callable[[Any, Any], Callable[[datetim
         return full_box_closing(uow, task, rule)
 
     return prepare
+
+
+def etk_unread_why(techcards_factory) -> Callable[[Any], str]:
+    """`execution.EtkUnread`: вид причины, по которой ЭТК задания не прочиталась; "" — прочиталась."""
+    return lambda task: read.kind if (read := read_task_etk(techcards_factory, task)).unread else ""
+
+
+CLOSED_BY_MEASUREMENT = "закрыта замером КСВН"
+
+
+def close_measured_boxes(uow_factory, techcards_factory, task_id: UUID, now: datetime) -> int:
+    """Записан годный замер — у принятых раньше изделий задания он мог быть последним, чего не хватало: полные коробки закрываются
+    сейчас. Своей транзакцией и только из воркера: запись замера держит строку задания, а здесь первым берётся замок ПРОЕКТА
+    (`production.lock`), потом строка. Нет решённых изделий без закрытой коробки — без замков. Повтор ничего не меняет."""
+    with uow_factory() as uow:
+        if not uow.qc_reviews.items_in_progress(task_id):
+            return 0
+        uow.production.lock(task_id)
+        close = full_box_closer(techcards_factory)(uow, uow.production.get(task_id))
+        if close is None:
+            return 0
+        closed = close(now, CLOSED_BY_MEASUREMENT)
+        uow.commit()
+        return len(closed)
 
 
 def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit]], None]:

@@ -6,8 +6,9 @@ from collections import Counter
 from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import combinations_with_replacement
+import sys
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -19,13 +20,14 @@ from app.modules.production.execution import (
     CancelReworkCommand, CorrectBoxCommand, ManualOutputCommand, ReturnBoxCommand, ReworkHandInCommand, cancel_rework_hand_in, correct_box,
     hand_in_rework, record_manual_output, return_box,
 )
-from app.modules.production.infrastructure import ProductionBoxRow, ProductionOutputRow
+from app.modules.production.infrastructure import ProductionBoxRow, ProductionInstrumentRow, ProductionOutputRow
 from app.modules.production.qc_items import (
     NO_VSWR, AcceptBatchCommand, DecideItemCommand, DisposeItemCommand, RecordCheckCommand, ReviewCheck, ReviewDefect, ReviewState,
     VswrRule, accept_batch, batch_candidates, decide_item, dispose_item, final_boxes, full_box_closing, latest_reviews, record_check,
-    rework_done, task_queue,
+    rework_done, task_queue, vswr_witnesses,
 )
 from app.modules.production.traceability import BoxStatus, DefectDisposition, SerialStatus
+from app.modules.production.vswr import VswrMeasurement, VswrVerdict
 from tests.factories import Actor
 from tests.production.test_api import production_api  # noqa: F401 — фикстура
 from tests.production.test_qc_dimensions import _operations
@@ -33,15 +35,17 @@ from tests.production.test_qc_items import COAX, QUALITY, _as
 from tests.production.test_rework_cancel_and_scrap import _cancel, _defect
 from tests.production.test_stage_after_defects import _decide, _rework, _work
 from tests.production.test_walk_execution_facts import _as_master, _as_operator, _chain, _tasks
-from tests.workflows.test_coax_vswr_api import NORM, _launch
+from tests.workflows.test_coax_vswr_api import NORM, _instrument, _launch
 from tests.workflows.test_qc_plan_api import _coax_card
 
+RULE = NO_VSWR   # правило замера КСВН у команд перебора; обход «с КСВН» ставит «каждое изделие» (`OWN`)
+OWN = VswrRule(witness=lambda serial: serial.position, planned=lambda serial: serial.position)
 CHECK = ReviewCheck(position=1, kind="visual", title="Внешний осмотр", criterion="", source="", tools="", required=True)
 
 
 def _etk_task(client, operator_id, key, quantity, vswr):
-    """Задание по ЭТК с операцией (её читает правило замера КСВН); `vswr` — «КСВН каждое» или без контроля КСВН."""
-    config = {"coax": {**COAX["coax"], "vswrControl": {"mode": "all" if vswr else "none"}}}
+    """Задание по ЭТК с операцией (её читает правило замера КСВН); `vswr` — «КСВН каждое», контроль словарём или без КСВН."""
+    config = {"coax": {**COAX["coax"], "vswrControl": vswr if isinstance(vswr, dict) else {"mode": "all" if vswr else "none"}}}
     _as_master()
     task = _launch(client, _coax_card(operations=_operations([("Длина отрезка", "500 ± 5 мм")])[-1:], norm=NORM, config=config), key=key, quantity=quantity)
     for operation in task["operations"]:
@@ -103,7 +107,7 @@ def _facts(uow, task_id):
 
 def _press(uow, task_id, accept, waiting, actor, now):
     """«Принять партию»: `accept` — «Годен», `waiting` ждут замера КСВН (правило требует его только у них)."""
-    rule = VswrRule(*[lambda serial: serial.position if serial.id in waiting else None] * 2)
+    rule = VswrRule(*[lambda serial: serial.position if serial.id in waiting else None] * 2) if RULE is NO_VSWR else RULE
     return accept_batch(AcceptBatchCommand(
         task_id=task_id, expected_version=uow.production.get(task_id).version, sifted=(), checklist_of=lambda _serial: (CHECK,),
         etk_revision=None, actor=actor, now=now, waiting=frozenset(waiting), vswr=rule), uow)
@@ -114,11 +118,11 @@ def _check(uow, serial_id, actor, now):
     return record_check(RecordCheckCommand(serial_id, 1, "ok", "", None, latest.version if latest else 0, (CHECK,), None, actor, now), uow)
 
 
-def _decide_item(uow, serial_id, decision, actor, now):
+def _decide_item(uow, serial_id, decision, actor, now, rule=None):
     latest = latest_reviews(uow.qc_reviews.for_serial(serial_id)).get(serial_id)
     defects = () if decision == "accept" else (ReviewDefect(1, None, "Обрыв", None, "конец А"),)
     return decide_item(DecideItemCommand(serial_id, decision, latest.version if latest else 0, (CHECK,), None, actor, now,
-                                         defects=defects, vswr=NO_VSWR), uow)
+                                         defects=defects, vswr=rule or RULE), uow)
 
 
 def _reach(uow, task_id, states, by_press, actor, now):
@@ -155,12 +159,12 @@ def _back(uow, serial_id):
 def _reject(uow, serial_id):
     latest = latest_reviews(uow.qc_reviews.for_serial(serial_id)).get(serial_id)
     decide_item(DecideItemCommand(serial_id, "reject", latest.version if latest is not None and latest.state is ReviewState.OPEN else 0, (CHECK,), None,
-                                  ACTOR, NOW, defects=(MINOR,), vswr=NO_VSWR), uow)
+                                  ACTOR, NOW, defects=(MINOR,), vswr=RULE), uow)
 
 
 def _dispose(uow, serial_id, how):
     latest = latest_reviews(uow.qc_reviews.for_serial(serial_id))[serial_id]
-    dispose_item(DisposeItemCommand(serial_id, how, "Акт 1", latest.version, ACTOR, NOW, vswr=NO_VSWR), uow)
+    dispose_item(DisposeItemCommand(serial_id, how, "Акт 1", latest.version, ACTOR, NOW, vswr=RULE), uow)
 
 
 MINOR = ReviewDefect(1, "4.1.1", "Царапина", "Малозначительный", "конец А")
@@ -301,7 +305,7 @@ REFUSED = (ProductionValidationError, ConcurrentProductionUpdate, ResourceConfli
 
 
 def _closer(uow, task):
-    return full_box_closing(uow, task, lambda: NO_VSWR)
+    return full_box_closing(uow, task, lambda: RULE)
 
 
 def _steps(uow, task_id, fitter):
@@ -323,6 +327,8 @@ def _steps(uow, task_id, fitter):
                 found.append((f"{name} {how.value}", lambda i=item.id, how=how: _dispose(uow, i, how)))
         elif item.status is SerialStatus.REWORK:
             found.append((f"{name} вернулось", lambda i=item.id: _back(uow, i)))
+        if RULE is not NO_VSWR:
+            found += _measure_steps(uow, task_id, item, review, item.id in waiting)
     boxes = {box.id: box for box in uow.boxes.list(task_id=task_id, limit=100)}
     records = {row.id: row for row in uow.defects.for_tasks([task_id])}
     task = uow.production.get(task_id)
@@ -347,6 +353,43 @@ def _steps(uow, task_id, fitter):
     return found
 
 
+def _held(uow, task_id):
+    """Принятые без годного замера, которого требует правило (по решению до 09.12.2026): в коробку не идут, пока их не измерят."""
+    facts = _facts(uow, task_id)
+    found = vswr_witnesses(facts.serials, uow.qc_reviews.for_task(task_id), uow.vswr.outcomes(task_id=task_id), RULE.planned)
+    return {serial_id for serial_id, witness in found.items() if witness is not None and not witness.passes
+            and facts.latest.get(serial_id) is not None and facts.latest[serial_id].accepted_outcome}
+
+
+def _record(uow, serial_id, verdict):
+    """Замер изделия, как его пишет стенд; потом — то, что делает воркер по сообщению о годном замере."""
+    instrument = uow.session.scalar(select(ProductionInstrumentRow.id))
+    attempt = uow.vswr.next_attempt(serial_id)
+    uow.vswr.add(VswrMeasurement(
+        id=uuid4(), serial_id=serial_id, attempt=attempt, instrument_id=instrument, band_from_mhz=Decimal(10), band_to_mhz=Decimal(3000),
+        max_vswr=Decimal("1.1") if verdict is VswrVerdict.PASS else Decimal("1.9"), max_vswr_mhz=Decimal(1000), norm={}, norm_vswr_max=Decimal("1.35"), verdict=verdict, verdict_manual=False,
+        verdict_reason="", inspector_id=ACTOR.id, inspector_name=ACTOR.name, measured_at=NOW + timedelta(seconds=attempt), file_name="x.csv",
+        points=2, remeasure_reason="перемер" if attempt > 1 else None), b"x")
+    uow.session.flush()
+    serial = uow.qc_reviews.serial(serial_id)
+    if verdict is VswrVerdict.PASS and (close := _closer(uow, uow.production.get(serial.task_id))) is not None:
+        close(NOW, "закрыта замером КСВН")
+
+
+def _measure_steps(uow, task_id, item, review, waiting):
+    """Мерят ждущее и брак без решения; принятое — только если его замера не хватает (поздний замер). И само такое изделие:
+    принято по правилу до 09.12.2026, без замера."""
+    found = []
+    undecided = review is not None and review.state is ReviewState.REJECTED and review.disposition is None
+    if waiting or undecided or item.id in _held(uow, task_id):
+        for verdict in (VswrVerdict.PASS, VswrVerdict.FAIL):
+            found.append((f"{item.position} замер {verdict.value}", lambda i=item.id, v=verdict: _record(uow, i, v)))
+    if waiting and not uow.vswr.outcomes(serial_ids=[item.id]):
+        old = VswrRule(planned=RULE.planned)
+        found.append((f"{item.position} принято без замера", lambda i=item.id: (_check(uow, i, ACTOR, NOW), _decide_item(uow, i, "accept", ACTOR, NOW, old))))
+    return found
+
+
 def _state(uow, task_id):
     """Чем состояние задания отличается от другого: изделия (решение, место, коробка закрыта, приняты с ждущими) и коробки."""
     facts = _facts(uow, task_id)
@@ -356,17 +399,19 @@ def _state(uow, task_id):
     items = tuple((item.status, review and (review.state, review.disposition, order.get(review.box_id), (item.id, review.attempt) in held),
                    order.get(item.current_box_id)) for item in facts.serials for review in [facts.latest.get(item.id)])
     reworked = {output.output_box_id for output in uow.outputs.active_for_tasks((task_id,)) if output.rework_of_defect_id}
-    return items, tuple((box.status, box.quantity, box.id in reworked) for box in boxes)
+    measured = vswr_witnesses(facts.serials, uow.qc_reviews.for_task(task_id), uow.vswr.outcomes(task_id=task_id), OWN.planned) if RULE is OWN else {}
+    return items, tuple((box.status, box.quantity, box.id in reworked) for box in boxes), tuple(
+        (witness.outcome, witness.other_attempt) for _id, witness in sorted(measured.items(), key=lambda pair: pair[1].position))
 
 
 def _sound(uow, task_id, path):
     """После каждого шага: свободное место занято решённым, полная коробка решённых изделий закрыта — если никто не ждёт партии."""
-    facts = _facts(uow, task_id)
+    facts, held = _facts(uow, task_id), _held(uow, task_id) if RULE is not NO_VSWR else set()
     reviews = facts.latest
     placed = Counter(review.box_id for review in reviews.values() if review.box_id is not None)
     free = sum(int(box.available) - placed[box.id] for box in facts.boxes)
     homeless = [item.position for item in facts.serials if item.current_box_id is None and (review := reviews.get(item.id)) is not None
-                and review.final and review.box_id is None]
+                and review.final and review.box_id is None and item.id not in held]
     on_hold = bool(facts.waiting) and bool(uow.qc_reviews.left_others_waiting([item.id for item in facts.serials]))
     if not on_hold:
         assert not (homeless and free > 0), (path, "решено, есть место, а изделие без места", homeless)
@@ -376,10 +421,12 @@ def _sound(uow, task_id, path):
     handed = sum(int(box.quantity) for box in uow.boxes.list(task_id=task_id, limit=100) if box.status is not BoxStatus.RETURNED)
     assert not homeless or on_hold or handed < len(facts.serials), (path, homeless)
     # Всё сдано и решено — открытых коробок нет: тупика «решать нечего, а коробка открыта» не осталось.
-    if handed == len(facts.serials) and all((review := reviews.get(item.id)) is not None and review.final for item in facts.serials):
+    if not held and handed == len(facts.serials) and all((review := reviews.get(item.id)) is not None and review.final for item in facts.serials):
         assert not [box for box in facts.boxes if box.available], (path, "всё решено, коробка открыта")   # пустая (исправлена до 0) — не в счёт
-    for item in facts.serials:   # не решено — не «Принято»
+    # Не решено — не «Принято»; принятое без годного замера места не занимает.
+    for item in facts.serials:
         assert item.status is not SerialStatus.QC_ACCEPTED or reviews[item.id].accepted_outcome, path
+        assert item.id not in held or (item.current_box_id is None and reviews[item.id].box_id is None), (path, "без замера, а в коробке")
 
 
 def _to_the_end(uow, task_id, fitter, path, *, late):
@@ -452,9 +499,12 @@ def test_the_reworked_piece_accepted_before_its_hand_in_is_recorded_again_closes
     assert (inspection.accepted, inspection.rejected, inspection.inspector_id) == (1, 0, ACTOR.id)
 
 
-@pytest.mark.parametrize("layout,depth", [((1, 1), 4), ((2, 1), 3)], ids=["1+1", "2+1"])
-def test_after_every_step_of_any_sequence_a_full_box_of_decided_pieces_is_closed(production_api, layout, depth):  # noqa: F811
+@pytest.mark.parametrize("layout,depth,rule", [((1, 1), 4, NO_VSWR), ((2, 1), 3, NO_VSWR), ((1, 1), 4, OWN)], ids=["1+1", "2+1", "1+1-vswr"])
+def test_after_every_step_of_any_sequence_a_full_box_of_decided_pieces_is_closed(production_api, monkeypatch, layout, depth, rule):  # noqa: F811
     client, operator_id = production_api
+    monkeypatch.setattr(sys.modules[__name__], "RULE", rule)
+    _as(QUALITY)
+    _instrument(client)
     task_id = UUID(_task(client, operator_id, "hold-walk", layout)["id"])
     fitter = Actor(id=operator_id, name="Оператор", department="Производство")
     seen: dict = {}

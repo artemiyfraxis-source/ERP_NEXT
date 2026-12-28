@@ -596,7 +596,7 @@ def _queue(uow, task: ProductionTask) -> TaskQueue:
                       uow.qc_reviews.for_task(task.id))
 
 
-def hand_in_hold(uow, task: ProductionTask, box: ProductionBox) -> str:
+def hand_in_hold(uow, task: ProductionTask, box: ProductionBox, etk_unread: Callable[[ProductionTask], str] | None = None) -> str:
     """Почему сданную коробку последней операции нельзя забрать из очереди ОТК («Отменить сдачу после доработки…», «Вернуть…»);
     "" — можно. Одно правило у каждого действия, убирающего места; звать под замком задания.
     Какие изделия в какой коробке, ERP не знает, а мест в очереди ровно столько, сколько сдано. Забрать место, пока принятые
@@ -617,10 +617,11 @@ def hand_in_hold(uow, task: ProductionTask, box: ProductionBox) -> str:
     steps = [text for count, text in ((waiting, f"решите ждущие изделия в ОТК: {waiting}"),
                                       (undecided, f"решите брак ОТК: {undecided}"),
                                       (len(rework), f"дождитесь изделий с доработки: {len(rework)}")) if count]
-    # Решать и ждать нечего — принятое без годного замера КСВН: замер сам коробку не закрывает (`finalize_task_boxes`).
+    # Решать и ждать нечего — держит правило замера: ЭТК не прочиталась или у принятого нет годного замера КСВН.
     first = "сначала " + ", ".join(steps) if steps else (
-        "коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача; принятому без годного замера КСВН сначала "
-        "нужен замер")
+        (f"ЭТК задания не прочиталась — {why}: откройте техкарту задания и проверьте её; " if (why := etk_unread(task) if etk_unread else "") else "")
+        + "коробку закроет следующее «Годен» ОТК по этому заданию или следующая сдача"
+        + ("" if why else "; принятому без годного замера КСВН сначала нужен замер"))
     if accepted := sum(review.accepted_outcome for review in here):
         return f"ОТК уже принял изделий: {accepted}, а их коробки не закрыты — {first}"
     if checked := sum(review.state is ReviewState.OPEN for review in here):
@@ -633,22 +634,27 @@ def hand_in_hold(uow, task: ProductionTask, box: ProductionBox) -> str:
     return ""
 
 
-def full_box_closing(uow, task: ProductionTask, rule_of: Callable[[], VswrRule]) -> Callable[[datetime], list[UUID]] | None:
-    """Сейчас появится место (сдача, сдача после доработки, исправление возвращённой коробки): окончательно решённые изделия без
-    закрытой коробки займут его сразу, полная коробка закроется (`finalize_task_boxes`) — решать по ним уже нечего, и следующего
-    решения ОТК может не быть. Звать под замком задания ДО записи (ЭТК читает другая база); вернувшееся — после записи коробки, в
-    той же транзакции. None — таких изделий нет, ЭТК не читается. Коробку принимает тот, чьё решение последнее, а не сдавший."""
+def full_box_closing(uow, task: ProductionTask, rule_of: Callable[[], VswrRule]) -> Callable[[datetime, str], list[UUID]] | None:
+    """Появилось место (сдача, сдача после доработки, исправление возвращённой коробки) или недостававший замер: окончательно
+    решённые изделия без закрытой коробки занимают место сразу, полная коробка закрывается (`finalize_task_boxes`) — решать по
+    ним уже нечего, и следующего решения ОТК может не быть. Звать под замком задания ДО записи (ЭТК читает другая база);
+    вернувшееся — после неё, в той же транзакции, со словами для журнала («закрыта сдачей»). None — таких изделий нет, ЭТК не
+    читается. Коробку принимает контролёр, чьё решение по её изделиям последнее, а не тот, кто сдал или мерил."""
     if getattr(uow, "qc_reviews", None) is None or not uow.qc_reviews.items_in_progress(task.id):
         return None
     out = {serial.id for serial in uow.serials.list_for_task(task.id) if serial.current_box_id is None
            and serial.status is not SerialStatus.FINISHED_GOODS}
-    decided = [review for review in latest_reviews(uow.qc_reviews.for_task(task.id)).values()
-               if review.final and review.serial_id in out and review.inspector_id is not None]
-    if not decided:
+    if not any(review.final and review.serial_id in out for review in latest_reviews(uow.qc_reviews.for_task(task.id)).values()):
         return None
-    last = max(decided, key=lambda review: _aware(review.decided_at))
-    inspector, rule = Actor(id=last.inspector_id, name=last.inspector_name, department="ОТК"), rule_of()
-    return lambda now: finalize_task_boxes(uow, task, inspector, now, vswr=rule)
+    rule = rule_of()
+    return lambda now, note: finalize_task_boxes(uow, task, None, now, vswr=rule, note=note)
+
+
+def _box_inspector(items: Sequence[QcReview]) -> Actor:
+    """Кто принял коробку, закрытую не решением ОТК (сдачей, замером): контролёр последнего решения по изделиям ЭТОЙ коробки —
+    как если бы его решение и закрыло её; другие контролёры — в журнале своих изделий."""
+    last = max((item for item in items if item.inspector_id is not None), key=lambda item: (_aware(item.decided_at), item.serial_id))
+    return Actor(id=last.inspector_id, name=last.inspector_name, department="ОТК")
 
 
 def _validated_checklist(checklist: Sequence[ReviewCheck]) -> tuple[ReviewCheck, ...]:
@@ -1337,7 +1343,7 @@ def task_complete(serials: Sequence[SerialUnit], reviews: Sequence[QcReview], qu
     return True
 
 
-def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, *, vswr: VswrRule) -> list[UUID]:
+def finalize_task_boxes(uow, task: ProductionTask, actor: Actor | None, now: datetime, *, vswr: VswrRule, note: str = "") -> list[UUID]:
     """Окончательные решения по изделиям — в коробки ОТК: каждое ещё не привязанное занимает место в первой по сдаче
     коробке; коробка, все места которой заняты решёнными изделиями, принимается ОТК (`inspect_box_in_transaction`) с
     этими номерами — годные и «использовать как есть» годными, списанные браком (решение «Списание» пишется и на
@@ -1346,7 +1352,10 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, 
     `vswr.record_vswr`), «Принято ОТК» без замера не ставится. Возвращает принятые коробки.
 
     Партия принята, а кто-то остался ждать (`left_others_waiting`) — ни одна коробка не закрывается, пока ждут: какие изделия в какой
-    коробке, ERP не знает, и принятые первыми закрыли бы коробку, в которой лежит неизмеренное (координатор 28.12.2026)."""
+    коробке, ERP не знает, и принятые первыми закрыли бы коробку, в которой лежит неизмеренное (координатор 28.12.2026).
+
+    `actor` — чьё решение закрывает; None — закрывает не решение ОТК, а сдача или замер (`note` — чем, в журнал приёмки коробки):
+    принявшим записан `_box_inspector`."""
     boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
     if not boxes:
         return []
@@ -1395,8 +1404,8 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, 
                                 f"({item.defect_number}): {item.defect_description}" for item in scrapped)
         _box, inspection, _serials = inspect_box_in_transaction(InspectBoxCommand(
             box_id=box.id, expected_version=box.version, accepted=len(accepted), rejected=len(scrapped),
-            defect_character=character, defect_description=description, instrument_ids=(), actor=actor, now=now,
-            accepted_serial_ids=accepted, rejected_serial_ids=tuple(item.serial_id for item in scrapped),
+            defect_character=character, defect_description=description, instrument_ids=(),
+            actor=actor or _box_inspector(items), now=now, note=note, accepted_serial_ids=accepted, rejected_serial_ids=tuple(item.serial_id for item in scrapped),
             defect_number=scrapped[0].defect_number if scrapped else None,
         ), uow)
         if scrapped:
