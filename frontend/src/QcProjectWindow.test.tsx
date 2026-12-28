@@ -687,6 +687,10 @@ it.each([
   ["nobody measured", [batchItem(1, GAP), batchItem(2, GAP)], {}, { n: 0, m: 2, closed: false, why: "принимать нечего: 2 шт без годного замера КСВН — измерьте или отсейте" }],
   ["everything blocked", [batchItem(1, { blocked: "«Размеры» — не годно" })], {}, { n: 0, m: 1, closed: true, why: "принимать нечего: «Размеры» — не годно" }],
   ["an unread ETK", [batchItem(1), batchItem(2)], { etk_unread: "ЭТК не прочитана" }, { n: 0, m: 2, closed: false, why: "принять нельзя: ЭТК не прочитана" }],
+  // 28.12.2026: сервер оставляет ждущих замера в партии — это не отказ; ждущее «подтверждения» отсеяно заранее не считается.
+  ["waiting for a measurement", [batchItem(1), batchItem(2, { ...GAP, waits: "Ждёт замера" }), batchItem(3, { blocked: "замер ждёт подтверждения", waits: "Ждёт подтверждения замера" }), batchItem(4, { blocked: "последний замер КСВН негоден" })],
+    { leaves_waiting: true }, { n: 1, m: 4, closed: false, why: "2 шт ждут замера — останутся в партии · 1 шт принять нельзя — отсеяны, причина в окне" }],
+  ["everybody waiting", [batchItem(1, { ...GAP, waits: "Ждёт замера" })], { leaves_waiting: true }, { n: 0, m: 1, closed: false, why: "принимать нечего: 1 шт ждёт замера" }],
   ["an empty list", [], {}, { n: 0, m: 0, closed: true, why: "" }],
   ["an old answer without `vswr_gap`", [{ ...batchItem(1), vswr_gap: undefined }], {}, { n: 1, m: 1, closed: false, why: "" }],
 ])("counts what «Принять партию» will accept: %s", (_name, items, extra, expected) => {
@@ -874,4 +878,18 @@ it("selects the named item again on every new visit, though the inspector has pi
   expect(screen.getByTestId("pane")).toHaveTextContent("изделие s2");
   rerender(<QcProjectWindow {...props} highlightRun={2} />);
   expect(screen.getByTestId("pane")).toHaveTextContent("изделие s1");
+});
+
+it("counts who waits for a measurement in the КБ and in the project, and says it at the item", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card([{ ...items4[0], state: "waiting", state_name: "Ждёт замера", waits: "Ждёт замера" }]));
+  show({ project: { ...project([kb({ to_measure: 1 })]), to_measure: 1 } });
+  expect(await screen.findByText("ждёт замера")).toHaveClass("qcb-tag");
+  expect(within(screen.getByRole("navigation", { name: "КБ проекта" })).getByRole("button")).toHaveTextContent("ждут 2, из них замера 1");
+  expect(screen.getByText(/^Ждут ОТК/)).toHaveTextContent("Ждут ОТК 2, из них замера 1");
+});
+
+it("says nothing about measurements when the server does not count them", async () => {
+  show();
+  await screen.findByRole("table", { name: "Изделия КБ4" });
+  expect(screen.queryByText(/из них замера/)).not.toBeInTheDocument();
 });

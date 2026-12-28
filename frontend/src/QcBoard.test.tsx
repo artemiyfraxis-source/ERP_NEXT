@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { QcBoardView, missedBoxText, type QcScanBox } from "./QcBoard";
 import { productionApi, type VswrTaskListItem } from "./api";
@@ -394,4 +394,16 @@ it("counts pieces on rework even when the box rejects are not read: the filter e
   fireEvent.click(screen.getByRole("tab", { name: /Брак и доработка/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("нет связи");
   expect(screen.getByRole("button", { name: /^На доработке/ })).toHaveTextContent("На доработке 7");
+});
+
+it("shows «Ждут замера» next to «Ждут ОТК» only when somebody waits for a measurement", () => {
+  const measuring: QcProject = { ...calm, key: "832К.", project: "832К.", counts: counts({ items: 18, waiting: 8 }), to_measure: 3 };
+  show({ board: { ...board, groups: [], projects: [measuring, hot] } });
+  const table = screen.getByRole("table", { name: "Проекты в ОТК" });
+  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent).slice(5, 8)).toEqual(["Ждут ОТК", "Ждут замера", "На доработке"]);
+  expect(within(within(table).getByRole("row", { name: "832К." })).getAllByRole("cell")[6]).toHaveTextContent(/^3$/);
+  expect(within(within(table).getByRole("row", { name: "831К." })).getAllByRole("cell")[6]).toHaveTextContent(/^0$/);   // старый ответ без поля
+  cleanup();
+  show({ board: { ...board, groups: [], projects: [hot] } });
+  expect(screen.queryByRole("columnheader", { name: "Ждут замера" })).not.toBeInTheDocument();
 });
