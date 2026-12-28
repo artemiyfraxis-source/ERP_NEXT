@@ -5,6 +5,7 @@ import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
 import { exactSecondsText, minutesText, secondsText } from "./durationText";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
+import { etkStripKind } from "./etkStrip";
 import { countLabel, formatNumber, formatQty, unitLabel } from "./format";
 import { etkConnectorText, etkEndName, etkOperationEndpoint, etkTwinArticles } from "./etkEndpoint";
 import { etkSolderLayoutKnown, etkSolderListOnly } from "./etkFigSolder";
@@ -229,6 +230,9 @@ function stationRows(operation: Row): { rows: EndRow[]; matrix: NumberMatrix | n
   const lengthText = cuts ? etkCutLengthText(obj(operation.fields)) : "";
   const withTolerance = /±|допуск|\(/.test(lengthText);
   const relabel = (item: EtkParam): EtkParam => {
+    // Длина разделки — под своим именем (etkStrip.ts): у кабеля резка снимает оболочку, а не изоляцию жилы.
+    const jacket = item[0] === "Зачистка" && etkStripKind(operation) !== "wire" && !etkCrimpEnds(obj(operation.fields)).some((entry) => entry.strip?.trim());
+    if (jacket) return ["Разделка оболочки", item[1], item[2]];
     const label = LABELS[item[0]] ?? item[0];
     return label === "Длина реза" && lengthText && !item[2]?.length ? [label, lengthText] : [label, item[1], item[2]];
   };
@@ -495,11 +499,13 @@ export function etkStepTolerance(text: string): { tolerance: string; bench: stri
 }
 
 /** Величины, которые проверка измеряет (etkCheckRows QUANTITIES). */
-const MEASURED_WHAT = /^(?:Длина реза|Длина отрезка|Длина и положение|Зачистка|Лужение|Высота обжима|Отрыв)/;
+const MEASURED_WHAT = /^(?:Длина реза|Длина отрезка|Длина и положение|Зачистка|Лужение|Высота обжима|Отрыв|Снятие оболочки кон|(?:Оболочка|Оплётка|Диэлектрик) \(L)/;
 
 /** Норма строки проверки как её видят у станка: измеряемая — как есть; ссылка — по-цеховому; величину проверяют, а числа в
  *  карте нет — пробел технолога («нет в карте»); «не задано» — предупреждение. */
 export function etkCheckNorm(row: EtkCheckRow): { text: string; gap: boolean; warn: boolean } {
+  // Шаг-повтор: пробелы названы поимённо (`gaps`) рядом с числами.
+  if (row.gaps?.length) return { text: row.norm, gap: false, warn: false };
   let norm = row.measured ? row.norm : etkBenchText(row.norm);
   // Усилие отрыва — минимум: одно голое число с «Н» читается «≥ N Н», как в «Числах этого изделия» (диапазон и «не менее» — как есть).
   if (/^Отрыв/.test(row.what) && /^\d+(?:[.,]\d+)?\s*Н$/.test(norm.trim())) norm = `≥ ${norm.trim()}`;
