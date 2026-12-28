@@ -43,7 +43,9 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.plan import normalize_project_number
 from app.workflows.kb_history import KbHistory, kb_history
-from app.workflows.partner_questions import Guard, QuestionMark, asked_about, close_left, compare_questions, sync_questions
+from app.workflows.partner_questions import (
+    Guard, QuestionMark, asked_about, breakdown, close_left, compare_questions, sync_questions,
+)
 from app.workflows.run_journal import record_run_changes
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
@@ -600,7 +602,7 @@ def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kits
     if sessions is None:
         return []
     kitsets = {kitset.project: kitset for kitset in ours}
-    found, new, projects = [], 0, 0
+    found, asked, projects = [], [], 0
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         marks = uow.partner_questions.marks() if inspect(uow.session.connection()).has_table(PartnerQuestionRow.__tablename__) else {}
         for entry in report.entries:
@@ -611,7 +613,8 @@ def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kits
                 mine = marks.get(project_key(kitset.project), ())
                 held = asked_about(uow, kitset, _merged(project, kitset, _guard(uow, kitset, mine), now).held)
                 fresh = compare_questions(held, mine)[1]
-                new, projects = new + len(fresh), projects + bool(fresh)
+                asked += fresh
+                projects += bool(fresh)
                 held = compare_questions(held, [mark for mark in mine if mark.decision is not None])[1]
             elif entry.status == PARTNER_ONLY and project.invoiced_at is not None:
                 held = _held_by_history(uow, project)[0]
@@ -619,7 +622,7 @@ def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kits
                 continue
             if held:
                 found.append(f"{entry.ours or entry.partner} — {_held_text(held)}")
-    return [f"Вопросов встанет: {new} по {projects} проектам",
+    return [f"Вопросов встанет: {len(asked)} по {projects} проектам", f"  {breakdown(asked)}",
             *([f"{NOT_APPLIED}, проектов {len(found)}:", *(f"  {text}" for text in found)] if found else [])]
 
 

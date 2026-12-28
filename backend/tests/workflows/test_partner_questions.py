@@ -327,21 +327,70 @@ def test_another_quantity_is_asked_about_though_no_partner_value_is_stored(sessi
     assert (row.per_unit, row.src_per) == (2, 2)
 
 
-def test_scrap_and_type_alone_are_a_question_and_are_shown_as_they_would_be_written(sessions):
+def _again(sessions, theirs, version, minute):
+    _poll(sessions, {"generated_at": None, "projects": [_project(PROJECT, version, [{**_kb("КБ1", *theirs), "name": "Жгут"}])]}, minute)
+    return _open(sessions)
+
+
+def test_scrap_alone_asks_nobody_keeps_ours_and_notes_his(sessions):
+    """23.12.2026: the partner set 3 % on every КБ of a calc-era project that is made and shipped."""
+    ours = tuple(KitComponent(art, "Соед", per_unit=D(1), scrap_pct=D(0)) for art in ("A", "B"))
+    _version, items = _one_kb(sessions, ours, [_his_row("A", 1, scrap=3), _his_row("B", 1, scrap=3)])
+    assert items == {} and _rows(sessions) == [] and _events(sessions, pp.SKIPPED_EVENT) == [] and _events(sessions) == []
+    card = _state(sessions)[0][PROJECT]
+    assert [(row.per_unit, row.scrap_pct, row.src_scrap, row.src_per) for row in card.assembly("КБ1").components] == [(1, 0, 3, None)] * 2
+    _again(sessions, [_his_row("A", 1, scrap=3), _his_row("B", 1, scrap=3)], "v1", 5)
+    assert _state(sessions)[0][PROJECT] == card  # noted once
+
+    # Another reason to ask: the window shows his «% брака» too, and accepting writes it with the rest.
+    version, items = _again(sessions, [_his_row("A", 1, scrap=3), _his_row("B", 2, scrap=3)], "v2", 10)
+    assert [(row["art"], row["after"], row["scrap"]) for row in items["changed", "КБ1"]["rows"]] == [
+        ("A", "1", {"before": "0", "after": "3"}), ("B", "2", {"before": "0", "after": "3"})]
+    # It moves while the question is open: the same question, and accepting writes what he sends now.
+    version, again = _again(sessions, [_his_row("A", 1, scrap=4), _his_row("B", 2, scrap=3)], "v3", 15)
+    assert again["changed", "КБ1"]["id"] == items["changed", "КБ1"]["id"] and len(_rows(sessions)) == 1
+    _decide(sessions, again["changed", "КБ1"], True, version)
+    assert [(row.per_unit, row.scrap_pct) for row in _state(sessions)[0][PROJECT].assembly("КБ1").components] == [(1, 4), (2, 3)]
+
+
+def test_scrap_asks_only_when_it_counts():
+    """`SCRAP_APPLIED` on — «% брака» changes what is bought and issued: a difference in it is then a question. Turn both."""
+    from app.modules.techcards import kitsets, partner_feed
+
+    assert partner_feed.SCRAP_ASKS == kitsets.SCRAP_APPLIED
+
+
+@pytest.mark.parametrize("typed", [7, 0])
+def test_a_number_a_person_typed_is_an_answer_until_he_sends_another(sessions, typed):
+    ours = KitComponent("A", "Соед", per_unit=D(typed), src_per=D(2), scrap_pct=D(0), src_scrap=D(0))
+    rest = KitComponent("B", "Соед", per_unit=D(1), src_per=D(1), scrap_pct=D(0), src_scrap=D(0))
+    _version, items = _one_kb(sessions, (ours, rest), [_his_row("A", 2), _his_row("B", 1)])
+    assert items == {} and _rows(sessions) == []
+    _version, items = _again(sessions, [_his_row("A", 2), _his_row("B", 1)], "v2", 5)
+    assert items == {}
+    version, items = _again(sessions, [_his_row("A", 3), _his_row("B", 1)], "v3", 10)
+    assert [(row["art"], row["before"], row["after"]) for row in items["changed", "КБ1"]["rows"]] == [("A", str(typed), "3")]
+    _decide(sessions, items["changed", "КБ1"], False, version)
+    _version, items = _again(sessions, [_his_row("A", 3), _his_row("B", 1)], "v4", 15)
+    assert items == {} and _state(sessions)[0][PROJECT].assembly("КБ1").components[0] == ours
+
+
+def test_a_row_with_a_typed_number_he_drops_is_asked_about(sessions):
+    ours = (KitComponent("A", "Соед", per_unit=D(7), src_per=D(2)), KitComponent("B", "Соед", per_unit=D(1), src_per=D(1)))
+    _version, items = _one_kb(sessions, ours, [_his_row("B", 1)])
+    assert [(row["art"], row["change"]) for row in items["changed", "КБ1"]["rows"]] == [("A", "removed")]
+
+
+def test_another_type_is_a_question_and_a_row_in_no_kit_is_not(sessions):
     version, items = _one_kb(sessions, (
-        KitComponent("A", "Соед", per_unit=D(1), scrap_pct=D(0)), KitComponent("B", "Соед", per_unit=D(1), scrap_pct=D(3)),
-        KitComponent("C", "Соед", per_unit=D(0), scrap_pct=D(0)),
-    ), [_his_row("A", 1, scrap=3), _his_row("B", 1, scrap=3, type="Провод"), _his_row("C", 0, scrap=9)])
+        KitComponent("B", "Соед", per_unit=D(1), scrap_pct=D(3)), KitComponent("C", "Соед", per_unit=D(0), scrap_pct=D(0)),
+    ), [_his_row("B", 1, scrap=3, type="Провод"), _his_row("C", 0, scrap=9, type="Провод")])
     item = items["changed", "КБ1"]
-    assert [(row["art"], row["scrap"], row["type"]) for row in item["rows"]] == [
-        ("A", {"before": "0", "after": "3"}, {"before": "Соед", "after": "Соед"}),
-        ("B", {"before": "3", "after": "3"}, {"before": "Соед", "after": "Провод"})]  # C is in no kit on either side
-    assert item["same"] == 0
+    assert [(row["art"], row["type"]) for row in item["rows"]] == [("B", {"before": "Соед", "after": "Провод"})] and item["same"] == 0
     [event] = _events(sessions, pp.SKIPPED_EVENT)
-    assert event["summary"] == "КБ1 A % брака: 0 → 3; КБ1 B тип: Соед → Провод"
+    assert event["summary"] == "КБ1 B тип: Соед → Провод"
     _decide(sessions, item, True, version)
-    assert [(row.article, row.scrap_pct, row.type) for row in _state(sessions)[0][PROJECT].assembly("КБ1").components] == [
-        ("A", 3, "Соед"), ("B", 3, "Провод"), ("C", 0, "Соед")]
+    assert [row.type for row in _state(sessions)[0][PROJECT].assembly("КБ1").components] == ["Провод", "Соед"]
 
 
 def test_nothing_visible_is_no_question_and_accepting_writes_nothing_unseen(sessions):
@@ -464,7 +513,8 @@ def test_the_dry_run_counts_the_questions_the_poll_would_open_and_writes_nothing
     feed = _case_feed(theirs={key: CHANGED[key] for key in ("КБ1", "КБ2", "КБ3")})
     state = _state(sessions)
     text = _reconcile(sessions, feed, pp.Mode.REPORT, dry_run=True)
-    assert "Вопросов встанет: 2 по 1 проектам" in text and _state(sessions) == state and _rows(sessions) == []
+    assert ("Вопросов встанет: 2 по 1 проектам\n  название / обозначение: 1 · тираж: 0 · строки состава: 1 · партнёр убрал КБ: 1 · "
+            "новая КБ на занятом номере: 0\n") in text and _state(sessions) == state and _rows(sessions) == []
     _poll(sessions, feed), _poll(sessions, feed, 5)  # the КБ only ours is asked about by the second poll
     assert len(_rows(sessions)) == 2
     assert "Вопросов встанет: 0 по 0 проектам" in _reconcile(sessions, feed, pp.Mode.REPORT, dry_run=True)

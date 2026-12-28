@@ -172,6 +172,13 @@ class SqlAlchemyPartnerQuestionRepository:
             ours=_ours_json(ours) if ours is not None and kind != HELD_NEW else None, digest=digest, why=why, asked_at=now))
         self.session.flush()
 
+    def refresh(self, question_id: UUID, partner: PartnerAssembly) -> None:
+        """His КБ as he sends it now, on an open question it does not make another one."""
+        row = self.session.get(PartnerQuestionRow, question_id)
+        if row is not None and row.decision is None and row.partner != (fresh := partner_json(partner)):
+            row.partner = fresh
+            self.session.flush()
+
     def decide(self, question_id: UUID, decision: str, who: str, now: datetime) -> bool:
         """The decision on a question still open; False — somebody else has decided it, or the partner took it back."""
         return bool(self.session.execute(

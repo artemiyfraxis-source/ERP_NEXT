@@ -431,9 +431,9 @@ def _pairs(before: KitAssembly, after: KitAssembly):
 
 
 def _typed(row: KitComponent, name: str) -> bool:
-    """The number differs from the partner's one stored with it: a person typed it, a 0 as well."""
-    source = {"per_unit": row.src_per, "scrap_pct": row.src_scrap}.get(name)
-    return source is not None and getattr(row, name) != source
+    """The quantity differs from the partner's one stored with it: a person typed it, a 0 as well. «% брака» tells nothing:
+    the partner's is noted next to ours without a person (`partner_feed._with_his_scrap`)."""
+    return name == "per_unit" and row.src_per is not None and row.per_unit != row.src_per
 
 
 def _changes(plan: KbPlan) -> list[str]:

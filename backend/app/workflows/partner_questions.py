@@ -1,8 +1,9 @@
 """«Партнёр изменил КБ, по которой уже работали»: the change waits in the project card for a person (28.12.2026).
 
 The poll (`partner_projects`) compares the partner's list with our card and hands over what it did not apply — the КБ with a
-history (`kb_history`) or a person's decision, and the new КБ whose index is taken. There is a question exactly when accepting
-would leave the КБ visibly different (`partner_feed._held`). `sync_questions` keeps one open question per КБ: the same version
+history (`kb_history`) or a person's decision, and the new КБ whose index is taken. There is a question when accepting would
+change the КБ in something worth asking (`partner_feed._held`, `_asks`): not in «% брака» alone, not over a number a person
+typed while he sends the same one. `sync_questions` keeps one open question per КБ: the same version
 of his КБ asks once, another one closes the old question and asks anew, a difference that is gone closes it by itself. A КБ
 taken off the order and a cancelled project are not asked about; a project he no longer sends has nothing to ask.
 
@@ -34,7 +35,7 @@ from app.modules.techcards.kitsets import (
     KitAssembly, Kitset, KitsetNotFound, KitsetValidationError, component_unit, project_key,
 )
 from app.modules.techcards.partner_feed import (
-    HELD_NEW, MISSING_POLLS, ROW_FIELDS, HeldKb, PartnerAssembly, PartnerProject, accepted_assembly, differing_rows, kb_index,
+    HELD_DROPPED, HELD_NEW, MISSING_POLLS, ROW_FIELDS, HeldKb, PartnerAssembly, PartnerProject, accepted_assembly, differing_rows, kb_index,
     pair_assemblies,
 )
 from app.modules.techcards.partner_question_infrastructure import ACCEPTED, KEPT, WITHDRAWN, PartnerQuestion, QuestionMark
@@ -129,7 +130,13 @@ def _cancelled(session, project: str) -> bool:
 def sync_questions(uow, partner: PartnerProject, kitset: Kitset, held: Iterable[HeldKb], guard: Guard,
                    now: datetime) -> tuple[HeldKb, ...]:
     """In the poll's write transaction, under the project lock. → the changes asked about now."""
-    gone, ask = compare_questions(asked_about(uow, kitset, held), guard.marks)
+    held = asked_about(uow, kitset, held)
+    gone, ask = compare_questions(held, guard.marks)
+    standing = {_key(mark.kind, mark.index): mark for mark in guard.marks if mark.decision is None}
+    for change in held:  # the same question: what is not asked about (his «% брака», suppliers) may have moved
+        mark = standing.get(_key(change.kind, change.index))
+        if mark is not None and mark.digest == change.digest and change.partner is not None:
+            uow.partner_questions.refresh(mark.id, change.partner)
     for question_id in gone:
         uow.partner_questions.decide(question_id, WITHDRAWN, PARTNER, now)
     for change in ask:
@@ -138,6 +145,17 @@ def sync_questions(uow, partner: PartnerProject, kitset: Kitset, held: Iterable[
             partner=change.partner, ours=kitset.assembly(change.index), digest=change.digest,
             why=guard.why(change, kitset), now=now)
     return tuple(ask)
+
+
+def breakdown(asked: Iterable[HeldKb]) -> str:
+    """How many questions are about what, without names. One КБ may be in several."""
+    asked = tuple(asked)
+    parts = (
+        ("название / обозначение", sum("name" in item.about for item in asked)), ("тираж", sum("run" in item.about for item in asked)),
+        ("строки состава", sum("rows" in item.about for item in asked)),
+        ("партнёр убрал КБ", sum(item.kind == HELD_DROPPED for item in asked)),
+        ("новая КБ на занятом номере", sum(item.kind == HELD_NEW for item in asked)))
+    return " · ".join(f"{label}: {count}" for label, count in parts)
 
 
 # ── What accepting would do ──────────────────────────────────────────────

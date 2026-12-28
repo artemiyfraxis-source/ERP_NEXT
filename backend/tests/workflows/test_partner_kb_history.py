@@ -59,6 +59,11 @@ def _live(assembly):
     return {(row.article, row.per_unit, row.tolling) for row in assembly.components if row.per_unit > 0}
 
 
+def _noted(assembly):
+    """Without the partner's «% брака» noted next to ours: the one thing a held КБ takes from the feed."""
+    return replace(assembly, components=tuple(replace(row, src_scrap=None) for row in assembly.components))
+
+
 def _identity(assembly):
     return assembly.name, assembly.run, _live(assembly)
 
@@ -83,7 +88,7 @@ def _raw_feed(rnd, ours, number=PROJECT, version="v1"):
         _row(row.article, str(row.per_unit), type_=row.type, tolling=row.tolling) for row in item.components]}
         for item in ours.assemblies]
     for _ in range(rnd.randint(1, 5)):
-        kind = rnd.choice(["reorder", "remove", "rename", "insert", "rows", "run", "tolling"])
+        kind = rnd.choice(["reorder", "remove", "rename", "insert", "rows", "run", "tolling", "scrap"])
         kb = rnd.choice(kbs) if kbs else None
         if kind == "insert":
             kbs.insert(rnd.randint(0, len(kbs)), {"name": f"Сборка Н.{rnd.randint(1, 9)}", "run": 5,
@@ -100,6 +105,9 @@ def _raw_feed(rnd, ours, number=PROJECT, version="v1"):
             kb["components"] = [*kb["components"][1:], _row(f"X{rnd.randint(1, 3)}", rnd.choice(["1", "3"]))]
         elif kind == "run":
             kb["run"] = rnd.choice([0, 7])
+        elif kind == "scrap":
+            for row in kb["components"]:
+                row["scrap"] = 3
         else:
             for row in kb["components"]:
                 row["tolling"] = not row.get("tolling")
@@ -145,7 +153,7 @@ def test_whatever_the_partner_sends_a_kb_with_a_history_stays_as_it_is_and_the_o
             if before.index not in worked:
                 assert after == unguarded, seed
                 continue
-            assert after == before, seed  # the name, every row, quantity, customer-material flag and the run
+            assert _noted(after) == _noted(before), seed  # the name, every row, quantity, scrap, flag and the run
             # Nothing is dropped in silence: what the merge would have changed is held.
             if _identity(unguarded) != _identity(before):
                 assert before.index in held, seed
@@ -465,7 +473,7 @@ def test_poll_after_poll_no_kb_with_any_kind_of_history_changes(sessions):
         after = _state(sessions)[0]
         for project, assemblies in worked.items():
             for index, assembly in assemblies.items():
-                assert after[project].assembly(index) == assembly, (poll, project, index, kinds[project, index])
+                assert _noted(after[project].assembly(index)) == _noted(assembly), (poll, project, index, kinds[project, index])
             changed += after[project].assemblies != before[project].assemblies
     assert changed > 40 and len(_events(sessions, pp.SKIPPED_EVENT)) > 40
 

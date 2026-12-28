@@ -643,12 +643,14 @@ class HeldKb:
     """A change of the partner's that waits for a person: nothing of it is in the kitset.
 
     `index` — our КБ; for `HELD_NEW` the partner's index, taken in our card by another КБ or by work left behind.
-    `partner` — his КБ as sent, None when he does not list it any more. `changes` — what the merge would have done."""
+    `partner` — his КБ as sent, None when he does not list it any more. `changes` — everything accepting would change.
+    `about` — which of it is worth asking: «name», «run», «rows»; empty for a dropped and a new КБ, `kind` says it."""
 
     index: str
     kind: str
     partner: PartnerAssembly | None
     changes: tuple[RowChange, ...]
+    about: frozenset[str] = frozenset()
 
     @property
     def digest(self) -> str:
@@ -656,12 +658,12 @@ class HeldKb:
 
 
 def partner_digest(partner: PartnerAssembly | None) -> str:
-    """What makes two versions of a partner's КБ the same question: its name, run and of every row what accepting writes. Not
-    its index — a reordered list asks nothing new — and not links or suppliers, which no question is about."""
+    """What makes two versions of a partner's КБ the same question: its name, run and of every row what a question may be
+    about. Not its index — a reordered list asks nothing new — not links or suppliers, and not «% брака» (`SCRAP_ASKS`)."""
     content = None if partner is None else [
         partner.name, format(partner.run.normalize(), "f"), sorted(
             [_art_key(row.art), map_partner_type(row.type).kind, "" if row.per is None else format(row.per.normalize(), "f"),
-             "" if row.scrap is None else format(row.scrap.normalize(), "f"), _drawing_key(row.drawing_name), row.tolling] for row in partner.components),
+             _drawing_key(row.drawing_name), row.tolling] for row in partner.components),
     ]
     return hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -993,24 +995,61 @@ def differing_rows(before: KitAssembly | None, after: KitAssembly) -> list[tuple
                 and any(getattr(old, name) != getattr(new, name) for name in ROW_FIELDS))]
 
 
+# A difference in «% брака» alone asks nobody: the allowance is not in any need (`kitsets.SCRAP_APPLIED`), and on 23.12.2026 the
+# partner set 3 % on every КБ. It is shown in the window of a question about something else, and accepting writes it.
+SCRAP_ASKS = False
+
+
+def _asks(old: KitComponent | None, new: KitComponent) -> bool:
+    """Is this difference of a row (`differing_rows`) worth asking a person. Not one of «% брака» alone — and not a number a
+    person has typed over the partner's while he still sends the one it was typed over: that is an answer already. The card
+    keeps his last value with the row, not the one of that day (`src_per`); it does not move while the КБ is held."""
+    if old is None or old.type != new.type or old.tolling != new.tolling:
+        return True
+    if old.per_unit != new.per_unit:
+        typed = old.src_per is not None and old.per_unit != old.src_per
+        if not typed or new.src_per != old.src_per:
+            return True
+    return SCRAP_ASKS and old.scrap_pct != new.scrap_pct
+
+
 def _held(previous: KitAssembly, partner: PartnerAssembly | None, floor: Decimal) -> HeldKb | None:
-    """The question about a КБ nobody may rewrite: there is one exactly when accepting would leave the КБ visibly different
-    from what it is now — compared as two states, whatever a merge would make of the same numbers. None — nothing to ask."""
+    """The question about a КБ nobody may rewrite: the КБ as it is now against the КБ accepting would leave, two states,
+    whatever a merge would make of the same numbers. None — nothing worth asking (`_asks`)."""
     after = accepted_assembly(previous, partner, index=previous.index, floor=floor)
     changes: list[RowChange] = []
+    about = set()
     if after.name != previous.name:
+        about.add("name")
         changes.append(RowChange(RENAMED, previous.index, detail=f"название: «{previous.name}» → «{after.name}»"))
     if after.run != previous.run:
+        about.add("run")
         changes.append(RowChange(RUN, previous.index, detail=f"тираж {_shown(previous.run)} → {_shown(after.run)}"))
     for old, new in differing_rows(previous, after):
+        if _asks(old, new):
+            about.add("rows")
         kind = ADDED if old is None else DROPPED if new.per_unit == 0 else UPDATED
         fields = {"per_unit": "на 1 шт"} if kind == DROPPED else ROW_FIELDS
         changes.append(RowChange(kind, previous.index, new.article, "; ".join(
             f"{label}: {_field(getattr(old, name)) if old is not None else '—'} → {_field(getattr(new, name))}"
             for name, label in fields.items() if old is None or getattr(old, name) != getattr(new, name))))
-    if partner is None and changes:
+    if not about:
+        return None
+    if partner is None:
         changes.insert(0, RowChange(ASSEMBLY_DROPPED, previous.index, detail="партнёр убрал КБ"))
-    return HeldKb(previous.index, HELD_CHANGED if partner is not None else HELD_DROPPED, partner, tuple(changes)) if changes else None
+        return HeldKb(previous.index, HELD_DROPPED, None, tuple(changes))
+    return HeldKb(previous.index, HELD_CHANGED, partner, tuple(changes), frozenset(about))
+
+
+def _with_his_scrap(previous: KitAssembly, partner: PartnerAssembly | None) -> KitAssembly:
+    """A held КБ with the partner's «% брака» noted next to ours: nobody is asked about it, and it is not lost."""
+    if partner is None:
+        return previous
+    matched, _loose_ones, _ambiguous = _match_rows(previous.components, partner.components)
+    rows = tuple(row if place not in matched or partner.components[matched[place]].scrap is None
+                 else replace(row, src_scrap=partner.components[matched[place]].scrap)
+                 for place, row in enumerate(previous.components))
+    return previous if rows == previous.components else replace(previous, components=rows)
 
 
 def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: str, now: datetime,
@@ -1030,8 +1069,8 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     left as it is (`ASSEMBLY_KEPT`).
 
     `protected(КБ)` — the КБ has a history (`workflows.kb_history`) or a person's decision: it stays exactly as it is, name,
-    rows and run, and the partner's variant comes back in `held` for a person to decide, when accepting it would change
-    anything (`floor(КБ)` — how much of it is made: its run never goes below). So does a new КБ of his whose index is taken:
+    rows and run, and the partner's variant comes back in `held` for a person to decide, when there is something to ask
+    (`_held`); only his «% брака» is noted next to ours (`src_scrap`). `floor(КБ)` — how much of it is made: its run never goes below. So does a new КБ of his whose index is taken:
     by another КБ of ours, or — `taken(index)` — by work whose КБ the card has lost. A project with a protected КБ keeps its
     calculation link: the cut lengths of a КБ that never read them are still behind it."""
     merge = _Merge()
@@ -1043,7 +1082,7 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     for place, previous in enumerate(ours):
         partner = project.assemblies[pairs[place]] if place in pairs else None
         if previous.index in kept:
-            assemblies.append(previous)
+            assemblies.append(_with_his_scrap(previous, partner))
             # First contact: the partner says nothing yet of a КБ only ours; the next poll asks.
             change = _held(previous, partner, floor(previous.index)) if partner is not None or not first_contact else None
             if change is not None:
