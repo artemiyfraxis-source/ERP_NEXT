@@ -494,6 +494,29 @@ it("another colour came: «Пересорт» takes the question away, ticks the
   expect(sent).not.toHaveProperty("confirm_color");
 });
 
+it("«Пересорт» takes back «the ordered colour came»: with «—» again the question is there again", async () => {
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed()) });
+  await scanInReceiving();
+  fireEvent.click(screen.getByRole("button", { name: /^Пришёл чёрный — верно/ }));
+  expect(screen.queryByText(ASK)).toBeNull();
+  const deviation = screen.getByLabelText("Отклонение: НВ-4 600 0,20 · Провод черный");
+  fireEvent.change(deviation, { target: { value: "peresort" } });
+  fireEvent.change(deviation, { target: { value: "none" } });
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять 1 поз." })).toBeDisabled();
+});
+
+it("a lot whose name has no colour: the button says so, the hint says where the colour can be written", async () => {
+  const plain = crossed();
+  plain.lines[0] = { ...plain.lines[0], colors: undefined, says: [["заказе", []]] };
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(plain) });
+  await scanInReceiving();
+  expect(screen.getByText("в УПД — зелёный, в заказе цвет не указан — проверьте цвет")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Принять без цвета в названии/ })).toBeEnabled();
+  expect(screen.getByText(/во «Входном контроле»: «Паспорт и масса» → «Наименование по УПД»$/)).toBeInTheDocument();
+  expect(screen.queryByText(/отметьте «Пересорт»/)).toBeNull();
+});
+
 it("another colour came: the УПД row taken off the line leaves nothing to ask and nothing to accept", async () => {
   mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed()) });
   await scanInReceiving();

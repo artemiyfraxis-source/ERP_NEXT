@@ -411,7 +411,9 @@ def with_colours(rows: Iterable[UpdRow], waiting: Iterable[Waiting], names: Call
         line = item.line
         found = base(line.article, line.name, line.document_name)
         article = said_colours(found, line.article)
-        says = [*([("артикуле", article)] if article else []), ("заказе", said_colours(found, line.name))]
+        # without a КД article the order's name stands in the article (`ReceivingLine.from_message`): one text, said once
+        own_article = " ".join(line.article.split()).casefold() != " ".join(line.name.split()).casefold()
+        says = [*([("артикуле", article)] if article and own_article else []), ("заказе", said_colours(found, line.name))]
         if line.document_name.strip() and line.document_name.strip() != line.name.strip():
             says.append(("счёте", said_colours(found, line.document_name)))
         return Colours(

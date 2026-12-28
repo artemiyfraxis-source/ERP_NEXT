@@ -89,6 +89,15 @@ def test_the_three_failures_of_the_review():
     assert not item["ticked"] and item["says"] == [["артикуле", ["чёрный"]], ["заказе", ["зелёный"]]]
 
 
+def test_an_order_without_an_article_says_its_name_once():
+    """Its name stands in the article: «в артикуле — красный, в заказе — красный» repeated itself."""
+    name = f"Провод {MARK} красный"
+    orders = [Waiting(line(1, article=name, name=name, ordered="500", unit="м"))]
+    [item] = _answer(propose(HEADER, [printed(0, "синий")], orders, BOOK))["lines"]
+    assert item["says"] == [["заказе", ["красный"]]] and item["colors"] == ["красный"] and not item["ticked"]
+    assert laid([printed(0, "красный")], orders) == {"SM-01": (True, [0])}
+
+
 @pytest.mark.parametrize("by_article", [True, False], ids=["article", "name only"])
 @pytest.mark.parametrize("printed_article", [True, False], ids=["article in the УПД", "no article in the УПД"])
 @pytest.mark.parametrize("on_order", [("черный",), ("черный", "зеленый"), ("зеленый", "черный"), ("",), ("", "черный")])

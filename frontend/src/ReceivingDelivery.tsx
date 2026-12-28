@@ -513,7 +513,7 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                         const deviation = event.target.value as DeliveryDeviation;
                         // Брак — по умолчанию вся строка (факт); приёмщик уменьшает до числа бракованных.
                         // the way out of the question about the colour: the reel came, it is another one and goes back
-                        if (deviation === "peresort" && colour) edit(id, { deviation, ticked: true });
+                        if (deviation === "peresort" && (colour || row.color_checked)) edit(id, { deviation, ticked: true, color_checked: false });
                         else edit(id, deviation === "brak" && !row.deviationQuantity.trim() ? { deviation, deviationQuantity: isQuantity(factOf(row)) ? factOf(row) : "" } : { deviation });
                       }}>
                         {DEVIATIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
@@ -593,8 +593,9 @@ function ColourQuestion({ row, title, question, disabled, onConfirm }: {
     <span>{question}</span>{" "}
     {lot && lot !== row.line.name.trim() && <small className="muted">партия: {lot}</small>}
     <HandKey className="secondary small" disabled={disabled} onPress={onConfirm}>
-      {row.colors?.length === 1 ? `Пришёл ${row.colors[0]} — верно` : "Верно: как в заказе"}<span className="visually-hidden-text">: {title}</span></HandKey>
-    <small className="muted">Пришёл другой цвет — отметьте «Пересорт» или примите через «Склад → Поставка»</small>
+      {row.colors?.length === 1 ? `Пришёл ${row.colors[0]} — верно` : row.colors?.length ? "Верно: как в заказе" : "Принять без цвета в названии"}<span className="visually-hidden-text">: {title}</span></HandKey>
+    <small className="muted">{row.colors?.length ? "Пришёл другой цвет — отметьте «Пересорт» или примите через «Склад → Поставка»"
+      : "Чтобы цвет остался в названии, примите строку во «Входном контроле»: «Паспорт и масса» → «Наименование по УПД»"}</small>
   </>;
 }
 
