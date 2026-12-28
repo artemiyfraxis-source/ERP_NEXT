@@ -14,7 +14,7 @@ import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { withCoreColors } from "./etkCoreColors";
 import { etkDocumentDesignation, operationKeyOf, printKit, currentRevisionStamp } from "./etkPrint";
-import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps } from "./etkSheetModel";
+import { etkHandoff, etkOpLabel, etkSheetCheckRows, etkShortSteps } from "./etkSheetModel";
 import {
   ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinkInfo, etkSolderLayoutNote, etkStationPins, etkPinsHaveNets, etkPinsSameCore, ETK_SAME_CORE_NOTE, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
@@ -104,12 +104,13 @@ function stepsHtml(operation: Row, document: Row): string {
 }
 
 function checksHtml(operation: Row, document: Row): string {
-  const rows = etkCheckRows(operation, undefined, etkConfigOp(document)(operation));
+  // Те же строки, что на экране «У станка» (etkSheetCheckRows): своих правил у печати нет, только вёрстка.
+  const rows = etkSheetCheckRows(operation, undefined, etkConfigOp(document)(operation));
   if (!rows.length) return "";
   const body = rows.map((row) => {
     const norm = etkCheckNorm(row);
-    const cell = norm.gap ? GAP : esc(norm.text);
-    return `<tr class="${row.measured ? "m" : ""}"><th scope="row">${row.measured ? `<span class="ctl">Контроль</span> ` : ""}${esc(row.what)}${row.kind && !row.measured ? ` <small>${esc(row.kind)}</small>` : ""}</th>` +
+    const cell = norm.gap ? GAP : [esc(norm.text), ...(row.gaps ?? []).map((name) => `${esc(name)} — ${GAP}`), row.also ? `<small>${esc(row.also)}</small>` : ""].filter(Boolean).join("; ");
+    return `<tr class="${row.measured ? "m" : ""}"><th scope="row">${row.measured ? `<span class="ctl">Контроль</span> ` : ""}${esc(row.what)}${row.rest ? ` <small>${esc(row.rest)}</small>` : ""}${row.kind && !row.measured ? ` <small>${esc(row.kind)}</small>` : ""}</th>` +
       `<td>${esc(row.tool)}</td><td class="${row.measured ? "norm" : ""}">${cell}</td></tr>`;
   }).join("");
   return `<section class="box"><h2>Проверить</h2><table class="t checks"><thead><tr><th>Что проверить</th><th>Чем</th><th>Норма</th></tr></thead><tbody>${body}</tbody></table></section>`;
