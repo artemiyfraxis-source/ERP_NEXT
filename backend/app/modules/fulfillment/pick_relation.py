@@ -8,6 +8,8 @@ of a Molex number) and `standalone_maker` (a maker named as a word):
 
 - the type word in front («Трубка», «Компаунд») and quotes are not part of the article; «нг» after a series
   («ТУТнг») is not either; a ratio in brackets «(2:1)» is dropped; units and decimal zeros are folded («6мм» = «6,0»);
+- a different colour, in the article or in the name, is a replacement even when the articles are equal: the lots of every
+  colour carry one article («НВ-4 0,5» красный → «НВ-4 0,5» синий, 28.12.2026);
 - SAME — the same series/code and the same stated numbers and colours («Трубка ТВ-40 16мм белая» = «ТВ-40 16 белая»,
   «Molex 39012060» = «0039012060»); a colour stated on one side only does not matter;
 - REFINED («уточнение артикула», no badge) — one code continues the other at a boundary («DS1035-78M» →
@@ -29,6 +31,7 @@ from decimal import Decimal, InvalidOperation
 from app.shared.article_key import article_key
 from app.shared.article_maker import KNOWN_MAKERS, normalize_maker, standalone_maker
 from app.shared.article_match import compact, fold
+from app.shared.colours import colour_text, differ, is_colour, text_colours
 
 SAME = "same"
 REFINED = "refined"
@@ -41,13 +44,6 @@ _TOKENS = re.compile(r"[\s;«»\"'“”„]+|,(?!\d)")  # «6,0» stays one num
 _RATIO = re.compile(r"\(?\s*\d+(?:[.,]\d+)?\s*:\s*\d+(?:[.,]\d+)?\s*\)?")
 _NUMBER = re.compile(r"^(\d+(?:\.\d+)?)(?:/(\d+(?:\.\d+)?))?(?:мм2|мм²|мм|mm2|mm|м|m|awg|ом|шт)?\.?$")
 _FLAME = re.compile(r"(?<=[А-ЯЁA-Z])нг(?:-ls)?$")
-# Colour stems (Russian and English), compared by the stem: «черная» = «чёрн.» = «black».
-_COLOURS = {
-    "черн": "black", "black": "black", "бел": "white", "white": "white", "красн": "red", "red": "red",
-    "син": "blue", "blue": "blue", "голуб": "lightblue", "зел": "green", "green": "green", "желт": "yellow", "yellow": "yellow", "сер": "grey", "grey": "grey", "gray": "grey", "оранж": "orange",
-    "orange": "orange", "коричн": "brown", "brown": "brown", "фиолет": "violet", "violet": "violet", "прозр": "clear",
-    "clear": "clear",
-}
 
 
 @dataclass(frozen=True)
@@ -67,17 +63,15 @@ def _number(text: str) -> str:
 def _parse(text: str, maker: str) -> _Parsed:
     code: list[str] = []
     numbers: set[str] = set()
-    colours: set[str] = set()
+    said: set[str] = set()
     for raw in _TOKENS.split(_RATIO.sub(" ", str(text or ""))):
         raw = raw.strip("()[].")
         if not raw or normalize_maker(raw) in KNOWN_MAKERS:
             continue
         raw = _FLAME.sub("", raw)
         token = fold(raw)
-        word = raw.casefold().replace("ё", "е")
-        colour = next((name for stem, name in _COLOURS.items() if word.startswith(stem)), None)
-        if colour is not None and not any(char.isdigit() for char in word):
-            colours.add(colour)
+        if is_colour(raw):  # «черная», «белый/синий» — a colour, not a part of the article
+            said |= text_colours(raw)
             continue
         size = _NUMBER.match(token)
         if size and code:  # a size after the series; a bare number in front is the article itself (Molex)
@@ -88,7 +82,7 @@ def _parse(text: str, maker: str) -> _Parsed:
         elif sum(char.isupper() for char in raw[:2]) == 2:  # «МГТФ», «ТУТ»: a series written in capitals
             code.append(compact(raw))
         # any other word («Трубка», «Banana», «Компаунд») is the type, not the article
-    return _Parsed("".join(code), frozenset(numbers), frozenset(colours))
+    return _Parsed("".join(code), frozenset(numbers), frozenset(said))
 
 
 def _continues(short: str, long: str, long_text: str) -> bool:
@@ -113,9 +107,30 @@ def _spelling(text: str) -> str:
     return re.sub(r"(?<!\d)\.|\.(?!\d)|[^0-9a-zа-я.]", "", fold(text))
 
 
-def relation(kd_article: str, lot_article: str) -> str:
-    """SAME / REFINED / REPLACED / UNSURE of the picked lot's article against the КД article; '' — no КД article."""
+def other_colour(kd_article: str, kd_name: str, lot_article: str, lot_name: str, where: str = "КБ") -> str:
+    """«партия синяя, в КБ красный» — the lot and the position name colours and share none; '' — they do not differ."""
+    kd, lot = text_colours(kd_article, kd_name), text_colours(lot_article, lot_name)
+    if not differ(kd, lot):
+        return ""
+    return f"партия {colour_text(lot, feminine=True)}, в {where} {colour_text(kd)}"
+
+
+def picked_article(kd_article: str, kd_name: str, lot_article: str, lot_name: str) -> str:
+    """«Набрано»: the lot's article; of a lot in another colour whose article does not say so — with the colour
+    in front («синий · НВ-4 0,5»: a narrow cell cuts the end), or «замена» would stand beside two equal articles. A lot
+    without an article shows its name there."""
+    article = str(lot_article or "").strip()
+    if not other_colour(kd_article, kd_name, lot_article, lot_name) or text_colours(article):
+        return article
+    return f"{colour_text(text_colours(lot_name))} · {article}" if article else str(lot_name or "").strip()
+
+
+def relation(kd_article: str, lot_article: str, kd_name: str = "", lot_name: str = "") -> str:
+    """SAME / REFINED / REPLACED / UNSURE of the picked lot's article against the КД article; '' — no КД article. The names
+    only add their colours: another colour is REPLACED whatever the articles are."""
     kd_article, lot_article = str(kd_article or "").strip(), str(lot_article or "").strip()
+    if other_colour(kd_article, kd_name, lot_article, lot_name):
+        return REPLACED
     if not kd_article:
         return ""
     if not lot_article:
@@ -130,7 +145,7 @@ def relation(kd_article: str, lot_article: str) -> str:
         return UNSURE
     if kd.numbers and lot.numbers and kd.numbers != lot.numbers:
         return REPLACED
-    if kd.colours and lot.colours and not kd.colours & lot.colours:
+    if differ(kd.colours, lot.colours):
         return REPLACED
     if kd.code == lot.code:
         return REFINED if bool(kd.numbers) != bool(lot.numbers) else SAME
@@ -141,5 +156,9 @@ def relation(kd_article: str, lot_article: str) -> str:
 
 def overall(kd_article: str, lot_articles) -> str:
     """The row's relation over every picked lot: the worst one."""
-    found = [relation(kd_article, article) for article in lot_articles]
-    return max(found, key=SEVERITY.__getitem__) if found else ""
+    return worst(relation(kd_article, article) for article in lot_articles)
+
+
+def worst(relations) -> str:
+    """Of several lots' relations the one that decides the row; '' — none."""
+    return max(relations, key=SEVERITY.__getitem__, default="")

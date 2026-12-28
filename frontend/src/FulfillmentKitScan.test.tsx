@@ -173,6 +173,22 @@ it("a box that is empty or unknown is refused without the question; the refusal 
   expect(within(dialog).queryByText(/PPM\.26\.000077/)).not.toBeInTheDocument();
 });
 
+it.each<[string, Record<string, unknown>, string, boolean]>([
+  ["another colour, by the rule", { reason: "lookalike", rule: "other_colour" }, "партия синяя, в КБ1 красный, единица партии (м) не совпадает с позицией (шт)", false],
+  ["another colour, no rule in the answer", { reason: "lookalike" }, "партия синяя, в КБ1 красный — возьмите через «Выбрать…»", false],
+  ["a rule of tomorrow", { reason: "lookalike", rule: "something_new" }, "слова сервера про «Выбрать…»", true],
+  ["any other refusal", { reason: "no_waiting_position" }, "нет ждущей позиции с этим артикулом", true],
+])("the window adds its own advice only when the refusal has none, the row is pointed at either way — %s", async (_name, code, words, hinted) => {
+  found = answer([item("a", { group: "similar", take: "0", match: "fuzzy-other_colour", note: "другой цвет: партия синяя, в КБ красный" }), item("b")]);
+  onScan = (_path, grn) => json({ detail: `${grn}: ${words}`, ...code }, 422);
+  const dialog = await open();
+  scan("PPM.26.00000a");
+  const text = (await within(dialog).findByText((content) => content.includes(words))).textContent ?? "";
+  expect(text.includes("В этом заказе она похожа на «Деталь a»")).toBe(hinted);
+  if (!hinted) expect(text).toBe(`PPM.26.00000a: ${words}`);
+  expect(dialog.querySelector('[data-kit-item="a"]')).toHaveClass("is-focus");
+});
+
 it("a late answer after the window is closed sends no queued code", async () => {
   let release = () => {};
   onScan = async (_path, code) => { await new Promise<void>((resolve) => { release = resolve; }); return reserved(code); };

@@ -99,6 +99,25 @@ describe("PfScheme — tablet task fitted to the visible height", () => {
   });
 });
 
+describe("PfScheme — the task window keeps the scrollbar's place only while the scheme is seen", () => {
+  it("marks the window at once, and by the fold when the scheme sits inside «Где эта операция в изделии»", () => {
+    canvasSize(940, 600);
+    const shown = render(<div className="page-window">{worker(PF_FIXTURE_6, "s1", { fitVisible: true })}</div>);
+    const win = () => document.querySelector(".page-window")!;
+    expect(win()).toHaveAttribute("data-pf-fit");
+    shown.rerender(<div className="page-window" />);
+    expect(win()).not.toHaveAttribute("data-pf-fit");
+    shown.unmount();
+    const { container } = render(<div className="page-window"><details><summary>Где эта операция в изделии</summary>{worker(PF_FIXTURE_6, "s1", { fitVisible: true })}</details></div>);
+    const fold = container.querySelector("details")!;
+    expect(win()).not.toHaveAttribute("data-pf-fit");
+    fold.open = true; fireEvent(fold, new Event("toggle"));
+    expect(win()).toHaveAttribute("data-pf-fit");
+    fold.open = false; fireEvent(fold, new Event("toggle"));
+    expect(win()).not.toHaveAttribute("data-pf-fit");
+  });
+});
+
 describe("PfScheme — touch gestures", () => {
   const setup = (extra: Partial<Parameters<typeof PfScheme<Op>>[0]> = {}) => {
     canvasSize(940, 600);
