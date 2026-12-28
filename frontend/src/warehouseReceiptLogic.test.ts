@@ -172,7 +172,7 @@ it("builds the accept body: purpose falls back, an empty unit stays empty (#1297
   expect(body).toEqual({
     acceptance_id: undefined, grn_category: undefined, grn_context: {}, expiry_required: false,
     article: "A", quantity: "1500.5", unit: "", item_type: "", manufacturer: "", series: "", name: "", purpose: "Склад",
-    expiry_date: null, datasheet: "", certificate: "", storage_location: "1F4", labels: 3, confirm_expected: true, upd_name: "",
+    expiry_date: null, datasheet: "", certificate: "", storage_location: "1F4", labels: 3, confirm_expected: true, confirm_color: false, upd_name: "",
     maker_article: "", supplier_article: "",
   });
 });

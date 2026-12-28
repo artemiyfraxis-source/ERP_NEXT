@@ -833,9 +833,10 @@ export function confirmColor(line: ReceiptLine): ReceiptLine {
     auto: line.auto.filter((key) => key !== "name"), model: line.model.filter((key) => key !== "name") };
 }
 
-/** The lot's name may be the name of ONE colour of its article: a wire by its words, or any name with a colour word in it. */
+/** The lot's name may be the name of ONE colour of its article: a wire by its words, or a lot without a type whose
+ *  name holds a colour word («МГТФ 0,12 белый»). */
 export const namesColour = (lot: Pick<WarehouseLot, "name" | "item_type">): boolean => [lot.item_type, lot.name].some((value) => /провод/i.test(text(value)))
-  || text(lot.name).split(/[\s,;/()-]+/).some((word) => COLOUR.test(word));
+  || !text(lot.item_type) && text(lot.name).split(/[\s,;/()-]+/).some((word) => COLOUR.test(word));
 
 /** A lot of the article already on the screen fills the row at once — but the name of a wire: the lots of every colour have
  *  one article, the server picks the name by the colour of the row. */
