@@ -1522,7 +1522,8 @@ describe("ProjectsPage", () => {
     });
     const view = render(<ProjectsPage principal={{ ...editor, permissions: { ...editor.permissions, tcgen: "view" as const } }} />);
     await openCard();
-    fireEvent.click(await screen.findByRole("button", { name: "КД КБ1: нет" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Действия с КБ1" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Файлы и чертёж КД…" }));
     expect(await screen.findByRole("button", { name: "Создать в редакторе" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "＋ файл" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Чертёж жгута" })).toBeNull();
@@ -1533,7 +1534,7 @@ describe("ProjectsPage", () => {
     expect(screen.getByRole("tab", { name: "Чертёж", selected: true })).toBeTruthy();
     expect(window.location.search).not.toContain("harness=");
     fireEvent.click(screen.getByRole("button", { name: "← Назад" }));
-    expect(await screen.findByRole("button", { name: "КД КБ1: нет" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Добавить КД КБ1" })).toBeTruthy();
     view.unmount();
 
     window.history.replaceState({}, "", "/?section=projects");

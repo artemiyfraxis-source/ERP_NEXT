@@ -458,6 +458,7 @@ const EVENT_NAMES: Record<string, string> = {
   "techcards.partner_change_skipped": "Изменение партнёра не применено: КБ с историей",
   "techcards.partner_change_accepted": "Принят вариант КБ из ERP партнёра",
   "techcards.partner_change_kept": "Оставлен наш вариант КБ, изменение партнёра не принято",
+  "techcards.kitset_kb_from_snapshot": "Название и состав КБ возвращены к прежней карточке",
   "techcards.kitset_run_changed": "Тираж проекта изменён",
   "techcards.operation_created": "Операция ТК создана",
   "techcards.operation_template_created": "Шаблон ТК создан для операции справочника",
@@ -876,7 +877,8 @@ function wireColour(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
   const { question, name, document, wire } = value as Record<string, unknown>;
   const said = [question, name, document].map((item) => typeof item === "string" ? item.trim() : "");
-  return said[1] ? `${wire === false ? "цвет" : "цвет провода"}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
+  const about = wire === false ? "цвет" : /проверьте (размер|марку)/.test(said[0]) ? "провод" : "цвет провода";
+  return said[1] ? `${about}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
 }
 
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */
@@ -966,6 +968,10 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       rows && `${eventType === "techcards.partner_change_accepted" ? "состав" : "партнёр предлагал"}: ${rows}`,
       details.why ? `почему спрашивали: ${shown(details.why)}` : ""].filter(Boolean);
   }
+  if (eventType === "techcards.kitset_kb_from_snapshot") {
+    return [`проект: ${shown(details.project)}`, `КБ: ${shown(details.kbs)}`, `снимок: ${shown(details.snapshot)}`,
+      `версия карточки: ${shown(details.version)}`, `причина: ${shown(details.reason)}`, shown(details.summary)].filter(Boolean);
+  }
   if (eventType === "techcards.partner_change_skipped") {
     return [`проект: ${shown(details.project)}`, `КБ и число изменений: ${shown(details.kbs)}`, details.why ? `почему: ${shown(details.why)}` : "",
       details.summary ? `партнёр хотел: ${shown(details.summary)}` : ""].filter(Boolean);
@@ -1035,12 +1041,21 @@ export function auditDetails(details: Record<string, unknown>, eventType = ""): 
   }
   if (Array.isArray(details.lines)) for (const line of details.lines as unknown[]) {
     const item = line && typeof line === "object" ? line as Record<string, unknown> : {};
-    const text = quantityAnswer(item.reading);
+    const text = [quantityAnswer(item.reading), wireColour(item.wire_colour)].filter(Boolean).join(", ");
     if (text) parts.push([shown(item.legacy_id), text].filter(Boolean).join(": "));
   }
   if (rest.length) parts.push(`прочее: ${rest.join(", ")}`);
   if (keyed) parts.push(`строк: ${keyed}`);
   return parts.join(" · ");
+}
+
+/** «Было → стало» по строкам состава: КБ и её строки (`techcards.kitset_kb_from_snapshot`). Другой вид — нет строк. */
+export function auditRows(details: Record<string, unknown>): Array<{ kb: string; lines: string[] }> {
+  const rows = details.rows;
+  if (!rows || typeof rows !== "object" || Array.isArray(rows)) return [];
+  return Object.entries(rows as Record<string, unknown>)
+    .map(([kb, lines]) => ({ kb, lines: Array.isArray(lines) ? lines.filter((line): line is string => typeof line === "string") : [] }))
+    .filter((item) => item.lines.length > 0);
 }
 
 /** Ошибка фонового задания одной русской строкой; сырой текст остаётся под «Подробнее». */

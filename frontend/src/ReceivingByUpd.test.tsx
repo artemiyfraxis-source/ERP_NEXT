@@ -5,7 +5,7 @@ import { WarehousePage } from "./WarehousePage";
 import { identityApi, warehouseApi, type ReceivingLine, type ScanAgentInfo, type UpdProposal, type WarehouseReceiptScan } from "./api";
 import { forgetPersonalViews } from "./personalViews";
 import { forgetScanDevice } from "./ScanAgent";
-import { expectedBanner, reassignRow, rowQuantity, sumQuantities } from "./receivingByUpdLogic";
+import { colorQuestion, expectedBanner, reassignRow, rowQuantity, sumQuantities } from "./receivingByUpdLogic";
 
 const base: ReceivingLine = {
   id: "", legacy_id: "", status: "В пути", version: 1, warehouse: "ЦАР", article: "", series: "", name: "",
@@ -127,7 +127,7 @@ it("unticked lines stay out, a changed quantity goes, the scan and its header go
   await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
   const sent = calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!;
   expect(sent.lines).toEqual([{ id: "l1", version: 3, document_quantity: "10", fact_quantity: "9", storage_location: "1F4",
-    grn_category: "PPM", grn_context: {}, expiry_required: false }]);
+    grn_category: "PPM", grn_context: {}, expiry_required: false, upd_rows: [{ article: "XH-2P", name: "Разъём XH-2P" }] }]);
   expect(sent).toMatchObject({ scan_file: scan.scan_file, recognised: scan.recognised, document_number: "771", document_date: "2026-10-20", warehouse: "ЦАР", shipping_document_url: null });
   expect(await screen.findByText("CSM-01")).toBeInTheDocument();
   expect(await screen.findByText(/Принято 1 позиция, ГРН присвоены/)).toBeInTheDocument();
@@ -418,4 +418,207 @@ describe("a file with unknown characters", () => {
     await scanInReceiving();
     expect(screen.queryByText(/расшифровки/)).toBeNull();
   });
+});
+
+// --- a hookup wire by its colour (28.12.2026) --------------------------------------------------------------------
+
+const wire = { ...base, article: "НВ-4 600 0,20", unit: "м", ordered_quantity: "500", item_type: "Провод Монтажный" };
+const [blackLine, greenLine]: ReceivingLine[] = [
+  { ...wire, id: "w1", legacy_id: "SM-1", name: "Провод черный", order_number: "З-1", version: 1 }, { ...wire, id: "w2", legacy_id: "SM-2", name: "Провод зеленый", order_number: "З-2", version: 1 }];
+const wireRow = (index: number, colour: string, colors: string[]) => ({ index, article: "НВ-4 600 0,20", name: `Провод ${colour}`, upd_name: `Провод ${colour}`, quantity: "500", unit: "м",
+  invoice_quantity: "", invoice_unit: "", lines: [], confidence: "article" as const, wire: true, colors });
+/** A green row on the black order, unticked by the server; the green order is open too when `both`. */
+const crossed = (both = false): UpdProposal => ({ ...proposal, matched: 0, unmatched: [], orders: ["З-1"], rows: [wireRow(0, "зеленый", ["зелёный"])], lines: [
+  { line: blackLine, ticked: false, document_quantity: "500", confidence: "article", by_invoice: false, rows: [{ index: 0, quantity: "500" }], warnings: [], wire: true, colors: ["чёрный"], says: [["заказе", ["чёрный"]]], ticks: true },
+  ...(both ? [{ line: greenLine, ticked: false, document_quantity: "", confidence: "" as const, by_invoice: false, rows: [], warnings: [], wire: true, colors: ["зелёный"], says: [["заказе", ["зелёный"]]] as Array<[string, string[]]> }] : [])] });
+const ASK = "в УПД — зелёный, в заказе — чёрный — проверьте цвет";
+const acceptedLines = (call: Call) => json({ delivery_id: "d1", upd_file: "", registry: null, lines: (call.body?.lines as { id: string }[]).map((item) => ({ ...blackLine, id: item.id, status: "Принято", grn: "PPM-1" })) });
+
+it("a wire of another colour is asked about: one press takes it as ordered, a scanner's Enter and a bare tick do not", async () => {
+  const calls = mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed()), "POST /api/receiving/upd/accept": acceptedLines });
+  await scanInReceiving();
+  const black = "НВ-4 600 0,20 · Провод черный";
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  expect(screen.getByLabelText(`Пришло: ${black}`)).not.toBeChecked();
+  expect(screen.getByLabelText(`Пришло: ${black}`).closest("tr")).not.toHaveClass("off"); // the question is not dimmed as a line that did not come
+  expect(screen.getByText(/проверьте цвет провода у/)).toHaveTextContent("проверьте цвет провода у 1");
+  fireEvent.click(screen.getByLabelText(`Пришло: ${black}`)); // the tick alone answers nothing
+  expect(screen.getByRole("button", { name: "Принять 1 поз." })).toBeDisabled();
+  expect(screen.getByText(/проверьте цвет провода у/)).toBeInTheDocument();
+  const yes = screen.getByRole("button", { name: `Пришёл чёрный — верно: ${black}` });
+  yes.focus();
+  for (const key of "4601234") fireEvent.keyDown(yes, { key });
+  expect(fireEvent.keyDown(yes, { key: "Enter" })).toBe(false);
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  fireEvent.click(yes);
+  expect(screen.queryByText(ASK)).toBeNull();
+  fireEvent.change(screen.getByLabelText(`Категория ГРН: ${black}`), { target: { value: "PPM" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
+  await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
+  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).toMatchObject({
+    id: "w1", confirm_color: true, confirm_size: false, upd_rows: [{ article: "НВ-4 600 0,20", name: "Провод зеленый" }] });
+});
+
+it("the row laid on the order of its own colour is asked about no more; laid on another one — asked again", async () => {
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed(true)) });
+  await scanInReceiving();
+  const target = screen.getByLabelText("Позиция приёмки для строки УПД 1");
+  fireEvent.change(target, { target: { value: "w2" } });
+  expect(screen.queryByText(ASK)).toBeNull();
+  expect(screen.getByLabelText("Пришло: НВ-4 600 0,20 · Провод зеленый")).toBeChecked();
+  fireEvent.change(target, { target: { value: "w1" } });
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Пришёл чёрный — верно/ }));
+  fireEvent.change(target, { target: { value: "w2" } });
+  fireEvent.change(target, { target: { value: "w1" } });
+  expect(screen.getByText(ASK)).toBeInTheDocument(); // the answer was about the row that stood there then
+});
+
+it("another colour came: «Пересорт» takes the question away, ticks the line and goes without an answer about the colour", async () => {
+  const calls = mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed()), "POST /api/receiving/upd/accept": acceptedLines });
+  await scanInReceiving();
+  const black = "НВ-4 600 0,20 · Провод черный";
+  expect(screen.getByText("Пришёл другой цвет — отметьте «Пересорт» или примите через «Склад → Поставка»")).toBeInTheDocument();
+  expect(screen.getByLabelText(`Отклонение: ${black}`)).toBeEnabled(); // on an unticked line too: it is the way out
+  fireEvent.change(screen.getByLabelText(`Отклонение: ${black}`), { target: { value: "peresort" } });
+  expect(screen.queryByText(ASK)).toBeNull();
+  expect(screen.getByLabelText(`Пришло: ${black}`)).toBeChecked();
+  fireEvent.change(screen.getByLabelText(`Отклонение: ${black}`), { target: { value: "none" } });
+  expect(screen.getByText(ASK)).toBeInTheDocument(); // the reel stays — asked again
+  fireEvent.change(screen.getByLabelText(`Отклонение: ${black}`), { target: { value: "peresort" } });
+  fireEvent.change(screen.getByLabelText(`Категория ГРН: ${black}`), { target: { value: "PPM" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
+  await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
+  const [sent] = calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as Record<string, unknown>[];
+  expect(sent).toMatchObject({ id: "w1", deviation: "peresort" });
+  expect(sent).not.toHaveProperty("confirm_color");
+  expect(sent).toMatchObject({ confirm_size: false }); // nothing was answered
+});
+
+it("«Пересорт» takes back «the ordered colour came»: with «—» again the question is there again", async () => {
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed()) });
+  await scanInReceiving();
+  fireEvent.click(screen.getByRole("button", { name: /^Пришёл чёрный — верно/ }));
+  expect(screen.queryByText(ASK)).toBeNull();
+  const deviation = screen.getByLabelText("Отклонение: НВ-4 600 0,20 · Провод черный");
+  fireEvent.change(deviation, { target: { value: "peresort" } });
+  fireEvent.change(deviation, { target: { value: "none" } });
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять 1 поз." })).toBeDisabled();
+});
+
+it("a lot whose name has no colour: the button says so, the hint says where the colour can be written", async () => {
+  const plain = crossed();
+  plain.lines[0] = { ...plain.lines[0], colors: undefined, says: [["заказе", []]] };
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(plain) });
+  await scanInReceiving();
+  expect(screen.getByText("в УПД — зелёный, в заказе цвет не указан — проверьте цвет")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Принять без цвета в названии/ })).toBeEnabled();
+  expect(screen.getByText(/во «Входном контроле»: «Паспорт и масса» → «Наименование по УПД»$/)).toBeInTheDocument();
+  expect(screen.queryByText(/отметьте «Пересорт»/)).toBeNull();
+});
+
+it("another colour came: the УПД row taken off the line leaves nothing to ask and nothing to accept", async () => {
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed()) });
+  await scanInReceiving();
+  fireEvent.change(screen.getByLabelText("Позиция приёмки для строки УПД 1"), { target: { value: "" } });
+  expect(screen.queryByText(ASK)).toBeNull();
+  expect(screen.getByLabelText("Пришло: НВ-4 600 0,20 · Провод черный")).not.toBeChecked();
+});
+
+it("a wire of two colours is confirmed as ordered; the answer falls when any row leaves the line", async () => {
+  const two = crossed();
+  two.rows = [wireRow(0, "черный/красный", ["чёрный", "красный"]), wireRow(1, "зеленый", ["зелёный"])];
+  two.lines[0] = { ...two.lines[0], colors: ["чёрный", "красный"], says: [["заказе", ["чёрный", "красный"]]], rows: [{ index: 0, quantity: "250" }, { index: 1, quantity: "250" }] };
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(two) });
+  await scanInReceiving();
+  fireEvent.click(screen.getByRole("button", { name: /^Верно: как в заказе/ }));
+  expect(screen.getByText("провод — как в заказе")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Позиция приёмки для строки УПД 2"), { target: { value: "" } });
+  expect(screen.getByRole("button", { name: /^Верно: как в заказе/ })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: /^Верно: как в заказе/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^изменить/ }));
+  expect(screen.getByText(/проверьте цвет$/)).toBeInTheDocument();
+});
+
+it("the lot's own name is shown when it is not the order's: the invoice says green under a black order", async () => {
+  const billed = crossed();
+  billed.rows = [wireRow(0, "черный", ["чёрный"])];
+  billed.lines[0] = { ...billed.lines[0], line: { ...blackLine, document_name: "Пров. монт. зеленый" }, colors: ["зелёный"], says: [["заказе", ["чёрный"]], ["счёте", ["зелёный"]]] };
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(billed) });
+  await scanInReceiving();
+  expect(screen.getByText("в УПД — чёрный, в заказе — чёрный, в счёте — зелёный — проверьте цвет")).toBeInTheDocument();
+  expect(screen.getByText("партия: Пров. монт. зеленый")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^Пришёл/ }).map((item) => item.textContent!.split(":")[0])).toEqual(["Пришёл зелёный — верно"]);
+});
+
+it("the answer about the colour does not tick a line held back by something else", async () => {
+  const held = crossed();
+  held.lines[0] = { ...held.lines[0], ticks: false, warnings: ["В УПД 5 бухта, в заказе м — проверьте количество"] };
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(held) });
+  await scanInReceiving();
+  fireEvent.click(screen.getByRole("button", { name: /^Пришёл чёрный — верно/ }));
+  expect(screen.queryByText(ASK)).toBeNull();
+  expect(screen.getByLabelText("Пришло: НВ-4 600 0,20 · Провод черный")).not.toBeChecked();
+});
+
+// --- another series or size -----------------------------------------------------------------------------------------
+
+const OTHER_SIZE = "в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер";
+/** «0,20» on an order for «0,35», unticked by the server; the order for «0,20» is open too when `both`. */
+const wrongSize = (both = false, colour = "черный"): UpdProposal => ({ ...crossed(), rows: [{ ...wireRow(0, colour, [colour === "черный" ? "чёрный" : "зелёный"]), mark: "НВ-4 0,20" }], lines: [
+  { ...crossed().lines[0], mark: "НВ-4 0,35", another_wire: { "НВ-4 0,20": OTHER_SIZE } },
+  ...(both ? [{ ...crossed(true).lines[1], line: { ...greenLine, name: "Провод черный 0,20" }, colors: ["чёрный"], says: [["заказе", ["чёрный"]]] as Array<[string, string[]]>, mark: "НВ-4 0,20" }] : [])] });
+
+it("another size is asked about; one press answers it, the server hears both answers", async () => {
+  const calls = mockApi({ "POST /api/receiving/upd/proposal": () => json(wrongSize()), "POST /api/receiving/upd/accept": acceptedLines });
+  await scanInReceiving();
+  const title = "НВ-4 600 0,20 · Провод черный";
+  expect(screen.getByText(OTHER_SIZE)).toBeInTheDocument();
+  expect(screen.getByText(/проверьте провод у/)).toBeInTheDocument();
+  expect(screen.getByText(/^Пришёл другой провод — отметьте «Пересорт»/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: `Пришёл НВ-4 0,35 — верно: ${title}` }));
+  expect(screen.queryByText(OTHER_SIZE)).toBeNull();
+  fireEvent.change(screen.getByLabelText(`Категория ГРН: ${title}`), { target: { value: "PPM" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
+  await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
+  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).toMatchObject({ confirm_size: true });
+  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).not.toHaveProperty("confirm_color"); // it was not asked
+});
+
+it("another size and another colour are one question with one answer; the row laid on its own size is not asked about", async () => {
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(wrongSize(true, "зеленый")) });
+  await scanInReceiving();
+  expect(screen.getByText(`${OTHER_SIZE}; ${ASK}`)).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^Верно: как в заказе/ })).toHaveLength(1);
+  cleanup();
+  vi.restoreAllMocks();
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(wrongSize(true)) });
+  await scanInReceiving();
+  const target = screen.getByLabelText("Позиция приёмки для строки УПД 1");
+  fireEvent.change(target, { target: { value: "w2" } });
+  expect(screen.queryByText(/проверьте размер/)).toBeNull();
+  fireEvent.change(target, { target: { value: "w1" } });
+  expect(screen.getByText(OTHER_SIZE)).toBeInTheDocument();
+});
+
+type Says = Array<[string, string[]]>;
+it.each<[string[], string[], Says, string]>([ // the same table as `test_the_question_by_the_colours`
+  [["зелёный"], ["зелёный"], [["заказе", ["зелёный"]]], ""],
+  [["зелёный"], ["чёрный"], [["заказе", ["чёрный"]]], ASK],
+  [[], ["чёрный"], [["заказе", ["чёрный"]]], "в УПД цвет не указан, в заказе — чёрный — проверьте цвет"],
+  [["чёрный"], [], [["заказе", []]], "в УПД — чёрный, в заказе цвет не указан — проверьте цвет"],
+  [[], [], [["заказе", []]], ""],
+  [["чёрный", "красный"], ["чёрный", "красный"], [["заказе", ["чёрный", "красный"]]], "в УПД — чёрный, красный, в заказе — чёрный, красный — проверьте цвет"],
+  [["чёрный"], ["зелёный"], [["заказе", ["чёрный"]], ["счёте", ["зелёный"]]], "в УПД — чёрный, в заказе — чёрный, в счёте — зелёный — проверьте цвет"],
+  [["чёрный"], [], [["заказе", ["чёрный"]], ["счёте", []]], "в УПД — чёрный, в заказе — чёрный, в счёте цвет не указан — проверьте цвет"],
+  [["чёрный"], ["чёрный"], [["заказе", []], ["счёте", ["чёрный"]]], ""],
+  [["зелёный"], ["зелёный"], [["артикуле", ["чёрный"]], ["заказе", ["зелёный"]]], "в УПД — зелёный, в артикуле — чёрный, в заказе — зелёный — проверьте цвет"],
+])("the question by the colours: УПД %j, the lot %j, the order %j", (printed, lot, says, question) => {
+  const row = { colors: lot, says, shares: [{ index: 0, quantity: "1", colors: printed }] };
+  expect(colorQuestion({ ...row, wire: true })).toBe(question);
+  expect(colorQuestion(row)).toBe(""); // no wire on either side
+  expect(colorQuestion({ ...row, wire: true, color_checked: true })).toBe("");
+  expect(colorQuestion({ ...row, wire: true, deviation: "peresort" })).toBe(""); // the reel goes back
+  expect(colorQuestion({ ...row, wire: true, deviation: "brak" })).toBe(question);
 });

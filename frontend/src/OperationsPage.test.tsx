@@ -127,6 +127,26 @@ it("loads the journal page by page, sends the filters to the server and names sy
   await waitFor(() => expect(urls.at(-1)).not.toContain("date_from"));
 });
 
+it("shows the composition rows an event keeps: a short list open, a long one folded, an old event without them", async () => {
+  const event = (id: string, details: Record<string, unknown>) => ({ id, aggregate_id: id, event_type: "techcards.kitset_kb_from_snapshot",
+    actor: "Технолог", department: "Цех", occurred_at: "2026-12-28T12:00:00+01:00", details: { project: "777К.2", ...details } });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).startsWith("/api/operations/audit")
+    ? json({ events: [
+      event("a", { kbs: "КБ2", rows: { КБ2: ["B1: на 1 шт 0 → 1", "Z1: на 1 шт 1 → нет"] } }),
+      event("b", { kbs: "КБ3, КБ4", rows: { КБ3: ["C1: 1 → 2"], КБ4: Array.from({ length: 6 }, (_, row) => `D${row}: 0 → 1`) } }),
+      event("c", { kbs: "КБ5", rows: "старый вид" }),
+    ], total: 3, next_before: null, actors: [] })
+    : json({ total: 0, published: 0, pending: 0, dead: 0, failures: [] }));
+  render(<OperationsPage />);
+  const short = (await screen.findByText(/^2.строки состава: было → стало$/)).closest("details")!;
+  expect(short).toHaveAttribute("open");
+  expect(short).toHaveTextContent("КБ2B1: на 1 шт 0 → 1Z1: на 1 шт 1 → нет");
+  const long = screen.getByText(/^7.строк состава: было → стало$/).closest("details")!;
+  expect(long).not.toHaveAttribute("open");
+  expect(long).toHaveTextContent("КБ3C1: 1 → 2КБ4D0: 0 → 1");
+  expect(document.querySelectorAll("details.operations-rows")).toHaveLength(2);
+});
+
 it("formats how long ago", () => {
   expect([ago(3), ago(240), ago(7500)]).toEqual(["3 с", "4 мин", "2 ч 05 мин"]);
 });

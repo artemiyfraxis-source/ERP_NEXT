@@ -11,7 +11,7 @@ export const CONFIDENCE: Record<Exclude<UpdConfidence, "">, { label: string; ton
 };
 
 /** One УПД row's share on a waiting line. */
-export interface UpdShare { index: number; quantity: string; check?: boolean }
+export interface UpdShare { index: number; quantity: string; check?: boolean; wire?: boolean; colors?: string[]; mark?: string; printed?: { article: string; name: string } }
 
 /** What a pre-filled delivery row carries besides the hand-typed fields. */
 export interface UpdRowState {
@@ -21,7 +21,52 @@ export interface UpdRowState {
   shares: UpdShare[];
   confidence: UpdConfidence;
   warnings: string[];
+  wire?: boolean;
+  colors?: string[];
+  says?: Array<[string, string[]]>;
+  ticks?: boolean;
+  mark?: string;
+  another_wire?: Record<string, string>;
+  /** the storekeeper answered about the wire of the rows on the line NOW: the ordered one came */
+  color_checked?: boolean;
 }
+
+/** What the questions about a wire read of a delivery row. */
+type Coloured = Partial<Pick<UpdRowState, "shares" | "wire" | "colors" | "says" | "another_wire" | "color_checked">> & { deviation?: string };
+
+/** What of a УПД row goes with its share: a wire is compared by colour wherever the row is laid. */
+const ofRow = (row: UpdProposalRow | undefined): Partial<UpdShare> => row ? {
+  ...(row.check ? { check: true } : {}), ...(row.wire ? { wire: true } : {}), ...(row.colors?.length ? { colors: row.colors } : {}),
+  ...(row.mark ? { mark: row.mark } : {}),
+  printed: { article: row.article ?? "", name: row.upd_name || row.name || "" },
+} : {};
+
+const told = (says: Array<[string, string[]]>) => says.map(([where, colors]) => colors.length ? `в ${where} — ${colors.join(", ")}` : `в ${where} цвет не указан`);
+const only = (colors: string[] | undefined, one: string) => colors?.length === 1 && colors[0] === one;
+
+/** A hookup wire the УПД names by another colour than its lot would get: «в УПД — зелёный, в заказе — чёрный — проверьте цвет»,
+ *  each question once; "" — nothing to ask, it was answered, or the reel goes back («Пересорт»: nothing lands on stock). The server asks the same (`wire_names.pair_question`). */
+export function colorQuestion(row: Coloured): string {
+  if (row.color_checked || row.deviation === "peresort") return "";
+  const says = row.says ?? [];
+  const asked = (row.shares ?? []).filter((share) => {
+    const printed = share.colors ?? [];
+    if (!share.wire && !row.wire) return false;
+    if (!printed.length && says.every(([, colors]) => !colors.length)) return false;
+    return !(printed.length === 1 && only(row.colors, printed[0]) && says.every(([, colors]) => !colors.length || only(colors, printed[0])));
+  }).map((share) => `${told([["УПД", share.colors ?? []], ...says]).join(", ")} — проверьте цвет`);
+  return [...new Set(asked)].join("; ");
+}
+
+/** Another series or size: «в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер». Which marks are another wire only the
+ *  server says (`another_wire`), for a row laid here by hand too. */
+export function sizeQuestion(row: Coloured): string {
+  if (row.color_checked || row.deviation === "peresort") return "";
+  return [...new Set((row.shares ?? []).flatMap((share) => row.another_wire?.[share.mark ?? ""] ?? []))].join("; ");
+}
+
+/** Everything the storekeeper is asked about the wire of the line; "" — nothing. */
+export const wireQuestion = (row: Coloured): string => [sizeQuestion(row), colorQuestion(row)].filter(Boolean).join("; ");
 
 const SCALE = 1_000_000;
 
@@ -65,15 +110,17 @@ const documentOfShares = (shares: UpdShare[]) => doubtful(shares) === null ? sum
 
 /** The rows as the proposal pre-fills them: matched lines ticked with their «По УПД». */
 export function initialRows(proposal: UpdProposal): UpdRowState[] {
-  const marked = new Set(proposal.rows.filter((row) => row.check).map((row) => row.index));
+  const printed = new Map(proposal.rows.map((row) => [row.index, row]));
   return proposal.lines.map((item) => ({
     line: item.line,
     ticked: item.ticked,
     // An unread quantity is never shown (or sent) as the ordered one.
     document: item.check || (item.rows.length > 0 && !item.document_quantity) ? NO_QUANTITY : item.document_quantity,
-    shares: item.rows.map((share) => ({ ...share, ...(marked.has(share.index) ? { check: true } : {}) })),
+    shares: item.rows.map((share) => ({ ...share, ...ofRow(printed.get(share.index)) })),
     confidence: item.confidence,
     warnings: item.warnings,
+    ...(item.wire ? { wire: true } : {}),
+    colors: item.colors, says: item.says, ticks: item.ticks, mark: item.mark, another_wire: item.another_wire,
   }));
 }
 
@@ -84,7 +131,7 @@ export function rowTargets<T extends { line: ReceivingLine; shares?: UpdShare[] 
 
 /** «Принять как…»: the УПД row leaves the lines it was on (their «По УПД» drops by its share, a line left with no row
  *  is unticked) and the chosen line takes it whole and is ticked; "" — the row goes nowhere. */
-export function reassignRow<T extends { line: ReceivingLine; ticked: boolean; document: string; shares?: UpdShare[] }>(
+export function reassignRow<T extends { line: ReceivingLine; ticked: boolean; document: string; shares?: UpdShare[]; color_checked?: boolean; ticks?: boolean }>(
   rows: T[], row: UpdProposalRow, target: string,
 ): T[] {
   return rows.map((current) => {
@@ -92,12 +139,13 @@ export function reassignRow<T extends { line: ReceivingLine; ticked: boolean; do
     const own = shares.some((share) => share.index === row.index);
     if (current.line.id === target) {
       if (own && shares.length === 1) return current;
-      const next = [...shares.filter((share) => share.index !== row.index), { index: row.index, quantity: rowQuantity(row, current.line), ...(row.check ? { check: true } : {}) }];
-      return { ...current, shares: next, document: documentOfShares(next), ticked: true };
+      const next = [...shares.filter((share) => share.index !== row.index), { index: row.index, quantity: rowQuantity(row, current.line), ...ofRow(row) }];
+      // other rows on the line — the earlier answer about the colour was not about them
+      return { ...current, shares: next, document: documentOfShares(next), ticked: true, ticks: true, color_checked: false };
     }
     if (!own) return current;
     const rest = shares.filter((share) => share.index !== row.index);
-    return { ...current, shares: rest, document: rest.length ? documentOfShares(rest) : "", ticked: rest.length > 0 && current.ticked };
+    return { ...current, shares: rest, document: rest.length ? documentOfShares(rest) : "", ticked: rest.length > 0 && current.ticked, ...(current.color_checked ? { color_checked: false } : {}) };
   });
 }
 

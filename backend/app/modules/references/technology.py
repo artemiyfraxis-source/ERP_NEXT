@@ -67,7 +67,7 @@ def gost_awg_from_wire_table(rows: Iterable[Mapping[str, str]]) -> dict[str, int
     return result
 
 
-def _awg_copper(awg: int) -> Decimal:
+def awg_copper(awg: int) -> Decimal:
     """mm² of a gauge: the table; a gauge it lacks («17 AWG») — by the AWG formula; no gauge — 0."""
     if awg <= 0:
         return Decimal(0)
@@ -118,7 +118,7 @@ class WireSection:
     @property
     def copper(self) -> Decimal:
         """mm²; 0 — the section is not known."""
-        return self.mm2 or _awg_copper(self.awg)
+        return self.mm2 or awg_copper(self.awg)
 
 
 NO_SECTION = "провод без сечения"
@@ -1016,7 +1016,7 @@ def _within(copper: Decimal, low: Decimal, high: Decimal) -> bool:
 
 def _row_span(record: TerminalRecord) -> tuple[Decimal, Decimal] | None:
     """The contact's own range, mm²: its sections, else the copper of its gauges; None — it is not filled in."""
-    for ends in ((_decimal(record.mm2_from), _decimal(record.mm2_to)), (_awg_copper(int(_decimal(record.awg_from))), _awg_copper(int(_decimal(record.awg_to))))):
+    for ends in ((_decimal(record.mm2_from), _decimal(record.mm2_to)), (awg_copper(int(_decimal(record.awg_from))), awg_copper(int(_decimal(record.awg_to))))):
         if all(end > 0 for end in ends):
             return min(ends), max(ends)
     return None
@@ -1034,7 +1034,7 @@ def _entries_of_copper(cell: CrimpCell, copper: Decimal, span: tuple[Decimal, De
     Several — equally near."""
     fits: dict[tuple[int, Decimal], list[CrimpEntry]] = {}
     for entry in cell.entries:
-        low, high = entry.mm2 or (tuple(map(_awg_copper, entry.awg)) if entry.awg else span)
+        low, high = entry.mm2 or (tuple(map(awg_copper, entry.awg)) if entry.awg else span)
         if entry.value and _within(copper, low, high):
             fits.setdefault((0 if entry.listed and not entry.ranged else 1 if entry.listed else 2, max(low / copper, copper / high, Decimal(1))), []).append(entry)
     return fits[min(fits)] if fits else []
