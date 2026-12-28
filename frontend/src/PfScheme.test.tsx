@@ -168,7 +168,7 @@ describe("PfScheme — reading the scheme", () => {
     expect(onPick).toHaveBeenCalledWith(23);
   });
 
-  it("puts the small card of the selected block where it covers neither the block, its inputs nor its consumer; the sketch is open until «Скрыть эскиз»", () => {
+  it("puts the small card of the selected block where it covers neither the block, its inputs nor its consumer; the sketch opens on «Эскиз»", () => {
     canvasSize(1310, 480);
     let geometry: PfSchemeGeometry | null = null;
     const art = () => ({ main: { svg: "<svg></svg>" } }) as unknown as ReturnType<NonNullable<Parameters<typeof PfScheme<Op>>[0]["art"]>>;
@@ -181,14 +181,9 @@ describe("PfScheme — reading the scheme", () => {
       return left < rect.x + rect.width && rect.x < left + width && top < rect.y + rect.height && rect.y < top + 160;
     };
     expect(["sp2", "brA3", "brA4", "trA"].filter(overlaps)).toEqual([]);
-    // Эскиз виден сразу; спрятанный остаётся спрятанным и у следующего блока.
-    expect(within(card).getByRole("img", { name: "Эскиз ПФ 11" })).toBeInTheDocument();
-    fireEvent.click(within(card).getByRole("button", { name: "Скрыть эскиз" }));
     expect(within(card).queryByRole("img")).toBeNull();
-    fireEvent.click(box(/^ПФ 14 · /));
-    expect(within(screen.getByRole("group", { name: "Карточка ПФ 14" })).queryByRole("img")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Эскиз" }));
-    expect(screen.getByRole("img", { name: "Эскиз ПФ 14" })).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Эскиз" }));
+    expect(within(card).getByRole("img", { name: "Эскиз ПФ 11" })).toBeInTheDocument();
   });
 
   it("lays the scheme top to bottom on a phone and hides the kit labels there", () => {

@@ -265,8 +265,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const [onPage, setOnPage] = useState(false);
   // Высота карточки выбранного блока — с экрана (для выбора места рядом с блоком).
   const [popHigh, setPopHigh] = useState(160);
-  // Эскиз ПФ в карточке виден сразу (28.12); «Скрыть эскиз» прячет его и у следующих блоков.
-  const [sketchOpen, setSketchOpen] = useState(true);
+  // Эскиз ПФ в карточке — по кнопке «Эскиз» (карточка маленькая, как в макете 05); открытый остаётся открытым.
+  const [sketchOpen, setSketchOpen] = useState(false);
 
   // Окно схемы: ширина и высота — от рамки (ResizeObserver); скрытая вкладка — 0, схема ждёт.
   useEffect(() => {

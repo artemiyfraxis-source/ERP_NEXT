@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+// @ts-ignore — типы node в проекте не подключены, таблица стилей читается напрямую из src
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Principal, ProjectTechcard } from "./api";
 import { PF_REAL_10 } from "./pfSchemeFixtures";
@@ -29,6 +31,9 @@ const card = {
 
 /** Скрытая вкладка («Операции» открыты) размеров не имеет. */
 const hidden = (node: HTMLElement) => Boolean(node.closest("[hidden]"));
+/** Правила настоящего PfScheme.css, на которых стоит модель: высота по вкладке — только в окне листа, на странице — --pf-auto-h. */
+const css = (readFileSync("src/PfScheme.css", "utf8") as string).replace(/\/\*[\s\S]*?\*\//g, "");
+const rulesOf = (property: string) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => body.includes(property)).map(([, selector]) => selector.trim());
 const px = (node: HTMLElement, name: string) => parseFloat(node.style.getPropertyValue(name)) || 0;
 const canvasOf = (root: ParentNode) => root.querySelector<HTMLElement>(".pfs-canvas")!;
 const harnessHeight = () => (document.querySelector<HTMLDetailsElement>(".etk-scheme-panel > .etk-schema")?.open ? HARNESS_OPEN : HARNESS_CLOSED);
@@ -76,6 +81,11 @@ function toggleHarness() {
 }
 
 describe("«Схема ПФ» with the harness scheme open", () => {
+  it("the stylesheet lets the scheme take the tab's height in the sheet window only", () => {
+    expect(rulesOf("var(--pf-need-h")).toEqual([".page-window .etk-scheme-panel > .pfs-scheme > .pfs-canvas"]);
+    expect(rulesOf("var(--pf-auto-h")).toEqual([".pfs-canvas"]);
+  });
+
   it("on the page (project card): opening «Схема жгута» neither breaks the scheme nor changes its height", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { container } = render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
