@@ -146,10 +146,40 @@ function limits(text: string, own: Set<number>): boolean {
   return found.length > 0 && (BOUND.test(text) || found.some(([, from, to]) => Boolean(to) || !own.has(number(from))));
 }
 
-const STRIP_WORD = /зачист/iu, STRIPPED = /зачист|зачищ|огол[её]н/iu;
-/** Допуск без подписи — «±0,5 мм», «не более 3 мм», «5–6 мм»; «Вылет жилы — не более 1,5 мм» назвал другую величину. */
-const unlabelled = (tolerance: string) => tolerance.split(/[;\n]/).some((part) => MM_ONE.test(part) && !/\p{L}{2,}/u.test(part.replace(/мм/giu, " ").replace(new RegExp(BOUND.source, "giu"), " ").replace(/не(?![а-яё])/giu, " ")));
-const MM_ONE = new RegExp(MM.source, "iu");
+/** Слова о зачистке: «зачистить», «зачищенный», «снять изоляцию». */
+const STRIP_WORD = /зачи[сщ]|сня(?:т|ти)[а-яё]*\s+изоляци|изоляци[а-яё]*\s+сня/iu, STRIPPED = /зачи[сщ]|огол[её]н|сня(?:т|ти)[а-яё]*\s+изоляци/iu;
+/** Другие величины у шагов со словом о зачистке — весь список из библиотеки карт: вылет жилы (PRS_TERMINAL_*), зазор до чашки и нелужёный участок
+ *  (SDR_*), оголённый участок сварки (US_WELD), нахлёст трубки, высота обжима, длина от края оболочки (INS_RJ). Нет в списке — предел зачистки. */
+const OTHER_SIZE = /вылет|зазор|нахл[её]ст|высот|нелуж[её]н|огол[её]нн[а-яё]*\s+участ|от\s+(?:края\s+|среза\s+|торца\s+)?оболочк/iu;
+
+const NUMBER = "\\d+(?:[.,]\\d+)?", SIGN = "(?:±|\\+\\s*/\\s*[-−–]|[+−]|/\\s*[-−–])";
+/** Размер целиком: «5–6 мм», «10±2 мм», «+0,5/−0», «±0,5». */
+const SIZE = new RegExp(`(?:${SIGN}\\)?\\s*)?${NUMBER}(?:\\s*\\(?(?:${SIGN}\\)?|[–—-]|\\.{2,}|…)\\s*${NUMBER})*(\\s*мм(?![²³2\\p{L}]))?`, "gu");
+/** Конец фразы: «;», строка, точка. Точка сокращения («п. 4.2», «табл. 1») и точка между цифрами фразу не рвут. */
+const PHRASE_END = /[;\n]|(?<!(?:^|[^\p{L}])(?:пп?|табл|разд|рис|прил|ред|см|гл|ч))(?:(?<!\d)\.\s|\.\s(?!\s*\d))/iu;
+const FILLER = /при\s+отсутствии(?:\s+в\s+(?:КД|ДИ))?|по\s+(?:КД|ДИ|чертежу|документации\s+изготовителя)/giu;
+const wordless = (text: string) => !/\p{L}{2,}/u.test(text.replace(FILLER, " ").replace(new RegExp(BOUND.source, "giu"), " ").replace(/(?<!\p{L})(?:не|на|мм)(?!\p{L})/giu, " "));
+
+/** Допуск без единицы: «5–6», «не более 5», «длина 5–6»; число самой карты без слова предела и номер пункта — не предел. */
+function nakedLimit(phrase: string, own: Set<number>): boolean {
+  if (/\d\.\d+\.\d/.test(phrase) || !wordless(phrase.replace(/(?:длин|зачи[сщ]|сторон|кон[её]?ц)[а-яё]*/giu, " "))) return false;
+  return [...phrase.matchAll(SIZE)].some(([size]) => BOUND.test(phrase) || !own.has(number(size.replace(/\s*мм$/, ""))));
+}
+const limitsTolerance = (tolerance: string, own: Set<number>): boolean => limits(tolerance, own) || tolerance.split(PHRASE_END).some((phrase) => nakedLimit(phrase, own));
+
+/** Название размера — ближайшие слова перед ним в той же фразе: «Вылет жилы — по ДИ, не более 1,5 мм» → «Вылет жилы — по ДИ». */
+const sizeName = (before: string): string => before.split(/[,(:]/).reverse().find((part) => !wordless(part)) ?? "";
+/** Предел, который не назван другой величиной из списка: без названия, с незнакомым названием или словом о зачистке — предел длины зачистки. */
+function limitsUnknown(text: string, own: Set<number>, tolerance = false): boolean {
+  return text.split(PHRASE_END).some((phrase) => {
+    const naked = tolerance && nakedLimit(phrase, own);
+    if (!naked && !limits(phrase, own)) return false;
+    const sizes = [...phrase.matchAll(SIZE)].filter(([size, unit]) => naked || Boolean(unit) || SIGNED.test(size));
+    let from = 0;
+    const names = sizes.map((size) => { const name = sizeName(phrase.slice(from, size.index)); from = size.index + size[0].length; return name; });
+    return !names.length || names.some((name) => !OTHER_SIZE.test(name) || STRIP_WORD.test(name));
+  });
+}
 
 /** Допуск тестового реза: сборщик ставит его из допуска длины реза этой операции — это длина реза, а не зачистки. */
 const isTestCut = (operation: Row, text: string, tolerance: string) => {
@@ -157,18 +187,18 @@ const isTestCut = (operation: Row, text: string, tolerance: string) => {
   return Boolean(cut) && tolerance.replace(/\s+/g, "") === cut && /тестов[а-яё]*\s+рез/iu.test(text) && !STRIP_LENGTH.test(text);
 };
 
-/** Шаг или дефект любой операции карты, который говорит о длине зачистки и называет предел: «длина зачистки» с любым пределом в тексте или
- *  допуске, предел в одной фразе с «зачистк…» («зачистка 10±2 мм»), допуск без подписи у шага о зачистке. Чей это конец и провод, не
- *  разбирается: сомнение — число карты у всей карты. */
+/** Шаг или дефект любой операции карты, который говорит о зачистке и называет предел: «длина зачистки» — любой предел в тексте или допуске;
+ *  прочие слова о зачистке — предел, не названный другой величиной (`OTHER_SIZE`). Чей это конец и провод, не разбирается: сомнение — число
+ *  карты у всей карты. */
 function limitsStrip(operation: Row): boolean {
   const card = obj(operation.card), own = ownNumbers(operation);
-  const phrase = (text: string) => text.split(/[;\n]|\.\s/).some((part) => STRIP_WORD.test(part) && limits(part, own));
   return list(card.steps).some((step) => {
-    const text = str(step.text), tolerance = str(step.tolerance);
-    if (isTestCut(operation, text, tolerance)) return phrase(text);
-    if (STRIP_LENGTH.test(`${text}\n${tolerance}`)) return limits(text, own) || limits(tolerance, own);
-    return phrase(text) || phrase(tolerance) || (STRIP_WORD.test(text) && limits(tolerance, own) && unlabelled(tolerance));
-  }) || str(card.defects).split("\n").some((line) => STRIP_WORD.test(line) && limits(line, own));
+    const text = str(step.text), tolerance = str(step.tolerance), whole = `${text}\n${tolerance}`;
+    if (!STRIP_WORD.test(whole)) return false;
+    if (isTestCut(operation, text, tolerance)) return limitsUnknown(text, own);
+    if (STRIP_LENGTH.test(whole)) return limits(text, own) || limitsTolerance(tolerance, own);
+    return limitsUnknown(text, own) || limitsUnknown(tolerance, own, true);
+  }) || str(card.defects).split("\n").some((line) => STRIP_WORD.test(line) && limitsUnknown(line, own));
 }
 
 /** Пределы самой операции: сверх `limitsStrip` — любой предел в допуске шага, где есть «зачист…», и предел рядом со словом о зачищенном,
@@ -179,7 +209,7 @@ function limitsHere(operation: Row): boolean {
   return list(card.steps).some((step) => {
     const text = str(step.text), tolerance = str(step.tolerance);
     if (lines(text) || lines(tolerance)) return true;
-    return STRIPPED.test(text) && limits(tolerance, own) && !isTestCut(operation, text, tolerance);
+    return STRIPPED.test(text) && limitsTolerance(tolerance, own) && !isTestCut(operation, text, tolerance);
   }) || lines(str(card.defects));
 }
 
