@@ -18,6 +18,7 @@ from app.modules.purchasing.suppliers import supplier_key
 from app.modules.purchasing.upd_sellers import seller_name_key
 from app.modules.receiving.application import DELIVERY_STATUSES
 from app.modules.receiving.domain import ReceivingLine
+from app.workflows.receiving_by_upd import NO_COLOURS
 from app.shared.doc_reader.quantities import CHECK_UNREAD
 from app.shared.inn import checked_inn
 from app.workflows.article_key import code_key
@@ -79,7 +80,7 @@ class Waiting:
     invoice_date: date | None = None
     invoice_item_name: str = ""
     design_article: str = ""
-    wire: bool = False  # 28.12.2026: `proposal_view` reads it; the matching of this copy does not
+    colours: object = NO_COLOURS  # 28.12.2026: `proposal_view` reads it; the matching of this copy does not
 
 
 @dataclass(frozen=True)

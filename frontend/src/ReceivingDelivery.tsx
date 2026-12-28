@@ -20,7 +20,7 @@ import { ConfirmQuantity } from "./ConfirmQuantity";
 import { useConfirm } from "./useConfirm";
 import { useUpdScan } from "./useUpdScan";
 import {
-  CONFIDENCE, colorQuestion, doubtful, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
+  CONFIDENCE, colorAnswers, colorQuestion, doubtful, initialRows, reassignRow, rowTargets, rowTitle, type UpdShare,
 } from "./receivingByUpdLogic";
 
 /** Артикул · наименование; without a design article the order carries the name in both — show it once. */
@@ -165,10 +165,15 @@ interface DeliveryRow extends GrnInput {
   shares?: UpdShare[];
   confidence?: string;
   warnings?: string[];
-  /** a hookup wire of the order, its colours; answered — see `colorQuestion` */
+  /** a hookup wire: its colours and the answer about them — `receivingByUpdLogic`; `color_pick` — the one chosen for «пришёл другой» */
   wire?: boolean;
   colors?: string[];
-  color_checked?: boolean;
+  says?: Array<[string, string[]]>;
+  choices?: string[];
+  fixed?: boolean;
+  ticks?: boolean;
+  came?: string;
+  color_pick?: string;
 }
 
 /** Количества строки, как их примет сервер (владелец 05.10.2026): по УПД — введённое, иначе заказанное; факт — введённый,
@@ -347,8 +352,8 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
           version: row.line.version,
           document_quantity: documentOf(row),
           fact_quantity: factOf(row),
-          ...(row.shares?.some((share) => share.wire) || row.wire ? {
-            upd_rows: (row.shares ?? []).flatMap((share) => share.printed ? [share.printed] : []), confirm_color: Boolean(row.color_checked) } : {}),
+          ...(upd ? { upd_rows: (row.shares ?? []).flatMap((share) => share.printed ? [share.printed] : []) } : {}),
+          ...(row.came === undefined ? {} : row.came ? { color: row.came } : { confirm_color: true }),
           ...(read !== null ? { read_quantity: read } : {}), // for the journal: what was read beside what is accepted
           ...(place ? { storage_location: place } : {}),
           ...(row.deviation !== "none" ? { deviation: row.deviation } : {}),
@@ -488,10 +493,10 @@ export function DeliveryPanel({ group, upd, onClose, onDone, onWarehouse, onDirt
                         : <input type="number" className="qty" aria-label={`Факт: ${title}`} value="" readOnly disabled />}</td>
                     </>}
                     <td id={`check-${id}`} data-label="Сверка" className={doubt !== null || colour ? "mark rcv-check" : row.ticked && check.source === "none" ? "mark rcv-bad" : "mark"}>
-                      {/* asked on an unticked line too: the answer ticks it; only a hand presses it, not the end of a scan (HandKey) */}
-                      {colour && <><span>{colour}</span>{" "}
-                        <HandKey className="secondary small" disabled={lockedForm} onPress={() => edit(id, { color_checked: true, ticked: true })}>
-                          {row.colors?.length === 1 ? `Пришёл ${row.colors[0]} — верно` : "Верно: как в заказе"}<span className="visually-hidden-text">: {title}</span></HandKey>{" "}</>}
+                      {colour ? <ColourQuestion row={row} title={title} question={colour} disabled={lockedForm} onPick={(color_pick) => edit(id, { color_pick })}
+                        onAnswer={(came) => edit(id, { came, ...(row.ticks ? { ticked: true } : {}) })} />
+                        : row.came !== undefined && !done && <><span className="muted">{row.came ? `пришёл ${row.came}` : "цвет — как в заказе"}</span>{" "}
+                          <button type="button" className="link-button" disabled={lockedForm} onClick={() => edit(id, { came: undefined })}>изменить{" "}<span className="visually-hidden-text">цвет: {title}</span></button>{" "}</>}
                       {doubt !== null ? <>
                       <span>проверьте количество по документу</span>
                       {doubt && <ConfirmQuantity text={`${formatNumber(doubt)} ${row.line.unit}`} label={`Верно, ${doubt} ${row.line.unit}: ${title}`} disabled={locked} onConfirm={() => edit(id, { document: doubt })} />}
@@ -576,6 +581,31 @@ function UpdRowsTable({ rows, lines, disabled, foreign, onAssign }: {
       </div>
     </section>
   );
+}
+
+/** The question about the colour of a wire and its answers, one press each: the ordered colour came, or another one — the lot is
+ *  then called by it. Only a hand presses them, not the end of a scan (HandKey). An unticked line is asked too: the answer
+ *  ticks it, unless something else holds the tick back. */
+function ColourQuestion({ row, title, question, disabled, onPick, onAnswer }: {
+  row: DeliveryRow; title: string; question: string; disabled: boolean; onPick: (color: string) => void; onAnswer: (came: string) => void;
+}) {
+  const { ordered, others, printed } = colorAnswers(row);
+  const pick = row.color_pick && others.includes(row.color_pick) ? row.color_pick : printed;
+  const of = <span className="visually-hidden-text">: {title}</span>;
+  const lot = (row.line.document_name ?? "").trim(); // the lot is called by the invoice's name, the row above shows the order's
+  return <>
+    <span>{question}</span>{" "}
+    {lot && lot !== row.line.name.trim() && <small className="muted">партия: {lot}</small>}
+    {(ordered || !others.length) && <HandKey className="secondary small" disabled={disabled} onPress={() => onAnswer("")}>
+      {ordered ? `Пришёл ${ordered} — верно` : "Верно: как в заказе"}{of}</HandKey>}{" "}
+    {others.length > 0 && <span className="rcv-colour-other">
+      {pick && <HandKey className="secondary small" disabled={disabled} onPress={() => onAnswer(pick)}>Пришёл {pick}{of}</HandKey>}
+      {(others.length > 1 || !pick) && <select aria-label={`Другой цвет: ${title}`} value={pick} disabled={disabled} onChange={(event) => onPick(event.target.value)}>
+        {!pick && <option value="">другой цвет…</option>}
+        {others.map((color) => <option key={color} value={color}>{color}</option>)}</select>}
+    </span>}
+    {row.fixed && <small className="muted">цвет назван в артикуле заказа: другой — «Пересорт» или другая позиция</small>}
+  </>;
 }
 
 /** «Принято N позиций, ГРН присвоены; недовоз → дозавоз: …»; не принятые (брак, возврат) называются отдельно;

@@ -359,6 +359,8 @@ it("a confirmed colour of a wire says the question, the name and the УПД line
   expect(auditDetails({ document_number: "771", lines: [{ id: "x", legacy_id: "SM-01", wire_colour: { question: "в УПД — зелёный, в заказе — чёрный — проверьте цвет",
     name: "Провод черный", document: "Провод зеленый" } }, { id: "y", legacy_id: "SM-02" }] }, "receiving.delivery_accepted"))
     .toContain("SM-01: цвет провода: спросили «в УПД — зелёный, в заказе — чёрный — проверьте цвет», подтверждено «Провод черный», в УПД «Провод зеленый»");
+  expect(auditDetails({ lines: [{ legacy_id: "SM-03", wire_colour: { question: "q", name: "Провод синий", document: "Провод синий", ordered: "Провод красный" } }] }, "receiving.delivery_accepted"))
+    .toContain("подтверждено «Провод синий», в УПД «Провод синий», в заказе «Провод красный»");
 });
 
 it("names the customers directory events and their details in Russian", () => {

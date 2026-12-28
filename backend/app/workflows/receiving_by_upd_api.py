@@ -13,8 +13,8 @@ Every route is the receiving edit right (ID-6: a view-only «Приёмка» is
 - `POST /api/receiving/upd/accept` — «Провести поставку» (`/api/receiving/deliveries` payload; a line also with
   `read_quantity` for the journal: a doubtful quantity is asked about by the window, never here) plus `scan_file` (the
   scan's link) and `recognised`: the scanned file becomes the УПД file of the accepted lines, the lines go through
-  `accept_delivery` (all or nothing; a wire whose УПД rows (`upd_rows`) name another colour than the order needs
-  `confirm_color`, else 422; lines of one purchasing supplier under different texts are allowed together when
+  `accept_delivery` (all or nothing; a wire whose УПД rows (`upd_rows`) name another colour than its lot would get needs
+  `confirm_color` — the ordered one came — or `color` — the one that came, the lot is called by it —, else 422; lines of one purchasing supplier under different texts are allowed together when
   the УПД's seller or the suppliers' book says so), then the file goes to purchasing «Реестр УПД» (never fails the
   acceptance). Answer as «Провести поставку» plus `upd_file` and `registry`."""
 
@@ -24,6 +24,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
+from functools import cache
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -56,9 +57,11 @@ from app.workflows import receipt_upd_registry
 from app.workflows.receiving_by_upd import (
     ROWS_LIMIT,
     UpdRow,
+    Waiting,
+    came_as,
     color_question,
     header_from,
-    known_wires,
+    with_colours,
     proposal_view,
     propose,
     rows_from,
@@ -157,11 +160,10 @@ class ProposalInput(BaseModel):
 def _proposal(request: Request, payload: ProposalInput, receiving: Callable) -> dict:
     header = header_from(payload.recognised.model_dump())
     rows = rows_from([line.model_dump() for line in payload.lines])
-    rows, waiting = known_wires(rows, waiting_lines(receiving, _factory(request, "procurement_uow_factory")), lambda: wire_book(request))
     proposal = propose(
-        header, rows, waiting,
+        header, rows, waiting_lines(receiving, _factory(request, "procurement_uow_factory")),
         supplier_book(_factory(request, "purchasing_uow_factory")),
-        warehouse=payload.warehouse, hint_supplier=payload.supplier,
+        warehouse=payload.warehouse, hint_supplier=payload.supplier, names=lambda: wire_book(request),
     )
     return {"supplier": header.supplier, **proposal_view(proposal, line_view)}
 
@@ -182,10 +184,11 @@ class UpdDeliveryLine(DeliveryLinePayload):
     answered it there: for the journal only, nothing is checked by it — a bad note is dropped, never a refusal."""
 
     read_quantity: Any = None
-    # The УПД rows on this line as printed («артикул», «наименование») and whether a person answered for the wire's colour.
-    # Absent — a window opened before the fields existed: taken as before.
-    upd_rows: list[UpdPrinted] = Field(default_factory=list, max_length=ROWS_LIMIT)
-    confirm_color: bool = False
+    # The УПД rows on this line as printed («артикул», «наименование»). Absent — a window opened before the field existed: it
+    # cannot ask about a wire's colour, so a wire waits for a reload.
+    upd_rows: list[UpdPrinted] | None = Field(default=None, max_length=ROWS_LIMIT)
+    confirm_color: bool = False  # «the ordered colour came»
+    color: str = Field(default="", max_length=64)  # another colour came: the lot is called by it
 
 
 class UpdAcceptInput(DeliveryPayload):
@@ -213,30 +216,50 @@ def _scan_copy(request: Request, payload: UpdAcceptInput, principal: Principal, 
     return receiving_file_url(stored.id), file_id
 
 
-def _wire_colours(request: Request, payload: UpdAcceptInput, receiving: Callable) -> dict[UUID, dict]:
-    """The lines whose wire colour the УПД and the order do not name alike: not answered for — 422 by the line's name;
-    answered — what was asked, for the journal. The lot is called as the order calls it."""
-    printed = {item.id: item for item in payload.lines if item.upd_rows}
-    if not printed:
-        return {}
+RELOAD = "Обновите страницу (вышла новая версия): перед приёмкой провода нужно проверить цвет"
+
+
+def _wire_colours(request: Request, payload: UpdAcceptInput, receiving: Callable) -> tuple[dict[UUID, dict], dict[UUID, tuple[str, str]]]:
+    """(what was asked about the wires and answered — for the journal, the lots called by the colour that came). A question
+    without an answer — 422 by the line's name. A line changed since the window read it is not judged here: the answer was given
+    to another text, `accept_delivery` refuses it by its version (409)."""
     with receiving() as uow:
-        lines = [line for line in map(uow.receiving.get, printed) if line is not None]
-    asked = {}
-    rows, orders = known_wires(
-        [UpdRow(0, article=row.article, name=row.name) for item in printed.values() for row in item.upd_rows],
-        waiting_lines(receiving, _factory(request, "procurement_uow_factory"), lines), lambda: wire_book(request))
-    laid = iter(rows)
-    of_line = {line_id: [next(laid) for _ in item.upd_rows] for line_id, item in printed.items()}
+        found = {item.id: uow.receiving.get(item.id) for item in payload.lines}
+    items = {item.id: item for item in payload.lines if found[item.id] is not None and found[item.id].version == item.version}
+    if not items:
+        return {}, {}
+    book = cache(lambda: wire_book(request))
+    laid = [(line_id, row) for line_id, item in items.items() for row in item.upd_rows or ()]
+    rows, orders = with_colours([UpdRow(0, article=row.article, name=row.name) for _line, row in laid],
+                                [Waiting(found[line_id]) for line_id in items], book)
+    of_line: dict[UUID, list[UpdRow]] = {line_id: [] for line_id in items}
+    for (line_id, _row), row in zip(laid, rows):
+        of_line[line_id].append(row)
+    asked: dict[UUID, dict] = {}
+    renames: dict[UUID, tuple[str, str]] = {}
     for waiting in orders:
-        item, line = printed[waiting.line.id], waiting.line
-        found = [(row, question) for row in of_line[line.id] if (question := color_question(row, waiting))]
-        if not found:
+        line = waiting.line
+        item = items[line.id]
+        if item.upd_rows is None and waiting.colours.wire:
+            raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {RELOAD}")
+        questions = {question: row for row in of_line[line.id] if (question := color_question(row, waiting))}
+        if not questions:
             continue
-        if not item.confirm_color:
-            raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {found[0][1]}. Подтвердите цвет в строке или "
+        name = line.lot_name
+        if item.color:
+            came = came_as(item.color, of_line[line.id], waiting, book)
+            if came is None:
+                raise HTTPException(status_code=422, detail=f"{line.legacy_id}: цвет «{item.color}» этой позиции не назвать — "
+                                                            "выберите другой или положите строку УПД на другую позицию")
+            if came[0] != name:
+                renames[line.id] = came
+                name = came[0]
+        elif not item.confirm_color:
+            raise HTTPException(status_code=422, detail=f"{line.legacy_id}: {'; '.join(questions)}. Подтвердите цвет в строке или "
                                                         "выберите для строки УПД другую позицию")
-        asked[line.id] = {"question": found[0][1], "name": line.name, "document": found[0][0].name}
-    return asked
+        asked[line.id] = {"question": "; ".join(questions), "name": name, **({"ordered": line.lot_name} if name != line.lot_name else {}),
+                          "document": " · ".join(dict.fromkeys(row.name for row in questions.values()))}
+    return asked, renames
 
 
 def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now: datetime,
@@ -249,10 +272,10 @@ def _accept(request: Request, payload: UpdAcceptInput, principal: Principal, now
             if line is not None:
                 texts.append(line.supplier)
     aliases = supplier_aliases(texts, header, supplier_book(_factory(request, "purchasing_uow_factory")))
-    wire_colours = _wire_colours(request, payload, receiving)
+    wire_colours, renames = _wire_colours(request, payload, receiving)
     url, file_id = _scan_copy(request, payload, principal, now, receiving)
     result = run_receiving(lambda: accept_delivery(
-        replace(delivery_command(payload, principal, now, shipping_document_url=url or None, supplier_aliases=aliases), wire_colours=wire_colours, readings={
+        replace(delivery_command(payload, principal, now, shipping_document_url=url or None, supplier_aliases=aliases), wire_colours=wire_colours, renames=renames, readings={
             item.id: answered for item in payload.lines
             if (answered := window_answer(item.read_quantity, item.document_quantity))}),
         receiving(),

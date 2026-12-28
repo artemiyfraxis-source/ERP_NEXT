@@ -69,7 +69,11 @@
 /* Количество из УПД под сомнением: поле жёлтое, рядом — слова и подтверждение прочитанного числа. */
 .rcv-table td.mark.rcv-check { color: var(--tone-warn); }
 .rcv-table td.mark.rcv-check > button { margin: 2px 0; white-space: nowrap; }
-@media (max-width: 640px) { .rcv-table td.mark.rcv-check > button { max-width: 100%; white-space: normal; } }
+/* the two answers about the colour of a wire: «Пришёл красный — верно», «Другой цвет: пришёл синий» [синий ▾] */
+.rcv-table td.mark.rcv-check .rcv-colour-other { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.rcv-table td.mark.rcv-check .rcv-colour-other select { width: auto; max-width: 100%; height: 28px; font-size: 12px; }
+@media (pointer: coarse) { .rcv-table td.mark.rcv-check .rcv-colour-other select { height: 40px; } }
+@media (max-width: 640px) { .rcv-table td.mark.rcv-check button { max-width: 100%; white-space: normal; } }
 .rcv-table input.qty.check { border-color: var(--tone-warn); background: var(--bg-orange-4); }
 .rcv-table input.qty.check::placeholder { color: var(--tone-warn); opacity: 1; }
 .rcv-table th.rcv-legend { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }

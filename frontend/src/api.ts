@@ -4442,10 +4442,13 @@ export interface DeliveryLinePayload extends GrnInput {
 /** A line of «Принять по УПД»; `read_quantity` — the doubtful quantity as it was read, answered in the window: for the journal. */
 export interface UpdDeliveryLinePayload extends DeliveryLinePayload {
   read_quantity?: string;
-  /** the УПД rows on this line as printed: the server compares the colour of a wire with the order's */
+  /** the УПД rows on this line as printed: the server compares the colour of a wire with the name the lot will get; absent —
+   *  only from a window older than the field */
   upd_rows?: Array<{ article: string; name: string }>;
-  /** the storekeeper answered for the colour in the window */
+  /** the answer about the colour of a wire: the ordered one came */
   confirm_color?: boolean;
+  /** …another one came: the lot is called by it */
+  color?: string;
 }
 
 export interface DeliveryPayload {
@@ -4470,9 +4473,15 @@ export interface UpdProposalLine {
   /** the quantity read is doubtful: `document_quantity` is empty, `read_quantity` is what was read — to confirm or retype */
   check?: boolean;
   read_quantity?: string;
-  /** a hookup wire of the order and the colours its name says — for the question about another colour */
+  /** a hookup wire: the colours of the name its LOT will get (`colors`), of each text of the order (`says`: «заказе», «счёте»),
+   *  the ones it may turn out to be of (`choices`; `fixed` — its article names the colour, no other); `ticks` — nothing but
+   *  the colour holds the tick back */
   wire?: boolean;
   colors?: string[];
+  says?: Array<[string, string[]]>;
+  choices?: string[];
+  fixed?: boolean;
+  ticks?: boolean;
   /** the УПД rows (indexes into `rows`) this line takes, with their share */
   rows: { index: number; quantity: string }[];
   warnings: string[];
@@ -4488,7 +4497,7 @@ export interface UpdProposalRow {
   invoice_quantity: string;
   invoice_unit: string;
   check?: boolean;
-  /** as on `UpdProposalLine` */
+  /** a hookup wire and the colours printed */
   wire?: boolean;
   colors?: string[];
   /** receiving line ids the row went to */

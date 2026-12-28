@@ -214,11 +214,11 @@ def _main(header, rows, lines, **asked) -> dict:
 
 
 def _colourless(proposal) -> dict:
-    """The answer without `wire` and `colors`: they stand beside it for the window's question about a wire (28.12.2026)."""
+    """The answer without what says the colours of a wire: it stands beside it for the window's question about a wire (28.12.2026)."""
     answer = _answer(proposal)
     for part in (*answer["lines"], *answer["rows"]):
-        part.pop("colors", None)
-        part.pop("wire", None)
+        for key in ("wire", "colors", "says", "choices", "fixed", "ticks"):
+            part.pop(key, None)
     return answer
 
 
