@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
+from itertools import product
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -17,6 +18,7 @@ from app.modules.fulfillment.application import (
     CreateFulfillmentCommand,
     bind_lot,
     create_fulfillment,
+    picked_differs,
 )
 from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
@@ -325,6 +327,117 @@ def test_never_more_than_arrived_and_never_another_holders_reserve(erp):
         ("FRX.26.0000108", Decimal("6"), Decimal("6")),
         (None, Decimal("11"), Decimal("0")),
     ]
+
+
+# --- another colour under the same article (28.12.2026) --------------------------------------------------------------------
+
+WIRE = "НВ-4 0,5"
+SAID = {"": frozenset(), "красный": {"к"}, "синий": {"с"}, "красный, синий": {"к", "с"}}
+
+
+def wire(colour: str) -> str:
+    return f"Провод НВ-4 0,5 {colour}".strip()
+
+
+def coloured_lot(erp, grn: str, quantity: str, name: str, article: str = WIRE) -> StockLot:
+    lot = replace(put_lot(erp, grn, quantity), name=name, article=article)
+    with erp.warehouse() as uow:
+        uow.warehouse.add(lot)
+        uow.commit()
+    return lot_now(erp, lot.id)
+
+
+@pytest.mark.parametrize("ordered, came, wanted", list(product(SAID, SAID, SAID)))
+def test_a_kit_line_naming_another_colour_is_never_bound(erp, ordered, came, wanted):
+    """Заказанный × пришедший × ждущий цвет: решает то, что пришло (как названа партия), и строка комплекта — с артикулом
+    и без него (тогда строка находится по наименованию закупки)."""
+    by_article = kit(erp, f"{PROJECT} · КБ1 · Жгут", (WIRE, wire(wanted), "4"))
+    by_name = kit(erp, f"{PROJECT} · КБ2 · Жгут", ("", wire(wanted), "4"))
+    lot = coloured_lot(erp, "FRX.26.0000120", "20", wire(came))
+    announce(erp, lot, "20")
+
+    outcome = dispatch(erp, Sources(ArrivalSource(PROJECT, (WIRE,), (wire(ordered),))))
+
+    other = bool(SAID[came] and SAID[wanted]) and not SAID[came] & SAID[wanted]
+    named = ordered == wanted  # by the name: the purchase and the kit line are called the same
+    taken = Decimal("0") if other else Decimal("4")
+    assert [line.reserved for line in request(erp, by_article.id).lines] == [taken]
+    assert [line.reserved for line in request(erp, by_name.id).lines] == [taken if named else Decimal("0")]
+    assert lot_now(erp, lot.id).reserved == taken * (2 if named else 1)
+    (note,) = notifications(erp)
+    assert outcome.notified and note["title"].startswith("Пришёл другой цвет: " if other else f"Пришло под {PROJECT}")
+    assert ("другой цвет" in note["body"]) is other
+
+
+def test_another_colour_is_told_once_under_the_same_key_and_a_redelivery_binds_nothing(erp):
+    kit(erp, f"{PROJECT} · КБ10 · Жгут", (WIRE, wire("белый"), "4"))
+    kit(erp, f"{PROJECT} · КБ2 · Жгут", (WIRE, wire("кр."), "4"))
+    waiting = kit(erp, f"{PROJECT} · КБ1 · Жгут", (WIRE, wire("красный"), "4"))
+    lot = coloured_lot(erp, "FRX.26.0000121", "20", wire("синий"))
+    first = announce(erp, lot, "20", receipt="receipt-121")
+    source = Sources(ArrivalSource(PROJECT, (WIRE,), (wire("красный"),)))
+
+    outcome = dispatch(erp, source)
+
+    assert (outcome.result.bound, outcome.result.kits, outcome.notified) == ((), (), True)
+    (note,) = notifications(erp)
+    assert note["title"] == f"Пришёл другой цвет: синий; {PROJECT} КБ1, КБ2 ждут красный, КБ10 ждёт белый"
+    assert "«Выбрать…»" in note["body"] and "ГРН FRX.26.0000121" in note["body"] and "привязан к заявкам" not in note["body"]
+    with erp.sessions() as session:
+        keys = session.scalars(select(OutboxMessageRow.idempotency_key).where(OutboxMessageRow.topic == "notification.requested")).all()
+    assert keys == ["notify:fulfillment:arrival:receipt-121"]
+
+    blue = kit(erp, f"{PROJECT} · КБ3 · Жгут", (WIRE, wire("синий"), "4"))  # a kit of its colour, created since
+    with erp.sessions() as session:
+        session.get(OutboxMessageRow, first.id).published_at = None
+        session.commit()
+    dispatch(erp, source)
+    assert lot_now(erp, lot.id).reserved == Decimal("0") and len(notifications(erp)) == 1
+    assert request(erp, blue.id) == blue and request(erp, waiting.id) == waiting
+
+
+def test_the_storekeeper_takes_the_free_lot_by_hand(erp):
+    kb1 = kit(erp, f"{PROJECT} · КБ1 · Жгут", (WIRE, wire("красный"), "4"))
+    lot = coloured_lot(erp, "FRX.26.0000122", "20", wire("синий"))
+    announce(erp, lot, "20")
+    dispatch(erp, Sources(ArrivalSource(PROJECT, (WIRE,), ())))
+    taken = bind_lot(BindLotCommand(
+        request_id=kb1.id, expected_version=kb1.version, actor=STOREKEEPER, now=NOW,
+        line_id=kb1.lines[0].id, lot_id=lot.id,
+    ), erp.fulfillment())
+    line = taken.lines[0]
+    assert line.reserved == Decimal("4") and picked_differs(line.article, lot.article, line.name, lot.name)
+
+
+@pytest.mark.parametrize("arrived, told", [("4", False), ("10", True)])
+def test_the_kits_of_its_own_colour_are_served_and_the_rest_told_only_when_something_is_left(erp, arrived, told):
+    red = kit(erp, f"{PROJECT} · КБ1 · Жгут", (WIRE, wire("красный"), "4"))
+    blue = kit(erp, f"{PROJECT} · КБ2 · Жгут", (WIRE, wire("синий"), "4"))
+    lot = coloured_lot(erp, "FRX.26.0000123", arrived, wire("синий"))
+    announce(erp, lot, arrived)
+
+    outcome = dispatch(erp, Sources(ArrivalSource(PROJECT, (WIRE,), ())))
+
+    assert [(item.kb, item.quantity) for item in outcome.result.bound] == [("КБ2", Decimal("4"))]
+    assert request(erp, red.id) == red and request(erp, blue.id).lines[0].reserved == Decimal("4")
+    (note,) = notifications(erp)
+    assert note["title"] == f"Пришло под {PROJECT} КБ2: 1 позиция; комплект готов к сборке"
+    assert "ГРН FRX.26.0000123 привязан к заявкам на комплектацию." in note["body"]
+    assert (f"Пришёл другой цвет: синий; {PROJECT} КБ1 ждёт красный" in note["body"]) is told
+
+
+@pytest.mark.parametrize("name, article, wanted, bound", [
+    ("Трубка ТУТ 4/2", "ТУТ 4/2 чёрная", "Трубка ТУТ 4/2 белая", False),  # the name is silent, the article is not
+    ("Провод ПуГВ 4 ж/з", WIRE, "Провод ПуГВ 4 зелёно-жёлтый", True),
+    ("Провод ПуГВ 4 ж/з", WIRE, "Провод ПуГВ 4 зелёный", False),
+    ("Провод НВ-4 BK", WIRE, "Провод НВ-4 чёрн.", True),
+    ("Провод НВ-4 хаки", WIRE, "Провод НВ-4 красный", True),  # a colour nobody reads — as before
+])
+def test_the_colour_is_what_the_lot_is_called(erp, name, article, wanted, bound):
+    kb1 = kit(erp, f"{PROJECT} · КБ1 · Жгут", (WIRE, wanted, "4"))
+    announce(erp, coloured_lot(erp, "FRX.26.0000124", "4", name, article), "4")
+    dispatch(erp, Sources(ArrivalSource(PROJECT, (WIRE,), ())))
+    assert request(erp, kb1.id).lines[0].reserved == Decimal("4" if bound else "0")
 
 
 def test_a_broken_message_is_quarantined_without_binding(erp):

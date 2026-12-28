@@ -1644,7 +1644,9 @@ def undo_project_bindings(command: UndoBindingsCommand, uow: UnitOfWork) -> tupl
 @dataclass(frozen=True)
 class BindArrivedLotCommand:
     """A lot that just arrived, bought for `project`: what it is (КД articles and names of the purchase and the lot)
-    and how much arrived — the most the arrival binds, so free stock already on a topped-up lot stays free."""
+    and how much arrived — the most the arrival binds, so free stock already on a topped-up lot stays free. `accepts` —
+    the caller's say on a waiting line that is the arrived item (its colour is not the lot's): False — the line is not
+    bound but named in `ArrivedLotResult.passed_over`; None — every such line."""
 
     project: str
     lot_id: UUID
@@ -1653,6 +1655,7 @@ class BindArrivedLotCommand:
     names: tuple[str, ...]
     actor: Actor
     now: datetime
+    accepts: Callable[[FulfillmentLine, StockLot], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -1675,6 +1678,9 @@ class ArrivedLotResult:
     kits: tuple[ArrivedKit, ...]
     bound: tuple[ProjectBinding, ...]
     short: Decimal  # need of the matching lines the arrival did not cover
+    # The waiting lines `accepts` turned down, КБ in natural order, and the lot they were compared with.
+    passed_over: tuple[tuple[FulfillmentRequest, FulfillmentLine], ...] = ()
+    lot: StockLot | None = None
 
 
 def _text_key(value: str | None) -> str:
@@ -1696,9 +1702,10 @@ def bind_arrived_lot(command: BindArrivedLotCommand, uow: UnitOfWork) -> Arrived
 
     Runs inside the caller's open unit of work and does not commit: the outbox consumer commits it together with its
     message, so a message is applied once. The lines are those of the project's open requests that still wait for a
-    lot and are the arrived item (`arrival_matches`); КБ in natural order, each line takes what the lot gives
-    (`_fill_line_fifo` — the project's own reserves, then ДОСТУПНО; never another project's reserve), at most the
-    arrived quantity in all. Kits of other projects and lines that already have a lot are not touched."""
+    lot and are the arrived item (`arrival_matches`, and `command.accepts` has nothing against); КБ in natural order,
+    each line takes what the lot gives (`_fill_line_fifo` — the project's own reserves, then ДОСТУПНО; never another
+    project's reserve), at most the arrived quantity in all. Kits of other projects and lines that already have a lot
+    are not touched."""
     empty = ArrivedLotResult(kits=(), bound=(), short=Decimal("0"))
     key = project_key(command.project)
     if not key or command.quantity <= 0:
@@ -1707,8 +1714,11 @@ def bind_arrived_lot(command: BindArrivedLotCommand, uow: UnitOfWork) -> Arrived
     if lot is None:
         return empty
 
-    def waiting(line: FulfillmentLine) -> bool:
+    def arrived(line: FulfillmentLine) -> bool:
         return line.waiting and arrival_matches(line, command.articles, command.names)
+
+    def waiting(line: FulfillmentLine) -> bool:
+        return arrived(line) and (command.accepts is None or command.accepts(line, lot))
 
     project_requests = [
         request for request in uow.fulfillment.open_requests() if project_key(project_of(request.purpose)) == key
@@ -1719,6 +1729,10 @@ def bind_arrived_lot(command: BindArrivedLotCommand, uow: UnitOfWork) -> Arrived
     requests = sorted(
         (request for request in project_requests if any(waiting(line) for line in request.lines)),
         key=_kit_order,
+    )
+    passed_over = tuple(
+        (request, line) for request in sorted(project_requests, key=_kit_order) for line in request.lines
+        if arrived(line) and not waiting(line)
     )
     current_lots = {lot.id: lot}
     budget = {lot.id: command.quantity}
@@ -1752,7 +1766,7 @@ def bind_arrived_lot(command: BindArrivedLotCommand, uow: UnitOfWork) -> Arrived
             quantity=sum((item.quantity for item in filled_here), Decimal("0")),
             missing=len(request.open_lines()),
         ))
-    return ArrivedLotResult(kits=tuple(kits), bound=tuple(bound), short=short)
+    return ArrivedLotResult(kits=tuple(kits), bound=tuple(bound), short=short, passed_over=passed_over, lot=lot)
 
 
 def _send_to_handout(

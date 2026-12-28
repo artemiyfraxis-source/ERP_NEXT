@@ -6,6 +6,11 @@ same shape as `receiving_stock.py`; neither module is imported into Fulfillment)
 Fulfillment binds the lot to that project's waiting kit lines (`bind_arrived_lot`: КБ in natural order, never more than
 arrived, never another project's kit or reserve). The storekeepers hear once what came and whether the kit is whole.
 Stock not bought for a project is left to the storekeeper, as before.
+
+Every colour of a wire or a tube is bought under one article, so the article alone would lay the blue delivery on the kit
+line that names red (28.12.2026). The colour is read from what the lot is called (`shared.colours`, as the scan reads it): a
+line naming another colour is never bound here — the storekeepers are told «Пришёл другой цвет», the lot stays free and a
+person takes it («Выбрать…», marked «замена»). A side that names no colour — as before.
 """
 
 from __future__ import annotations
@@ -24,11 +29,12 @@ from app.modules.fulfillment.application import (
     UnitOfWork as FulfillmentUnitOfWork,
     bind_arrived_lot,
 )
-from app.modules.fulfillment.domain import FulfillmentValidationError
+from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentValidationError, kb_of
 from app.modules.procurement.application import UnitOfWork as ProcurementUnitOfWork
 from app.modules.receiving.application import UnitOfWork as ReceivingUnitOfWork
 from app.modules.warehouse.application import LOT_ARRIVED_TOPIC
-from app.modules.warehouse.domain import WarehouseValidationError
+from app.modules.warehouse.domain import StockLot, WarehouseValidationError
+from app.shared.colours import colour_text, differ, text_colours
 from app.shared.events import OutboxMessage
 from app.shared.identity import Actor
 from app.shared.notifications import STOREKEEPER_AUDIENCE, notification_requested, publish_notification
@@ -169,18 +175,49 @@ def kit_summary(project: str, kit: ArrivedKit) -> str:
     return f"Пришло под {where}: {kit.lines} {_positions(kit.lines)}; {tail}"
 
 
+def lot_colours(lot: StockLot) -> frozenset[str]:
+    """What colour came: the lot's name says it; a name without one — the lot's article."""
+    return text_colours(lot.name) or text_colours(lot.article)
+
+
+def same_colour(line: FulfillmentLine, lot: StockLot) -> bool:
+    """False — the kit line and the lot name colours and share none."""
+    return not differ(text_colours(line.article, line.name), lot_colours(lot))
+
+
+def other_colour_summary(project: str, quantity: Decimal, result: ArrivedLotResult) -> str:
+    """«Пришёл другой цвет: синий; 591К.3 КБ1, КБ2 ждут красный, КБ3 ждёт белый»; '' — no line was passed over, or all that
+    came (`quantity`) went to the kits of its own colour: the others simply wait for their delivery."""
+    left = quantity - sum((item.quantity for item in result.bound), Decimal("0"))
+    if not result.passed_over or result.lot is None or left <= 0:
+        return ""
+    waiting: dict[str, dict[str, None]] = {}  # the colour → the КБ that wait for it, in their order
+    for request, line in result.passed_over:
+        wanted = colour_text(text_colours(line.article, line.name))
+        waiting.setdefault(wanted, {})[kb_of(request.purpose) or f"({request.number})"] = None
+    parts = [f"{', '.join(kbs)} {'ждёт' if len(kbs) == 1 else 'ждут'} {wanted}" for wanted, kbs in waiting.items()]
+    return f"Пришёл другой цвет: {colour_text(lot_colours(result.lot))}; {project} {', '.join(parts)}"
+
+
 def _notification_key(arrival: Arrival) -> str:
     return f"fulfillment:arrival:{arrival.receipt_id}"
 
 
 def _notification(arrival: Arrival, project: str, result: ArrivedLotResult, now: datetime) -> OutboxMessage | None:
     lines = [kit_summary(project, kit) for kit in result.kits]
-    if len(lines) == 1:
+    other = other_colour_summary(project, arrival.quantity, result)
+    if other and not lines:
+        title = other
+    elif len(lines) == 1:
         title = lines[0]
     else:
         title = f"Пришло под {project}: " + ", ".join(kit.kb or kit.request.number for kit in result.kits)
     grn = arrival.grn + (f" (пакет {arrival.package})" if arrival.package else "")
-    body = "\n".join(lines) + (f"\n\nГРН {grn} привязан к заявкам на комплектацию." if grn else "")
+    body = "\n".join(lines) + (f"\n\nГРН {grn} привязан к заявкам на комплектацию." if grn and lines else "")
+    if other:
+        advice = (f"К этим КБ партия{f' ГРН {grn}' if grn else ''} сама не привязывается: другой цвет берёт только человек — "
+                  "«Выбрать…» в наборе, строка получит метку «замена».")
+        body = "\n\n".join(part for part in (body, other, advice) if part)
     return notification_requested(
         key=_notification_key(arrival),
         now=now,
@@ -230,11 +267,12 @@ def dispatch_next_lot_arrived(
                     names=source.names,
                     actor=ARRIVAL_ACTOR,
                     now=now,
+                    accepts=same_colour,
                 ), uow)
             except (FulfillmentValidationError, WarehouseValidationError) as error:
                 failure = str(error)
         if failure is None:
-            if result.kits:
+            if result.kits or other_colour_summary(project, arrival.quantity, result):
                 notified = publish_notification(uow.outbox, _notification(arrival, project, result, now))
             uow.outbox.mark_published(message.id, now)
             uow.commit()
