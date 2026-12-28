@@ -88,6 +88,7 @@ function useReadings(page?: ReadingsPage): [UpdReadings, ReactNode] {
 
   const attach = useMemo(() => {
     const busy = new Set<string>();
+    let asked = 0;
     return async (shipment: Shipment, files: File[], from: { ask: AskNumber; open: () => boolean }): Promise<AttachedUpd | null> => {
       const { id } = shipment, { signal } = life.current, title = shipmentTitle(shipment);
       if (busy.has(id)) throw new Error("Файл УПД этой отправки уже читается — дождитесь ответа");
@@ -100,7 +101,7 @@ function useReadings(page?: ReadingsPage): [UpdReadings, ReactNode] {
         const said = await new Promise<Said>((resolve, reject) => {
           if (signal.aborted) { reject(new ReadingDropped()); return; }
           const gone = () => reject(new ReadingDropped());
-          const next: LateQuestion = { ...question, key: `${id}:${nextPress()}`, settle: (answer) => { signal.removeEventListener("abort", gone); setQuestions((current) => current.filter((item) => item !== next)); resolve(answer); } };
+          const next: LateQuestion = { ...question, key: `${id}:${asked += 1}`, settle: (answer) => { signal.removeEventListener("abort", gone); setQuestions((current) => current.filter((item) => item !== next)); resolve(answer); } };
           signal.addEventListener("abort", gone, { once: true });
           setQuestions((current) => [...current, next]);
         });
