@@ -1174,8 +1174,9 @@
 .harness-root :is(.he-property-form, .he-relations, .he-object-popover, .he-covering-properties) :is(input[type="checkbox"], input[type="radio"]) { width: 15px; height: 15px; min-width: 15px; min-height: 15px; margin: 0; accent-color: var(--primary); }
 .harness-root :is(.he-property-form, .he-object-popover, .he-covering-properties) label,
 .harness-root .he-relations .he-physical-fields label { gap: 4px; color: var(--muted-foreground); font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
-.harness-root .ui-section-heading.ui-section-heading { min-height: 24px; color: var(--foreground); font-size: 13px; }
-.harness-root .ui-section-heading strong { font-weight: 600; }
+/* Заголовки разделов редактора; библиотека компонентов носит тот же `.harness-root` и свой размер. */
+.harness-root:not(.component-library) .ui-section-heading { min-height: 24px; color: var(--foreground); font-size: 13px; }
+.harness-root:not(.component-library) .ui-section-heading strong { font-weight: 600; }
 
 /* Правая панель: разделы «Ветви», «Провода», «Объекты» — строки списка ERP, разделитель — линия. */
 .harness-root .he-right-panel .he-relations { padding: 10px 12px 12px; gap: 8px; border-bottom: 1px solid var(--border); font-size: 13px; }

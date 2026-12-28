@@ -9,6 +9,8 @@ import { workerPortsGuard } from "./workerPorts.mjs";
 declare const process: { env: Record<string, string | undefined> };
 process.env.TZ = process.env.ERP_TEST_TZ ?? "Europe/Berlin";
 
+/** Vite's injection of a chunk's CSS into a non-ESM bundle, before and after minification. */
+const INJECTED_STYLE = /createElement\([`'"]style[`'"]\)[;,]\s*[\w$]+\.textContent\s*=/;
 const RESOLVE_CHECK = 'if(!import.meta.resolve)throw Error("import.meta.resolve not supported")';
 
 /** The ERP's CSP is `script-src 'self'`: no inline scripts, no data: modules. @vitejs/plugin-legacy needs both — four
@@ -33,6 +35,12 @@ function legacyWithoutInlineScripts(): Plugin {
           this.error(`${file.fileName}: незнакомая проверка plugin-legacy — сверить с CSP`);
         }
         file.code = `${RESOLVE_CHECK};${file.code.slice(end + RESOLVE_CHECK.length + 2)}`;
+      }
+      // Vite вставляет CSS куска SystemJS тегом <style>: CSP его блокирует, и на старом браузере экран без стилей.
+      for (const file of Object.values(bundle)) {
+        if (file.type === "chunk" && INJECTED_STYLE.test(file.code)) {
+          this.error(`${file.fileName}: стиль вставляется тегом <style> (CSP style-src 'self') — нужен build.cssCodeSplit: false`);
+        }
       }
       const page = bundle["index.html"];
       if (!page || page.type !== "asset" || typeof page.source !== "string") return;
@@ -69,7 +77,9 @@ export default defineConfig({
     legacy({ targets: ["chrome >= 49", "android >= 5"], modernTargets: ["chrome >= 64", "android >= 64"], modernPolyfills: true }),
     legacyWithoutInlineScripts(),
   ],
-  build: { cssTarget: "chrome64" },
+  // Один файл стилей, его подключает <link> из index.html. Иначе старый бандл (SystemJS) вставляет CSS каждого куска, и
+  // входного тоже, тегом <style>, который CSP блокирует. Порядок правил — src/entryStyles.ts.
+  build: { cssTarget: "chrome64", cssCodeSplit: false },
   server: {
     host: "127.0.0.1",
     port: 5176,

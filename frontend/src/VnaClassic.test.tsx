@@ -424,7 +424,8 @@ const read = (path: string) => readFileSync(path, "utf8") as string;
 
 it("the old window is not in the bundle of the new one: the only way in is the import on demand", () => {
   const into = files(SRC).filter((path) => /\.tsx?$/u.test(path) && !path.includes("/vnaClassic/") && !/\.test\./u.test(path))
-    .flatMap((path) => read(path).split("\n").filter((line) => /["']\.{1,2}\/(?:.*\/)?vnaClassic\//u.test(line)).map((line) => `${path.slice(SRC.length + 1)}: ${line.trim()}`));
+    // Стиль — не код: все .css приложения называет entryStyles.ts (один файл стилей, строка «← Новое окно» в нём же).
+    .flatMap((path) => read(path).split("\n").filter((line) => /["']\.{1,2}\/(?:.*\/)?vnaClassic\//u.test(line) && !(path.endsWith("/entryStyles.ts") && /^import "[^"]+\.css";\r?$/u.test(line))).map((line) => `${path.slice(SRC.length + 1)}: ${line.trim()}`));
   expect(into).toEqual(['AnalyserCard.tsx: const loadClassic = () => import("./vnaClassic/VnaClassic");']);
   // И обратно: старое живёт на своих клиенте, моделях и стилях — правка нового его не меняет.
   const own = new Set((readdirSync(`${SRC}/vnaClassic`) as string[]).map((name) => name.replace(/\.tsx?$/u, "")));

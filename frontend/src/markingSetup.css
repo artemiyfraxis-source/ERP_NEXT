@@ -82,8 +82,9 @@
 .ms-calc { font-size: 13.5px; line-height: 1.55; }
 .ms-calc p { color: inherit; margin: 0 0 6px; }
 
-.ms-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
-.ms-actions button { min-height: 40px; }
+/* С `.marking-setup`: `.ms-actions` есть и у отчёта скоростей в «Производственном плане». */
+.marking-setup .ms-actions { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
+.marking-setup .ms-actions button { min-height: 40px; }
 .ms-sp { flex: 1; }
 .ms-sum { font-size: 14px; }
 .ms-hint { margin: 6px 0 0; font-size: 12.5px; }
