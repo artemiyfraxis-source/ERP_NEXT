@@ -176,7 +176,7 @@ def test_the_poll_hands_the_feed_and_the_mode_to_the_reconcile_seam_and_dry_run_
     assert pp.poll(NOW, None, config=config, client=_client(), reconcile=reconcile).report == ("ok",)
     pp.poll(NOW, None, config=config, client=_client(), reconcile=reconcile, dry_run=True)
     pp.poll(NOW, None, config=pp.load_config(ENV), client=_client(), reconcile=reconcile)
-    assert calls == [(2, pp.Mode.FULL, False), (2, pp.Mode.REPORT, True), (2, pp.Mode.REPORT, True)]
+    assert calls == [(2, pp.Mode.FULL, False), (2, pp.Mode.REPORT, True), (2, pp.Mode.REPORT, False)]
 
 
 # ── the CLI ──

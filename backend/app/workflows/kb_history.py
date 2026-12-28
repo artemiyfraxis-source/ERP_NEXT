@@ -2,12 +2,12 @@
 and emptied КБ whose techcards were issued and whose pieces were made and shipped).
 
 A КБ has a history once it has an issued ЭТК or a ТД kit past its draft, a shop task that is not cancelled (or cancelled
-with work or measurements on it), a kit request that is not cancelled, an active techcard reserve or a ГРН picked in its
-rows, finished goods that were accepted, packed, shipped or named in a shipment or the journal, or a stage set by hand
-past «Новый» — by the stage window, by quantities typed into it, or by an old marker word («ТК готова», «КБ набрана»,
-«Распланировано»): a КБ made before the ERP has nothing else. A mark set back to «Новый» or «авто» is no history. A КБ
-needs no card for it: «Обновить из расчёта» used to drop КБ from the card with their work left behind, and a deleted
-project leaves its moved goods.
+with work, measurements or issued marks on it), a kit request that is not cancelled, an active techcard reserve or a ГРН
+picked in its rows, finished goods that were accepted, packed, shipped or named in a shipment or the journal, or a stage
+set by hand past «Новый» — by the stage window, by quantities typed into it, or by an old marker word («ТК готова», «КБ
+набрана», «Распланировано»): a КБ made before the ERP has nothing else. A mark set back to «Новый» or «авто» is no
+history. A КБ needs no card for it: «Обновить из расчёта» used to drop КБ from the card with their work left behind, and
+a deleted project leaves its moved goods.
 
 Read in the caller's write transaction, after it has taken the project lock (`lock_project_run`): issuing an ЭТК, launching a
 task, sending a kit, holding a reserve, accepting goods and setting a stage by hand take the same lock, so what they commit is
@@ -29,6 +29,7 @@ from app.modules.techcards.kitsets import Kitset
 ISSUED = "ЭТК выдана"
 TASK = "есть задание цеха"
 CANCELLED_TASK = "есть отменённое задание, по которому работали"
+PRINTED = "есть отменённое задание с выданными метками или номерами"
 KIT = "есть заявка на комплектацию"
 RESERVE = "есть резерв склада"
 GOODS = "есть движение готовой продукции"
@@ -70,11 +71,14 @@ def kb_history(session: Session, project: str, kitset: Kitset | None = None) -> 
     tasks = production.for_project(project)
     cancelled = [task.id for task in tasks if task.status is ProductionStatus.CANCELLED]
     worked = production.worked(cancelled) | production.evidenced(cancelled) if cancelled else set()
+    printed = production.marks_issued(cancelled) if cancelled else set()  # with or without factory numbers on them
     for task in tasks:
         if task.status is not ProductionStatus.CANCELLED:
             add(task.item, TASK)
         elif task.id in worked:
             add(task.item, CANCELLED_TASK)
+        elif task.id in printed:
+            add(task.item, PRINTED)
     for assembly in kitset.assemblies if kitset is not None else ():
         if any(row.lot is not None for row in assembly.components):
             add(assembly.index, LOT)

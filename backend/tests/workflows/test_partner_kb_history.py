@@ -25,7 +25,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import FulfillmentLine
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
-from app.modules.production.domain import FinishBasis, ProductionOperation, ProductionStatus, ProductionTask
+from app.modules.production.domain import MARKS_ISSUED_EVENT, FinishBasis, ProductionOperation, ProductionStatus, ProductionTask
 from app.modules.production.infrastructure import ProductionTaskDeliveryRow, SqlAlchemyProductionUnitOfWork
 from app.modules.production.plan import KIT_STAGES, PLAN_KINDS, KbProgress, PlanEvent
 from app.modules.shipping.domain import FinishedGood
@@ -34,6 +34,7 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot
 from app.modules.techcards.partner_feed import parse_feed, write_from_partner
 from app.modules.warehouse.domain import StockLot
+from app.shared.events import AuditEvent
 from app.shared.persistence import create_schema
 from app.workflows import kitset_reserve
 from app.workflows import partner_projects as pp
@@ -220,6 +221,16 @@ def _reported(sessions):
         uow.commit()
 
 
+def _printed(sessions):
+    """The marks went out to the ЭТК screen, nobody began the work, the task was cancelled."""
+    _task(sessions, ProductionStatus.CANCELLED)
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        [task] = uow.production.for_project(PROJECT)
+        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=task.id, event_type=MARKS_ISSUED_EVENT, actor=BY, occurred_at=NOW,
+                                 details={"first": 1, "last": 4}))
+        uow.commit()
+
+
 def _lot(sessions):
     """A ГРН in a row, nothing held: the lot is gone or taken by another."""
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
@@ -295,6 +306,7 @@ def _stage(sessions, *values, project=PROJECT, kb="КБ2", progress=None):
     (_task, "есть задание цеха"),
     (lambda s: _task(s, ProductionStatus.DONE), "есть задание цеха"),
     (lambda s: _reported(s), "есть отменённое задание, по которому работали"),
+    (lambda s: _printed(s), "есть отменённое задание с выданными метками или номерами"),
     (_kit, "есть заявка на комплектацию"),
     (_reserve, "в составе выбран ГРН, есть резерв склада"),
     (lambda s: _lot(s), "в составе выбран ГРН"),
@@ -440,6 +452,16 @@ def test_work_of_other_kbs_does_not_hold_a_new_project(sessions):
     _good(sessions, kb="КБ9", accepted=D(5))
     _reconcile(sessions, _case_feed(), pp.Mode.FULL)
     assert PROJECT in _state(sessions)[0]
+
+
+@pytest.mark.parametrize("mode", [pp.Mode.REPORT, pp.Mode.LINK, pp.Mode.FULL])
+def test_only_the_check_a_person_runs_compares_every_project(sessions, monkeypatch, mode):
+    _case(sessions)
+    _issue(sessions, PROJECT, "КБ2")
+    asked = []
+    monkeypatch.setattr(pp, "_not_applied_preview", lambda *args: asked.append(mode) or ["сравнение"])
+    assert "сравнение" not in _reconcile(sessions, _case_feed(), mode) and asked == []
+    assert "сравнение" in _reconcile(sessions, _case_feed(), mode, dry_run=True)
 
 
 def test_the_worker_log_says_what_was_not_applied_without_the_customer(sessions, caplog):
