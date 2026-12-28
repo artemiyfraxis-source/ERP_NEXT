@@ -40,7 +40,7 @@ from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TA
 from app.modules.techcards.connector_housings import housing_of
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_names import clean_site_title
-from app.shared.article_match import compact
+from app.shared.article_match import compact, fold
 from app.workflows.warehouse_article import LUG_ITEM_TYPE, infer_article_identity
 from app.workflows.wire_names import DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose, is_wire, of_its_colour, other_colour, said_colours
 
@@ -260,6 +260,11 @@ class StockName:
     grn: str = ""
 
 
+def _spelled(article: object) -> str:
+    """The article without its case, twins, spaces and hyphens, the marks of a size kept."""
+    return re.sub(r"[\s-]", "", fold(article))
+
+
 def _stock_hint(lot: StockName) -> str:
     return f"Со склада: партия {lot.grn} ({lot.article})" if lot.grn else f"Со склада ({lot.article})"
 
@@ -269,19 +274,21 @@ class StockNames:
 
     def __init__(self, lots: Iterable[Any] = ()):
         self._by_key: dict[str, StockName] = {}
-        self._offers: dict[str, list[Offer]] = {}
+        self._offers: dict[str, list[tuple[str, Offer]]] = {}
         for lot in lots:
             key = compact(getattr(lot, "article", ""))
             name = " ".join(str(getattr(lot, "name", "") or "").split())
             if key and name and compact(name) != key:
                 found = StockName(article=str(lot.article), name=name, grn=str(getattr(lot, "grn", "") or ""))
                 self._by_key.setdefault(key, found)
-                self._offers.setdefault(key, []).append(Offer(name, _stock_hint(found), str(getattr(lot, "item_type", "") or "")))
+                self._offers.setdefault(key, []).append(
+                    (_spelled(lot.article), Offer(name, _stock_hint(found), str(getattr(lot, "item_type", "") or ""))))
 
     def offers(self, article: object) -> tuple[Offer, ...]:
-        """Every lot name of the article, in the order of the lots: which of them is the wire's colour, `wire_names` says."""
+        """The lot names of this very article, in the order of the lots: which of them is of the colour, `wire_names` says.
+        `compact` drops «.» and «/» — «ТУТ 3.0/1.5» is not «ТУТ 30/15»."""
         key = compact(article)
-        return tuple(self._offers.get(key, ())) if key else ()
+        return tuple(offer for own, offer in self._offers.get(key, ()) if own == _spelled(article)) if key else ()
 
     def get(self, article: object) -> StockName | None:
         key = compact(article)

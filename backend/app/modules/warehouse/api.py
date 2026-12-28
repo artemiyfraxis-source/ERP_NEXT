@@ -706,9 +706,9 @@ def _with_full_name(
 
 def _wire_offers(lots: Sequence[StockLot], others: Sequence[tuple[str, dict | None]]) -> list[Offer]:
     """The names found by the article alone, in the order `article_facts` takes them (the last lot, the other sources),
-    then the older lots."""
+    then the older lots. Only a lot may stand in for another one by its colour (`Offer.lot`)."""
     named = [Offer(lot.name, f"партия {lot.grn}", lot.item_type) for lot in lots]
-    return [*named[:1], *(Offer(str(values.get("name") or ""), label, str(values.get("item_type") or ""))
+    return [*named[:1], *(Offer(str(values.get("name") or ""), label, str(values.get("item_type") or ""), lot=False)
                           for label, values in others if values), *named[1:]]
 
 

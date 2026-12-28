@@ -132,7 +132,7 @@ def test_one_colour_in_the_base_and_other_items_read_as_before(wires):
         found = _info(client, document)
         assert found["info"]["name"] == "Провод НВ-4 600, 0,20, черный" and found["wire"] is None
     assert _accept(client, receipt, name="Корпус чёрный", upd_name="Корпус чёрный").status_code == 200
-    for document in ("", "Корпус", "Корпус чёрн.", "Корпус белый/чёрный"):
+    for document in ("", "Корпус", "Корпус чёрн.", "Разъём 4pin роз."):
         found = _info(client, document, "CON-001")
         assert found["info"]["name"] == "Корпус чёрный" and found["wire"] is None
 
@@ -256,3 +256,42 @@ def test_a_colour_the_document_names_is_never_lost(wires):
     add("чёрный")  # the base has only black: red is asked about, not dropped
     red = _info(client, f"Провод {MARK} красный")
     assert red["info"]["name"] == "" and red["wire"]["doubt"] == "цвета «красный» у этой марки в базе нет — проверьте"
+
+
+def test_a_second_colour_word_does_not_switch_the_rule_off(wires):
+    """Review of #1787: a colour in a trade name, one more colour in the lot's name, a colour of the article against the УПД's."""
+    client, sessions, receipt, _add = wires
+    line = {"article": "ПВ-3 0,5", "item_type": "Кабель"}
+    assert _accept(client, receipt, **line, name="ПВ-3 0,5 зеленый", upd_name="ПВ-3 0,5 зеленый").status_code == 200
+    document = "Кабель «Красная линия» ПВ-3 0,5 черный"
+    found = _info(client, document, "ПВ-3 0,5")
+    assert found["info"]["name"] == "" and found["wire"]["name"] == document
+    refused = _accept(client, receipt, **line, name="ПВ-3 0,5 зеленый", upd_name=document)
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("Цвет по УПД: красный, чёрный, в наименовании — зелёный. ")
+    assert _accept(client, receipt, **line, name="ПВ-3 0,5 зеленый", upd_name=document, confirm_color=True).status_code == 200
+    with sessions() as session:
+        asked = [row.details["wire_colour"] for row in session.scalars(select(AuditEventRow)) if "wire_colour" in (row.details or {})]
+    assert asked == [{"question": "Цвет по УПД: красный, чёрный, в наименовании — зелёный", "name": "ПВ-3 0,5 зеленый", "document": document, "wire": False}]
+    # the article says black, the УПД white: the УПД decides
+    tube = {"article": "ТУТ 3/1,5 ЧЕРНАЯ", "item_type": "Термоусадка"}  # SQLite folds no Cyrillic case
+    assert _accept(client, receipt, **tube, name="Трубка 3/1,5 черная", upd_name="Трубка 3/1,5 черная").status_code == 200
+    white = _info(client, "Трубка 3/1,5 белая", tube["article"])
+    assert white["info"]["name"] == "" and white["wire"]["name"] == "Трубка 3/1,5 белая"
+
+
+def test_a_delivery_of_a_hundred_coloured_rows_reads_the_base_once_a_request(wires, monkeypatch):
+    """«Принять» takes one row a request, the window sends them one by one: a request reads the base once, and neither the
+    accepted rows nor the size of the base add a query to it."""
+    client, sessions, receipt, add = wires
+    from app.modules.warehouse import receipts_api
+    reads: list[int] = []
+    book = receipts_api.wire_book
+    monkeypatch.setattr(receipts_api, "wire_book", lambda request: reads.append(1) or book(request))
+    add(*(f"цвет {number}" for number in range(100)), "чёрный", "зелёный")
+    line = lambda: _accept(client, receipt, **WIRE, name=PHOTO["черный"], upd_name=PHOTO["черный"])  # noqa: E731
+    assert line().status_code == 200  # the first one also fills the dictionaries
+    reads.clear()
+    counts = []
+    for _number in range(100):
+        counts.append(len(_statements(sessions, line)))
+    assert len(reads) == 100 and len(set(counts)) == 1, set(counts)

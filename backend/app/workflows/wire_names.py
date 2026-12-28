@@ -20,7 +20,7 @@ import re
 from typing import Any
 
 from app.modules.references.cables import hookup_series
-from app.modules.references.core_colors import colour_name, name_colours
+from app.modules.references.core_colors import NOT_OF_AN_ITEM, colour_name, name_colours
 from app.modules.references.domain import WIRE_COLOR_FIELD, wire_color_rows
 from app.modules.references.wire_marks import mark_key
 from app.shared.article_match import fold
@@ -50,6 +50,7 @@ class Offer:
     name: str
     label: str = ""
     item_type: str = ""
+    lot: bool = True  # False — a card or a purchase line: found by a key without «.» and «/», it may be of another size
 
 
 @dataclass(frozen=True)
@@ -139,7 +140,7 @@ def choose(article: object, texts: Sequence[object], rows: Sequence[WireRow], of
         return WireChoice(written, DOCUMENT, doubt=_doubt(said, written, where))
     if first == said:
         return None
-    offer = next((offer for offer, colours in named if colours == said), None)
+    offer = next((offer for offer, colours in named if offer.lot and colours == said), None)
     if offer is not None:
         return WireChoice(" ".join(offer.name.split()), STOCK, offer.label)
     row = next((row for row in rows if row.colour == said[0]), None)
@@ -150,21 +151,33 @@ def choose(article: object, texts: Sequence[object], rows: Sequence[WireRow], of
     return WireChoice(written, DOCUMENT, doubt=f"цвет «{said[0]}» — только в артикуле, в наименовании его нет — проверьте")
 
 
-def other_colour(name: object, *texts: object) -> bool:
-    """For ANY item, a wire or not: the line's own texts name one colour, and `name` names colours without it («трубка красная»
-    called by the black lot). A name without a colour, or a text without one or with several, says nothing. Colours are the
-    palette's; one outside it («хаки») is not seen here."""
-    said, named = said_colours((), *texts), name_colours(name)
-    return len(said) == 1 and bool(named) and said[0] not in named
+# --- any other item: a tube, a housing, a cable (28.12.2026) ------------------------------------------------------------
+
+
+def item_colours(text: object) -> tuple[str, ...]:
+    return name_colours(text, skip=NOT_OF_AN_ITEM)
+
+
+def own_colours(article: object, *texts: object) -> tuple[str, ...]:
+    """What the line says of itself: the first of its texts that names a colour, the article only when they are silent."""
+    return next((found for text in (*texts, article) if (found := item_colours(text))), ())
+
+
+def other_colour(name: object, article: object, *texts: object) -> bool:
+    """`name` names colours, and not exactly those of the line: another one, one more or one less («трубка белая» called
+    «красный с белой полосой»). A name without a colour, or a line without one, says nothing. Colours are the palette's; one
+    outside it («хаки») is not seen here."""
+    said, named = own_colours(article, *texts), item_colours(name)
+    return bool(said) and bool(named) and set(said) != set(named)
 
 
 def of_its_colour(article: object, document: object, name: object, offers: Sequence[Offer]) -> WireChoice | None:
-    """Instead of a found name of another colour: the name of a lot of the document's colour, else the document's own text.
-    None — `name` may stand."""
+    """Instead of a found name of other colours: the name of a lot of the one colour the line says, else the document's own
+    text. None — `name` may stand."""
     if not other_colour(name, article, document):
         return None
-    said = said_colours((), article, document)
-    offer = next((offer for offer in offers if name_colours(offer.name) == said), None)
+    said = own_colours(article, document)
+    offer = next((offer for offer in offers if offer.lot and item_colours(offer.name) == said), None) if len(said) == 1 else None
     if offer is not None:
         return WireChoice(" ".join(offer.name.split()), STOCK, offer.label)
     return WireChoice(" ".join(str(document or "").split()), DOCUMENT)
@@ -181,15 +194,20 @@ def said_words(article: object, document: object, rows: Sequence[WireRow]) -> st
 ASK = "Подтвердите цвет в строке или впишите другой"
 
 
+def is_wire_line(article: object, document: object, name: object, item_type: object, rows: Sequence[WireRow],
+                 offers: Sequence[Offer] = ()) -> bool:
+    return bool(rows) or is_wire(name, item_type, article) or is_wire(document) or any(is_wire(offer.name, offer.item_type) for offer in offers)
+
+
 def name_problem(article: object, document: object, name: object, item_type: object, rows: Sequence[WireRow],
                  offers: Sequence[Offer] = ()) -> str:
     """The question «Принять» asks about the colour of a line nobody looked at; '' — the name keeps the invariant. `offers` —
     the lots of the article. The window knows the text by its last sentence (`colorRefusal`)."""
-    if not rows and not is_wire(name, item_type, article) and not is_wire(document) \
-            and not any(is_wire(offer.name, offer.item_type) for offer in offers):
+    if not is_wire_line(article, document, name, item_type, rows, offers):
         if not other_colour(name, article, document):
             return ""
-        return f"{said_words(article, document, ())}, в наименовании — {', '.join(name_colours(name))}. {ASK}"
+        where = "УПД" if item_colours(document) else "артикулу"
+        return f"Цвет по {where}: {', '.join(own_colours(article, document))}, в наименовании — {', '.join(item_colours(name))}. {ASK}"
     said, named, base = said_colours(rows, article, document), said_colours(rows, name), _of_the_mark(rows)
     written = " ".join(str(document or "").split())
     if len(said) == 1 and named != said:
@@ -211,8 +229,8 @@ def name_problem(article: object, document: object, name: object, item_type: obj
 def names_other_colour(name: object, item_type: object, article: object, *texts: object, rows: Sequence[WireRow] = ()) -> bool:
     """`name`, taken by the article for a wire whose own texts are `texts`, says a colour those texts do not. `rows` — the
     base's rows of the article: it is a wire then, whatever it is called."""
+    if not rows and not is_wire(name, item_type, article):
+        return other_colour(name, article, *texts)
     named = name_colours(name)
-    if other_colour(name, article, *texts):
-        return True  # whatever the item is
-    return bool(named) and (bool(rows) or is_wire(name, item_type, article)) and named != tuple(dict.fromkeys(
+    return bool(named) and named != tuple(dict.fromkeys(
         colour for text in (article, *texts) for colour in name_colours(text)))

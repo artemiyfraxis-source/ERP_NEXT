@@ -284,32 +284,66 @@ def test_the_refresh_gives_a_lot_no_name_of_another_colour():
 ITEMS = {"tube": ("ТУТ 3/1,5", "Трубка термоусадочная ТУТ 3/1,5", "Термоусадка"), "housing": ("XHP-4", "Корпус JST XH", "Соединитель"),
          "lug": ("НВИ 1,5-4", "Наконечник для провода", "Наконечник"), "mark of no series": ("ПВ-3 0,5", "ПВ-3 0,5", "Кабель"),
          "multicore": ("ПВС 3x1,5", "Кабель ПВС 3x1,5", "Кабель"), "no type": ("Z-1", "Стяжка", "")}
-SAID = {**{name: name for name, *_ in _PALETTE}, "черная": "чёрный", "желто-зеленый": "жёлто-зелёный", "темно-красный": "темно-красный",
-        "": None, "красный, белый": None, "хаки": None}
+# Texts and the colours a person reads in them: written by hand here, never by the reader under test.
+TEXTS = {"": set(), "черный": {"чёрный"}, "черная": {"чёрный"}, "белая": {"белый"}, "красн.": {"красный"}, "желто-зеленая": {"жёлто-зелёный"},
+         "красный с белой полосой": {"красный", "белый"}, "белый/черный": {"белый", "чёрный"}, "«Красная линия» черный": {"красный", "чёрный"},
+         "4pin роз.": set(), "хаки": set()}
 
 
 @pytest.mark.parametrize(("article", "title", "kind"), ITEMS.values(), ids=ITEMS)
-def test_no_item_is_named_by_a_colour_its_document_does_not_say(article, title, kind):
-    """The document names one colour → the name put is of that colour or of none; it names none or several → as on main."""
-    calls = ["", "черный", "красная", "белый", "ж/з", "красный с белой полосой", "хаки"]
-    for (written, said), last, older in product(SAID.items(), calls, calls):
+def test_no_item_is_named_by_colours_its_document_does_not_say(article, title, kind):
+    """The name put says exactly the colours of the line, or none, or it is the document's own text; a line without a colour
+    keeps the last lot's name, as on main. The colours of the line are the document's, the article's only when it is silent."""
+    checked = 0
+    for (written, in_document), in_article, (last, of_last), (older, of_older), card in product(
+            TEXTS.items(), ("", "черный", "белая"), TEXTS.items(), TEXTS.items(), ("", "красн.")):
+        own = f"{article} {in_article}".strip()
         document = f"{title} {written}".strip()
-        offers = [Offer(f"{title} {colour}".strip(), grn, kind) for colour, grn in ((last, "new"), (older, "old"))]
-        choice = of_its_colour(article, document, offers[0].name, offers)
-        name = offers[0].name if choice is None else choice.name
-        named = name_colours(name)
-        if said is None:
-            assert choice is None
+        line = in_document or TEXTS[in_article]
+        lots = [Offer(f"{title} {last}".strip(), "new", kind), Offer(f"{title} {older}".strip(), "old", kind)]
+        colours = {lots[0].name: of_last, lots[1].name: of_older, document: in_document}
+        # a nomenclature card of another size stands between the lots: its key has no «.» and «/»
+        offers = [lots[0], Offer(f"Чужой размер {card}".strip(), "card", kind, lot=False), lots[1]]
+        choice = of_its_colour(own, document, lots[0].name, offers)
+        name = lots[0].name if choice is None else choice.name
+        assert name in colours, name  # never the card's
+        if line:
+            assert name == document or colours[name] in (set(), line), (document, name)
         else:
-            assert not named or said in named, (document, name)
-            if choice is not None:
-                assert said not in name_colours(offers[0].name) and name_colours(offers[0].name)
-                assert name in (offers[1].name, document) and not choice.doubt
-        assert name_problem(article, document, name, kind, (), offers) == ""  # what was put is not asked about again
-        for brought in (offer.name for offer in offers):  # a request that skips the screen
-            asked = name_problem(article, document, brought, kind, (), offers)
-            assert bool(asked) == bool(said and name_colours(brought) and said not in name_colours(brought)), (document, brought)
-        # the same in the spec and in the refresh of old names
-        shown = resolve_name(article, document, "https://shop.example/x", ReferenceNames(), StockNames([Lot(article, offer.name, offer.label, kind) for offer in offers]))
-        assert said is None or not name_colours(shown.name) or said in name_colours(shown.name)
-        assert not said or not name_colours(offers[0].name) or said in name_colours(offers[0].name) or names_other_colour(offers[0].name, kind, article, document)
+            assert name == lots[0].name
+        if of_last in (set(), line):
+            assert name == lots[0].name  # nothing speaks against it
+        elif len(line) == 1 and of_older == line:
+            assert name == lots[1].name
+        assert name == document and colours[name] != line or name_problem(own, document, name, kind, (), lots) == ""
+        for brought in lots:  # a request that skips the screen
+            asked = name_problem(own, document, brought.name, kind, (), lots)
+            assert bool(asked) == bool(line and colours[brought.name] and colours[brought.name] != line), (document, brought.name)
+        checked += 1
+    assert checked == len(TEXTS) ** 3 * 3 * 2
+
+
+@pytest.mark.parametrize(("article", "title", "kind"), ITEMS.values(), ids=ITEMS)
+def test_the_spec_and_the_refresh_keep_the_same_rule(article, title, kind):
+    for (written, in_document), (last, of_last) in product(TEXTS.items(), TEXTS.items()):
+        document, name = f"{title} {written}".strip(), f"{title} {last}".strip()
+        shown = resolve_name(article, document, "https://shop.example/x", ReferenceNames(), StockNames([Lot(article, name, "PPM.26.000001", kind)]))
+        if shown.source == STOCK and in_document:
+            assert of_last in (set(), in_document), (document, shown.name)
+        assert names_other_colour(name, kind, article, document) == bool(in_document and of_last and of_last != in_document)
+
+
+def test_a_lot_of_another_size_stands_in_for_nobody():
+    """`compact` reads «ТУТ 3.0/1.5» and «ТУТ 30/15» as one article."""
+    stock = StockNames([Lot("ТУТ 3,0/1,5", "Трубка 3/1,5 черная"), Lot("ТУТ 30/15", "Трубка 30/15 красная"), Lot("тут 3.0/1.5", "Трубка 3/1,5 красная")])
+    assert [offer.name for offer in stock.offers("ТУТ 3.0/1.5")] == ["Трубка 3/1,5 черная", "Трубка 3/1,5 красная"]
+    assert resolve_name("ТУТ 3.0/1.5", "Трубка ТУТ 3.0/1.5 красная", "https://shop.example/x", ReferenceNames(), stock).name == "Трубка 3/1,5 красная"
+    # a wire: a card of another size does not stand in either
+    offers = [Offer("Провод НВ-4 600 0,20 черный"), Offer("Провод НВ-4 60 00,20 зеленый", lot=False), Offer("Провод НВ-4 600 0,20 зелен.")]
+    assert choose(MARK, (f"Провод {MARK} зеленый",), (), offers).name == "Провод НВ-4 600 0,20 зелен."
+    assert choose(MARK, (f"Провод {MARK} зеленый",), (), offers[:2]).source == DOCUMENT
+
+
+def test_a_socket_is_not_pink_and_a_wire_is():
+    assert name_problem("XHP-4", "Разъём XH 4pin роз.", "Разъём XH 4pin чёрный", "Соединитель", ()) == ""
+    assert name_colours("Провод ПВАМ 0,35 роз.") == ("розовый",)

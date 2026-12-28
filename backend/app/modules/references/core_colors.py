@@ -130,6 +130,7 @@ _NAMES = frozenset(_fold(name) for name, _stem, _aliases in _PALETTE)
 _STEMS = {name: stem for name, stem, _aliases in _PALETTE}
 # Aliases that say something else in a line of a document: «1 кор.» — a box, «SR-PVC» — the insulation.
 _NOT_IN_A_NAME = frozenset({"кор", "w", "sr", "gd"})
+NOT_OF_AN_ITEM = frozenset({"роз"})  # a connector «XH 4pin роз.» is a socket; a wire «0,35 роз.» is pink
 _ENDINGS = re.compile(r"(?:ая|яя|ое|ее|ые|ие|ого|его|ой)$")
 _NAME_WORD = re.compile(r"(?<![а-яa-z\d])[а-яa-z]+(?:\s?[-/]\s?[а-яa-z]+)*(?![а-яa-z\d])")
 _SERIAL = re.compile(r"\.?\s*(?:№|\d)")
@@ -147,11 +148,12 @@ def colour_name(value: object) -> str:
     return _shown(parts) if parts else " ".join(str(value or "").casefold().replace("ё", "е").split())
 
 
-def name_colours(text: object, known: Iterable[object] = ()) -> tuple[str, ...]:
+def name_colours(text: object, known: Iterable[object] = (), *, skip: frozenset[str] = frozenset()) -> tuple[str, ...]:
     """The colours a line of a document names («Провод НВ-4 600 0,20 черн.» → «чёрный»), in the palette's spelling, each
     once, in their order. `known` — colours of the base outside the palette («хаки»), looked for as whole words. One
     two-colour wire is a hyphened name («бело-синий», «чёрно-красный») or the PE sign «ж/з». Two full names side by side or
-    by «/» («красный, белый», «белый/синий») and other short pairs («б/к», «кр-ч») may be two wires: two colours."""
+    by «/» («красный, белый», «белый/синий») and other short pairs («б/к», «кр-ч») may be two wires: two colours.
+    `skip` — abbreviations that mean something else in this kind of item (`NOT_OF_AN_ITEM`)."""
     value = str(text or "").lower().replace("ё", "е")
     found: list[str] = []
 
@@ -163,7 +165,7 @@ def name_colours(text: object, known: Iterable[object] = ()) -> tuple[str, ...]:
         return next((stem + end for end in ("ый", "ий") if stem != word and stem + end in _SINGLE), word)
 
     def single(word: str) -> str | None:
-        return None if word in _NOT_IN_A_NAME else _SINGLE.get(plain(word))
+        return None if word in _NOT_IN_A_NAME or word in skip else _SINGLE.get(plain(word))
 
     words = [(match.start(), match.end(), match.group()) for match in _NAME_WORD.finditer(value)]
     at = 0
