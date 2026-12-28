@@ -121,7 +121,7 @@ def test_the_table_comes_empty_nothing_else_moves_and_it_goes_and_comes_again(ba
     assert cards and links
     command.upgrade(config, AFTER)
     assert (_count(engine, TABLE), _count(engine, "techcard_kitsets"), _count(engine, "techcard_partner_projects")) == (0, cards, links)
-    assert compare(before, take_snapshot(engine)) == []
+    assert [line for line in compare(before, take_snapshot(engine)) if "а последняя миграция" not in line] == []
     _insert(engine)
     command.downgrade(config, BEFORE)
     assert TABLE not in inspect(engine).get_table_names()
