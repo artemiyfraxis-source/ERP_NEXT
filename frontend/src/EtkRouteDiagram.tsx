@@ -2,6 +2,7 @@ import { Component, useMemo, useState, type ErrorInfo, type ReactNode } from "re
 import type { EtkRoute } from "./api";
 import type { PfArt } from "./etkPfArt";
 import { etkRoutePathDiagram, type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
+import { useEtkChoice } from "./etkFold";
 import { useNarrow } from "./useNarrow";
 import { PageWindow } from "./PageWindow";
 import { PfScheme, pfZoomStorageKey, type PfBlockProgress, type PfSchemeProps } from "./PfScheme";
@@ -53,6 +54,8 @@ type DiagramProps<T> = {
   zoomKey?: string;
   /** Задание монтажника: строка под схемой «Получить … Сдать …» (PfWorkerStrip). */
   strip?: ReactNode;
+  /** Переключатель «Эскизы»: рисунок ПФ в каждом блоке (лист ТК); выбор помнится за сотрудником. */
+  sketches?: boolean;
 };
 
 /** Подписи блоков не мельче: 14 px × масштаб ≥ 12 px на телефоне и ≥ 11 px на планшете (T5, измерено на экране). */
@@ -111,11 +114,12 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
   return <DiagramBoundary><RouteScheme {...props} /></DiagramBoundary>;
 }
 
-function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true, progress, headNote, zoomKey, strip }: DiagramProps<T>) {
+function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true, progress, headNote, zoomKey, strip, sketches = false }: DiagramProps<T>) {
   const active = route.blocks.find((block) => block.ops.includes(current))?.key;
   const task = !onPick;
   // Задание: только путь монтажника; «Вся схема» — весь маршрут слоем на всё окно.
   const [whole, setWhole] = useState(false);
+  const [sketchChoice, chooseSketches] = useEtkChoice("pf-sketches");
   const touch = useNarrow(1101);
   const phone = useNarrow(641);
   const path = useMemo(() => (task && active
@@ -127,7 +131,8 @@ function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, 
   const minScale = task && touch ? (phone ? PF_TOUCH_MIN_SCALE.phone : PF_TOUCH_MIN_SCALE.tablet) : undefined;
   const hint = task && active ? <span className="pfs-sum pfs-hint-line">Ваш блок выделен; рядом — откуда приходит и куда сдавать.</span> : undefined;
   const scheme = (extra: Partial<PfSchemeProps<T>>) => <PfScheme route={route} list={list} batch={batch} title={title} opNote={opNote} marked={marked ?? [current]} onPick={onPick}
-    onOpenPf={onOpenPf} taskHref={taskHref} art={art} summary={heading} progress={progress} mine={task ? active : undefined} {...extra} />;
+    onOpenPf={onOpenPf} taskHref={taskHref} art={art} summary={heading} progress={progress} mine={task ? active : undefined}
+    sketches={sketches && !task ? { choice: sketchChoice, choose: chooseSketches } : undefined} {...extra} />;
   return <>
     {scheme({ actions: toggle || actions ? <>{toggle}{actions}</> : undefined, lead: touch ? hint : undefined, only: path, minScale, fitVisible: task && touch && !phone, compact: task && phone ? true : "auto",
       zoomKey: zoomKey ? `${zoomKey}:${task ? "task" : "card"}` : undefined, wheelZoom: !task, headNote: headNote || undefined, footer: strip })}

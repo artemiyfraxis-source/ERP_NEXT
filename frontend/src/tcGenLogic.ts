@@ -363,6 +363,15 @@ export function endJoined(S: Pick<GenState, "splices" | "tails">, idx: number, u
   return (S.tails || []).some(hit) ? "tail" : null;
 }
 
+/** Чего в разводке не хватает (обход 26.12, PRJ-03), данными — слова строк «Проверки» пишет tcGenCheck.ts. */
+export type WiringGaps = {
+  /** Провода без контакта на всех разъёмах: строка «Кабели», номера, как на схеме («1.2»), и марка. */
+  loose: Array<{ idx: number; nums: string[]; name: string }>;
+  /** Концы с обжимом по `per` проводов в терминал, где в терминале один провод: контакты; пусто — номеров контактов нет, `wires` проводов на `per` не делятся. `paired` — в скольких
+   *  контактах того же разъёма проводов два и больше: двойным нужен не весь разъём. */
+  singles: Array<{ epId: string; end: string; conn: string; per: number; wires: number; contacts: number[]; paired?: number }>;
+};
+
 export type GenState = {
   /** Версия правил генератора, по которым собрана форма (GEN_RULES_). Нет поля — правила до 17.12: снимок выданной карты,
    *  открытый и не тронутый, собирается байт в байт как раньше («Пересобрать» без правок ревизию не выпускает, #1364).
@@ -2052,19 +2061,73 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Контакты жил провода у разъёма, без экранов. */
   const wirePinsAt_ = (ep: Endpoint, w: WireEntry) => topologyOn_() ? physicalPinsAt_(ep, w).filter((p) => !isShieldPos_(w, p.end.unit)).map((p) => p.pin)
     : corePinsOf_(ep, w.idx).filter((p, k): p is number => p != null && !isShieldPos_(w, k));
+  /** Провода обжимного конца строками, как в карте: сколько жил здесь и их контакты; экран на контакте — своей строкой. */
+  function contactRows_(ep: Endpoint): Array<{ name: string; count: number; pins: number[] }> {
+    const routed = new Set(routedWireIdxs_(ep)), here = activeWires_().filter((w) => routed.has(w.idx));
+    const nameOf = (w: WireEntry) => { const c = getCompById(w.compId); return c?.art || c?.name || ""; };
+    return [
+      ...here.map((w) => ({ name: nameOf(w), count: endUnits_(ep, w), pins: wirePinsAt_(ep, w) })).filter((row) => row.count > 0),
+      ...here.map((w) => ({ name: `Экран ${nameOf(w) || "кабеля"}`, pins: shieldPinsAt_(ep, w) })).filter((row) => row.pins.length).map((row) => ({ ...row, count: row.pins.length })),
+    ];
+  }
   /** Кто с кем в одном контакте обжимного разъёма — по проводам, теми же строками, что уйдут в карту (routedDetail_): сколько жил провода здесь и их контакты, экран на контакте — своей строкой;
    *  `per` — проводов в каждом контакте («двойной обжим»), `doubled` — контакты, отмеченные двойными. Каждый провод в своём контакте — null. Кабель, от которого сюда пришёл один экран (в карте у
    *  него «жил 0»), здесь не провод: его строка — экран. */
   function sharedContacts_(ep: Endpoint): { wires: string[]; contacts: Array<{ count: number; contacts: string[] }>; per: number; doubled: string[] } | null {
-    const routed = new Set(routedWireIdxs_(ep)), here = activeWires_().filter((w) => routed.has(w.idx));
-    const nameOf = (w: WireEntry) => { const c = getCompById(w.compId); return c?.art || c?.name || ""; };
-    const rows = [
-      ...here.map((w) => ({ name: nameOf(w), count: endUnits_(ep, w), pins: wirePinsAt_(ep, w) })).filter((row) => row.count > 0),
-      ...here.map((w) => ({ name: `Экран ${nameOf(w) || "кабеля"}`, pins: shieldPinsAt_(ep, w) })).filter((row) => row.pins.length).map((row) => ({ ...row, count: row.pins.length })),
-    ];
+    const rows = contactRows_(ep);
     const doubled = ep.double ? [] : epDoublePins_(ep), named = rows.flatMap((row) => row.pins);
     if (!ep.double && !doubled.length && new Set(named).size === named.length) return null;
     return { wires: rows.map((row) => row.name), contacts: rows.map((row) => ({ count: row.count, contacts: row.pins.map(String) })), per: ep.double ? epPer_(ep) : 1, doubled: doubled.map(String) };
+  }
+  /** Строка «Кабели» — силовой провод от 1,0 мм². */
+  function powerWire_(w: WireEntry): boolean {
+    const c = getCompById(w.compId), text = c ? c.art || c.name || "" : "";
+    const mm = /(\d+(?:[.,]\d+)?)\s*мм/.exec(text);
+    const m = mm ?? (/AWG/i.test(text) ? null : /(?<![\p{L}\d_,.])(\d+(?:[.,]\d+)?)(?![\p{L}\d_,.])/u.exec(text));
+    return (m ? Number(m[1].replace(",", ".")) : 0) >= 1;
+  }
+  /** Силовая пара (один-два провода от 1,0 мм²): полярность — цветом провода, номеров гнёзд карта не ждёт (как на сервере). */
+  const powerPair_ = (wires: WireEntry[]) => wires.length > 0 && wires.length <= 2 && wires.every(powerWire_);
+  /** Чего в разводке не хватает: провод, который никуда не идёт, и двойной обжим с одним проводом. Только показать и спросить — на сборку не влияет.
+   *  Провод — штука строки «Кабели»: у кабеля в оболочке — кабель целиком (не задействованную жилу карта называет сама: «подрезать и изолировать»). Конец в сростке, хвост и наконечник — место
+   *  провода; разъём, где номеров гнёзд не ждут (RJ, один провод, силовая пара), — тоже. Ни одного контакта в схеме — её ещё не заполняли, это говорит «Распиновка не проверена». */
+  function wiringGaps_(): WiringGaps {
+    if (S.tab !== "inter" && S.tab !== "complex") return { loose: [], singles: [] };
+    const active = activeWires_();
+    const placeOf = (w: WireEntry, unit: number): "pin" | "other" | "" => {
+      if (!isComplex_()) return S.endpoints.some((ep) => corePinsOf_(ep, w.idx)[unit] != null) ? "pin" : "";
+      const kinds = (["A", "B"] as Side[]).map((side) => (endJoined(S, w.idx, unit, side) ? "splice" : physicalAt_({ idx: w.idx, unit, side }).kind));
+      return kinds.includes("pin") ? "pin" : kinds.some((kind) => kind !== "free") ? "other" : "";
+    };
+    const unnumbered = S.endpoints.filter((ep) => {
+      const routed = new Set(routedWireIdxs_(ep)), here = active.filter((w) => routed.has(w.idx));
+      if (here.some((w) => wirePinsAt_(ep, w).length)) return false;
+      return isRjEndpoint_(ep) || here.reduce((sum, w) => sum + unitCount_(w), 0) <= 1 || powerPair_(here);
+    });
+    let pinned = false;
+    const loose = active.flatMap((w, pos) => {
+      const cores = Math.max(1, wireCores_(w)), units = unitCount_(w), nums: string[] = [];
+      for (let from = 0; from < units; from += cores) {
+        const places = Array.from({ length: Math.min(cores, units - from) }, (_, k) => placeOf(w, from + k));
+        if (places.includes("pin")) pinned = true;
+        if (places.every((place) => !place)) nums.push(units <= cores ? `${pos + 1}` : cores > 1 ? `${pos + 1}.${from + 1}–${pos + 1}.${from + cores}` : `${pos + 1}.${from + 1}`);
+      }
+      const comp = getCompById(w.compId);
+      return nums.length && !unnumbered.some((ep) => routedWireIdxs_(ep).includes(w.idx)) ? [{ idx: w.idx, nums, name: comp?.art || comp?.name || "" }] : [];
+    });
+    const singles = S.endpoints.flatMap((ep) => {
+      const doubled = ep.double ? [] : epDoublePins_(ep);
+      if (ep.method !== "crimp" || !ep.termId || (!ep.double && !doubled.length)) return [];
+      const rows = contactRows_(ep), named = rows.flatMap((row) => row.pins), wires = rows.reduce((sum, row) => sum + row.count, 0);
+      const per = ep.double ? epPer_(ep) : 2, conn = getCompById(ep.connId);
+      const head = { epId: ep.id, end: endName_(ep), conn: conn ? conn.art || conn.name || "" : "", per, wires };
+      // Контакт назван не у всех проводов: кто из них второй в контакте — неизвестно, известно только число.
+      if (named.length < wires) return ep.double && wires % per === 1 ? [{ ...head, contacts: [] }] : [];
+      const contacts = [...new Set(named)].filter((pin) => (ep.double || doubled.includes(pin)) && named.filter((p) => p === pin).length === 1).sort((a, b) => a - b);
+      const paired = ep.double ? new Set(named).size - contacts.length : 0;
+      return contacts.length ? [{ ...head, contacts, ...(paired ? { paired } : {}) }] : [];
+    });
+    return { loose: pinned ? loose : [], singles };
   }
   /** Концы кабелей в оболочке на стороне: разъёмы стороны, куда идут жилы кабеля (по порядку), экранирован ли он,
    *  незадействованные на этой стороне жилы (номера с 0) — когда распиновка задана на всех его разъёмах стороны — и
@@ -4769,14 +4832,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const routed = new Set(routedWireIdxs_(ep));
       const wires = active.filter((w) => routed.has(w.idx));
       if (wires.reduce((sum, w) => sum + endUnits_(ep, w), 0) <= 1) return [];
-      // Силовая пара (один-два провода от 1,0 мм²): полярность — цветом провода, номеров гнёзд карта не ждёт (как на сервере).
-      const section = (w: WireEntry) => {
-        const c = getCompById(w.compId), text = c ? c.art || c.name || "" : "";
-        const mm = /(\d+(?:[.,]\d+)?)\s*мм/.exec(text);
-        const m = mm ?? (/AWG/i.test(text) ? null : /(?<![\p{L}\d_,.])(\d+(?:[.,]\d+)?)(?![\p{L}\d_,.])/u.exec(text));
-        return m ? Number(m[1].replace(",", ".")) : null;
-      };
-      if (wires.length > 0 && wires.length <= 2 && wires.every((w) => (section(w) ?? 0) >= 1)) return [];
+      if (powerPair_(wires)) return [];
       const pinned = (w: WireEntry) => (topologyOn_() ? physicalPinsAt_(ep, w).some((p) => !isShieldPos_(w, p.end.unit))
         : corePinsOf_(ep, w.idx).some((p, k) => p != null && !isShieldPos_(w, k)));
       const missing = wires.filter((w) => !pinned(w)).length;
@@ -6890,7 +6946,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   }
 
   return {
-    physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_, sharedContacts_,
+    physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_, sharedContacts_, wiringGaps_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,

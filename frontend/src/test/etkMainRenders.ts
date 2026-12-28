@@ -131,6 +131,26 @@ const single = (): Row => {
   return { operations: operations.map((operation, index) => ({ ...operation, position: index + 1 })) };
 };
 
+// Карта, которая о длине зачистки молчит: два провода, конец А обжимают следующей операцией, В свободный. У первого контакта в БД.ТЕР
+// свой диапазон, у второго — одно число. На ней держатся допуски по умолчанию листа операции (etkStripTolerance.ts); данные выдуманы.
+const silent = (): Row => {
+  const wire = (name: string, length: number) => ({ name, art: name, length, qty: 1 });
+  const red = wire("НВ4 0,5 красный", 216), blue = wire("НВ4 0,35 синий", 180);
+  const cut = (own: Row, lenA: string, lenB: string): Row => ({ type: "cutWireStrip", code: "CUT_WIRE+2strip", title: "Резка с разделкой", components: [{ art: own.art, name: own.name, qty: 1, unit: "шт." }], semis: [],
+    fields: { cutTolerance: "±3 мм", lengthKd: `${own.length} мм`, wires: [own], strip: { a: true, b: true, lenA, lenB } },
+    card: { name: "Резка с разделкой", defects: "Надрез жилы", tooling: [{ name: "Штангенциркуль ШЦ-I ГОСТ 166-89" }], steps: [
+      { kind: "Операция", text: "Отрезать и зачистить 2–3 пробных образца (тестовый рез).", tolerance: "±3 мм" },
+      { kind: "Контроль", text: "Измерить длину зачистки сторон А и В штангенциркулем.", tolerance: "по КД" },
+      { kind: "Контроль", text: "Контролировать исполнителем длину, зачистку через каждые 50 шт., после замены бухты и после регулировки ножей.", tolerance: "по КД" }] } });
+  const press = (own: Row, art: string): Row => ({ type: "prsTerm", code: "PRS_TERMINAL_auto", side: "A", title: "Опрессовка контакта", components: [{ art, name: `Контакт ${art}`, qty: 1, unit: "шт." }], semis: [],
+    fields: { wires: [own], crimpEnds: [{ ends: ["A"], art, wire: own.name, pullForce: "40", strip: "" }] },
+    card: { name: "Опрессовка контакта", defects: "", tooling: [], steps: [{ kind: "Контроль", text: "Осмотреть обжим: проволоки не повреждены зачисткой.", tolerance: "Вылет жилы — по ДИ, не более 1,5 мм" }] } });
+  const contact = (own: Row, strip: string) => ({ bySection: [{ section: "22 AWG", strip, wires: [own.name] }] });
+  const operations = [cut(red, "3,2", "4"), press(red, "ДК-1"), cut(blue, "2,5", "6"), press(blue, "ДК-2")].map((operation, index) => ({ ...operation, position: index + 1 }) as Row);
+  const norms = [null, contact(red, "3,00 - 3,50"), null, contact(blue, "2,5")];
+  return { operations, build_config: { tab: "inter", ops: operations.map((operation, index) => ({ type: operation.type, side: operation.side, terminalNorm: norms[index] })) } };
+};
+
 function obj(value: unknown): Row {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 }
@@ -140,6 +160,7 @@ export function etkRefDocs(): Record<string, Row> {
   return {
     "713К.4": docOf(harnessFixture), "SMA RG316": docOf(smaFixture), "716К коаксиал": docOf(coaxFixture), "ds1071": docOf(wireFixture),
     "физическая схема": physical(), "одинаковые колодки": twins(), "программы разделки коакса": programs(), "отдельные операции": single(),
+    "допуск зачистки": silent(),
   };
 }
 
