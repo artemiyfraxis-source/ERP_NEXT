@@ -1167,15 +1167,14 @@ def test_two_writers_of_one_part_by_two_signs_one_wins_and_the_other_is_told(ses
 @pytest.mark.parametrize("written", ["GQHZ–2.5", "GQНZ-2.5", "GQНZ−2.5"], ids=["тире", "буквы", "тире и буквы"])
 @pytest.mark.parametrize(("first", "second"), [("запись", "запись"), ("запись", "правка BAG"), ("запись", "возврат"), ("загрузка", "загрузка"), ("скрипт", "запись"), ("скрипт", "загрузка")])
 def test_two_writers_of_one_part_by_two_dashes_or_letters_leave_one_row(sessions, monkeypatch, first, second, written):
-    """0286: the same race over «GQHZ-2.5» written with a dash or with a Cyrillic «Н». A load that waited for a load finds the row and writes into it."""
+    """0286: the same race over «GQHZ-2.5» written with a dash or with a Cyrillic «Н». A load knows the row that appeared while it waited as its own by the key
+    and is told to run again, as with two equal articles."""
     from app.modules.references.infrastructure import terminal_key_drift
     from app.modules.references.technology import terminal_parts
     article = "GQHZ-2.5"
     monkeypatch.setitem(globals(), "EXISTING", {article: "ДРУГАЯ-1", written: "ДРУГАЯ-2"})
     result = _behind(sessions, _part_writer(sessions, first, article), lambda: _attempt(_part_writer(sessions, second, written)))
-    if (first, second) == ("загрузка", "загрузка"):
-        assert result.created == ["РЯДОМ-2"] and result.unchanged == 1 and not result.refused and not result.updated, result
-    elif second == "загрузка":
+    if second == "загрузка":
         assert result.created == ["РЯДОМ-2"] and [item.key for item in result.refused] == [written] and "появилась, пока загрузка ждала" in result.refused[0].reason, result
     else:
         assert (f"«{article}»" if first != "скрипт" else f"Деталь «{written}» только что записали другой строкой") in str(result), result
