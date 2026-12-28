@@ -313,7 +313,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const printed = (document: string, error: string, press: number) => { const key = `print-${document}:${about.id}`; if (error) outcomes.tell(key, about, { error }, press); else outcomes.drop(key, press); };
   const edited = (next: DispatchShipment) => { outcomes.begin(); onShipment(next); };
   /** Перевыпуск и откат уводят от полей: несохранённую правку сначала спрашиваем. */
-  const openRare = (next: Rare) => (next === "reissue" || next === "rollback" || next === "history" || rare === "history" ? leave(() => setRare(next), shipment?.id) : setRare(next));
+  const openRare = (next: Rare) => (next === "reissue" || next === "rollback" || next === "history" || rare === "history" ? leave(() => setRare(next), shipment?.id ?? "") : setRare(next));
   const [history, setHistory] = useState({ dirty: false, busy: false });
   useUnsavedGuard(rare === "history" && history.dirty, "Исправление истории", shipment?.id);
   const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.started.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
@@ -328,7 +328,7 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   useEffect(() => { if (focus) focusField(focus); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const notUpd = useNotClosed(shipment);  // уехала со всеми данными, но файл — не УПД: причина стоит, пока его не заменят
   const [leave, leaveWindow] = useLeaveAsk();
-  const guardedClose = () => { if (!(rare === "history" && history.busy)) leave(close, shipment?.id); };
+  const guardedClose = () => { if (!(rare === "history" && history.busy)) leave(close, shipment?.id ?? ""); };
   const banners = (more: string[] = []) => <OutcomeLines outcomes={outcomes} own={about.id} more={more} reads={reads} />;
 
   const bulk = takeable.filter((kb) => chosen.has(kb.item_index));
@@ -373,13 +373,13 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
   const corrections = shipment ? shipment.corrections : correctionsOfActs(card.kbs);
   const undoing = canFix ? corrections?.find((note) => note.id === undoingId) : undefined;
   const fixed = (message: string) => { setFixing(null); setUndoingId(""); void mutate("item-fix", async () => null, message); };
-  const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id);
+  const openFix = (title: string, acts: FixAct[]) => leave(() => setFixing({ title, acts }), shipment?.id ?? "");
   const fixWindows = <>
     {confirmWindow}
     {fixing && <ItemCorrectionWindow {...fixing} shipmentId={shipment?.id} stageOf={stageOf} close={() => setFixing(null)} onDone={fixed} />}
     {undoing && <UndoCorrectionWindow note={undoing} close={() => setUndoingId("")} onDone={fixed} onStale={onReload} />}
   </>;
-  const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id) : undefined}
+  const correctionList = <ItemCorrections notes={corrections} grn={print} onUndo={canFix ? (note) => leave(() => setUndoingId(note.id), shipment?.id ?? "") : undefined}
     hint={past ? `Отправка старше ${SHIPPED_DAYS} дней: позицию в ней исправляет руководитель командной строкой на сервере.` : undefined} />;
 
   if (!shipment) {

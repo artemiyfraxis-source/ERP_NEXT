@@ -14,6 +14,7 @@ from here: refused. The count must equal «Число жил» when that is a nu
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import re
 
 CORE_COLORS_FIELD = "Цвета жил"
@@ -121,6 +122,89 @@ def is_wire_name_colour(text: str) -> bool:
 def wire_colour_name(text: object) -> str | None:
     """The palette name of one colour («серебро» → «серебристый», «черный» → «чёрный»); a pair, PE or no colour — None."""
     return _SINGLE.get(_fold(str(text or "")))
+
+
+_SHADES = frozenset({"темно", "светло", "ярко", "бледно"})
+_STEM_NAMES = {_fold(stem): name for name, stem, _aliases in _PALETTE}
+_NAMES = frozenset(_fold(name) for name, _stem, _aliases in _PALETTE)
+_STEMS = {name: stem for name, stem, _aliases in _PALETTE}
+# Aliases that say something else in a line of a document: «1 кор.» — a box, «SR-PVC» — the insulation.
+_NOT_IN_A_NAME = frozenset({"кор", "w", "sr", "gd"})
+_ENDINGS = re.compile(r"(?:ая|яя|ое|ее|ые|ие|ого|его|ой)$")
+_NAME_WORD = re.compile(r"(?<![а-яa-z\d])[а-яa-z]+(?:\s?[-/]\s?[а-яa-z]+)*(?![а-яa-z\d])")
+_SERIAL = re.compile(r"\.?\s*(?:№|\d)")
+
+
+def _shown(parts: tuple[str, str | None]) -> str:
+    base, stripe = parts
+    return base if stripe is None else f"{_STEMS[base]}-{stripe}"
+
+
+def colour_name(value: object) -> str:
+    """A «Цвет» cell in the palette's one spelling («ж/з», «желто-зеленый» → «жёлто-зелёный»); a colour outside the palette
+    as it compares (`domain.color_key`); '' — empty."""
+    parts = _parts(str(value or ""))
+    return _shown(parts) if parts else " ".join(str(value or "").casefold().replace("ё", "е").split())
+
+
+def name_colours(text: object, known: Iterable[object] = ()) -> tuple[str, ...]:
+    """The colours a line of a document names («Провод НВ-4 600 0,20 черн.» → «чёрный»), in the palette's spelling, each
+    once, in their order. `known` — colours of the base outside the palette («хаки»), looked for as whole words. One
+    two-colour wire is a hyphened name («бело-синий», «чёрно-красный») or the PE sign «ж/з». Two full names side by side or
+    by «/» («красный, белый», «белый/синий») and other short pairs («б/к», «кр-ч») may be two wires: two colours."""
+    value = str(text or "").lower().replace("ё", "е")
+    found: list[str] = []
+
+    def plain(word: str) -> str:
+        """«черная», «синей» — the word as the palette has it."""
+        if word in _SINGLE:
+            return word
+        stem = _ENDINGS.sub("", word)
+        return next((stem + end for end in ("ый", "ий") if stem != word and stem + end in _SINGLE), word)
+
+    def single(word: str) -> str | None:
+        return None if word in _NOT_IN_A_NAME else _SINGLE.get(plain(word))
+
+    words = [(match.start(), match.end(), match.group()) for match in _NAME_WORD.finditer(value)]
+    at = 0
+    while at < len(words):
+        _start, end, word = words[at]
+        after = words[at + 1] if at + 1 < len(words) and not value[end:words[at + 1][0]].strip() else None
+        at += 1
+        if after:  # «светло зеленый», «бело синий», «light blue»
+            second = plain(after[2])
+            if (phrase := _SINGLE.get(f"{word} {second}")) or word in _SHADES:
+                found.append(phrase or _SINGLE.get(f"{word}-{second}") or f"{word}-{second}")
+                at += 1
+                continue
+            if word in _STEM_NAMES and second in _SINGLE and _STEM_NAMES[word] != _SINGLE[second]:
+                found.append(colour_name(f"{word}-{second}"))
+                at += 1
+                continue
+        pieces = re.split(r"\s?[-/]\s?", word)
+        if len(pieces) == 1:
+            if (name := single(word)) and not (word == "сер" and _SERIAL.match(value, end)):
+                found.append(name)
+            continue
+        joined = re.sub(r"\s?([-/])\s?", r"\1", word)
+        whole = joined[:len(joined) - len(pieces[-1])] + plain(pieces[-1])
+        parts = _parts(whole)
+        if parts and parts[1] is not None:  # a pair: is it one wire's colour or two wires?
+            one = plain(pieces[-1]) in _NAMES and ("/" not in joined or pieces[0] in _STEM_NAMES) and len(pieces[0]) > 2
+            found.extend((_shown(parts),) if one else parts)
+        elif parts and parts[0] == _EARTH and ("/" in joined and any(len(piece) > 1 for piece in pieces)):
+            found.extend(("жёлтый", "зелёный"))
+        elif parts:
+            found.append(_shown(parts))
+        elif pieces[0] in _SHADES:
+            found.append(whole)
+        else:
+            found.extend(name for piece in pieces if len(piece) > 2 and (name := single(piece)))
+    for colour in known:
+        name = colour_name(colour)
+        if name and not name_colours(name) and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", value):
+            found.append(name)
+    return tuple(dict.fromkeys(found))
 
 
 def core_colors_problem(fields: dict[str, str]) -> str | None:

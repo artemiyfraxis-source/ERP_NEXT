@@ -43,7 +43,7 @@ export type Printing = (shipmentId: string) => () => void;
 const NAMES: Record<string, string> = {
   bare: "Отметить отгруженной без данных", noupd: "Отгрузить без УПД", ship: "Отгрузить", pack: "Упаковать", accept: "Принять на склад", rollback: "Откатить приёмку",
   pl: "Сформировать PL", dn: "Сформировать DN", request: "Заявка на отгрузку", cancel: "Отменить заявку", pick: "Набрать со склада", unpick: "Вернуть на склад",
-  qty: "Заказано", head: "Взять данные КБ", unship: "Откатить отгрузку", boxes: "Короба, PL и DN", "item-fix": "Исправить позицию", scan: "Сканировать УПД", print: "Печать",
+  qty: "Заказано", head: "Взять данные КБ", unship: "Откатить отгрузку", boxes: "Короба, PL и DN", "item-fix": "Исправить позицию", scan: "Сканировать УПД", "upd-file": "Загрузить УПД", print: "Печать",
   merge: "Объединить", track: "Трек-номер", "print-pl": "Печать PL", "print-dn": "Печать DN", "print-labels": "Этикетки коробов",
 };
 export const actionName = (key: string) => NAMES[key.split(":")[0]] ?? "Действие";

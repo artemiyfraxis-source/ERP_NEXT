@@ -522,6 +522,9 @@ export interface WarehouseReceiptAccept extends GrnInput {
   storage_location: string;
   labels: number;
   confirm_expected: boolean;
+  /** the storekeeper typed or confirmed the name himself: the server does not ask about the colour of a wire;
+   *  false — nobody looked; absent only from a window older than the field */
+  confirm_color?: boolean;
   /** the item row as the УПД prints it (kept on the lot, read-only) */
   upd_name: string;
   /** «Артикул производителя» / «Артикул поставщика» of the УПД line (editable later in the lot card) */
@@ -769,6 +772,9 @@ export interface WarehouseArticleHints {
   info: WarehouseArticleInfo | null;
   places?: string[];
   expected?: { order_number: string; supplier: string } | null;
+  /** a hookup wire named by its colour: `source` document — no name was taken, the row keeps the УПД's own; `doubt` — why
+   *  its colour is not known; `said` — «Цвет по УПД: чёрный». Null or absent (an old server) — the usual name */
+  wire?: { name: string; source: "ref" | "stock" | "document"; doubt: string; said?: string } | null;
 }
 
 export interface FulfillmentLot {
@@ -4661,7 +4667,7 @@ export const warehouseApi = {
   shelfPlaces: (warehouse: string, shelf: string) => api<WarehouseShelfPlaces>(
     `/api/stock/places?warehouse=${encodeURIComponent(warehouse)}&shelf=${encodeURIComponent(shelf)}`,
   ),
-  articleInfo: (article: string, supply?: { supplier?: string; invoice_number?: string; warehouse?: string }) => api<WarehouseArticleHints>(
+  articleInfo: (article: string, supply?: { supplier?: string; invoice_number?: string; warehouse?: string; document?: string }) => api<WarehouseArticleHints>(
     `/api/stock/article-info?${new URLSearchParams({ q: article, ...Object.fromEntries(Object.entries(supply ?? {}).filter(([, value]) => value)) as Record<string, string> })}`,
   ),
   receipts: (limit = 20) => api<{ receipts: WarehouseReceipt[] }>(`/api/stock/receipts?limit=${limit}`),

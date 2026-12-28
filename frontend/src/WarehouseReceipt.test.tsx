@@ -58,8 +58,9 @@ function mockApi(handlers: Record<string, (call: Call) => Response | undefined> 
 beforeEach(() => { forgetPersonalViews(); forgetScanDevice(); window.sessionStorage.clear(); });
 afterEach(() => { cleanup(); forgetPersonalViews(); forgetScanDevice(); vi.restoreAllMocks(); window.localStorage.clear(); window.sessionStorage.clear(); });
 
-async function openSupply() {
+async function openSupply(lotOnPage = "") {
   render(<WarehousePage />);
+  if (lotOnPage) await screen.findAllByText(lotOnPage); // the window knows the lots the list has loaded
   fireEvent.click(await screen.findByRole("button", { name: "+ Внести позиции" }));
   return screen.findByRole("dialog", { name: "Поставка" });
 }
@@ -1508,4 +1509,156 @@ it("«Продолжить» another delivery drops what was said of the scan be
   fireEvent.click(screen.getByRole("button", { name: /^Продолжить поставку/ }));
   fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
   await waitFor(() => expect(screen.queryByText(missing)).toBeNull());
+});
+
+// ── a hookup wire by its colour (owner's photo, 28.12.2026) ──
+
+const BLACK = "Провод НВ-4 600 0,20 черный";
+const GREEN = "Провод НВ-4 600 0,20 зеленый";
+const DOUBT = "в УПД цвет не указан — проверьте";
+const wireLine = (name: string) => ({ article: "НВ-4 600 0,20", name, upd_name: name, item_type: "Провод Монтажный", quantity: "100", unit: "м" });
+/** The scan of a УПД with wires; `answer` — «article-info» by the document name of the row. */
+async function scanWires(names: string[], answer: (document: string) => unknown, handlers: Parameters<typeof mockApi>[0] = {}, lotOnPage = "") {
+  const calls = mockApi({
+    "POST /api/stock/receipts/scan": () => json({ id: "scan", status: "done", result: {
+      scan_file: "/api/stock/receipts/files/f", note: "", recognised: { supplier: "ООО", upd_number: "5" }, lines: names.map(wireLine) } }),
+    "GET /api/stock/article-info": (call) => json(answer(new URLSearchParams(call.path.split("?")[1]).get("document") ?? "")),
+    ...handlers,
+  });
+  await openSupply(lotOnPage);
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  await screen.findByLabelText(`Наименование, строка ${names.length}`);
+  return calls;
+}
+const countLine = () => document.querySelector(".wr-count")!.textContent!.replace(/\s+/g, " ").trim();
+const info = { name: "", series: "", item_type: "Провод Монтажный", unit: "м", source: "партия PPM.26.000009" };
+
+it("two colours of one wire: each row gets the name of its own document line; the refusal of the other colour asks for a look", async () => {
+  const names: Record<string, string> = { [BLACK]: "Провод НВ-4 600 0,20 мм² чёрный", [GREEN]: "Провод НВ-4 600, 0,20, зеленый" };
+  const calls = await scanWires([BLACK, GREEN], (document) => ({ info: { ...info, name: names[document] }, places: [], expected: null,
+    wire: { name: names[document], source: "ref", doubt: "" } }));
+  await waitFor(() => expect(cellOf("Наименование", 1)).toHaveValue(names[BLACK]));
+  await waitFor(() => expect(cellOf("Наименование", 2)).toHaveValue(names[GREEN]));
+  expect(cellOf("Наименование", 1)).toHaveClass("wr-auto");
+  type("Место", "1F4", 1);
+  fireEvent.click(rowAccept(1));
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ confirm_color: false }); // nobody looked: the server checks
+});
+
+it("a wire without a readable colour keeps the document's name, not italic, and waits for a look", async () => {
+  const document = "Провод НВ-4 600 0,20";
+  const calls = await scanWires([document], () => ({ info, places: [], expected: null,
+    wire: { name: document, source: "document", doubt: DOUBT } }));
+  await screen.findByText(DOUBT);
+  expect(countLine()).toBe("Строк 1 · готовы 0 · проверить цвет 1"); // a question, not «с ошибкой»
+  expect(cellOf("Наименование")).toHaveValue(document);
+  expect(cellOf("Наименование")).not.toHaveClass("wr-auto");
+  type("Место", "1F4");
+  expect(rowAccept(1)).toBeDisabled();
+  expect(screen.queryByLabelText("готова")).toBeNull();
+  const yes = screen.getByRole("button", { name: /^Верно: как в УПД\s*, строка 1$/ });
+  yes.focus();
+  for (const key of "4601234567890") fireEvent.keyDown(yes, { key });
+  expect(fireEvent.keyDown(yes, { key: "Enter" })).toBe(false); // the scanner's Enter answers nothing
+  expect(screen.getByText(DOUBT)).toBeInTheDocument();
+  fireEvent.click(yes);
+  expect(screen.queryByText(DOUBT)).toBeNull();
+  fireEvent.click(rowAccept(1));
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ name: document, upd_name: document, confirm_color: true });
+});
+
+it("the colour typed into the name is the storekeeper's: the mark goes and no later answer replaces it", async () => {
+  await scanWires(["Провод НВ-4 600 0,20"], () => ({ info: { ...info, name: "Провод из справочника" }, places: [], expected: null,
+    wire: { name: "Провод НВ-4 600 0,20", source: "document", doubt: DOUBT } }));
+  await screen.findByText(DOUBT);
+  type("Наименование", BLACK);
+  expect(screen.queryByText(DOUBT)).toBeNull();
+  type("Артикул", "НВ-4 600 0,200");
+  await new Promise((done) => setTimeout(done, 350));
+  expect(cellOf("Наименование")).toHaveValue(BLACK);
+  expect(screen.queryByText(DOUBT)).toBeNull();
+});
+
+it("a late answer goes to the row it was asked for: the row above was removed meanwhile", async () => {
+  const waiting: Array<() => void> = [];
+  await scanWires([BLACK, GREEN], () => null, {
+    // the answers are held from the first lookup on: nothing depends on when its timer fires
+    "GET /api/stock/article-info": (call) => new Promise<Response>((done) => {
+      const name = `для ${new URLSearchParams(call.path.split("?")[1]).get("document")}`;
+      waiting.push(() => done(json({ info: { ...info, name }, places: [], expected: null, wire: { name, source: "stock", doubt: "" } })));
+    }) as unknown as Response,
+  });
+  await waitFor(() => expect(waiting).toHaveLength(2));
+  fireEvent.click(screen.getByRole("button", { name: "Убрать строку 1" }));
+  expect(cellOf("Наименование", 1)).toHaveValue(GREEN);
+  waiting.forEach((answer) => answer());
+  await new Promise((done) => setTimeout(done, 50));
+  expect(cellOf("Наименование", 1)).not.toHaveValue(`для ${BLACK}`);
+});
+
+it("the server's refusal of a colour brings the document's name back and asks for a look", async () => {
+  let refused = false;
+  await scanWires([BLACK], () => ({ info: { ...info, name: GREEN }, places: [], expected: null }), { // an old server: no `wire`
+    "POST /api/stock/receipts/r1/accept": (call) => {
+      if (call.body?.confirm_color) return undefined;
+      refused = true;
+      return json({ detail: "Цвет по УПД: чёрный, в наименовании — зелёный. Подтвердите цвет в строке или впишите другой" }, 422);
+    },
+  });
+  await waitFor(() => expect(cellOf("Наименование")).toHaveValue(GREEN));
+  type("Место", "1F4");
+  fireEvent.click(rowAccept(1));
+  await screen.findByText("Цвет по УПД: чёрный, в наименовании — зелёный");
+  expect(refused).toBe(true);
+  expect(cellOf("Наименование")).toHaveValue(BLACK);
+  fireEvent.click(screen.getByRole("button", { name: /^Цвет по УПД: чёрный — верно/ }));
+  fireEvent.click(rowAccept(1));
+  expect(await screen.findByText("✓ принято")).toBeInTheDocument();
+});
+
+it("«Принять все» accepts the clear rows and names the wires left for a look, also one the server asks about", async () => {
+  const names = [BLACK, "Провод НВ-4 600 0,20", GREEN, "Провод НВ-4 600 0,20 красный"];
+  const calls = await scanWires(names, (document) => ({ info, places: [], expected: null,
+    wire: { name: document, source: "document", doubt: document === names[1] ? DOUBT : "", said: "" } }), {
+    "POST /api/stock/receipts/r1/accept": (call) => (call.body?.name === GREEN && !call.body.confirm_color
+      ? json({ detail: "Цвет по УПД: зелёный, в наименовании — чёрный. Подтвердите цвет в строке или впишите другой" }, 422) : undefined),
+  });
+  await screen.findByText(DOUBT);
+  names.forEach((_name, index) => type("Место", "1F4", index + 1));
+  names.forEach((_name, index) => type("Кол-во", String(index + 1), index + 1));
+  fireEvent.click(screen.getByRole("button", { name: "Принять все 3" }));
+  expect(await screen.findByText("Принято: 2 позиции — напечатайте этикетки. Проверьте цвет провода: строки 2, 3")).toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.name)).toEqual([names[0], names[2], names[3]]);
+  expect(screen.getAllByText(DOUBT)).toHaveLength(1);
+  expect(screen.getByText("Цвет по УПД: зелёный, в наименовании — чёрный")).toBeInTheDocument();
+});
+
+it("the name wraps in a text area: Enter still goes one row down, a pasted line break becomes a space", async () => {
+  mockApi();
+  await openSupply();
+  const name = screen.getByLabelText("Наименование, строка 1");
+  expect(name.tagName).toBe("TEXTAREA");
+  type("Артикул", "A");
+  fireEvent.change(name, { target: { value: "Провод НВ-4 600 0,20\nзеленый" } });
+  expect(name).toHaveValue("Провод НВ-4 600 0,20 зеленый");
+  expect(name.parentElement).toHaveAttribute("data-value", "Провод НВ-4 600 0,20 зеленый"); // the copy that gives the height
+  name.focus();
+  expect(fireEvent.keyDown(name, { key: "Enter" })).toBe(false);
+  expect(screen.getByLabelText("Наименование, строка 2")).toHaveFocus();
+});
+
+it("the colourless name of a lot on the screen gives way to the server's name: the row goes without a refusal", async () => {
+  const right = "Провод НВ-4 600 0,20 мм² чёрный";
+  const known = { ...lot, article: "НВ-4 600 0,20", name: "Провод НВ-4 600, 0,20", item_type: "Провод Монтажный", unit: "м" };
+  const calls = await scanWires([BLACK], () => ({ info: { ...info, name: right }, places: [], expected: null, wire: { name: right, source: "ref", doubt: "", said: "" } }), {
+    "GET /api/stock": () => json({ lots: [known], total: 1, truncated: 0, next_cursor: null }),
+  }, known.name);
+  await waitFor(() => expect(cellOf("Наименование")).toHaveValue(right));
+  expect(cellOf("Наименование")).toHaveClass("wr-auto");
+  type("Место", "1F4");
+  fireEvent.click(rowAccept(1));
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ name: right, confirm_color: false });
 });

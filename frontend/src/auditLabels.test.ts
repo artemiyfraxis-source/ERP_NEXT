@@ -353,6 +353,11 @@ it("the storekeeper's answer about a doubtful УПД quantity is a phrase in bot
   expect(delivery({ ...plain, legacy_id: "SM-01", reading: typed }, plain)).toContain("строк: 2 · SM-01: прочитано 250, принято 205");
 });
 
+it("a confirmed colour of a wire says the question, the name and the УПД line", () => {
+  expect(auditDetails({ label_error: "", wire_colour: { question: "Цвет по УПД: чёрный, в наименовании — зелёный", name: "Провод зеленый", document: "Провод черный" } },
+    "grn.receipt_accepted")).toBe("цвет провода: спросили «Цвет по УПД: чёрный, в наименовании — зелёный», подтверждено «Провод зеленый», в УПД «Провод черный»");
+});
+
 it("names the customers directory events and their details in Russian", () => {
   expect(auditEventName("shipping.customer_created")).toBe("Заказчик заведён");
   expect(auditEventName("shipping.customer_contact_main_cleared")).toBe("Получатель заказчика больше не основной");

@@ -16,8 +16,11 @@ export const SectionContext = createContext<SectionMode | null>(null);
 export const useSection = () => useContext(SectionContext);
 
 /** Блоки с несохранённой правкой (по области: id отправки) — экран спрашивает перед сворачиванием и сменой вкладки. */
-const unsaved = new Map<symbol, string>();
-export const hasUnsaved = (scope?: string) => [...unsaved.values()].some((value) => scope === undefined || value === scope);
+const unsaved = new Map<symbol, { scope: string; loss?: Loss }>();
+/** Теряется не правка, а другое (файл ещё читается): вопрос говорит, что именно и чем это кончится. */
+export interface Loss { title: string; text: string }
+const unsavedIn = (scope?: string) => [...unsaved.values()].filter((item) => scope === undefined || item.scope === scope);
+export const hasUnsaved = (scope?: string) => unsavedIn(scope).length > 0;
 /** A window of a screen that asks its own «Закрыть без …?» right now: the shell then asks nothing on top of it. */
 const ownQuestions = new Set<symbol>();
 export const isAskingItself = () => ownQuestions.size > 0;
@@ -35,38 +38,42 @@ export function useOwnQuestion(active: boolean) {
     экран ставит у себя. Спрашивают только действия человека (клик по меню, «Закрыть»); программные переходы
     (выход по окончании сеанса, переход после действия) идут мимо вопроса. */
 export function useLeaveAsk(): [leave: (proceed: () => void, scope?: string, onStay?: () => void) => void, window: ReactNode] {
-  const [pending, setPendingState] = useState<{ run: () => void; stay?: () => void } | null>(null);
+  const [pending, setPendingState] = useState<{ run: () => void; stay?: () => void; edits: boolean; losses: Loss[] } | null>(null);
   const open = useRef(false);
-  const setPending = (next: { run: () => void; stay?: () => void } | null) => { open.current = next !== null; setPendingState(next); };
+  const setPending = (next: null) => { open.current = next !== null; setPendingState(next); };
   /** `onStay` runs when the person stays («Вернуться к правкам», Esc, ×) — or when a question is already open (never two). */
   const leave = useCallback((proceed: () => void, scope?: string, onStay?: () => void) => {
     if (open.current) { onStay?.(); return; }
-    if (hasUnsaved(scope)) { open.current = true; setPendingState({ run: proceed, stay: onStay }); }
+    const lost = unsavedIn(scope);
+    if (lost.length) { open.current = true; setPendingState({ run: proceed, stay: onStay, edits: lost.some((item) => !item.loss), losses: lost.flatMap((item) => item.loss ?? []) }); }
     else proceed();
   }, []);
   const stay = () => { const current = pending; setPending(null); current?.stay?.(); };
-  const node = pending && <PageWindow label="Несохранённые правки" size="confirm" close={stay}><div className="panel">
-    <h2>Уйти без сохранения?</h2>
-    <p>Есть несохранённые правки: если уйти сейчас, они будут потеряны.</p>
+  const only = pending && !pending.edits ? pending.losses[0] : undefined;
+  const node = pending && <PageWindow label={only?.title ?? "Несохранённые правки"} size="confirm" close={stay}><div className="panel">
+    <h2>{only?.title ?? "Уйти без сохранения?"}</h2>
+    {pending.edits && <p>Есть несохранённые правки: если уйти сейчас, они будут потеряны.</p>}
+    {pending.losses.map((loss) => <p key={loss.title}>{loss === only ? loss.text : `${loss.title} ${loss.text}`}</p>)}
     <div className="form-actions">
-      <button type="button" className="primary" onClick={stay}>Вернуться к правкам</button>
-      <button type="button" className="secondary danger-text" onClick={() => { const run = pending.run; setPending(null); run(); }}>Уйти без сохранения</button>
+      <button type="button" className="primary" onClick={stay}>{only ? "Остаться" : "Вернуться к правкам"}</button>
+      <button type="button" className="secondary danger-text" onClick={() => { const run = pending.run; setPending(null); run(); }}>{only ? "Уйти" : "Уйти без сохранения"}</button>
     </div>
   </div></PageWindow>;
   return [leave, node];
 }
 
 /** Экран с несохранённой правкой сообщает об этом оболочке: смена раздела (`go` в App) и закрытие вкладки спрашивают
-    «закрыть без сохранения?». `scope` — область, как у `EditSection`. */
-export function useUnsavedGuard(dirty: boolean, title: string, scope = "") {
+    «закрыть без сохранения?». `scope` — область, как у `EditSection`; `loss` — свои слова вопроса, когда теряется не правка. */
+export function useUnsavedGuard(dirty: boolean, title: string, scope = "", loss?: Loss) {
+  const lossTitle = loss?.title, lossText = loss?.text;
   useEffect(() => {
     if (!dirty) return;
     const key = Symbol(title);
-    unsaved.set(key, scope);
+    unsaved.set(key, { scope, ...(lossTitle && lossText ? { loss: { title: lossTitle, text: lossText } } : {}) });
     const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
     window.addEventListener("beforeunload", guard);
     return () => { unsaved.delete(key); window.removeEventListener("beforeunload", guard); };
-  }, [dirty, scope, title]);
+  }, [dirty, scope, title, lossTitle, lossText]);
 }
 
 /** Изменённые поля черновика относительно сохранённых значений (пробелы по краям не считаются правкой). */

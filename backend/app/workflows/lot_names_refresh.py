@@ -83,6 +83,7 @@ from app.workflows.item_names import ReferenceNames
 from app.workflows.stock_name import build_stock_name, has_builder, is_coax, resolve_collisions
 from app.workflows.stock_name_types import LotHints, StockName
 from app.workflows.warehouse_article import infer_article_identity
+from app.workflows.wire_names import names_other_colour
 
 log = logging.getLogger(__name__)
 # БД.ТЕР is «Терминалы» + «Наконечники» since migration 0165: the makers of both.
@@ -329,6 +330,9 @@ class Catalog:
         if article not in self._identities:
             self._identities[article] = infer_article_identity(article, self.records)
         return self._identities[article]
+
+    def wire_rows(self, article: str) -> tuple:
+        return self._names.wire_rows(article) if self._names is not None else ()
 
     def reference_maker(self, article: str) -> str:
         """The maker БД.ТЕР or the connector family's title names, «» when neither does."""
@@ -627,6 +631,9 @@ def plan_changes(
         known = wanted.get(key, {})
 
         def change(name: str, now: str, source: str) -> None:
+            if name == "name" and names_other_colour(now, lot.item_type, lot.article, lot.upd_name, lot.name,
+                                                     rows=catalog.wire_rows(lot.article)):
+                return  # the lots of every colour of a wire share the article: a name of another colour never travels
             was = str(getattr(lot, name) or "")
             if now and now != was:
                 changes.append(Change(lot.id, lot.warehouse, lot.grn, lot.package, lot.article, name, was, now, source))

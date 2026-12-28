@@ -110,6 +110,19 @@ export function canonicalColor(text: string): string | null {
   return null;
 }
 
+// Aliases that say something else inside a name: «1 кор.» — a box, «SR-PVC» — the insulation (core_colors._NOT_IN_A_NAME).
+const NOT_IN_A_NAME = new Set(["кор", "w", "sr", "gd"]);
+const ENDING = /(?:ая|яя|ое|ее|ые|ие|ого|его|ой)$/;
+
+/** Does a name hold a colour word of the palette: «Провод НВ-4 0,20 черный», «трубка чёрная», «0,35 кр.», «ж/з». Which
+ *  colour, and whether it matters, only the server says (`core_colors.name_colours`). */
+export function hasColorWord(name: string): boolean {
+  const words = String(name ?? "").toLowerCase().replace(/ё/g, "е").match(/[a-zа-я]+(?:[-/][a-zа-я]+)*/g) ?? [];
+  const named = (word: string): boolean => word.length > 1 && !NOT_IN_A_NAME.has(word)
+    && ["", "ый", "ий"].some((end) => (!end || ENDING.test(word)) && canonicalColor(end ? word.replace(ENDING, end) : word) !== null);
+  return words.some((word) => named(word) || word.split(/[-/]/).some((piece) => piece.length > 2 && named(piece)));
+}
+
 /** «белый, желто-зеленый; кр» → ["белый", "жёлто-зелёный", "красный"]: names split on «,» / «;», aliases made canonical,
  *  a colour outside the palette kept as typed, repeats dropped. */
 export function parseColors(text: string): string[] {

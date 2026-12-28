@@ -31,16 +31,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
+from app.shared.article_maker import split_article_cell
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, warehouse_edit_principal, warehouse_view_principal
 from app.shared.doc_reader.quantities import window_answer
 from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
+from app.workflows.wire_names import Offer, name_problem, worth_reading
 from .grn import GrnConflict, GrnCapacityExceeded
 from app.workflows.stock_receipt import awaited_by_article, expected_in_receiving
 
-from .api import StockItemInput, _arrival_days, _received, _result, receipt_brief, warehouse_uow_factory
+from .api import StockItemInput, _arrival_days, _received, _result, receipt_brief, warehouse_uow_factory, wire_book
 from .application import ManualStockItem, UnitOfWork
 from . import receipt_learning
 from .domain import (
@@ -127,6 +129,9 @@ class AcceptPayload(StockItemInput):
 
     labels: int = Field(default=1)
     confirm_expected: bool = False
+    # A person typed or confirmed the name: without it a hookup wire of an unclear colour is refused (`wire_names`).
+    # Absent — a window opened before the field existed: it cannot answer, the refusal tells to reload it.
+    confirm_color: bool | None = None
     upd_name: str = Field(default="", max_length=UPD_NAME_LIMIT)  # the item row as the УПД prints it
     acceptance_id: UUID
     learning: LearningPayload | None = None
@@ -283,6 +288,9 @@ def edit_receipt(
     return receipt_dict(updated, count)
 
 
+RELOAD = "Обновите страницу (вышла новая версия): в строке появится подтверждение цвета"
+
+
 def _factory(request: Request, name: str):
     factory = getattr(request.app.state, name, None)
     return factory if callable(factory) else None
@@ -307,18 +315,32 @@ def accept_line(
             receiving, procurement, supplier=receipt.supplier, invoice_number=receipt.invoice_number, article=article,
         )
 
+    # The base is read here, once and not in the acceptance's transaction; a line without a colour in any of its texts,
+    # which no word calls a wire, reads nothing. Whether it IS a wire the rows of its mark say (`name_problem`).
+    wire_check = None
+    if worth_reading(payload.article, payload.name, payload.upd_name, item_type=payload.item_type):
+        article = split_article_cell(payload.article).article or payload.article
+        rows = wire_book(request).wire_rows(article)
+
+        def wire_check(lot, lots) -> str:
+            question = name_problem(lot.article, lot.upd_name, lot.name, lot.item_type, rows,
+                                    [Offer(item.name, "", item.item_type) for item in lots])
+            return f"{question}. {RELOAD}" if question and payload.confirm_color is None else question
+
     accepted = _checked(lambda: accept_receipt_line(
         AcceptLineCommand(
             receipt_id=receipt_id, item=payload.manual_item(), labels=payload.labels,
             confirm_expected=payload.confirm_expected, actor=principal.actor, now=now,
             acceptance_id=payload.acceptance_id,
             learning=receipt_learning.LearningChoice(**payload.learning.model_dump()) if payload.learning else None,
+            confirm_color=bool(payload.confirm_color),
             reading=window_answer(payload.read_quantity, payload.quantity),
         ),
         uow_factory(),
         expected,
         context_validator=validate_warehouse_grn_context,
         awaited=lambda article: awaited_by_article(receiving, article),
+        wire_check=wire_check,
     ))
     background.add_task(push_after_accept, uow_factory, _factory(request, "purchasing_uow_factory"), receipt_id,
                         principal.actor, now)

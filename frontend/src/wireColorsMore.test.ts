@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { COLOR_GROUPS, PALETTE, canonicalColor, colorBackground, normalizeColors, parseColors, setCustomColors } from "./wireColors";
+import { COLOR_GROUPS, PALETTE, canonicalColor, colorBackground, hasColorWord, normalizeColors, parseColors, setCustomColors } from "./wireColors";
 import { coreColor } from "./pinoutCheck";
 
 /* Owner 15.10: «думаешь, мне хватит этих цветов?» — the palette grew to the colours wire and cable makers list (RU catalogues,
@@ -51,4 +51,13 @@ it("a custom colour is painted by name once its hex is known; without a hex it s
   setCustomColors({ плохой: "red" });
   expect(colorBackground("плохой")).toBeNull();
   setCustomColors(null);
+});
+
+it("a colour word is found in a name for every colour of the palette, in any gender, never in words that are none", () => {
+  for (const { name } of PALETTE) {
+    for (const word of [name, name.replace(/ё/g, "е"), name.toUpperCase(), name.replace(/ый$/, "ая").replace(/ий$/, "яя")]) {
+      expect(hasColorWord(`Провод НВ-4 0,20, ${word}`), word).toBe(true);
+    }
+  }
+  for (const text of ["", "Провод НВ-4 0,20", "Силиконовый провод 28AWG", "Наконечник для провода", "МГТФ 0,12 (цветной МГТФ)", "SR-PVC, 1 кор."]) expect(hasColorWord(text), text).toBe(false);
 });

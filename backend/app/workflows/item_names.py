@@ -15,6 +15,9 @@ edit stays stronger than any lookup). Order, first that knows the item:
 4. The supplier-page title stored by «добор наименований», cleaned (`clean_site_title`); the raw title stays in the
    tooltip.
 
+A hookup wire with a row per colour takes a name from 1 and 3 only for the colour its own text names (`wire_names`):
+no colour, two, or one the base lacks → the stored name as written (else the article), the hint says why.
+
 Nothing found → «—» and a hint saying why (not in the references, not on the warehouse, what the site gave).
 
     ERP_DATABASE_URL=... python -m app.workflows.item_names [--project 708К.4]
@@ -32,14 +35,16 @@ import re
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+from app.modules.references.core_colors import name_colours
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TABS, TechOperationTab
 from app.modules.techcards.connector_housings import housing_of
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_names import clean_site_title
 from app.shared.article_match import compact
 from app.workflows.warehouse_article import LUG_ITEM_TYPE, infer_article_identity
+from app.workflows.wire_names import DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose, is_wire, said_colours
 
-REF, SPEC, STOCK, SITE = "ref", "spec", "stock", "site"
+SPEC, SITE = "spec", "site"
 
 
 class _Record(Protocol):
@@ -121,6 +126,7 @@ class ReferenceNames:
         }
         self._wires = tuple(self._wire(record.fields) for record in records if _tab(record) in _CABLE_VALUES)
         self._wires = tuple(wire for wire in self._wires if wire.mark)
+        self._colours = WireRows(record.fields for record in records if _tab(record) == TechOperationTab.WIRE.value)
         self._materials = tuple(record.fields for record in records if _tab(record) in {tab.value for tab in MATERIAL_TABS})
         self._covering_groups = {
             _field(fields, "Группа").casefold() for fields in self._materials if _field(fields, "Размер до, мм")
@@ -143,6 +149,13 @@ class ReferenceNames:
         if not text:
             return ""
         return self._covering(text) or self._wire_name(text) or self._material(text) or self._connector(text)
+
+    # ── a wire by mark × colour (`wire_names`) ──
+    def wire_rows(self, article: object) -> tuple[WireRow, ...]:
+        return self._colours.of(article)
+
+    def wire_text(self, row: WireRow) -> str:
+        return self._wire_text(self._wire({"Марка": row.mark}), row.written)
 
     # ── connectors, contacts, coax (the warehouse article rules) ──
     def _connector(self, article: str) -> str:
@@ -247,16 +260,28 @@ class StockName:
     grn: str = ""
 
 
+def _stock_hint(lot: StockName) -> str:
+    return f"Со склада: партия {lot.grn} ({lot.article})" if lot.grn else f"Со склада ({lot.article})"
+
+
 class StockNames:
     """Warehouse lots by the letters and digits of their article (hyphens, spaces, case, Cyrillic twins aside)."""
 
     def __init__(self, lots: Iterable[Any] = ()):
         self._by_key: dict[str, StockName] = {}
+        self._offers: dict[str, list[Offer]] = {}
         for lot in lots:
             key = compact(getattr(lot, "article", ""))
             name = " ".join(str(getattr(lot, "name", "") or "").split())
-            if key and name and compact(name) != key and key not in self._by_key:
-                self._by_key[key] = StockName(article=str(lot.article), name=name, grn=str(getattr(lot, "grn", "") or ""))
+            if key and name and compact(name) != key:
+                found = StockName(article=str(lot.article), name=name, grn=str(getattr(lot, "grn", "") or ""))
+                self._by_key.setdefault(key, found)
+                self._offers.setdefault(key, []).append(Offer(name, _stock_hint(found), str(getattr(lot, "item_type", "") or "")))
+
+    def offers(self, article: object) -> tuple[Offer, ...]:
+        """Every lot name of the article, in the order of the lots: which of them is the wire's colour, `wire_names` says."""
+        key = compact(article)
+        return tuple(self._offers.get(key, ())) if key else ()
 
     def get(self, article: object) -> StockName | None:
         key = compact(article)
@@ -275,6 +300,18 @@ def _is_link(link: str) -> bool:
     return bool(re.match(r"^https?://", link.strip(), re.I))
 
 
+def _wire_choice(key: str, text: str, references: ReferenceNames | None, stock: StockNames | None) -> WireChoice | None:
+    """The base first, then the warehouse (the order of `resolve_name`). None — not a wire, or the usual order names it right."""
+    rows = references.wire_rows(key) if references is not None else ()
+    if any(row.colour for row in rows):
+        return choose(key, (text or key,), rows, (), references.wire_text, "спецификации")
+    usual = references.name(key) if references is not None else ""
+    said = said_colours(rows, key, text)
+    if usual and (not said or said == said_colours(rows, usual) or not rows and not is_wire(key, "", key)):
+        return None
+    return choose(key, (text or key,), rows, stock.offers(key) if stock is not None else (), where="спецификации")
+
+
 def resolve_name(
     article: object, stored: object, link: object, references: ReferenceNames | None, stock: StockNames | None,
 ) -> ItemName:
@@ -286,20 +323,30 @@ def resolve_name(
     replaced = bool(used["kd"])
     key = used["art"] if replaced else article
     via = f" по применяемому артикулу {key}" if replaced else ""
-    if references is not None:
+    wire = _wire_choice(key, "" if replaced else stored, references, stock)
+    if wire is not None and wire.source == REF:
+        return ItemName(wire.name, REF, f"Из справочника ERP{via}")
+    if references is not None and wire is None:
         found = references.name(key)
         if found:
             return ItemName(found, REF, f"Из справочника ERP{via}")
+    doubt = f". {wire.doubt[0].upper()}{wire.doubt[1:]}" if wire is not None and wire.doubt else ""
     if stored and (replaced or not _is_link(link)):
-        return ItemName(stored, SPEC, "Из спецификации проекта" + (" (замена артикула КД)" if replaced else ""))
-    lot = stock.get(key) if stock is not None else None
+        return ItemName(stored, SPEC, "Из спецификации проекта" + (" (замена артикула КД)" if replaced else "") + doubt)
+    if wire is not None and wire.source == STOCK:
+        return ItemName(wire.name, STOCK, wire.label)
+    lot = stock.get(key) if stock is not None and wire is None else None
     if lot is not None:
-        return ItemName(lot.name, STOCK, f"Со склада: партия {lot.grn} ({lot.article})" if lot.grn else f"Со склада ({lot.article})")
+        return ItemName(lot.name, STOCK, _stock_hint(lot))
     domain = site_domain(link)
     if stored:
         cleaned = clean_site_title(stored) or stored
+        if wire is not None and name_colours(cleaned) != name_colours(stored):
+            cleaned = stored  # the cleaning cut the wire's colour off («… жёлто - зелёный»)
         hint = f"С сайта {domain}" if domain else "С сайта поставщика"
-        return ItemName(cleaned, SITE, hint + (f"; на сайте: «{stored}»" if cleaned != stored else ""))
+        return ItemName(cleaned, SITE, hint + (f"; на сайте: «{stored}»" if cleaned != stored else "") + doubt)
+    if wire is not None and wire.source == DOCUMENT:  # a known wire without a name of its own: the article as written
+        return ItemName(key, SPEC, "Артикул из спецификации проекта" + doubt)
     reasons = ["нет в справочниках ERP", "на складе не найдено"]
     reasons.append(f"сайт {domain} не отдал название" if domain else "ссылки на сайт нет")
     return ItemName("", "", "Артикул неизвестен: " + ", ".join(reasons))
