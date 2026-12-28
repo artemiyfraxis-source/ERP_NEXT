@@ -251,7 +251,7 @@ it("sample mode: marks the sample tile, shows «по образцу», accepts t
   expect(within(dialog).getByText("Паспорт на партию ПС.831К.КБ1.П1")).toBeInTheDocument();
   expect(within(dialog).getByRole("link", { name: "Открыть PDF" })).toHaveAttribute("href", "/api/production/qc/tasks/t1/batch-passport.pdf");
   fireEvent.click(within(dialog).getByRole("button", { name: "Печать на принтер ОТК" }));
-  expect(await within(dialog).findByText("Паспорт ПС.831К.КБ1.П1 отправлен на принтер «Canon ОТК»")).toBeInTheDocument();
+  expect(await within(dialog).findByText("Паспорт ПС.831К.КБ1.П1 отправлен на принтер «Canon ОТК» — принято 2 из 4")).toBeInTheDocument();
   expect(printBatch).toHaveBeenCalledWith("t1", expect.any(String));
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять по выборке · 2 шт" }));
   expect(await within(dialog).findByText("Принято по выборке: 2 шт")).toBeInTheDocument();

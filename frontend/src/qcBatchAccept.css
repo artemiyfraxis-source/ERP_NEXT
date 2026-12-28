@@ -13,8 +13,17 @@
 .qca .qca-table { min-width: 0; overflow-x: auto; }
 .qca .qca-head h2 { min-width: 0; }
 .qca .qca-body > .qca-msg { margin: 0; }
+/* Ждущие замера остаются в партии: своя плитка и спокойная строка — это не отказ и не предупреждение. */
+.qca-sum.five { grid-template-columns: repeat(5, 1fr) 2.2fr; }
+.qca-tile.wait { background: color-mix(in srgb, var(--tone-info) 8%, var(--card)); border-color: color-mix(in srgb, var(--tone-info) 30%, var(--border)); }
+.qca-tile.wait b { color: var(--tone-info); }
+.qca-wait { margin: 0; padding: 6px 12px; border: 1px solid color-mix(in srgb, var(--tone-info) 30%, var(--border)); border-radius: 8px;
+  background: color-mix(in srgb, var(--tone-info) 8%, var(--card)); font-size: 13px; line-height: 1.4; }
+.qca-table .qcb-tag { max-width: 100%; box-sizing: border-box; border-radius: 10px; white-space: normal; }
+@media (min-width: 1181px) { .qca .qca-foot button { flex: none; white-space: nowrap; } }
 /* «Где и что именно» — измеренное и требование целиком: место есть, а поле его не занимало. */
-@media (min-width: 1181px) { .qca .qca-table th.c-loc { width: 340px; } }
+/* «ждёт подтверждения замера» — одной строкой, где место есть. */
+@media (min-width: 1181px) { .qca .qca-table th.c-loc { width: 290px; } .qca .qca-table th.c-dec { width: 216px; } }
 @media (min-width: 1600px) { .qca .qca-table th.c-loc { width: 36%; } }
 /* 1024: все колонки до «Решения» видны без прокрутки; у́же (или с колонками прозвонки, изоляции) — таблица едет сама. */
 @media (max-width: 1180px) {

@@ -25,6 +25,7 @@ from app.modules.production.qc_items import (
     tolerance_range,
 )
 from app.modules.production.vswr import LossVerdict, VswrVerdict
+from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_board_projects import _statements
 from tests.production.test_qc_dims_control import _control
@@ -77,13 +78,19 @@ def test_an_empty_value_is_not_recorded_and_not_refused():
 @pytest.mark.parametrize("criterion,limits", [
     ("Длина отрезка 500 ± 5 мм", (495, 505)), ("320 ±3 мм", (317, 323)), ("1 250 ±5", (1245, 1255)),
     ("Зазор 10 +0,5/-0,2 мм", (9.8, 10.5)), ("1,5 +0,2/-0,1", (1.4, 1.7)), ("Высота 1,14 - 1,24 мм", (1.14, 1.24)),
-    ("0,68–0,73 мм", (0.68, 0.73)), ("Зазор от 1 до 2 мм", (1, 2))])
+    ("0,68–0,73 мм", (0.68, 0.73)), ("Зазор от 1 до 2 мм", (1, 2)), ("от 2 до 3", (2, 3)), ("10 ±0,5", (9.5, 10.5)),
+    ("1,14 - 1,24 мм", (1.14, 1.24)), ("1,14–1,24 мм", (1.14, 1.24)),
+    # Дефис после названия — разделитель, а не минус: диапазон за ним читается.
+    ("Высота обжима - 1,14 - 1,24 мм", (1.14, 1.24)), ("Высота обжима – 1,14–1,24 мм", (1.14, 1.24)),
+    ("Зазор - от 1 до 2 мм", (1, 2))])
 def test_the_tolerance_is_read_only_from_unambiguous_forms(criterion, limits):
     assert tolerance_range(criterion) == pytest.approx(limits)
 
 
 @pytest.mark.parametrize("criterion", [
     "Длина ±5 мм", "Длина жгута", "Размер 1 ± 0,1; другой 2 ± 0,1", "по СТО ФРАК-002-2026, длина 5000 мм", "10 +0,2 -0,5",
+    "Вылет жилы 10 +0,2 -0,5 мм", "10 + 0,2 − 0,5 мм", "10 +0,2-0,5 мм", "10 +0,2 −0,5", "10 -0,5", "10 -0,5 мм",
+    "10 - 0,2 - 0,5 мм", "Допуск +0,2 -0,5 мм", "≤ 1,35", "не более 3", "не более 3 мм",
     "5 ±10 %", "не более 5", "≥ 29,4 Н", "зачистка 3,2 мм на длине 320 мм", "СТО ФРАК-002-2026 мм", "10 ±1 или 20 ±1"])
 def test_anything_else_has_no_tolerance_and_so_no_verdict(criterion):
     assert tolerance_range(criterion) is None
@@ -221,9 +228,11 @@ def test_the_card_has_one_row_per_toleranced_point_and_bad_values_are_refused(pr
         response = _record(client, serial, rows[0], version, result="ok", value=junk, instrument_id=ruler)
         assert response.status_code == 422 and response.json()["detail"] == DIMENSION_REFUSAL, junk
     assert _card(client, serial)["item"]["version"] == version   # отказ ничего не записал
-    assert _record(client, serial, rows[0], version, result="ok", value="505,1", instrument_id=ruler).status_code == 200
+    beyond = _record(client, serial, rows[0], version, result="ok", value="505,1", instrument_id=ruler)
+    assert beyond.status_code == 422 and "505,1 мм вне допуска" in beyond.json()["detail"]
+    assert _record(client, serial, rows[0], version, result="fail", value="505,1", instrument_id=ruler).status_code == 200
     saved = _dim_rows(_card(client, serial))
-    assert (saved[0]["value"], saved[0]["out_of_tolerance"], saved[0]["result"]) == ("505,1", True, "ok")
+    assert (saved[0]["value"], saved[0]["out_of_tolerance"], saved[0]["result"]) == ("505,1", True, "fail")
     assert saved[1]["value"] == "" and saved[1]["out_of_tolerance"] is None
 
 
@@ -235,6 +244,79 @@ def test_dot_and_comma_are_stored_in_one_form_and_an_in_tolerance_value_is_not_f
     assert _record(client, serial, rows[1], version, result="ok", value="1.20", instrument_id=ruler).status_code == 200
     saved = _dim_rows(_card(client, serial))[1]
     assert (saved["value"], saved["out_of_tolerance"]) == ("1,20", False)
+
+
+# Владелец 28.12.2026 о «Размерах»: число или «годно» с прибором? — «и так и так». Ни один способ не навязывает другой.
+@pytest.mark.parametrize("body,stored", [
+    ({"result": None, "value": "500,4"}, ("ok", "500,4", False)),                      # число в допуске само значит «годно»
+    ({"result": "ok", "value": "500.4"}, ("ok", "500,4", False)),
+    ({"result": "ok", "value": "", "tool": True}, ("ok", "", True)),                   # «годно» и прибор, числа нет
+    ({"result": "ok", "value": "498", "tool": True}, ("ok", "498", True)),
+    ({"result": None, "value": "507"}, (None, "507", False)),                          # вне допуска решает контролёр
+    ({"result": "fail", "value": "507"}, ("fail", "507", False)),
+    ({"result": "fail", "value": "507", "tool": True}, ("fail", "507", True)),
+])
+def test_a_size_is_recorded_by_a_number_or_by_the_mark_with_the_instrument_as_given(production_api, body, stored):  # noqa: F811
+    client, _ = production_api
+    _task, serial = _start(client, "qc-both-1", POINTS)
+    card = _card(client, serial)
+    ruler = _control(client)["id"]
+    sent = {key: value for key, value in body.items() if key != "tool"} | ({"instrument_id": ruler} if body.get("tool") else {})
+    response = _record(client, serial, _dim_rows(card)[0], card["item"]["version"], **sent)
+    assert response.status_code == 200, response.text
+    row = _dim_rows(_card(client, serial))[0]
+    assert (row["result"], row["value"], row["instrument_id"] == ruler) == stored
+    assert bool(row["checked_by"] and row["checked_at"]) is (stored[0] is not None)
+    with app.state.production_uow_factory() as uow:
+        [details] = [event.details for event in uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.qc_item_checked"))]
+    assert (details["result"], details["value"], details["instrument_id"]) == (stored[0], stored[1], ruler if stored[2] else None)
+
+
+def test_neither_a_number_nor_an_instrument_is_not_a_check_of_the_size(production_api):  # noqa: F811
+    client, _ = production_api
+    _task, serial = _start(client, "qc-both-2", [("Длина отрезка", "500 ± 5 мм"), ("Прозвонить цепи", "")])
+    card = _card(client, serial)
+    row, version = _dim_rows(card)[0], card["item"]["version"]
+    empty = _record(client, serial, row, version, result="ok", value="")
+    assert empty.status_code == 422 and "впишите размер или выберите СИ" in empty.json()["detail"]
+    # Число вне допуска «годным» не бывает никогда — и с прибором.
+    for tool in ({}, {"instrument_id": _control(client)["id"]}):
+        beyond = _record(client, serial, row, version, result="ok", value="507", **tool)
+        assert beyond.status_code == 422 and "507 мм вне допуска — отметьте «Не годно» или исправьте размер" in beyond.json()["detail"]
+    # Прибор назван — его поверка проверяется, как раньше, есть число или нет.
+    created = client.post("/api/production/instruments", json={"inventory_number": "СИ-011", "name": "Штангенциркуль",
+                                                               "instrument_type": "Штангенциркуль", "status": "Поверка не подтверждена"})
+    for value in ("", "500"):
+        unverified = _record(client, serial, row, version, result="ok", value=value, instrument_id=created.json()["instrument"]["id"])
+        assert unverified.status_code == 422 and "Поверка" in unverified.json()["detail"]
+    assert _card(client, serial)["item"]["version"] == version
+
+
+def test_a_number_without_a_readable_tolerance_needs_the_inspectors_mark(production_api):  # noqa: F811
+    client, _ = production_api
+    _task, serial = _start(client, "qc-both-3", [("Длина отрезка", "")])   # одна строка «Размеры» по КД, допуска числом нет
+    card = _card(client, serial)
+    row = _dim_rows(card)[0]
+    assert _record(client, serial, row, card["item"]["version"], result=None, value="500").status_code == 200
+    card = _card(client, serial)
+    assert (_dim_rows(card)[0]["result"], _dim_rows(card)[0]["value"]) == (None, "500")
+    assert _record(client, serial, row, card["item"]["version"], result="ok", value="500").status_code == 200
+    assert (_dim_rows(_card(client, serial))[0]["result"], _dim_rows(_card(client, serial))[0]["instrument_id"]) == ("ok", None)
+
+
+def test_the_passport_prints_the_number_and_never_a_tool_nobody_named():
+    from app.workflows.item_passport import review_rows
+
+    def rows(**extra):
+        check = ReviewCheck(position=1, kind="dimensions", title="Размер: длина", criterion="500 ± 5 мм", source="КД", tools="Рулетка",
+                            required=True, result="ok", **extra)
+        return [(row["result"], row["value"], row["tool"]) for row in review_rows(SimpleNamespace(checks=(check,)), {TOOL: SimpleNamespace(
+            name="Рулетка Р5", serial_number="17")})]
+
+    TOOL = UUID(int=7)
+    assert rows(value="500,4") == [("pass", "500,4", "—")]
+    assert rows(instrument_id=TOOL) == [("pass", "", "Рулетка Р5, зав. № 17")]
+    assert rows(value="500,4", instrument_id=TOOL) == [("pass", "500,4", "Рулетка Р5, зав. № 17")]
 
 
 def test_a_legacy_single_row_open_attempt_is_still_decidable_and_keeps_its_results(production_api):  # noqa: F811

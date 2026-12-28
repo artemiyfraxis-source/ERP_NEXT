@@ -1,7 +1,7 @@
 """ОТК «Принять партию» (владелец 07.12.2026, макет docs/design/otk-batch-accept-2026-12-07).
 
 Одно окно на задание (КБ с заводскими номерами): все сданные в ОТК и ещё не решённые изделия принимаются одним
-действием, кроме отсеянных; отсеянное — дефекты (СТО задания, раздел 4.13 всегда, или свой текст), где и что именно, и
+действием, кроме отсеянных и ждущих замера (они остаются в партии, владелец 28.12.2026); отсеянное — дефекты (СТО задания, раздел 4.13 всегда, или свой текст), где и что именно, и
 решение «На доработку» / «Брак». Правило и запись — `production/qc_items.accept_batch`; паспорт — на партию принятых
 (`batch_passport`): при выборке ЭТК — когда решено всё задание, при «каждое изделие» — сразу, только принятые партией.
 
@@ -47,6 +47,7 @@ from app.modules.production.qc_items import (
     vswr_witnesses,
     final_boxes,
     latest_measurements,
+    measure_wait,
     missing_measurements,
     not_handed,
     task_queue,
@@ -58,7 +59,7 @@ from app.modules.techcards.td_sto import sto_section_defects
 from app.shared.clock import shop_now
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
 
-from .batch_passport import print_batch_when_complete
+from .batch_passport import print_after_waiting, print_batch_when_complete
 from .coax_vswr_api import _task
 from .otk_sample import ETK_UNREAD_REFUSAL, OtkState, context_vswr_rule, etk_unread, vswr_requirement
 from .qc_plan_api import CHECK_TITLES, ELECTRIC_SECTION, build_plan
@@ -207,6 +208,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     blocks = {serial.id: batch_block(queue.latest.get(serial.id), attempt_measurement(
         serial, queue.latest.get(serial.id), reviews, last.get(serial.id))) for serial in candidates}
     witnesses = vswr_witnesses(serials, reviews, measurements, context_vswr_rule(context).witness)
+    waits = {serial.id: measure_wait(queue.latest.get(serial.id), witnesses.get(serial.id)) for serial in candidates}
     gaps = vswr_gaps([serial for serial in candidates if blocks[serial.id] is None], witnesses)
     gap_of = {gap.serial.id: gap.text for gap in gaps}
     for serial in candidates:
@@ -234,6 +236,9 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
             # QUALITY-06/M01: почему изделие не принять по КСВН (нет своего годного замера / образец выборки не померен
             # годно или не принят); None — по КСВН принять можно. Снять с приёмки — отсеять.
             "vswr_gap": gap_of.get(serial.id),
+            # «Ждёт замера» / «Ждёт подтверждения замера» / «Ждёт отметки размера» — партией не решается и остаётся в ней;
+            # "" — решается сейчас.
+            "waits": waits[serial.id],
             # Чей замер КСВН покрывает изделие и годен ли он: {position, number, own, outcome, passes}; None — ЭТК КСВН
             # изделия не требует и своего замера нет.
             "vswr_witness": witnesses[serial.id].as_json() if witnesses.get(serial.id) is not None else None,
@@ -262,6 +267,8 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
         "accept_refusal": ETK_UNREAD_REFUSAL if etk_unread(context) else vswr_gaps_message(gaps) if gaps else None,
         # ЭТК задания не прочитана: окно открывается, брак и доработку отсеять можно, принять — нет (POST — 409).
         "etk_unread": ETK_UNREAD_REFUSAL if etk_unread(context) else "",
+        # Ждущие замера (`items[].waits`) остаются в партии: POST принимает их список (`waiting`). Старый сервер ключа не шлёт.
+        "leaves_waiting": True,
         "columns": columns,
         "items": items,
         "defects": catalogue_view(catalogue, quick),
@@ -288,6 +295,8 @@ class BatchAcceptInput(BaseModel):
     sifted: list[SiftedInput] = Field(default_factory=list, max_length=5000)
     # Изделия, которые контролёр видел в окне (`items[].serial_id` из GET); другой набор — 409 «обновите окно».
     items: list[UUID] | None = Field(default=None, max_length=5000)
+    # Кого окно показало ждущим замера: решения они не получают. Нет ключа — прежнее окно: без годного замера — отказ.
+    waiting: list[UUID] | None = Field(default=None, max_length=5000)
 
 
 def catalogued_defects(entries: Sequence[BatchDefectInput], catalogue: Mapping[str, Mapping[str, str]]) -> tuple[ReviewDefect, ...]:
@@ -359,11 +368,12 @@ def _refusal_coded(operation):
 def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
                     principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
                     factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
-    """«Принять партию»: отсеянные — «На доработку» / «Брак» с дефектами, остальные сданные — «Годен» партией ОТК, одной
-    транзакцией под замком задания. 409 — `detail: {code, message}`: `version` — версия задания или набор изделий окна
+    """«Принять партию»: отсеянные — «На доработку» / «Брак» с дефектами, ждущие замера (`waiting`) остаются в партии без
+    решения, остальные сданные — «Годен» партией ОТК, одной транзакцией под замком задания. 409 — `detail: {code, message}`: `version` — версия задания или набор изделий окна
     изменились (окно устарело, обновить); `rule` — отказ по правилу (негодное не отсеяно, нет годного замера КСВН,
     которого требует ЭТК): окно не устарело, отсев контролёра остаётся (ревью #1289, п. 4). Отсеянное не в очереди,
-    дефекта нет в СТО, нечего принимать — 422. Паспорт на партию — на принтер ОТК, если там включено «сразу»."""
+    дефекта нет в СТО, нечего принимать — 422. Паспорт на партию — на принтер ОТК, если там включено «сразу» и никто не
+    остался ждать (`passport: waiting` — напечатается, когда решены остальные)."""
     task, plan, context, _serials, _reviews, _boxes, _measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
     sifted = _sifted(payload, catalogue_by_code(plan))
@@ -372,14 +382,19 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
             task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
             etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,
             expected_items=frozenset(payload.items) if payload.items is not None else None,
+            waiting=frozenset(payload.waiting) if payload.waiting is not None else None,
             missing_of=_missing_of(context), vswr=context_vswr_rule(context)), factory())))
     except _Coded as error:
         raise HTTPException(status_code=409, detail={"code": error.code, "message": error.message}) from error
     passport = ""
-    if result.accepted:
+    if result.waiting:
+        passport = "waiting"   # паспорт партии сам печатается один раз — когда решены остальные
+    elif not result.accepted:
+        passport = "printed" if print_after_waiting(task, principal.actor, now, factory, techcards, refs, warehouse) == "printed" else ""
+    else:
         otk: OtkState = context["otk"]
         status = print_batch_when_complete(task, principal.actor, now, factory, techcards, refs, warehouse,
                                            by_batch=not otk.sampled)
         passport = "printed" if status == "printed" else ""
     return {"accepted": len(result.accepted), "rework": len(result.rework), "rejected": len(result.rejected),
-            "unmeasured": len(result.unmeasured), "defect_numbers": list(result.defect_numbers), "passport": passport}
+            "waiting": len(result.waiting), "unmeasured": len(result.unmeasured), "defect_numbers": list(result.defect_numbers), "passport": passport}
