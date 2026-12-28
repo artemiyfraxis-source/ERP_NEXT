@@ -105,6 +105,10 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   notice?: string;
   /** the answer of «Проверить правило» when it found no rule or failed — shown with the rule controls, never a refusal */
   ruleNote?: string;
+  /** a hookup wire whose colour is not known («в тексте строки цвета нет»): the row shows the document's name and waits for a look */
+  color_doubt?: string;
+  /** the storekeeper typed the name or confirmed it: nothing by the article replaces it or asks about its colour */
+  name_checked?: boolean;
   /** the storekeeper confirmed a second lot identical to an accepted row of this delivery («Принять ещё раз?») */
   confirm_duplicate?: boolean;
   /** the sheet a scanned row stands on, when that one is no УПД («лист 2 «счёт.pdf»») */
@@ -206,6 +210,7 @@ export function listedType(value: string, choices: string[]): string | null {
 
 export type ProblemCell = LineKey | "labels";
 export type LineProblem = { text: string; cells: ProblemCell[]; check?: boolean };
+export const CHECK_COLOR = "цвет не определён — проверьте";
 export const CHECK_QUANTITY = "Проверьте количество по документу";
 
 const MISSING_WORDS = { item_type: "тип", name: "наименование", unit: "единицу", place: "место" } as const;
@@ -217,6 +222,7 @@ const join = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join
 export function lineProblem(line: ReceiptLine, choices: string[], layout: WarehouseRackLayout | null = null): LineProblem | null {
   if (line.read_quantity !== undefined && !line.quantity.trim()) return { text: CHECK_QUANTITY, cells: ["quantity"], check: true };
   if (!line.article.trim()) return { text: "Укажите артикул", cells: ["article"] };
+  if (line.color_doubt) return { text: CHECK_COLOR, cells: ["name"], check: true };
   const missing = (["item_type", "name", "unit", "place"] as const).filter((key) => !line[key].trim());
   if (missing.length) return { text: `Укажите ${join(missing.map((key) => MISSING_WORDS[key]))}`, cells: [...missing] };
   if (!knownUnit(line.unit)) return { text: `Незнакомая единица «${line.unit.trim()}»: выберите из списка`, cells: ["unit"] };
@@ -478,6 +484,7 @@ export function applyReceiptPaste(
     const next = {
       ...was, ...Object.fromEntries(changed.map((key) => [key, line[key]])), auto: was.auto.filter((key) => !changed.includes(key)),
       model: was.model.filter((key) => !changed.includes(key)), error: "", asRead: undefined,
+      ...(changed.includes("name") ? { color_doubt: undefined, name_checked: Boolean(line.name.trim()) } : {}),
     };
     return changed.includes("article") ? splitArticleCell(next) : next;
   }).map((line, index) => (lines[index] ? line : splitArticleCell(line)));
@@ -765,6 +772,7 @@ export function buildAccept(line: ReceiptLine, header: ReceiptHeader, place: str
     storage_location: place.trim(),
     labels,
     confirm_expected: confirmExpected,
+    ...(nameIsHis(line) ? { confirm_color: true } : {}),
     upd_name: line.upd_name.trim(),
     maker_article: line.maker_article.trim(),
     supplier_article: line.supplier_article.trim(),
@@ -788,15 +796,60 @@ export function fillEmpty(line: ReceiptLine, values: Partial<Record<LineKey, str
   return next;
 }
 
+/** The wire's name by its colour (`hints.wire`): taken from the base or a lot of that colour, else the row shows the
+ *  document's own name as typed there. A name the storekeeper typed or confirmed stays his. */
+function applyWire(line: ReceiptLine, wire: WarehouseArticleHints["wire"]): ReceiptLine {
+  if (line.accepted || nameIsHis(line)) return line;
+  if (!wire || wire.source !== "document") return line.color_doubt ? { ...line, color_doubt: undefined } : line;
+  const name = wire.name || line.upd_name;
+  return {
+    ...line, name, color_doubt: wire.doubt || undefined, auto: line.auto.filter((key) => key !== "name"), model: line.model.filter((key) => key !== "name"),
+    // laid by the program, not by a person: the row is still as it was read
+    ...(line.asRead ? { asRead: { ...line.asRead, name } } : {}),
+  };
+}
+
+/** Typed or confirmed by the storekeeper — not the reading's, not the lookup's, not the document's name put by itself. */
+export function nameIsHis(line: ReceiptLine): boolean {
+  return Boolean(line.name_checked) || (Boolean(line.name.trim()) && !line.color_doubt && !line.auto.includes("name")
+    && !line.model.includes("name") && line.name.trim() !== line.upd_name.trim());
+}
+
+/** The server refused the row because of the colour of a wire: it waits for the same look as one marked by the lookup. */
+export const colorRefusal = (text: string): boolean => /^Цвет (не определён|в наименовании)/.test(text);
+
+/** Such a refusal on the row: the document's own name comes back, the row asks for a look. */
+export const doubtColor = (line: ReceiptLine, why: string): ReceiptLine =>
+  applyWire({ ...line, error: "", problem: undefined }, { name: "", source: "document", doubt: why });
+
+/** «Верно»: the storekeeper looked at the name, it stays as it is. */
+export function confirmColor(line: ReceiptLine): ReceiptLine {
+  return { ...line, color_doubt: undefined, name_checked: true, error: "", problem: undefined, asRead: undefined,
+    auto: line.auto.filter((key) => key !== "name"), model: line.model.filter((key) => key !== "name") };
+}
+
+/** A lot of the article already on the screen fills the row at once — but the name of a wire: the lots of every colour have
+ *  one article, the server picks the name by the colour of the row. */
+export function fillFromLot(line: ReceiptLine, lot: Pick<WarehouseLot, "name" | "series" | "item_type" | "unit" | "manufacturer">): ReceiptLine {
+  const wire = [lot.item_type, lot.name].some((value) => /^\s*провод(?![а-яё])/i.test(text(value)));
+  return fillEmpty(line, { name: wire ? "" : lot.name, series: lot.series, item_type: lot.item_type, unit: lot.unit, manufacturer: lot.manufacturer },
+    "по уже внесённой партии");
+}
+
 /** The lookup answer for the row: fills empty cells, remembers places and the awaited order. */
 export function applyHints(line: ReceiptLine, hints: WarehouseArticleHints): ReceiptLine {
   const info = hints.info;
-  let next = info
-    ? fillEmpty(line, {
+  let next = applyWire(line, hints.wire);
+  // the document's name an earlier answer put there gives way to the one this answer found
+  if (info?.name && next.name.trim() && !nameIsHis(next) && !next.auto.includes("name") && !next.model.includes("name")) {
+    next = { ...next, model: [...next.model, "name"] };
+  }
+  next = info
+    ? fillEmpty(next, {
       name: info.name, series: info.series, item_type: info.item_type, unit: info.unit, manufacturer: info.manufacturer,
       datasheet: info.datasheet, certificate: info.certificate, expiry_date: info.expiry_date,
     }, info.source)
-    : line;
+    : next;
   next = { ...next, places: hints.places ?? [], expected: hints.expected ? `заказ № ${hints.expected.order_number}` : "" };
   return next;
 }
@@ -911,7 +964,8 @@ export function splitArticleCell(line: ReceiptLine): ReceiptLine {
 
 /** An editing of a cell: it is the user's own text now. */
 export function editCell(line: ReceiptLine, key: LineKey, value: string): ReceiptLine {
-  return { ...line, ...(line.ruleOffer && (key === "quantity" || key === "unit") ? { ruleOffer: undefined } : {}), [key]: value, auto: line.auto.filter((item) => item !== key), model: line.model.filter((item) => item !== key), error: "", asRead: undefined };
+  return { ...line, ...(line.ruleOffer && (key === "quantity" || key === "unit") ? { ruleOffer: undefined } : {}), [key]: value, auto: line.auto.filter((item) => item !== key), model: line.model.filter((item) => item !== key), error: "", asRead: undefined,
+    ...(key === "name" ? { color_doubt: undefined, name_checked: Boolean(value.trim()) } : {}) };
 }
 
 /** A lot already accepted with this supply, shown as a read-only row («Продолжить поставку»). */

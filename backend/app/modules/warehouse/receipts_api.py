@@ -40,7 +40,7 @@ from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
 from .grn import GrnConflict, GrnCapacityExceeded
 from app.workflows.stock_receipt import awaited_by_article, expected_in_receiving
 
-from .api import StockItemInput, _arrival_days, _received, _result, receipt_brief, warehouse_uow_factory
+from .api import StockItemInput, _arrival_days, _received, _result, receipt_brief, warehouse_uow_factory, wire_line_problem
 from .application import ManualStockItem, UnitOfWork
 from . import receipt_learning
 from .domain import (
@@ -127,6 +127,8 @@ class AcceptPayload(StockItemInput):
 
     labels: int = Field(default=1)
     confirm_expected: bool = False
+    # A person typed or confirmed the name: without it a hookup wire of an unclear colour is refused (`wire_names`).
+    confirm_color: bool = False
     upd_name: str = Field(default="", max_length=UPD_NAME_LIMIT)  # the item row as the УПД prints it
     acceptance_id: UUID
     learning: LearningPayload | None = None
@@ -313,12 +315,14 @@ def accept_line(
             confirm_expected=payload.confirm_expected, actor=principal.actor, now=now,
             acceptance_id=payload.acceptance_id,
             learning=receipt_learning.LearningChoice(**payload.learning.model_dump()) if payload.learning else None,
+            confirm_color=payload.confirm_color,
             reading=window_answer(payload.read_quantity, payload.quantity),
         ),
         uow_factory(),
         expected,
         context_validator=validate_warehouse_grn_context,
         awaited=lambda article: awaited_by_article(receiving, article),
+        wire_check=lambda receipt, lot, lots: wire_line_problem(request, receipt, lot, lots),
     ))
     background.add_task(push_after_accept, uow_factory, _factory(request, "purchasing_uow_factory"), receipt_id,
                         principal.actor, now)

@@ -1,0 +1,218 @@
+"""A hookup wire is never named by another colour (owner's photo, 28.12.2026): `wire_names` and everyone who asks it —
+the spec («Снабжение», the generator), «article-info» of a delivery, «Принять», the refresh of old lot names."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from uuid import uuid4
+
+import pytest
+
+from app.modules.references.core_colors import _PALETTE, colour_name, is_wire_name_colour, name_colours
+from app.modules.references.domain import TechOperationTab
+from app.workflows.item_names import REF, SITE, SPEC, STOCK, ReferenceNames, StockNames, resolve_name
+from app.workflows.lot_names_refresh import Catalog, plan_changes
+from app.workflows.wire_names import DOCUMENT, Offer, WireRows, choose, name_problem
+from app.modules.warehouse.domain import StockLot
+
+MARK = "НВ-4 600 0,20"
+
+
+@dataclass
+class Ref:
+    fields: dict
+    tab: object = TechOperationTab.WIRE
+
+
+@dataclass
+class Lot:
+    article: str
+    name: str
+    grn: str = "PPM.26.000001"
+    item_type: str = "Провод Монтажный"
+
+
+def base(*colours: str, mark: str = MARK) -> ReferenceNames:
+    return ReferenceNames([Ref({"Марка": mark, "Тип провода": "монтажный", "Цвет": colour}) for colour in colours])
+
+
+ONE, SEVERAL = ("чёрный",), ("зелёный", "чёрный", "жёлто-зелёный", "бело-синий", "красный")
+# how the document writes the colour → its palette name; None — it names none, or two, or one nobody can tell
+WRITTEN = {
+    "черный": "чёрный", "Чёрный": "чёрный", "ЧЕРНЫЙ,": "чёрный", "черн.": "чёрный", "чр": "чёрный", "чёрная": "чёрный", "BK": "чёрный",
+    "ж/з": "жёлто-зелёный", "желто-зеленый": "жёлто-зелёный", "жёлто - зелёный": "жёлто-зелёный", "зелено-желтый": "жёлто-зелёный",
+    "бело-синий": "бело-синий", "белый/синий": "бело-синий", "кр.": "красный", "красная": "красный",
+    "": None, "цветной": None, "100 м/кор": None, "черный, красный": None, "красный (зеленый)": None, "красный/черный/белый": None,
+    "фиолетовый": "фиолетовый", "темно-зеленый": "тёмно-зелёный", "темно-красный": "темно-красный",
+}
+
+
+@pytest.mark.parametrize(("written", "colour"), WRITTEN.items())
+def test_a_document_colour_is_read_by_the_palette(written, colour):
+    found = name_colours(f"Провод {MARK} {written} 100м")
+    assert (found == (colour,)) if colour else len(found) != 1
+
+
+def test_every_colour_of_the_palette_is_read_from_a_name():
+    for name, _stem, aliases in _PALETTE:
+        for word in (name, *aliases):
+            if is_wire_name_colour(word):
+                assert name_colours(f"Провод ПВАМ 0,35 {word}") in ((name,), ()), word
+        assert name_colours(f"Провод ПВАМ 0,35, {name}") == (name,)
+
+
+def test_words_of_a_wire_name_are_no_colours():
+    for text in ("Провод МГТФ 0,12 (цветной МГТФ)", "Силиконовый провод 28AWG", "UL1061 28AWG SR-PVC", "ПуГВ 1,0 1 кор.", "Провод НВ-4 сер. 123",
+                 "Провод МС 16-13 0,08 ТУ 16-505.083-78", "Кабель CCCU-4G 28AWG"):
+        assert name_colours(text) == (), text
+    assert name_colours("Провод ПВ-3 хаки", ("хаки",)) == ("хаки",) and colour_name("Хаки") == "хаки"
+
+
+# ── the photo ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_photo_two_rows_of_one_mark_each_get_their_own_name():
+    lots = [Offer(f"Провод НВ-4 600, 0,20, {colour}", f"партия {grn}", "Провод Монтажный")
+            for colour, grn in (("зеленый", "PPM.26.000009"), ("черный", "PPM.26.000003"))]
+    for rows in ((), WireRows([{"Марка": MARK, "Цвет": colour} for colour in SEVERAL]).of(MARK)):  # the mark in the base or not
+        got = [choose(MARK, (f"Провод НВ-4 600 0,20 {colour}",), rows, lots) for colour in ("черный", "зеленый")]
+        assert [(item.name, item.doubt) if item else (lots[0].name, "") for item in got] == [
+            ("Провод НВ-4 600, 0,20, черный", ""), ("Провод НВ-4 600, 0,20, зеленый", "")]
+
+
+# ── base × text × caller ───────────────────────────────────────────────────────────────────────────────────────────
+
+
+def _lots(*colours: str) -> list[Lot]:
+    return [Lot(MARK, f"Провод НВ-4 600, 0,20, {colour}".rstrip(", "), f"PPM.26.00000{index}") for index, colour in enumerate(colours)]
+
+
+def _receipt(document: str, colours: tuple, lots: list[Lot]) -> tuple[str, str]:
+    """What «article-info» leaves in the row: its name by the base or a lot, else the document's; and the doubt."""
+    book = base(*colours)
+    offers = [Offer(lot.name, lot.grn, lot.item_type) for lot in lots]
+    choice = choose(MARK, (document,), book.wire_rows(MARK), offers, book.wire_text)
+    return (offers[0].name if offers else document, "") if choice is None else (choice.name, choice.doubt)
+
+
+def _spec(document: str, colours: tuple, lots: list[Lot]) -> tuple[str, str]:
+    shown = resolve_name(MARK, document, "https://shop.example/x", base(*colours), StockNames(lots))
+    return shown.name, shown.hint if "Цвет не определён" in shown.hint else ""
+
+
+@pytest.mark.parametrize("caller", [_receipt, _spec])
+@pytest.mark.parametrize("stock", [(), ("зеленый",), ("зеленый", "черный"), ("",)])
+@pytest.mark.parametrize("colours", [(), ONE, SEVERAL], ids=["not-in-base", "one", "several"])
+@pytest.mark.parametrize("written", WRITTEN)
+def test_the_name_never_says_another_colour(caller, stock, colours, written):
+    document, said = f"Провод {MARK} {written}".strip(), WRITTEN[written]
+    name, doubt = caller(document, colours, _lots(*stock))
+    named = name_colours(name)
+    if said:
+        assert named in ((said,), ()), name
+        if colours == SEVERAL:
+            assert named == (said,) and bool(doubt) == (said not in SEVERAL)
+    elif colours == SEVERAL:
+        assert doubt and " ".join(document.split()) == name  # the document's own words, nothing guessed
+    elif colours == () and any(stock) and caller is _receipt:
+        assert doubt and named == name_colours(document)
+
+
+def test_one_base_row_reads_as_before():
+    book, lots = base("чёрный"), [Offer("Провод НВ-4 600, 0,20, черный", "", "Провод Монтажный")]
+    for document in ("", f"Провод {MARK}", f"Провод {MARK} черный", f"Провод {MARK} чёрн."):
+        assert choose(MARK, (document,), book.wire_rows(MARK), lots) is None
+    assert resolve_name(MARK, "", "", book, StockNames()).name == book.name(MARK) == f"Провод {MARK} мм²"
+
+
+def test_a_wire_of_one_base_colour_is_not_named_by_it_when_the_document_says_another():
+    lots = [Offer("Провод НВ-4 600, 0,20, черный", "", "Провод Монтажный")]
+    choice = choose(MARK, (f"Провод {MARK} красный",), base("чёрный").wire_rows(MARK), lots)
+    assert (choice.name, choice.source) == (f"Провод {MARK} красный", DOCUMENT)
+    assert choice.doubt == f"в базе нет провода {MARK} цвета «красный»"
+
+
+def test_other_items_are_not_asked_about_a_colour():
+    tubes = [Offer("Трубка ТУТ 3/1,5 черная", "", "Термоусадка")]
+    assert choose("ТУТ 3/1,5", ("Трубка ТУТ 3/1,5 красная",), (), tubes) is None
+    assert name_problem("XHP-4", "Корпус XHP-4 белый", "Корпус XH чёрный", "Корпус", ()) == ""
+    assert choose("0,5", ("Наконечник для провода синий",), (), [Offer("Наконечник для провода красный", "", "Наконечник")]) is None
+
+
+@pytest.mark.parametrize("article", ["НВ-4 600 0,20", "HB-4 600 0.2", "нв4 600 0,200", "Провод НВ-4 600 0,20", "НВ-4 600 0,20 черный", "НВ-4 600 0,20, ж/з"])
+def test_a_mark_is_found_in_any_spelling(article):
+    assert len(base(*SEVERAL).wire_rows(article)) == len(SEVERAL)
+
+
+@pytest.mark.parametrize("article", ["НВ-4 600 0,35", "НВ-4 0,20", "НВМ 600 0,20", "", "НВ-4 600"])
+def test_another_mark_is_not_found(article):
+    assert base(*SEVERAL).wire_rows(article) == ()
+
+
+def test_the_colour_list_of_the_mirror_sheet_is_its_colours():
+    book = ReferenceNames([Ref({"Марка": "ПВАМ 0,35", "Цвета": "красный, чёрный"})])
+    assert resolve_name("ПВАМ 0,35", "Провод ПВАМ 0,35 черный", "", book, StockNames()).name == "Провод ПВАМ 0,35 мм² чёрный"
+
+
+# ── the spec ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_spec_takes_the_colour_from_its_own_text():
+    book, stock = base(*SEVERAL), StockNames(_lots("зеленый", "черный"))
+    by_name = resolve_name(MARK, f"Провод {MARK} черный", "", book, stock)
+    assert (by_name.name, by_name.source) == (f"Провод {MARK} мм² чёрный", REF)
+    by_article = resolve_name(f"{MARK} красный", "", "", book, stock)
+    assert (by_article.name, by_article.source) == (f"Провод {MARK} мм² красный", REF)
+    # the estimator changed the wire: the used one says the colour, not the КД article
+    changed = resolve_name("ПВАМ 0,35 зеленый", f"{MARK} черный", "", book, stock)
+    assert (changed.name, changed.source) == (f"Провод {MARK} мм² чёрный", REF)
+
+
+def test_a_spec_row_with_the_article_only_shows_the_article_and_says_why():
+    shown = resolve_name(MARK, "", "", base(*SEVERAL), StockNames(_lots("зеленый")))
+    assert (shown.name, shown.source) == (MARK, SPEC)
+    assert shown.hint.endswith("Цвет не определён — проверьте: в тексте строки цвета нет")
+
+
+def test_a_wire_out_of_the_base_takes_only_the_lot_of_its_colour():
+    stock, link = StockNames(_lots("зеленый", "черный")), "https://shop.example/x"
+    black = resolve_name(MARK, "Провод НВ-4 600 0,20 черный, купить", link, ReferenceNames(), stock)
+    assert (black.name, black.source) == ("Провод НВ-4 600, 0,20, черный", STOCK) and "PPM.26.000001" in black.hint
+    white = resolve_name(MARK, "Провод НВ-4 600 0,20 белый", link, ReferenceNames(), stock)
+    assert white.source == SITE and name_colours(white.name) == ("белый",)
+
+
+# ── «Принять» ──────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_server_names_what_is_wrong_with_the_colour():
+    rows = base(*SEVERAL).wire_rows(MARK)
+    wire = "Провод Монтажный"
+    assert name_problem(MARK, f"Провод {MARK} черный", "Провод НВ-4 600, 0,20, зеленый", wire, rows) \
+        == "Цвет в наименовании — зелёный, в документе — чёрный: проверьте"
+    assert name_problem(MARK, f"Провод {MARK} черный", "Провод НВ-4 600, 0,20, чёрн.", wire, rows) == ""
+    assert name_problem(MARK, f"Провод {MARK}", f"Провод {MARK}", wire, rows).startswith("Цвет не определён — проверьте: ")
+    assert name_problem(MARK, "", "Провод НВ-4 600, 0,20, зеленый", wire, rows).startswith("Цвет не определён")
+    # neither the base nor a lot knows the mark: only what the row itself says
+    assert name_problem("ПВ-9 1", "Провод ПВ-9 1", "Провод ПВ-9 1", wire, ()) == ""
+    assert name_problem("ПВ-9 1", "Провод ПВ-9 1 синий", "Провод ПВ-9 1 красный", wire, ()) != ""
+
+
+# ── the refresh of old lot names ───────────────────────────────────────────────────────────────────────────────────
+
+
+def _stock_lot(name: str, grn: str, upd_name: str = "") -> StockLot:
+    return StockLot(id=uuid4(), version=1, warehouse="ЦАР", grn=grn, package="", article=MARK, series="", name=name,
+                    item_type="Провод Монтажный", purpose="", unit="м", storage_location="1F4", inbound=Decimal(1),
+                    written_off=Decimal(0), reserved=Decimal(0), source_receiving_ids=(), upd_name=upd_name)
+
+
+def test_the_refresh_gives_a_lot_no_name_of_another_colour():
+    green = _stock_lot("Провод НВ-4 600, 0,20, зеленый", "PPM.26.000009")
+    black = _stock_lot(MARK, "PPM.26.000003", f"Провод {MARK} черный")
+    unknown = _stock_lot(MARK, "PPM.26.000002")
+    twin = _stock_lot(MARK, "PPM.26.000001", f"Провод {MARK} зелен.")
+    plan = plan_changes([green, black, unknown, twin], Catalog())
+    assert {item.lot_id: item.now for item in plan.changes if item.field == "name"} == {twin.id: green.name}
