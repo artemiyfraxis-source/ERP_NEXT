@@ -33,6 +33,9 @@ from tests.references.test_roundtrip import _edited
 NOW = datetime(2026, 12, 24, 12, 0)
 STORED = "{} 2.5-4"
 SPELLINGS = {"так же": "{} 2.5-4", "с пробелами": "{} 2 . 5 / 4", "другой знак": "{} 2,5-4", "другой знак с пробелами": "{} 2 , 5-4"}
+# 0286: the same cells written with another dash or a Cyrillic look-alike (С, Е of «SCE»), alone and with the other sign
+FOLDED_STORED = "{} SCE-2.5-4"
+FOLDED = {"так же": "{} SCE–2.5−4", "с пробелами": "{} SСЕ-2.5-4", "другой знак": "{} SCE—2,5-4", "другой знак с пробелами": "{} sсе‑2 , 5–4"}
 ROWS = ("действует", "в архиве", "нет")
 CELLS = {(row, spelling): f"Ч{place}" for place, (row, spelling) in enumerate((row, spelling) for row in ROWS for spelling in SPELLINGS)}
 TER, LUG = TERMINAL_TABS
@@ -230,10 +233,15 @@ WRITERS = {
 }
 
 
+@pytest.mark.parametrize("folded", [False, True], ids=["знак и пробелы", "тире и русские буквы"])
 @pytest.mark.parametrize("stored_in", TERMINAL_TABS, ids=["терминал", "наконечник"])
 @pytest.mark.parametrize("writer", WRITERS)
-def test_one_part_never_has_two_live_rows_whoever_writes_and_however(sessions, writer, stored_in):  # noqa: F811
+def test_one_part_never_has_two_live_rows_whoever_writes_and_however(sessions, writer, stored_in, folded, monkeypatch):  # noqa: F811
     write, expected = WRITERS[writer]
+    if folded:
+        monkeypatch.setitem(globals(), "STORED", FOLDED_STORED)
+        for spelling, written in FOLDED.items():
+            monkeypatch.setitem(SPELLINGS, spelling, written)
     for (row, _spelling), stem in CELLS.items():
         if row == "действует":
             _save(sessions, _record(stored_in, STORED.format(stem)))
@@ -935,3 +943,145 @@ def test_a_mirror_with_two_rows_of_one_part_is_not_loaded(sessions):  # noqa: F8
         with pytest.raises(ReferenceValidationError, match=re.escape(f"две строки одной детали: «{pair[0]}» и «{pair[1]}»")):
             replace_snapshot_report(command, SqlAlchemyReferencesUnitOfWork(sessions))
         assert [article for article, *_rest in _rows(sessions)] == ["КЕПТ-1"], kept
+
+
+# --- 0286 (REF-W06, 28.12.2026): one key for every dash and every look-alike letter; the articles are invented ---
+
+LOOK = dict(zip("АВЕКМНОРСТХУавекмнорстху", "ABEKMHOPCTXYabekmhopctxy"))  # as `latinArt` of `frontend/src/terminalPick.ts`
+
+
+def test_every_dash_and_every_look_alike_letter_is_one_key():
+    from app.modules.references.technology import _article_key, _decimal_article, part_keys
+    for key in (_article_key, _decimal_article, part_keys):
+        for dash in "\u2010\u2011\u2012\u2013\u2014\u2015\u2212":
+            assert key(f"SCZQ{dash}003T {dash} P0.5") == key("SCZQ-003T - P0.5") == key("sczq 003t p0.5"), dash
+        assert len(LOOK) == 24
+        for cyrillic, latin in LOOK.items():
+            assert key(f"Q{cyrillic}Z-1.5") == key(f"Q{latin}Z-1.5"), cyrillic
+            assert key(f"Ж{cyrillic}З-1.5") != key(f"Ж{latin}З-1.5"), cyrillic  # not a Latin letter beside it: «НВИ», «ТМ» are Russian words
+        # what is no look-alike, and what is another article
+        assert key("QИZ-1") != key("QNZ-1") and key("Q-12") != key("Q-13") and key("НВИ 2.5-4") != key("НВИ 25-4") and key("Q–2.5–4") != key("Q–25–4")
+    assert _article_key("НВИ 2,5-4") == "нви2щжжщ5жщж4" and _article_key("ТМ") == "тм" and _article_key("ТМ") != _article_key("TM")
+    assert part_keys("НВИ 2,5-4") == {"нви2щжжщ5жщж4", "нви2щжщ5жщж4"} and part_keys("ТМ–55") == {"тм55"}
+    assert part_keys("Q–9") == part_keys("———") == part_keys(None) == set()
+
+
+ONE = "SCZQ-003T-P0.5"
+OTHERS = {"тире": "SCZQ–003T−P0.5", "буквы": "SСZQ-003Т-Р0.5", "тире и буквы": "SСZQ—003Т‑Р0.5"}
+
+
+@pytest.mark.parametrize("asked", OTHERS.values(), ids=OTHERS)
+def test_a_card_finds_the_row_whichever_way_either_is_written(asked):
+    """`find_terminal_records`, `matching_terminal_records`, `resolve_terminal`: the base has the hyphen and the card the dash, or the other way round; with the maker's
+    name before the article and the «(N)» of a JST reel after it."""
+    from app.modules.references.technology import lookup_keys, matching_terminal_records, resolve_terminal, wire_section
+    for stored, article in ((ONE, asked), (asked, ONE)):
+        row = TerminalRecord.from_fields({"terArticle": stored, "terApplicator": "S1/M1/A1", "terCrimpHeight": "0,80", "awgFrom": "24", "awgTo": "20"})
+        other = TerminalRecord.from_fields({"terArticle": "SCZQ-004T-P0.5"})
+        for written in (article, f"JST {article}", f"{article}(N)"):
+            assert find_terminal_records([other, row], written) == matching_terminal_records([other, row], written) == (row,), written
+            found = resolve_terminal([other, row], written, [wire_section("AWG 22")])
+            assert (found.applicator, found.rivals) == ("S1/M1/A1", ()) and found.crimp_height.endswith("0,80"), written
+        assert find_terminal_records([other, row], article.replace(".", ",")) == () and find_terminal_records([other, row], article.replace(".", ","), any_sign=True) == (row,)
+        in_bag = TerminalRecord.from_fields({"terArticle": "КАТУШКА-1", "terArticleBag": stored})
+        assert find_terminal_records([in_bag], article) == (in_bag,)
+        assert lookup_keys(row) == lookup_keys(TerminalRecord.from_fields({"terArticle": article}))
+
+
+@pytest.mark.parametrize("written", OTHERS.values(), ids=OTHERS)
+def test_a_card_takes_the_live_row_before_the_archived_twin(sessions, written):  # noqa: F811
+    """`techcard_build._archived_rivals`: the build is told of an archived row that a live one of another spelling stands beside."""
+    from app.workflows.techcard_build import _archived_rivals
+    shelved, alone = _record(TER, written), _record(TER, "ОДНА-1")
+    live = _record(LUG, ONE)
+    assert _archived_rivals([shelved, live, alone], {shelved.id, alone.id}) == (0,)
+    plant(sessions, shelved, archived="дубль")
+    assert _norm(sessions, ONE.replace("-", " ")) == [written]
+    plant(sessions, live)
+    assert _norm(sessions, ONE.replace("-", " ")) == [ONE] and _norm(sessions, ONE) == [ONE]
+
+
+@pytest.mark.parametrize("written", OTHERS.values(), ids=OTHERS)
+def test_the_twin_is_refused_by_the_name_of_the_row_that_is_there(sessions, written):  # noqa: F811
+    """«+ Запись», an edit of either cell, «Вернуть», «В архив»: the row is named as it is stored, and so is its table."""
+    _save(sessions, _record(TER, ONE))
+    other = _save(sessions, _record(LUG, "ДРУГОЙ-1"))
+
+    def said(write) -> str:
+        with pytest.raises(ReferenceValidationError) as refused:
+            write()
+        return str(refused.value)
+    create = lambda tab: create_record(CreateRecordCommand(tab=tab, fields={"terArticle": written, "terSeries": "XH"}, actor=ACTOR, now=NOW), SqlAlchemyReferencesUnitOfWork(sessions))  # noqa: E731
+    assert said(lambda: create(TER)) == f"Эта деталь уже есть в базе — «{ONE}»: вторую строку не создаю, откройте имеющуюся"
+    assert said(lambda: create(LUG)) == f"Эта деталь уже есть в базе — «{ONE}» в таблице «Терминалы»: вторую строку не создаю, откройте имеющуюся"
+    assert f"«{ONE}» в таблице «Терминалы»" in said(lambda: _edit(sessions, other, "terArticle", "ДРУГОЙ-1", written))
+    assert said(lambda: _edit(sessions, other, "terArticleBag", "", written)) == \
+        f"Артикул BAG «{written}» уже есть в базе — «{ONE}» в таблице «Терминалы»: у детали одна действующая строка, откройте её"
+    shelved = plant(sessions, _record(LUG, written), archived="дубль")
+    assert said(lambda: _archive(sessions, shelved, back=True)).startswith(
+        f"Вернуть нельзя: «{written}» — та же деталь, что у действующей строки «{ONE}» в таблице «Терминалы», а двух действующих строк у одной детали не бывает.\n"
+        "Сначала очистите в той строке ячейку «Артикул контакта (катушка)»")
+    live = next(record_id for article, _bag, _live, _step, record_id in _rows(sessions) if article == ONE)
+    with pytest.raises(ReferenceValidationError, match=re.escape(f"В архив нельзя: у строки в архиве «{written}» в таблице «Наконечники» тот же артикул «{ONE}»")):
+        set_record_archived(RecordArchiveCommand(record_id=live, reason="дубль", actor=ACTOR, now=NOW, archive=True), SqlAlchemyReferencesUnitOfWork(sessions))
+    assert {(article, is_live) for article, _bag, is_live, *_rest in _rows(sessions)} == {(ONE, True), ("ДРУГОЙ-1", True), (written, False)}
+    with sessions() as session:
+        assert terminal_key_drift(session) == [] and archived_part_pairs(session) == [(written, ONE, True)]
+
+
+@pytest.mark.parametrize("written", OTHERS.values(), ids=OTHERS)
+def test_a_load_writes_into_the_row_and_leaves_its_article_as_it_is(sessions, written):  # noqa: F811
+    """The stored spelling stays (owner 12.10.2026), the row of the other table too; two spellings of one part in one file are one row of it."""
+    _save(sessions, _record(TER, ONE, "SCZQ-003T-B"))
+    _save(sessions, _record(LUG, written.replace("003", "004")))
+    before = _stored_rows(sessions)
+    created, updated, refused = _loaded(sessions, "ter", {"terArticle": written, "terStep": "7"}, {"terArticle": ONE.replace("003", "004"), "terStep": "8"})
+    assert (created, refused) == ([], {}) and len(updated) == 2
+    after = _stored_rows(sessions)
+    for article, step in ((ONE, "7"), (written.replace("003", "004"), "8")):
+        changed = {name for name, value in after[article]["fields"].items() if value != before[article]["fields"].get(name)}
+        assert after[article]["fields"]["terStep"] == step and changed <= {"terStep", STEP}, changed
+        assert _stored(sessions, after[article]["id"]) == (dict.fromkeys(terminal_parts(after[article]["fields"]), True),)
+    # by the BAG article of the row; a table that does not hold the row names it; another decimal sign still writes nothing
+    assert _loaded(sessions, "ter", {"terArticle": "SСZQ–003T–B", "terStep": "9"})[2] == {} and _steps(sessions)[ONE] == "9"
+    assert _loaded(sessions, "lug", {"terArticle": written})[2] == {written: f"в базе есть «{ONE}» в таблице «Терминалы» — вторую строку не создаю"}
+    signed = written.replace(".", ",")
+    assert _loaded(sessions, "ter", {"terArticle": signed, "terStep": "1"}) == ([], [], {signed: f"в базе есть «{ONE}» — напишите артикул так же"})
+    assert set(_steps(sessions)) == {ONE, written.replace("003", "004")}
+
+
+@pytest.mark.parametrize("written", OTHERS.values(), ids=OTHERS)
+def test_a_reload_of_the_mirror_knows_the_part_by_another_spelling(sessions, written):  # noqa: F811
+    """A line of the part of an ERP row is left out and counted; an untouched row whose line is spelled anew follows it; two spellings in the sheet stop the reload."""
+    _save(sessions, _record(TER, ONE))
+    _left_by_reload(sessions, ("ЛИСТ-1", "", "1"), ("QZZ-2", "", "1"))
+    before = _stored_rows(sessions)[ONE]
+    assert _reload(sessions, ("ЛИСТ-1", "", "2"), ("QZZ–2", "", "2"), (written, "", "2")) == (1, (), ())
+    assert _steps(sessions) == {ONE: "", "ЛИСТ-1": "2", "QZZ–2": "2"} and _stored_rows(sessions)[ONE] == before
+    same = _stored_rows(sessions)
+    pair = (written.replace("003", "005"), ONE.replace("003", "005"))
+    with pytest.raises(ReferenceValidationError, match=re.escape(f"две строки одной детали: «{pair[0]}» и «{pair[1]}»")):
+        _reload(sessions, *((article, "", "3") for article in pair))
+    assert _stored_rows(sessions) == same
+    with sessions() as session:
+        assert terminal_key_drift(session) == []
+
+
+def test_the_drift_names_a_row_with_the_keys_of_before_0286(sessions):  # noqa: F811
+    """A base whose keys were not filled anew: the integrity snapshot counts it (`terminal_keys_mismatch`)."""
+    from sqlalchemy import update
+    from app.modules.references.infrastructure import TerminalArticleKeyRow
+    row = _save(sessions, _record(TER, "QTX–1"))
+    _save(sessions, _record(TER, "НВИ 2,5-4"))
+    assert _stored(sessions, row.id) == ({"qtx1": True},)
+    with sessions() as session:
+        session.execute(update(TerminalArticleKeyRow).where(TerminalArticleKeyRow.record_id == row.id).values(key="qtx–1"))
+        assert terminal_key_drift(session) == [("QTX–1", {"qtx–1": True}, {"qtx1": True})]
+
+
+def test_the_edit_window_of_a_row_may_change_the_dash_of_its_own_article(sessions):  # noqa: F811
+    """No twin of itself; the keys stay."""
+    row = _save(sessions, _record(TER, OTHERS["тире и буквы"]))
+    keys = _stored(sessions, row.id)
+    _edit(sessions, row, "terArticle", OTHERS["тире и буквы"], ONE)
+    assert _stored(sessions, row.id) == keys and [article for article, *_rest in _rows(sessions)] == [ONE]

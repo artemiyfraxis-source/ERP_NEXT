@@ -684,18 +684,30 @@ def _normalized_article(value: str) -> str:
     return re.sub(r"[\s./()_-]", "", str(value or "").casefold())
 
 
+_DASHES = re.compile("[\u2010-\u2015\u2212]")  # a hyphen, a dash or a minus: one sign to whoever reads the article
+
+
+def one_spelling(article: object) -> str:
+    """The article as every key of a terminal reads it (REF-W06, 28.12.2026): any dash is «-», and a Cyrillic look-alike beside a Latin letter is Latin —
+    «SСZH–003T-P0.5» is «SCZH-003T-P0.5». An article without a Latin letter keeps its own («НВИ», «ТМ»), as `latinArt` of the generator does. For keys only,
+    before `mark_fractions`: its marks are Cyrillic letters. What is stored and shown keeps its spelling (owner 12.10.2026)."""
+    text = _DASHES.sub("-", str(article if article is not None else ""))
+    return text.translate(_LOOKALIKES[1]) if re.search("[A-Za-z]", text) else text
+
+
 @lru_cache(maxsize=4096)  # every article of the base is asked for its key at every crimp
 def _article_key(value: str) -> str:
     """An article as it is written, without spaces . / ( ) _ - and case, its fractions kept (`mark_fractions`): «НВИ 2.5-4» is neither «НВИ 25-4» nor
-    «НВИ 2.54» — main dropped the dot, review of #1645 — nor «НВИ 2,5-4». Without a fraction a boundary means nothing: «43030-0001» is «430300001»."""
-    return _normalized_article(mark_fractions(value))
+    «НВИ 2.54» — main dropped the dot, review of #1645 — nor «НВИ 2,5-4». Without a fraction a boundary means nothing: «43030-0001» is «430300001».
+    Whichever dash or look-alike letter is typed (`one_spelling`)."""
+    return _normalized_article(mark_fractions(one_spelling(value)))
 
 
 @lru_cache(maxsize=4096)
 def _decimal_article(value: str) -> str:
     """The same with a comma for a dot: «НВИ 2,5-4» is «НВИ 2.5-4»; it is neither «НВИ 25-4» nor «НВИ 2.54», nor «X 100,5» «X 1005»; and «X1, 2», a list,
     is not «X1.2»."""
-    return _normalized_article(mark_fractions(re.sub(r"\s,\s*|,\s+", ";", str(value or "").strip()), one_sign=True))
+    return _normalized_article(mark_fractions(re.sub(r"\s,\s*|,\s+", ";", one_spelling(value or "").strip()), one_sign=True))
 
 
 PART_KEY_MIN, PART_KEY_MAX = 3, 200  # shorter ones no lookup asks for; a longer cell is no article and is kept as its digest
@@ -705,8 +717,8 @@ def part_keys(article: object) -> set[str]:
     """Under what the base knows an article as a part — «одна деталь — одна действующая строка» (coordinator 24.12.2026, `terminal_article_keys`): its key as
     it is written, for the first look of a card, and its key by any sign, spaces beside the sign allowed. Two articles that share one are one part, for no
     look of a card would tell their rows apart: «НВИ 2.5-4», «НВИ 2,5-4» and «нви 2 , 5 / 4», or «45.7373.8006» and «45-7373-8006». Neither key alone does it.
-    Migration 0276 holds a frozen copy: another rule here needs a migration that fills the table anew."""
-    keys = {_article_key(str(article or "")), _normalized_article(mark_fractions(article, one_sign=True))}
+    Migration 0286 holds a frozen copy: another rule here needs a migration that fills the table anew."""
+    keys = {_article_key(str(article or "")), _normalized_article(mark_fractions(one_spelling(article), one_sign=True))}
     return {key if len(key) <= PART_KEY_MAX else f"{key[:PART_KEY_MAX - 65]}#{sha256(key.encode('utf-8')).hexdigest()}"
             for key in keys if len(key) >= PART_KEY_MIN}
 

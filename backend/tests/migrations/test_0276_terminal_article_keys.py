@@ -1,6 +1,6 @@
-"""Миграция 0276 («одна деталь — одна действующая строка»): ключи заполнены по обеим таблицам так же, как их ведёт приложение; две действующие строки одной
+"""Миграция 0276 («одна деталь — одна действующая строка»): ключи заполнены по обеим таблицам; две действующие строки одной
 детали останавливают её с обоими артикулами и без следа в базе; архивные ей не мешают; откат убирает таблицу, повторный ход заполняет её так же; схема — как у
-моделей. Замороженная копия ключа в миграции — та же функция, что в приложении сегодня: разошлись — нужна новая миграция, которая заполнит таблицу заново."""
+моделей. Ключ здесь — правило самой 0276 (её замороженная копия): правило приложения с 0286 другое, с ним сверяет `test_0286_terminal_keys_folded.py`."""
 
 from __future__ import annotations
 
@@ -19,12 +19,9 @@ from sqlalchemy.orm import Session
 import app.main  # noqa: F401 — вся схема моделей
 from app.db_integrity import compare, take_snapshot
 from app.modules.references.infrastructure import TerminalArticleKeyRow, terminal_key_drift
-from app.modules.references.technology import TerminalRecord, part_keys
 from app.shared.persistence import create_schema
 from tests.migrations.check_seeded_downgrade import evidence
 from tests.migrations.seed_any_revision import seed
-from tests.references.one_wire_norms import other_sign
-from tests.shared.test_article_fraction import ARTICLES, _random_articles
 
 BACKEND = Path(__file__).resolve().parents[2]
 AFTER, TABLE = "0276_terminal_article_keys", "terminal_article_keys"
@@ -111,18 +108,14 @@ ROWS = (
 )
 
 
-def test_the_frozen_key_is_todays_key_of_the_application():
-    spellings = [*ARTICLES, *filter(None, map(other_sign, ARTICLES)), *_random_articles(20_000)]
-    spellings += [spelling.replace(".", " . ") for spelling in spellings] + [spelling.replace(",", ", ") for spelling in spellings]
-    spellings += ["", " ", "X1", "т" * 300, "ABC 100,5", "ABC 1005", "НВИ .5-4", "НВИ ,5-4", "(Male),22-26AWG", "12.10.2026"]
-    assert [spelling for spelling in spellings if MIGRATION._part_keys(spelling) != part_keys(spelling)] == []
-    for fields in (*(row for _tab, row in ROWS), {"terArticle": " A-1 ", "terArticleBag": " B-1 "}, {"terArticle": "A-1", "terArticleBag": "", "Bag": "B-1"},
-                   {"terArticle": "A-1", "Артикул для заказа (BAG)": "B-1"}, {"terArticle": "A-1", "Артикул (BAG)": "B-1", "bag": "C-1"}, {"terArticle": None, "bag": None}, {}):
-        record = TerminalRecord.from_fields(fields)
-        assert MIGRATION._articles(fields) == [article.strip() for article in (record.article or "", record.article_bag) if article.strip()], fields
+def test_the_frozen_key_is_the_rule_of_this_revision():
+    """Written out: a dash and a Cyrillic letter are still other letters here, 0286 folds them."""
+    assert {article: MIGRATION._part_keys(article) for article in ("43030-0001", "НВИ 2,5-4", "45.7373.8006", "SСZH–003T-P0.5", "X1", "")} == {
+        "43030-0001": {"430300001"}, "НВИ 2,5-4": {"нви2щжжщ5жщж4", "нви2щжщ5жщж4"}, "45.7373.8006": {"4573738006", "45щжщ7373щжщ8006"},
+        "SСZH–003T-P0.5": {"sсzh–003tp0щжщ5"}, "X1": set(), "": set()}
 
 
-def test_upgrade_fills_the_keys_as_the_application_keeps_them_and_touches_no_row(database, capsys):
+def test_upgrade_fills_the_keys_of_both_tables_and_touches_no_row(database, capsys):
     ids = _plant(database, *ROWS, archived=(0,))
     before = _with_engine(database, take_snapshot)
     command.upgrade(_config(database), AFTER)
@@ -131,9 +124,9 @@ def test_upgrade_fills_the_keys_as_the_application_keeps_them_and_touches_no_row
     assert {table: count for table, count in after["tables"].items() if table != TABLE} == before["tables"]
     keys = _keys(database)
     assert [keys.get(record_id) for record_id in ids] == [
-        {"430300001": False}, {"430300001": True, "430300007": True}, {key: True for key in part_keys("НВИ 2,5-4")},
-        {key: True for article in ("SPH-002T-P0.5S", "SPH-002T-P0.5L") for key in part_keys(article)}, None, None,
-        {key: True for key in part_keys("45.7373.8006")}, {key: True for key in part_keys("т" * 300)}]
+        {"430300001": False}, {"430300001": True, "430300007": True}, {key: True for key in MIGRATION._part_keys("НВИ 2,5-4")},
+        {key: True for article in ("SPH-002T-P0.5S", "SPH-002T-P0.5L") for key in MIGRATION._part_keys(article)}, None, None,
+        {key: True for key in MIGRATION._part_keys("45.7373.8006")}, {key: True for key in MIGRATION._part_keys("т" * 300)}]
     assert len(keys[ids[2]]) == len(keys[ids[6]]) == 2 and max(map(len, keys[ids[7]])) == 200
     assert _with_engine(database, lambda engine: terminal_key_drift(Session(engine))) == []
     out = capsys.readouterr().out
