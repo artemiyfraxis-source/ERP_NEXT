@@ -1215,6 +1215,19 @@ describe("файл УПД читается дольше, чем открыто �
     expect(screen.queryByRole("button", { name: "Внести ещё раз", hidden: true })).toBeNull();
   });
 
+  it("сервер отказал позднему чтению: строка отказа названа «Загрузить УПД», а не «Сканировать УПД»", async () => {
+    shipments = [own({})];
+    const finish = slowReading();
+    const plain = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => String(input).endsWith("/upd-scan/apply") ? json({ detail: "Закрытую отправку не меняют" }, 422) : plain(input, init));
+    await load(both);
+    await readOn("PL828К\\.-1");
+    finish();
+    const refusal = await screen.findByText(/Закрытую отправку не меняют/, undefined, { timeout: 4000 });
+    expect(refusal).toHaveTextContent(/^Загрузить УПД · 828К\. · КБ3 · PL828К\.-1: Закрытую отправку не меняют$/);
+    expect(screen.queryByRole("button", { name: "Внести ещё раз" })).toBeNull();
+  });
+
   it("пока файл читается, УПД внесли сканером: обе строки на месте, № скана без вопроса не заменён", async () => {
     shipments = [own({})];
     const finish = slowReading();
