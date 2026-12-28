@@ -3438,6 +3438,10 @@ class SqlAlchemyQcRepository:
         )
 
     def add(self, inspection: QcInspection) -> None:
+        """Приёмка пишется отдельным flush: после своей коробки (у допуска «как есть» она новая) и раньше строк, которые на неё
+        ссылаются (средства измерений, журнал брака, решение). relationship между ними нет, и порядок вставки SQLAlchemy не
+        обещает: «Списание», закрывающее коробку, PostgreSQL отвергал по внешнему ключу (28.12.2026)."""
+        self.session.flush()
         self.session.add(ProductionQcInspectionRow(
             id=inspection.id, box_id=inspection.box_id,
             inspector_id=inspection.inspector_id, inspected_at=inspection.inspected_at,
@@ -3446,6 +3450,7 @@ class SqlAlchemyQcRepository:
             defect_character=inspection.defect_character,
             defect_description=inspection.defect_description,
         ))
+        self.session.flush()
         self.session.add_all(ProductionQcInstrumentRow(
             inspection_id=inspection.id, instrument_id=instrument_id,
         ) for instrument_id in inspection.instrument_ids)
