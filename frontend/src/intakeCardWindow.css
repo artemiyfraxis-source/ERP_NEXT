@@ -38,3 +38,5 @@
 .act-refusal-close:hover { background: color-mix(in srgb, var(--foreground) 8%, transparent); }
 .act-refusal-close:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
 @media (pointer: coarse) { .act-refusal-close { top: 0; right: 0; width: 44px; height: 44px; } .act-refusal > .error-banner { min-height: 44px; } }
+/* «Внести ещё раз» у прочитанной УПД: на телефоне — своей строкой, а не вплотную к последнему слову. */
+@media (max-width: 640px) { .upd-kept .secondary { display: block; margin-top: 8px; } }
