@@ -1,7 +1,21 @@
 """Security response headers for the cookie-authenticated browser application."""
 
+import re
+
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+# What Vite writes into /assets/: `name-<8 characters of hash>.ext`.
+_ASSET = re.compile(r"/assets/(?P<name>[^/]+)-(?P<hash>[A-Za-z0-9_-]{8})\.(?P<ext>[A-Za-z0-9]+)")
+
+
+def _named_by_content(path: str) -> bool:
+    """A file that never changes under this address: its successor has another name. A hash holds a capital or a digit —
+    else `legacy-fallback.js` would pass for one. `index-….js` and `polyfills-….js` are not such files: vite.config.ts
+    (`legacyWithoutInlineScripts`) rewrites them after their hash is taken."""
+    found = _ASSET.fullmatch(path)
+    return (found is not None and re.search("[A-Z0-9]", found["hash"]) is not None
+            and not (found["ext"] == "js" and found["name"] in ("index", "polyfills")))
 
 
 class SecurityHeadersMiddleware:
@@ -52,6 +66,10 @@ class SecurityHeadersMiddleware:
                 # index.html (text/html) and /version.json (the build the open tabs compare against) are never kept:
                 # a cached copy would point a reloaded tab at chunks the release removed.
                 own = headers.get("cache-control", "")
+                # The screen's files: one named by its content is kept a year without asking again, any other is asked
+                # about each time (ETag → 304). A refusal (a chunk the release removed) says nothing and is not kept.
+                if path.startswith("/assets/") and message["status"] in (200, 304):
+                    headers["Cache-Control"] = "public, max-age=31536000, immutable" if _named_by_content(path) else "no-cache"
                 if (path.startswith("/api") and not own.startswith("private")) or content_type.startswith("text/html") \
                         or path == "/version.json":
                     headers["Cache-Control"] = "no-store"

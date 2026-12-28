@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import pytest
 
 from app.main import app
 
@@ -62,8 +63,19 @@ def test_a_rejected_body_is_not_echoed_back():
     assert json.loads(response.body)["detail"] == [{"type": "string_type", "loc": ["body", "login"], "msg": "Input should be a valid string"}]
 
 
-def test_the_site_page_and_its_version_file_are_never_cached_but_hashed_chunks_may_be(tmp_path):
-    # SHELL-02: a cached index.html or version.json would send a reloaded tab back to chunks the release removed.
+KEPT = "public, max-age=31536000, immutable"
+# names of one `vite build`: a hash may hold «-», and `legacy` is part of some names
+HASHED = ("MachinesPage-CCgy7UIT.js", "index-BqrWYMIQ.css", "connectorTopView-C90-WCS5.js", "legacy-fallback-SYsvF5s4.js",
+          "index-legacy-DhcPQNhC.js", "polyfills-legacy-CCSGu3Pw.js",
+          "Metal049A-xqA-aq6I.jpg", "sto-frak-002-2026-C00p0gDU.pdf")
+# no hash in the name (the second half of a word is eight letters too), or bytes the build rewrites after the hash
+ASKED_EACH_TIME = ("legacy-fallback.js", "legacy-safari-nomodule.js", "connectorTopView.js", "plain.js", "index-l8dKtkMX.js",
+                   "polyfills-EEHPv29v.js")
+
+
+@pytest.fixture()
+def site(tmp_path):
+    """The built screen served as app/main.py serves it."""
     from fastapi import FastAPI
     from fastapi.staticfiles import StaticFiles
 
@@ -72,14 +84,39 @@ def test_the_site_page_and_its_version_file_are_never_cached_but_hashed_chunks_m
     (tmp_path / "assets").mkdir()
     (tmp_path / "index.html").write_text("<!doctype html><title>ERP</title>", encoding="utf-8")
     (tmp_path / "version.json").write_text('{"version": "abc1234", "date": "", "news": []}', encoding="utf-8")
-    (tmp_path / "assets" / "MachinesPage-abc.js").write_text("export {}", encoding="utf-8")
-    site = FastAPI()
-    site.add_middleware(SecurityHeadersMiddleware)
-    site.mount("/", StaticFiles(directory=tmp_path, html=True), name="frontend")
-    client = TestClient(site)
+    for name in (*HASHED, *ASKED_EACH_TIME):
+        (tmp_path / "assets" / name).write_text("export {}", encoding="utf-8")
+    served = FastAPI()
+    served.add_middleware(SecurityHeadersMiddleware)
+    served.mount("/", StaticFiles(directory=tmp_path, html=True), name="frontend")
+    return TestClient(served)
 
-    assert client.get("/").headers["cache-control"] == "no-store"
-    version = client.get("/version.json")
+
+def test_the_site_page_and_its_version_file_are_never_cached(site):
+    # SHELL-02: a cached index.html or version.json would send a reloaded tab back to chunks the release removed.
+    for address in ("/", "/index.html"):
+        assert site.get(address).headers["cache-control"] == "no-store"
+    version = site.get("/version.json")
     assert version.status_code == 200 and version.json()["version"] == "abc1234"
     assert version.headers["cache-control"] == "no-store"
-    assert "cache-control" not in client.get("/assets/MachinesPage-abc.js").headers
+
+
+@pytest.mark.parametrize("name", HASHED)
+def test_a_hashed_chunk_is_kept_for_a_year_also_when_asked_about(site, name):
+    first = site.get(f"/assets/{name}")
+    again = site.get(f"/assets/{name}", headers={"If-None-Match": first.headers["etag"]})
+    assert (first.status_code, again.status_code) == (200, 304)
+    assert first.headers["cache-control"] == again.headers["cache-control"] == KEPT
+
+
+@pytest.mark.parametrize("name", ASKED_EACH_TIME)
+def test_a_file_whose_name_does_not_speak_for_its_bytes_is_asked_about_each_time(site, name):
+    first = site.get(f"/assets/{name}")
+    again = site.get(f"/assets/{name}", headers={"If-None-Match": first.headers["etag"]})
+    assert (first.status_code, again.status_code) == (200, 304)
+    assert first.headers["cache-control"] == again.headers["cache-control"] == "no-cache"
+
+
+def test_a_chunk_the_release_removed_is_not_kept(site):
+    answer = site.get("/assets/MachinesPage-Gone1234.js")
+    assert answer.status_code == 404 and "cache-control" not in answer.headers
