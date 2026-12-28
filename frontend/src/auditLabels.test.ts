@@ -150,6 +150,20 @@ it("shortens a background job error to one Russian line", () => {
   expect(errorSummary(null)).toBe("");
 });
 
+it("says which КБ kept its composition against the partner's change, and why", () => {
+  expect(auditEventName("techcards.partner_change_skipped")).toBe("Изменение партнёра не применено: КБ с историей");
+  expect(auditDetails({ project: "777К.2", partner: "777К.2", version: "ab", flag: "x", kbs: "КБ2 (4)", changes: "4",
+    why: "КБ2: ЭТК выдана", summary: "КБ2 B1 на 1 шт: 1 → 0" }, "techcards.partner_change_skipped"))
+    .toBe("проект: 777К.2 · КБ и число изменений: КБ2 (4) · почему: КБ2: ЭТК выдана · партнёр хотел: КБ2 B1 на 1 шт: 1 → 0");
+});
+
+it("says which КБ were put back to an earlier card and why", () => {
+  expect(auditEventName("techcards.kitset_kb_from_snapshot")).toBe("Название и состав КБ возвращены к прежней карточке");
+  expect(auditDetails({ project: "777К.2", kbs: "КБ2", snapshot: "версия 6 от 11.12.2026", version: "8 → 9", reason: "ошибка сверки",
+    summary: "КБ2 строк с количеством 0 → 2" }, "techcards.kitset_kb_from_snapshot"))
+    .toBe("проект: 777К.2 · КБ: КБ2 · снимок: версия 6 от 11.12.2026 · версия карточки: 8 → 9 · причина: ошибка сверки · КБ2 строк с количеством 0 → 2");
+});
+
 it("never prints a value stored under pin, password, token, secret or hash", () => {
   expect(auditDetails({ pin: "123456", password: "Hunter2!", api_token: "abc.def", client_secret: "s3", key_hash: "ff00" }))
     .toBe("PIN: задан · пароль: изменён");
@@ -356,6 +370,11 @@ it("the storekeeper's answer about a doubtful УПД quantity is a phrase in bot
 it("a confirmed colour of a wire says the question, the name and the УПД line", () => {
   expect(auditDetails({ label_error: "", wire_colour: { question: "Цвет по УПД: чёрный, в наименовании — зелёный", name: "Провод зеленый", document: "Провод черный" } },
     "grn.receipt_accepted")).toBe("цвет провода: спросили «Цвет по УПД: чёрный, в наименовании — зелёный», подтверждено «Провод зеленый», в УПД «Провод черный»");
+  expect(auditDetails({ document_number: "771", lines: [{ id: "x", legacy_id: "SM-01", wire_colour: { question: "в УПД — зелёный, в заказе — чёрный — проверьте цвет",
+    name: "Провод черный", document: "Провод зеленый" } }, { id: "y", legacy_id: "SM-02" }] }, "receiving.delivery_accepted"))
+    .toContain("SM-01: цвет провода: спросили «в УПД — зелёный, в заказе — чёрный — проверьте цвет», подтверждено «Провод черный», в УПД «Провод зеленый»");
+  expect(auditDetails({ wire_colour: { question: "в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер", name: "Провод НВ-4 0,35", document: "Провод НВ-4 0,20" } }, "x"))
+    .toBe("провод: спросили «в УПД — НВ-4 0,20, в заказе — НВ-4 0,35 — проверьте размер», подтверждено «Провод НВ-4 0,35», в УПД «Провод НВ-4 0,20»");
   expect(auditDetails({ wire_colour: { question: "Цвет по УПД: белый, в наименовании — чёрный", name: "Трубка черная", document: "Трубка белая", wire: false } }, "grn.receipt_accepted"))
     .toBe("цвет: спросили «Цвет по УПД: белый, в наименовании — чёрный», подтверждено «Трубка черная», в УПД «Трубка белая»");
 });

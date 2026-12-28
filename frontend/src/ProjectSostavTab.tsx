@@ -11,7 +11,7 @@ import {
 } from "./api";
 import { formatDate, formatMoment, formatNumber, NBSP, toNumber } from "./format";
 import { KD_ACCEPT } from "./kdFiles";
-import { KdFilesWindow, kdCount, kdCountLabel, kdFileName } from "./KdFilesWindow";
+import { KdFilesWindow, kdCount, kdCountLabel, kdFileName, kdHasDrawingToo, kdOpens, KD_WORD, OpenKdButton } from "./KdFilesWindow";
 import { ReviewDefectsWindow, RunChangeWindow } from "./ProjectEditWindows";
 import type { ProjectNow, ProjectNowKb, RunSaved } from "./projectsApi";
 import { focusFirstMenuItem, menuArrowKeys } from "./ProjectStatus";
@@ -259,15 +259,19 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
   const hasSheet = (assembly: KitsetAssembly) => Boolean(assembly.techcard && assembly.techcard.stages > 0);
   const toIntake = () => goToSection("intake", { q: card.project });
 
-  /** КД в строке: сколько файлов есть или «нет» — открывает окно со списком и редактором (PRJ-18, владелец: файлы — окном), рядом «＋» —
-   *  сразу выбор файла. */
+  /** КД в строке: «Открыть КД» — всё одним PDF (владелец 28.12.2026), «Чертёж» — чертёж жгута, если он есть кроме файлов; рядом число
+   *  файлов — окно, где их смотрят по одному и отвязывают (PRJ-18), и «＋» — сразу выбор файла. */
   const kdCell = (assembly: KitsetAssembly) => {
     const files = kdCount(assembly);
-    if (!files && !editable(assembly)) return <span className="muted">нет</span>;
-    const words = files ? kdCountLabel(assembly) : "нет";
+    if (!files) return editable(assembly)
+      ? <button type="button" className="secondary small kd-open" aria-label={`Добавить КД ${assembly.index}`} title="Выбрать файл КД" onClick={() => pickFile(assembly.index)}>Добавить{KD_WORD}</button>
+      : <span className="muted">нет</span>;
+    const words = kdCountLabel(assembly);
     return <span className="now-cell-act now-kd-cell">
-      <button type="button" className={`link-button kd-count${files ? "" : " kd-none"}`} aria-haspopup="dialog" aria-label={`КД ${assembly.index}: ${words}`} title={files ? words : "Файлов КД нет — открыть окно КД"}
-        onClick={() => setKdPick(assembly.index)}>{files || "нет"}</button>
+      <OpenKdButton project={card.project} assembly={assembly} openDrawing={() => openDrawing(assembly.index)} />
+      {kdHasDrawingToo(assembly) && <button type="button" className="secondary small kd-open" aria-label={`Чертёж жгута ${assembly.index}`} title="Открыть чертёж жгута" onClick={() => openDrawing(assembly.index)}>Чертёж</button>}
+      <button type="button" className="link-button kd-count" aria-haspopup="dialog" aria-label={`КД ${assembly.index}: ${words}`} title="Файлы КД по одному"
+        onClick={() => setKdPick(assembly.index)}>{words}</button>
       {editable(assembly) && <button type="button" className="link-button now-pen" aria-label={`Добавить файл КД ${assembly.index}`} title="Добавить файл КД" onClick={() => pickFile(assembly.index)}>＋</button>}
     </span>;
   };
@@ -327,18 +331,25 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
 
   const rowActions = (assembly: KitsetAssembly): RowAction[] => {
     const index = assembly.index;
-    if (assembly.excluded) return canEdit ? [{ label: "Вернуть в заказ…", run: () => setOrderPick(index) }] : [];
+    const opens = kdOpens(assembly);
+    const openKd: RowAction[] = [
+      ...(opens ? [{ label: "Открыть КД", run: () => { if (opens === "drawing") openDrawing(index); else window.open(kitsetsApi.kdUrl(card.project, index), "_blank", "noopener"); } }] : []),
+      ...(kdHasDrawingToo(assembly) ? [{ label: "Открыть чертёж жгута", run: () => openDrawing(index) }] : []),
+    ];
+    const files = kdCount(assembly);
+    const kdFiles: RowAction[] = canEdit && !assembly.excluded || files ? [{ label: files ? `Файлы КД: ${kdCountLabel(assembly)}…` : "Файлы и чертёж КД…", run: () => setKdPick(index) }] : [];
+    if (assembly.excluded) return [...openKd, ...kdFiles, ...(canEdit ? [{ label: "Вернуть в заказ…", run: () => setOrderPick(index), line: files > 0 }] : [])];
     const issued = Boolean(assembly.techcard?.issued);
     const review = assembly.stage?.review?.value || "не проверена";
-    const files = kdCount(assembly);
     const last = liveCount <= 1;
     return [
-      ...(issued && hasSheet(assembly) ? [{ label: "Открыть ТК", run: () => openTc(index) }] : []),
-      ...(canGen ? [{ label: "Открыть генератор", run: () => openGen(index) }] : []),
+      ...openKd, ...(files ? kdFiles : []),
+      ...(issued && hasSheet(assembly) ? [{ label: "Открыть ТК", run: () => openTc(index), line: files > 0 }] : []),
+      ...(canGen ? [{ label: "Открыть генератор", run: () => openGen(index), line: files > 0 && !(issued && hasSheet(assembly)) }] : []),
       ...(canEdit && issued ? card.review_values.filter((value) => value !== review)
         .map((value, at) => ({ label: `Проверка ТК: ${value}${value === "с погрешностями" ? "…" : ""}`, run: () => void markKb(assembly, value), line: at === 0 })) : []),
       ...(canEdit ? [{ label: "Количества…", run: () => setProgressPick(index), line: true }, { label: "Изменить тираж…", run: () => setRunPick(assembly) }] : []),
-      ...(canEdit || files ? [{ label: files ? `КД: ${kdCountLabel(assembly)}…` : "Добавить КД…", run: () => setKdPick(index) }] : []),
+      ...(files ? [] : kdFiles),
       ...(canEdit ? [{ label: "Снять с заказа…", run: () => (last ? setLastKbInfo(true) : setOrderPick(index)), danger: !last, muted: last, line: true }] : []),
     ];
   };
@@ -351,7 +362,7 @@ export function KbTable({ card, now, canEdit, canGen, reload, setNote, setError,
     { key: "stage", title: "Этап", className: "now-group now-stage-cell", cell: (assembly) => stageCell(assembly) },
     { key: "kit", title: "Комплектация", show: rights.kitting, hint: "Набрана ли КБ — то же слово, что у этапа проекта «КБ набрана»", cell: (_assembly, kb) => kitCell(kb) },
     { key: "tc", title: "ТК", className: "now-tc", hint: "Техкарта: нет, черновик или выдана и как проверена; проверку ставит «⋯»", cell: (assembly) => tcCell(assembly) },
-    { key: "kd", title: "КД", className: "now-kd", hint: "Файлы КД и чертёж жгута", cell: (assembly) => assembly.excluded && !assembly.kd.length ? dash : kdCell(assembly) },
+    { key: "kd", title: "КД", className: "now-kd", hint: "Вся КД одним PDF, файлы по одному и чертёж жгута", cell: (assembly) => assembly.excluded && !assembly.kd.length ? dash : kdCell(assembly) },
     { key: "positions", title: "Позиций", numeric: true, className: "now-widest", hint: "Строк в спецификации КБ", cell: (assembly) => assembly.components.length || dash },
     { key: "left", title: "Осталось", show: rights.shipping, numeric: true, className: "now-roomy now-group", hint: "Тираж минус сданное на склад готовой продукции",
       cell: (assembly, kb) => kb ? <NumberLink value={Math.max(count(assembly.run) - count(kb.accepted), 0)} /> : dash },
