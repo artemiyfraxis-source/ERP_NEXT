@@ -59,5 +59,5 @@ it("a colour word is found in a name for every colour of the palette, in any gen
       expect(hasColorWord(`Провод НВ-4 0,20, ${word}`), word).toBe(true);
     }
   }
-  for (const text of ["", "Провод НВ-4 0,20", "Силиконовый провод 28AWG", "Наконечник для провода", "МГТФ 0,12 (цветной МГТФ)", "SR-PVC, 1 кор."]) expect(hasColorWord(text), text).toBe(false);
+  for (const text of ["", "Провод НВ-4 0,20", "Силиконовый провод 28AWG", "Наконечник для провода", "МГТФ 0,12 (цветной МГТФ)", "SR-PVC, 1 кор.", "Разъём XH 4pin роз."]) expect(hasColorWord(text), text).toBe(false);
 });

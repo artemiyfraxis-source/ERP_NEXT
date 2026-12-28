@@ -66,9 +66,9 @@ class WireColourUnclear(WarehouseValidationError):
     """A hookup wire whose name nobody looked at says another colour than the document, or its colour is not known (422)."""
 
 
-# (the lot to be, the lots of its article) → the question about its colour, '' — none (`wire_names`). It reads nothing: it
-# runs in the acceptance's transaction, under the rack-layout lock.
-WireCheck = Callable[[StockLot, Sequence[StockLot]], str]
+# (the lot to be, the lots of its article) → the question about its colour, '' — none, and whether it is a hookup wire
+# (`wire_names`). It reads nothing: it runs in the acceptance's transaction, under the rack-layout lock.
+WireCheck = Callable[[StockLot, Sequence[StockLot]], tuple[str, bool]]
 
 
 # (delivery, article) → the receiving line awaiting it (anything with `order_number` and `supplier`) or None.
@@ -470,9 +470,9 @@ def accept_receipt_line(
             purpose=str(command.item.purpose or "").strip() or receipt.purpose,
         )
         draft = manual_lot(item, receipt)
-        question = ""
+        question, of_a_wire = "", True
         if wire_check is not None:
-            question = wire_check(draft, [lot for lot, _ in uow.warehouse.article_lots(draft.article)])
+            question, of_a_wire = wire_check(draft, [lot for lot, _ in uow.warehouse.article_lots(draft.article)])
             if question and not command.confirm_color:
                 raise WireColourUnclear(question)
         old = draft.grn_category == GrnCategory.OLD.value
@@ -506,7 +506,7 @@ def accept_receipt_line(
                      **({"reading": journal_note(command.reading, placed.lot.inbound)} if command.reading else {}),
                      # who (the actor) confirmed which name for which printed line, and what he was asked
                      **({"wire_colour": {"question": question.rsplit(". ", 1)[0], "name": placed.lot.name,
-                                         "document": placed.lot.upd_name}} if question else {})}))
+                                         "document": placed.lot.upd_name, **({} if of_a_wire else {"wire": False})}} if question else {})}))
         uow.commit()
     return AcceptedLine(receipt=receipt, lot=placed.lot, label_job_id=job_id, label_error=label_error)
 

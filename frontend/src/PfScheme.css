@@ -95,7 +95,7 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-block.mine.st-work, .pfs-block.mine.st-done { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px var(--bg-teal-14); }
 
 /* Карточка выбранного блока: в координатах окна, крупным шрифтом при любом масштабе. */
-.pfs-pop { position: absolute; z-index: 6; box-sizing: border-box; max-height: calc(100% - 16px); overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+.pfs-pop { position: absolute; z-index: 6; box-sizing: border-box; max-height: calc(100% - 16px); overflow: auto; overscroll-behavior: contain; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
   background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .16); font-size: 13px; line-height: 1.35; cursor: default; }
 .pfs-pop-head { display: flex; align-items: flex-start; gap: 8px; }
 .pfs-pop h4 { flex: 1; min-width: 0; margin: 0 0 4px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
@@ -129,7 +129,8 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-pop-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; padding-top: 6px; border-top: 1px solid var(--sheet-line); color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .pfs-pop-out { padding-top: 4px; color: var(--muted-foreground); font-size: 12px; }
 .pfs-pop-out b { color: var(--foreground); font-weight: 600; font-variant-numeric: tabular-nums; }
-.pfs-pop-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+/* Кнопки видны, и когда карточка с эскизом выше окна схемы: листается содержимое над ними. */
+.pfs-pop-actions { position: sticky; bottom: -10px; display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 -10px; padding: 6px 0 10px; background: var(--card); }
 .pfs-pop-link { display: inline-flex; align-items: center; text-decoration: none; }
 
 .pfs-overlay { position: absolute; inset: 0; z-index: 5; pointer-events: none; }

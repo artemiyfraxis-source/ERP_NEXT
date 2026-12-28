@@ -3,7 +3,7 @@ import type { EtkRoute } from "./api";
 import type { PfArt } from "./etkPfArt";
 import { etkRoutePathDiagram, type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
 import { useEtkChoice } from "./etkFold";
-import { useNarrow } from "./EtkSheetShell";
+import { useNarrow } from "./useNarrow";
 import { PageWindow } from "./PageWindow";
 import { PfScheme, pfZoomStorageKey, type PfBlockProgress, type PfSchemeProps } from "./PfScheme";
 import "./EtkRouteDiagram.css";

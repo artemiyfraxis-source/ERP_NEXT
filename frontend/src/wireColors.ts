@@ -110,8 +110,9 @@ export function canonicalColor(text: string): string | null {
   return null;
 }
 
-// Aliases that say something else inside a name: «1 кор.» — a box, «SR-PVC» — the insulation (core_colors._NOT_IN_A_NAME).
-const NOT_IN_A_NAME = new Set(["кор", "w", "sr", "gd"]);
+// Aliases that say something else inside a name: «1 кор.» — a box, «SR-PVC» — the insulation, «4pin роз.» — a socket
+// (core_colors._NOT_IN_A_NAME and NOT_OF_AN_ITEM: a wire «роз.» is pink, the server's name says so).
+const NOT_IN_A_NAME = new Set(["кор", "w", "sr", "gd", "роз"]);
 const ENDING = /(?:ая|яя|ое|ее|ые|ие|ого|его|ой)$/;
 
 /** Does a name hold a colour word of the palette: «Провод НВ-4 0,20 черный», «трубка чёрная», «0,35 кр.», «ж/з». Which

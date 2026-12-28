@@ -730,6 +730,9 @@ export interface PfSchemeViewOptions {
   heightFloor?: boolean;
   /** Порог «читается» вместо PF_READABLE_SCALE: планшет и телефон (задание монтажника) держат подписи блоков не мельче 11 / 12 px. */
   readable?: number;
+  /** Полные блоки с эскизами (`compact: false`): комплекты в две подколонки, если так заметно крупнее, — а не только когда
+   *  одна колонка не читается. */
+  bigger?: boolean;
 }
 
 /** Запас вокруг порогов выбора вида: прежний вид держится до порога − запас, новый берётся от порога + запас (масштаб),
@@ -810,6 +813,7 @@ function pfSchemeMode(graph: PfSchemeGraph, view: { width: number; height: numbe
   const full = best(false, false);
   if (view.width <= 0) return full;
   const fullSplit = best(false, true);
+  if (options.bigger && options.compact === false) return better(full, fullSplit);
   // Прежний вид — полные в подколонках и он всё ещё читается: держим его, пока полные без подколонок не стали заметно
   // читаемее.
   if (was(false, true) && fullSplit.layout.split && readable(fullSplit) && !(full.fit.scale >= floor + PF_MODE_HYSTERESIS)) return fullSplit;

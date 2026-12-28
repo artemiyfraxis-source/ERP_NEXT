@@ -122,11 +122,17 @@ describe("PfScheme — reading the scheme", () => {
     const stored = window.localStorage.getItem(pfZoomStorageKey("card"));
     expect(stored).not.toBeNull();
     const again = render(scheme(PF_FIXTURE_6, { zoomKey: "card" }));
-    expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(`${Math.round(Number(stored) * 100)} %`);
-    fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
+    // Крупнее окна — открыта вписанной (края не обрезаны), сам масштаб в браузере не забыт; мельче окна — как оставили.
     expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(fit);
+    expect(window.localStorage.getItem(pfZoomStorageKey("card"))).toBe(stored);
+    again.unmount();
+    window.localStorage.setItem(pfZoomStorageKey("card"), "0.8");
+    const small = render(scheme(PF_FIXTURE_6, { zoomKey: "card" }));
+    expect(small.container.querySelector(".pfs-zoom-now")!.textContent).toBe("80 %");
+    fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
+    expect(small.container.querySelector(".pfs-zoom-now")!.textContent).toBe(fit);
     expect(window.localStorage.getItem(pfZoomStorageKey("card"))).toBeNull();
-    expect(world(again.container).style.transform).toBe(fitted);
+    expect(world(small.container).style.transform).toBe(fitted);
   });
 
   it("leaves the wheel to the page in a task unless Ctrl is held", () => {
@@ -189,6 +195,22 @@ describe("PfScheme — reading the scheme", () => {
     expect(within(screen.getByRole("group", { name: "Карточка ПФ 14" })).queryByRole("img")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Эскиз" }));
     expect(screen.getByRole("img", { name: "Эскиз ПФ 14" })).toBeInTheDocument();
+  });
+
+  it("the wheel over the block's card scrolls the card and does not zoom; operations of a folded block stand above the sketch", () => {
+    canvasSize(1310, 480);
+    const art = () => ({ main: { svg: "<svg></svg>" } }) as unknown as ReturnType<NonNullable<Parameters<typeof PfScheme<Op>>[0]["art"]>>;
+    const { container } = render(scheme(PF_FIXTURE_17, { art }));
+    fireEvent.click(box(/^ПФ 11 · /));
+    const card = screen.getByRole("group", { name: "Карточка ПФ 11" });
+    const sketch = within(card).getByRole("img", { name: "Эскиз ПФ 11" }), operations = within(card).getByRole("list", { name: "Операции ПФ 11" });
+    expect(operations.compareDocumentPosition(sketch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const zoom = container.querySelector(".pfs-zoom-now")!.textContent;
+    // `true` — действие браузера (прокрутка карточки) не отменено.
+    expect(fireEvent.wheel(sketch, { deltaY: 200 })).toBe(true);
+    expect(container.querySelector(".pfs-zoom-now")!.textContent).toBe(zoom);
+    expect(fireEvent.wheel(container.querySelector(".pfs-canvas")!, { deltaY: 200 })).toBe(false);
+    expect(container.querySelector(".pfs-zoom-now")!.textContent).not.toBe(zoom);
   });
 
   it("lays the scheme top to bottom on a phone and hides the kit labels there", () => {
