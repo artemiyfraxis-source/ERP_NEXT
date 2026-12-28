@@ -7,10 +7,19 @@ import { SCAN_MAX_LENGTH, ScanReader } from "./scanKeys";
 /** Короче — не скан: случайная буква с Enter в поле набора не уходит; столько знаков не набирают и в «этикеток». */
 export const SCAN_MIN = 3;
 
+/* Отданный скан живёт ещё SCAN_TAIL_MS: перехват второго конца сканера и отправка формы поля. Хозяин у него — тот, кто скан
+   принял (поле набора или окно), а не меню, с которого его отдали: скан сам убирает с доски карточку с этим меню, а второй
+   конец ещё идёт. Не стало хозяина — нет ни слушателя, ни таймера. */
+interface Handoff { to: Element; cancel: () => void }
+const handoffs = new Set<Handoff>();
+/** Вызывают при размонтировании все, кто скан отдаёт (`useScanBurst`) и принимает (`useScanAnywhere`). */
+function dropGone() { for (const handoff of [...handoffs]) if (!handoff.to.isConnected) handoff.cancel(); }
+
 /** Счёт набранного подряд — один на поле, кнопку и меню. `read` отвечает на нажатие: `end` — Enter или Tab и что перед
     ними набрано; `first` — знак открыл набор; `pending` — набранное, ещё не завершённое. */
 export function useScanBurst() {
   const typed = useRef({ text: "", last: 0 });
+  useEffect(() => dropGone, []);
   return {
     pending: () => typed.current.text.trim(),
     read(event: KeyboardEvent): { end?: string; first?: boolean } | null {
@@ -37,17 +46,22 @@ export function useScanBurst() {
 }
 
 /** У сканера бывает два конца (Enter и Tab): второй не уводит фокус из поля набора и ничего не нажимает. Только самое
-    следующее нажатие: знак нового скана снимает перехват. */
-function swallowTail() {
-  const stop = (event: globalThis.KeyboardEvent) => {
-    off();
+    следующее нажатие: знак нового скана снимает перехват. `submit` — отправка формы поля, после того как оно приняло значение.
+    `unlisten` привязан сразу: к сроку таймера глобального `window` может уже не быть (страницу закрыли). */
+function hold(to: Element, submit?: () => void) {
+  const unlisten = window.removeEventListener.bind(window, "keydown", stop as EventListener, true);
+  function stop(event: globalThis.KeyboardEvent) {
+    unlisten();
     if (event.key !== "Enter" && event.key !== "Tab") return;
     event.preventDefault();
     event.stopImmediatePropagation();
-  };
-  const off = () => window.removeEventListener("keydown", stop, true);
+  }
   window.addEventListener("keydown", stop, true);
-  window.setTimeout(off, SCAN_TAIL_MS);
+  const end = () => { unlisten(); handoffs.delete(handoff); };
+  const tail = window.setTimeout(end, SCAN_TAIL_MS);
+  const sending = submit && window.setTimeout(submit);
+  const handoff: Handoff = { to, cancel: () => { end(); window.clearTimeout(tail); window.clearTimeout(sending); } };
+  handoffs.add(handoff);
 }
 
 /** Фокус туда, где ждут скан: поле набора этого окна; в окне без него — само окно (Enter сканера ничего не нажмёт). */
@@ -63,14 +77,13 @@ export function focusScan(from: Element | null) {
 
 /** Скан, набранный не в то поле, уходит в поле набора и обрабатывается как обычный. */
 export function passScan(from: Element, code: string) {
-  swallowTail();
   // Меню карточки на самой странице (доска): окна нет — код уходит в поле скана страницы; открытое окно держит скан своим.
   const field = focusScan(from) ?? (document.querySelector("[data-page-window]:not([hidden])") ? null : document.querySelector<HTMLInputElement>("[data-scan-field]"));
-  if (!field) return;
+  if (!field) { hold(from.closest("[data-page-window]") ?? from); return; }
+  hold(field, () => field.form?.requestSubmit());
   field.focus({ preventScroll: true });
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, code);
   field.dispatchEvent(new Event("input", { bubbles: true }));
-  window.setTimeout(() => field.form?.requestSubmit());  // после того как поле приняло значение
 }
 
 /** Меню «⋯» и скан (24.12.2026): Enter сканера нажимал пункт в фокусе — «Снять резерв», «Нет на складе». Знаки подряд и
@@ -141,6 +154,7 @@ export function useScanAnywhere(onScan: (code: string) => void, enabled: boolean
     window.addEventListener("keydown", onKey, true);  // раньше кнопок и сторожей под фокусом: скан принимает кто-то один
     return () => window.removeEventListener("keydown", onKey, true);
   }, [enabled, windowRef]);
+  useEffect(() => dropGone, []);
 }
 
 /** После нажатия кнопки, которая записывает: фокус с неё уходит — Enter сканера её не повторит. На планшете — просто с
