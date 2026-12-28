@@ -81,10 +81,18 @@ class WireRows:
 
 
 def is_wire(name: object, item_type: object = "", article: object = "") -> bool:
-    """A hookup wire by its article (a series of «Монтажные провода» — the closed list `cables.HOOKUP_SERIES`), else by the
-    words of its type or name. Needs no reading: the callers ask it before they read the base."""
+    """A hookup wire by a known series in its article or name (`cables.HOOKUP_SERIES`), else by the words of its type or name.
+    A «no» proves nothing: a mark outside the series stands in the base too, its rows decide (`worth_reading`)."""
     return bool(hookup_series(str(article or "")) or hookup_series(str(name or ""))
                 or _WIRE_WORD.match(str(item_type or "")) or _WIRE_WORD.match(str(name or "")))
+
+
+def worth_reading(article: object, *names: object, item_type: object = "") -> bool:
+    """May this line be a wire whose colour matters — asked before «Монтажные провода» is read. Any colour in any text of it is
+    enough, whatever the thing is called: the rows of the mark decide then. A known wire without a colour is read too, to ask
+    for it; an item no text of which names a colour, and which no word calls a wire, reads nothing."""
+    texts = (article, *names)
+    return any(name_colours(text) for text in texts) or any(is_wire(name, item_type, article) for name in names or ("",))
 
 
 def said_colours(rows: Sequence[WireRow], *texts: object) -> tuple[str, ...]:
@@ -178,8 +186,9 @@ def name_problem(article: object, document: object, name: object, item_type: obj
     return f"{doubt[0].upper()}{doubt[1:]}. {ASK}"
 
 
-def names_other_colour(name: object, item_type: object, article: object, *texts: object) -> bool:
-    """`name`, taken by the article for a wire whose own texts are `texts`, says a colour those texts do not."""
+def names_other_colour(name: object, item_type: object, article: object, *texts: object, rows: Sequence[WireRow] = ()) -> bool:
+    """`name`, taken by the article for a wire whose own texts are `texts`, says a colour those texts do not. `rows` — the
+    base's rows of the article: it is a wire then, whatever it is called."""
     named = name_colours(name)
-    return bool(named) and is_wire(name, item_type, article) and named != tuple(dict.fromkeys(
+    return bool(named) and (bool(rows) or is_wire(name, item_type, article)) and named != tuple(dict.fromkeys(
         colour for text in (article, *texts) for colour in name_colours(text)))

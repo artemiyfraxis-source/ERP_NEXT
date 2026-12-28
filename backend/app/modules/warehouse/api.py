@@ -33,7 +33,7 @@ from app.workflows.stock_name_types import LotHints
 from app.workflows.stock_receipt import expected_in_receiving, placed_receiving_lines, procurement_line, purchasing_item
 from app.workflows.warehouse_article import infer_article_identity
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
-from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, is_wire, said_words
+from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, said_words, worth_reading
 
 from .application import (
     MANUAL_STOCK_LIMIT,
@@ -713,7 +713,7 @@ def _wire_offers(lots: Sequence[StockLot], others: Sequence[tuple[str, dict | No
 
 
 def wire_book(request: Request) -> ReferenceNames:
-    """«Монтажные провода» as names. The callers ask `is_wire` first: any other article reads nothing here."""
+    """«Монтажные провода» as names. The callers ask `worth_reading` first."""
     factory = _factory(request, "references_uow_factory")
     if factory is None:
         return ReferenceNames()
@@ -775,7 +775,7 @@ def article_info(
     facts = article_facts(uow_factory(), article, warehouse, others)
     offers = _wire_offers(facts.lots, others)
     wire, rows = None, ()
-    if is_wire(document, "", article) or any(is_wire(offer.name, offer.item_type) for offer in offers):
+    if worth_reading(article, document) or any(worth_reading("", offer.name, item_type=offer.item_type) for offer in offers):
         book = wire_book(request)
         rows = book.wire_rows(article)
         wire = choose(article, (document,), rows, offers, book.wire_text)

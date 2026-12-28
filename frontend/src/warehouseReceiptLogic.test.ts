@@ -595,10 +595,15 @@ it("«+ Страница» puts a read quantity in doubt: the document did it, t
   expect(rereadRule(refreshDoubts([{ ...lines[0], labels: "2" }], doubt), laid, false)).toBe("keep");
 });
 
-it("a lot already on the screen never names a wire; anything else it names as before", () => {
+it("a lot already on the screen gives its name unless a colour stands in it: that one waits for the server", () => {
   const lot = { series: "", item_type: "Провод Монтажный", unit: "м", manufacturer: "", name: "Провод НВ-4 600, 0,20, зеленый" };
   expect(fillFromLot({ ...emptyLine(), article: "НВ-4 600 0,20" }, lot)).toMatchObject({ name: "", item_type: "Провод Монтажный", unit: "м" });
-  expect(fillFromLot({ ...emptyLine(), article: "XHP-4" }, { ...lot, item_type: "Соединитель", name: "Корпус XH чёрный" }).name).toBe("Корпус XH чёрный");
+  for (const name of ["Наконечник для провода", "M12 вилка 5pin, панельная, провода 0,5 м", "Провод НВ-4 0,20", "XH розетка (мама) 4pin (однорядный)", "Кабель SR-PVC 1 кор."]) {
+    expect(fillFromLot(emptyLine(), { ...lot, name }).name).toBe(name);
+  }
+  for (const name of ["ПВ-3 0,5 зеленый", "Кабель ПВС 3х1,5 белая", "МГТФ 0,12 бел.", "ПуГВ 1,0 ж/з", "Провод светло-зелёный", "UL1007 22AWG BK"]) {
+    expect(fillFromLot(emptyLine(), { ...lot, item_type: "Кабель", name })).toMatchObject({ name: "", item_type: "Кабель" });
+  }
 });
 
 it("a wire without a type, a double space in the УПД, a refusal of an old request", () => {

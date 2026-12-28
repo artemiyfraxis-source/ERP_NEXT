@@ -3,6 +3,7 @@ import { grnError, type GrnInput } from "./grn";
 import { isWholeNumber, parseDecimal } from "./decimalInput";
 import { knownUnit, toNumber, unitKey } from "./format";
 import { appendParsedRows, applyGridPaste, dateToIso, hasHeaderRow, parseTsv, type PasteField } from "./gridPaste";
+import { hasColorWord } from "./wireColors";
 import type {
   WarehouseArticleHints, WarehouseLot, WarehouseRackLayout, WarehouseReceipt, WarehouseReceiptAccept, WarehouseReceiptFields, WarehouseReceiptScan,
   WarehouseReceiptLearningChoice, WarehouseReceiptOriginal, WarehouseReceiptRule,
@@ -833,15 +834,10 @@ export function confirmColor(line: ReceiptLine): ReceiptLine {
     auto: line.auto.filter((key) => key !== "name"), model: line.model.filter((key) => key !== "name") };
 }
 
-/** The lot's name may be the name of ONE colour of its article: a wire by its words, or a lot without a type whose
- *  name holds a colour word («МГТФ 0,12 белый»). */
-export const namesColour = (lot: Pick<WarehouseLot, "name" | "item_type">): boolean => [lot.item_type, lot.name].some((value) => /провод/i.test(text(value)))
-  || !text(lot.item_type) && text(lot.name).split(/[\s,;/()-]+/).some((word) => COLOUR.test(word));
-
-/** A lot of the article already on the screen fills the row at once — but the name of a wire: the lots of every colour have
- *  one article, the server picks the name by the colour of the row. */
+/** A lot of the article already on the screen fills the row at once — but a name with a colour word: it may be the name of
+ *  ONE colour of the article, so the row waits for the server, which knows what the document says and whether it is a wire. */
 export function fillFromLot(line: ReceiptLine, lot: Pick<WarehouseLot, "name" | "series" | "item_type" | "unit" | "manufacturer">): ReceiptLine {
-  return fillEmpty(line, { name: namesColour(lot) ? "" : lot.name, series: lot.series, item_type: lot.item_type, unit: lot.unit, manufacturer: lot.manufacturer },
+  return fillEmpty(line, { name: hasColorWord(lot.name) ? "" : lot.name, series: lot.series, item_type: lot.item_type, unit: lot.unit, manufacturer: lot.manufacturer },
     "по уже внесённой партии");
 }
 

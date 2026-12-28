@@ -17,12 +17,13 @@ import { NewReading, ReplaceQuestion, ScanReadingLines, keepUnanswered, fromShee
 import { sheetsRefusal, unglued, type LostScan } from "./useUpdScan";
 import { HandKey } from "./VnaHandKey";
 import { SuggestInput } from "./SuggestInput";
+import { hasColorWord } from "./wireColors";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 
 import {
   GRID_COLUMNS, LABELS_MAX, colorRefusal, confirmColor, doubtColor, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
   isEmptyLine, markAsRead, rereadRule, listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
-  DEFAULT_PURPOSE, emptyHeader, emptyLine, fillFromLot, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, namesColour,
+  DEFAULT_PURPOSE, emptyHeader, emptyLine, fillFromLot, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
   labelCount, lineFromLot as lotLine, lineTitle, ruleWords, takeOffer, loadUnresolved, mergeHeader, refreshDoubts, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
 } from "./warehouseReceiptLogic";
@@ -233,7 +234,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
     return byKey;
   }, [knownLots]);
-  const knownArticles = useMemo(() => new Map([...knownByArticle.values()].map((lot) => [lot.article.trim(), namesColour(lot) ? "" : lot.name])), [knownByArticle]);
+  const knownArticles = useMemo(() => new Map([...knownByArticle.values()].map((lot) => [lot.article.trim(), hasColorWord(lot.name) ? "" : lot.name])), [knownByArticle]);
   const suppliers = useMemo(() => {
     const names = [...recent.map((item) => item.supplier), ...knownLots.map((lot) => lot.receipt?.supplier ?? "")];
     return [...new Set(names.map((name) => name.trim()).filter(Boolean))];

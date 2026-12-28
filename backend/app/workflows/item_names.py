@@ -307,7 +307,7 @@ def _wire_choice(key: str, text: str, references: ReferenceNames | None, stock: 
         return choose(key, (text or key,), rows, (), references.wire_text, "спецификации")
     usual = references.name(key) if references is not None else ""
     said = said_colours(rows, key, text)
-    if usual and (not said or said == said_colours(rows, usual) or not is_wire(key, "", key)):
+    if usual and (not said or said == said_colours(rows, usual) or not rows and not is_wire(key, "", key)):
         return None
     return choose(key, (text or key,), rows, stock.offers(key) if stock is not None else (), where="спецификации")
 

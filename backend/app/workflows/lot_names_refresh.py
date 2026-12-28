@@ -331,6 +331,9 @@ class Catalog:
             self._identities[article] = infer_article_identity(article, self.records)
         return self._identities[article]
 
+    def wire_rows(self, article: str) -> tuple:
+        return self._names.wire_rows(article) if self._names is not None else ()
+
     def reference_maker(self, article: str) -> str:
         """The maker БД.ТЕР or the connector family's title names, «» when neither does."""
         maker = self._makers.get(article_key(article), "")
@@ -628,7 +631,8 @@ def plan_changes(
         known = wanted.get(key, {})
 
         def change(name: str, now: str, source: str) -> None:
-            if name == "name" and names_other_colour(now, lot.item_type, lot.article, lot.upd_name, lot.name):
+            if name == "name" and names_other_colour(now, lot.item_type, lot.article, lot.upd_name, lot.name,
+                                                     rows=catalog.wire_rows(lot.article)):
                 return  # the lots of every colour of a wire share the article: a name of another colour never travels
             was = str(getattr(lot, name) or "")
             if now and now != was:

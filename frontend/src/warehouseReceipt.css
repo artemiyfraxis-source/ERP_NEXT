@@ -157,7 +157,7 @@
   .wr-window .wr-table.is-wide { min-width: 2040px; }
 }
 @media (max-width: 1400px) {
-  .wr-col-article { width: 118px; } .wr-col-quantity { width: 60px; } .wr-col-unit { width: 54px; } .wr-col-item_type { width: 140px; }
+  .wr-col-article { width: 118px; } .wr-col-quantity { width: 68px; } .wr-col-unit { width: 54px; } .wr-col-item_type { width: 140px; }
   .wr-col-place { width: 146px; } .wr-col-labels { width: 130px; } .wr-col-expiry_date { width: 108px; } .wr-col-status { width: 226px; }
   .wr-window .wr-table { min-width: 1240px; }
   .wr-window .wr-table.is-wide { min-width: 1950px; }

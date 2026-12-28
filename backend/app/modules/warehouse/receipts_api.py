@@ -38,7 +38,7 @@ from app.shared.doc_reader.quantities import window_answer
 from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
-from app.workflows.wire_names import Offer, is_wire, name_problem
+from app.workflows.wire_names import Offer, name_problem, worth_reading
 from .grn import GrnConflict, GrnCapacityExceeded
 from app.workflows.stock_receipt import awaited_by_article, expected_in_receiving
 
@@ -315,9 +315,10 @@ def accept_line(
             receiving, procurement, supplier=receipt.supplier, invoice_number=receipt.invoice_number, article=article,
         )
 
-    # The base is read here, once and only for a wire: not in the acceptance's transaction, not for any other article.
+    # The base is read here, once and not in the acceptance's transaction; a line without a colour in any of its texts,
+    # which no word calls a wire, reads nothing. Whether it IS a wire the rows of its mark say (`name_problem`).
     wire_check = None
-    if is_wire(payload.name, payload.item_type, payload.article) or is_wire(payload.upd_name):
+    if worth_reading(payload.article, payload.name, payload.upd_name, item_type=payload.item_type):
         article = split_article_cell(payload.article).article or payload.article
         rows = wire_book(request).wire_rows(article)
 

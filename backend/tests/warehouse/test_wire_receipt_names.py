@@ -191,7 +191,8 @@ def test_only_a_wire_reads_the_wire_base_and_once(wires, monkeypatch):
         monkeypatch.setattr(module, "wire_book", lambda request: reads.append(1) or book(request))
     add("чёрный", "зелёный")
     _statements(sessions, lambda: _accept(client, receipt, upd_name="Разъём"))  # the first acceptance also fills dictionaries
-    for action, wire in ((lambda: _info(client, "Разъём", "CON-001"), False), (lambda: _accept(client, receipt, upd_name="Разъём"), False),
+    _accept(client, receipt, article="M12-5", name="M12 вилка 5pin, панельная, провода 0,5 м", upd_name="Вилка M12 с проводом")
+    for action, wire in ((lambda: _info(client, "Разъём", "CON-001"), False), (lambda: _info(client, "Вилка M12 с проводом", "M12-5"), False), (lambda: _accept(client, receipt, upd_name="Разъём"), False),
                          (lambda: _info(client, PHOTO["черный"]), True),
                          (lambda: _accept(client, receipt, **WIRE, name=PHOTO["черный"], upd_name=PHOTO["черный"]), True)):
         reads.clear()
@@ -204,3 +205,35 @@ def test_only_a_wire_reads_the_wire_base_and_once(wires, monkeypatch):
     for _number in range(10):
         line()
     assert [len(_statements(sessions, action)) for action in (line, info)] == before  # rows of the base and lots do not count
+
+
+@pytest.mark.parametrize("kind", ["Кабель", "Провод Монтажный"])
+def test_a_mark_outside_the_series_typed_a_cable_is_still_a_wire_of_the_base(wires, kind):
+    """«ПВ-3» is in no series of `cables.HOOKUP_SERIES`, its lots are typed «Кабель» and no name says «Провод»: only the rows of
+    the base say it is a wire (review of #1784)."""
+    client, _sessions, receipt, add = wires
+    mark = "ПВ-3 0,5"
+    add("чёрный", "зелёный", mark=mark)
+    line = {**WIRE, "article": mark, "item_type": kind}
+    assert _accept(client, receipt, **line, name=f"{mark} зеленый", upd_name=f"{mark} зеленый").status_code == 200
+    found = _info(client, f"{mark} черный", mark)
+    assert found["info"]["name"] == f"Провод {mark} мм² чёрный"
+    refused = _accept(client, receipt, **line, name=f"{mark} зеленый", upd_name=f"{mark} черный")
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("Цвет по УПД: чёрный, в наименовании — зелёный.")
+    assert _accept(client, receipt, **line, name=found["info"]["name"], upd_name=f"{mark} черный").status_code == 200
+
+
+def test_a_colour_the_document_names_is_never_lost(wires):
+    """The last lot is called without a colour: black and green got one name and one label (review of #1784)."""
+    client, _sessions, receipt, add = wires
+    plain = "Провод НВ-4 600, 0,20"
+    for name in (f"{plain}, черный", plain):  # the newest one names no colour
+        assert _accept(client, receipt, **WIRE, name=name, upd_name=name, confirm_color=True).status_code == 200
+    black, green = _info(client, PHOTO["черный"]), _info(client, PHOTO["зеленый"])
+    assert black["info"]["name"] == f"{plain}, черный"  # the older lot of this colour
+    assert green["info"]["name"] == "" and green["wire"]["name"] == PHOTO["зеленый"] and not green["wire"]["doubt"]
+    lost = _accept(client, receipt, **WIRE, name=plain, upd_name=PHOTO["зеленый"])
+    assert lost.status_code == 422 and "в наименовании — без цвета" in lost.json()["detail"]
+    add("чёрный")  # the base has only black: red is asked about, not dropped
+    red = _info(client, f"Провод {MARK} красный")
+    assert red["info"]["name"] == "" and red["wire"]["doubt"] == "цвета «красный» у этой марки в базе нет — проверьте"

@@ -4,6 +4,7 @@ the spec («Снабжение», the generator), «article-info» of a delivery
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import product
 from decimal import Decimal
 
 from uuid import uuid4
@@ -14,7 +15,7 @@ from app.modules.references.core_colors import _PALETTE, colour_name, is_wire_na
 from app.modules.references.domain import TechOperationTab
 from app.workflows.item_names import REF, SITE, SPEC, STOCK, ReferenceNames, StockNames, resolve_name
 from app.workflows.lot_names_refresh import Catalog, plan_changes
-from app.workflows.wire_names import DOCUMENT, Offer, WireRows, choose, is_wire, name_problem, names_other_colour
+from app.workflows.wire_names import DOCUMENT, Offer, WireRows, choose, is_wire, name_problem, names_other_colour, worth_reading
 from app.modules.warehouse.domain import StockLot
 
 MARK = "НВ-4 600 0,20"
@@ -158,28 +159,39 @@ BASES = {"none": (), "blank": ("",), "black": ("чёрный",), "red": ("кра
 
 @pytest.mark.parametrize("colours", BASES.values(), ids=BASES)
 @pytest.mark.parametrize("written", WRITTEN)
-def test_the_invariant_of_a_name_put_by_the_program(colours, written):
+@pytest.mark.parametrize(("mark", "kind"), [(MARK, "Провод Монтажный"), (MARK, "Кабель"), ("ПВ-3 0,5", "Провод Монтажный"), ("ПВ-3 0,5", "Кабель"), ("ПВ-3 0,5", "")],
+                         ids=["series", "series, a cable", "no series", "no series, a cable", "no series, no type"])
+def test_the_invariant_of_a_name_put_by_the_program(colours, written, mark, kind):
     """Never a colour other than the document's, never a dropped one; every other case is a question — for what
     «article-info» offers and, whatever name a request brings, for what «Принять» lets through without a word."""
-    document, book = f"Провод {MARK} {written}".strip(), base(*colours)
-    rows, said = book.wire_rows(MARK), name_colours(f"Провод {MARK} {written}")
+    book = base(*colours, mark=mark)
+    rows, said = book.wire_rows(mark), name_colours(f"{mark} {written}")
+    # Outside the series, the base and the word «Провод» nothing says it is a wire: such a line reads as on main.
+    documents = [f"Провод {mark} {written}".strip()] + ([f"{mark} {written}".strip()] if colours or mark == MARK else [])
     of_base = tuple(dict.fromkeys(filter(None, map(colour_name, colours))))
 
     def kept(name: str) -> bool:
         named = name_colours(name)
         return len(said) < 2 and (named == said or not said and len(of_base) == 1 and named == of_base)
 
-    for last, older in [(last, older) for last in LAST for older in LAST]:
-        offers = [Offer(name, "", "Провод Монтажный") for name in (last, older) if name]
-        choice = choose(MARK, (document,), rows, offers, book.wire_text)
+    names = [name.replace(MARK, mark).removeprefix("" if kind == "Провод Монтажный" else "Провод ") for name in LAST]
+    for document, last, older in product(documents, names, names):
+        offers = [Offer(name, "", kind) for name in (last, older) if name]
+        # what the callers ask before the base is read: a line it lets by puts no colour and drops none
+        if not (worth_reading(mark, document) or any(worth_reading("", offer.name, item_type=kind) for offer in offers)):
+            assert not said and not any(name_colours(offer.name) for offer in offers)
+            continue
+        choice = choose(mark, (document,), rows, offers, book.wire_text)
         name = next((offer.name for offer in offers), document) if choice is None else choice.name
         if choice is not None and choice.doubt:
             assert name == document
         else:
             assert kept(name), (last, older, name)
-            assert name_problem(MARK, document, name, "Провод Монтажный", rows, offers) == "", (last, older, name)  # no second question
-        for brought in LAST:
-            if brought and not name_problem(MARK, document, brought, "Провод Монтажный", rows, offers):
+            assert name_problem(mark, document, name, kind, rows, offers) == "", (last, older, name)  # no second question
+        for brought in filter(None, names):
+            if not worth_reading(mark, brought, document, item_type=kind):
+                assert not said and not name_colours(brought)
+            elif not name_problem(mark, document, brought, kind, rows, offers):
                 assert kept(brought), (last, older, brought)
 
 
