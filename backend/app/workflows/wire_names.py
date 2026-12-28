@@ -3,15 +3,14 @@
 
 «Монтажные провода» hold a row per colour, and the lots of every colour carry one article (mark + size), so an article
 alone never says which wire it is. Whoever takes a name BY ARTICLE — from the base, from the last lot, from the buyers'
-nomenclature — asks here with the text the line itself has (the УПД name; in a spec the stored name):
+nomenclature — asks here with the text the line itself has (the УПД name; in a spec the stored name). The invariant:
 
-1. one base row with a colour — as before, unless the text names another colour;
-2. several — the row of the colour the text names (`core_colors.name_colours`: the palette, its abbreviations, «ё», case);
-3. the text names no colour, or two, or one the base has no row of — no name is taken: the line keeps its own text and is
-   in doubt (`doubt` — why). Never a guess, never the first row.
+    the name the program puts never carries a colour other than the document's and never drops a colour the document
+    names; every other case is a question (`doubt`), the line keeps its own text.
 
-A mark the base does not have is judged by the lots alone: the name of a lot of the same colour, else the line's text; no
-colour in the text while the lots name one — in doubt. Pure rules, no I/O."""
+The only name with a colour the document does not say: a mark the base has in ONE colour, named by that very colour.
+The colour is read by the palette (`core_colors.name_colours`: abbreviations, «ё», case). A mark the base does not have is
+judged by the lots and the line's own text. Pure rules, no I/O."""
 
 from __future__ import annotations
 
@@ -20,13 +19,13 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
+from app.modules.references.cables import hookup_series
 from app.modules.references.core_colors import colour_name, name_colours
 from app.modules.references.domain import WIRE_COLOR_FIELD, wire_color_rows
 from app.modules.references.wire_marks import mark_key
 from app.shared.article_match import fold
 
 REF, STOCK, DOCUMENT = "ref", "stock", "document"
-DOUBT = "Цвет не определён — проверьте"
 
 _ZEROS = re.compile(r"(?<=\d)\.(\d*?)0+(?!\d)")
 _WIRE_WORD = re.compile(r"^\s*провод(?!\w)", re.I)
@@ -81,8 +80,11 @@ class WireRows:
         return ()
 
 
-def is_wire(name: object, item_type: object = "") -> bool:
-    return bool(_WIRE_WORD.match(str(item_type or "")) or _WIRE_WORD.match(str(name or "")))
+def is_wire(name: object, item_type: object = "", article: object = "") -> bool:
+    """A hookup wire by its article (a series of «Монтажные провода» — the closed list `cables.HOOKUP_SERIES`), else by the
+    words of its type or name. Needs no reading: the callers ask it before they read the base."""
+    return bool(hookup_series(str(article or "")) or hookup_series(str(name or ""))
+                or _WIRE_WORD.match(str(item_type or "")) or _WIRE_WORD.match(str(name or "")))
 
 
 def said_colours(rows: Sequence[WireRow], *texts: object) -> tuple[str, ...]:
@@ -91,42 +93,53 @@ def said_colours(rows: Sequence[WireRow], *texts: object) -> tuple[str, ...]:
     return tuple(dict.fromkeys(colour for text in texts for colour in name_colours(text, known)))
 
 
-def _doubt(rows: Sequence[WireRow], said: Sequence[str]) -> str:
-    if not said:
-        return "в тексте строки цвета нет"
-    if len(said) > 1:
-        return "в тексте строки несколько цветов: " + ", ".join(said)
-    return f"в базе нет провода {rows[0].mark} цвета «{said[0]}»"
+def _of_the_mark(rows: Sequence[WireRow]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(row.colour for row in rows if row.colour))
+
+
+def _doubt(said: Sequence[str], written: str, where: str) -> str:
+    """The mark of the row, true for its own case: `where` — the text it was read from, «УПД» / «спецификации»."""
+    if len(said) == 1:
+        return f"цвета «{said[0]}» у этой марки в базе нет — проверьте"
+    if said:
+        return f"в {where} несколько цветов: {', '.join(said)} — проверьте"
+    return f"в {where} цвет не указан — проверьте" if written else "цвет провода не указан — впишите его в наименование"
+
+
+def base_name(row: WireRow, text: str) -> str:
+    """`text` — the base row as a name; its colour is written so that it reads back as the row's own («белый/синий» → «бело-синий»)."""
+    return text if name_colours(text, (row.written,)) == (row.colour,) else f"{text.removesuffix(row.written).rstrip()} {row.colour}"
 
 
 def choose(article: object, texts: Sequence[object], rows: Sequence[WireRow], offers: Sequence[Offer] = (),
-           base_text=lambda row: f"{row.mark} {row.written}") -> WireChoice | None:
-    """The name of a wire line; None — not a hookup wire, or nothing here changes what the caller did before.
+           base_text=lambda row: f"{row.mark} {row.written}", where: str = "УПД") -> WireChoice | None:
+    """The name of a wire line; None — not a hookup wire, or the first name the caller found breaks no rule.
     `texts` — the line's own texts (the first filled one is its name as written), `base_text` — a base row as a name."""
-    if not rows and not any(is_wire(offer.name, offer.item_type) for offer in offers):
-        return None
-    said = said_colours(rows, article, *texts)
     written = next((" ".join(str(text).split()) for text in texts if str(text or "").strip()), "")
+    if not rows and not is_wire(written, "", article) and not any(is_wire(offer.name, offer.item_type) for offer in offers):
+        return None
+    said, base = said_colours(rows, article, *texts), _of_the_mark(rows)
     named = [(offer, said_colours(rows, offer.name)) for offer in offers if offer.name.strip()]
-    single = len(rows) == 1 and bool(rows[0].colour)
-    if single or not rows or not any(row.colour for row in rows):
-        first = named[0][1] if named else ()
-        if len(said) == 1:
-            if not first or first == said:
-                return None
-        elif single or not any(colours for _offer, colours in named):
-            return None
-    if len(said) != 1:
-        return WireChoice(written, DOCUMENT, doubt=_doubt(rows, said))
-    row = next((row for row in rows if row.colour == said[0]), None)
-    if row is None and any(item.colour for item in rows):
-        return WireChoice(written, DOCUMENT, doubt=_doubt(rows, said))
+    first = named[0][1] if named else ()
+    if not said:
+        if len(base) == 1:
+            safe = first in ((), base)
+        else:
+            safe = not base and not any(colours for _offer, colours in named)
+        return None if safe else WireChoice(written, DOCUMENT, doubt=_doubt(said, written, where))
+    if len(said) > 1 or base and said[0] not in base:
+        return WireChoice(written, DOCUMENT, doubt=_doubt(said, written, where))
+    if first == said:
+        return None
     offer = next((offer for offer, colours in named if colours == said), None)
     if offer is not None:
         return WireChoice(" ".join(offer.name.split()), STOCK, offer.label)
+    row = next((row for row in rows if row.colour == said[0]), None)
     if row is not None:
-        return WireChoice(base_text(row), REF)
-    return WireChoice(written, DOCUMENT)
+        return WireChoice(base_name(row, base_text(row)), REF)
+    if said_colours(rows, written) == said:
+        return WireChoice(written, DOCUMENT)
+    return WireChoice(written, DOCUMENT, doubt=f"цвет «{said[0]}» — только в артикуле, в наименовании его нет — проверьте")
 
 
 def said_words(article: object, document: object, rows: Sequence[WireRow]) -> str:
@@ -137,24 +150,36 @@ def said_words(article: object, document: object, rows: Sequence[WireRow]) -> st
     return f"Цвет по {'УПД' if said_colours(rows, document) else 'артикулу'}: {said[0]}"
 
 
+ASK = "Подтвердите цвет в строке или впишите другой"
+
+
 def name_problem(article: object, document: object, name: object, item_type: object, rows: Sequence[WireRow],
                  offers: Sequence[Offer] = ()) -> str:
-    """The question «Принять» asks about the colour of a line nobody looked at, with what to do in the row; '' — nothing
-    speaks against the name. The window reads the text by its start (`colorRefusal`)."""
-    if not rows and not is_wire(name, item_type) and not any(is_wire(offer.name, offer.item_type) for offer in offers):
+    """The question «Принять» asks about the colour of a line nobody looked at; '' — the name keeps the invariant. `offers` —
+    the lots of the article. The window knows the text by its last sentence (`colorRefusal`)."""
+    if not rows and not is_wire(name, item_type, article) and not is_wire(document) \
+            and not any(is_wire(offer.name, offer.item_type) for offer in offers):
         return ""
-    said, named = said_colours(rows, article, document), said_colours(rows, name)
-    if len(said) == 1 and named and named != said:
-        return (f"{said_words(article, document, rows)}, в наименовании — {', '.join(named)}. "
-                "Подтвердите цвет в строке или впишите другой")
-    choice = choose(article, (document,), rows, offers)
-    if choice is None or not choice.doubt:
+    said, named, base = said_colours(rows, article, document), said_colours(rows, name), _of_the_mark(rows)
+    written = " ".join(str(document or "").split())
+    if len(said) == 1 and named != said:
+        return f"{said_words(article, document, rows)}, в наименовании — {', '.join(named) or 'без цвета'}. {ASK}"
+    if len(said) == 1:
+        unclear = bool(base) and said[0] not in base
+    elif said:
+        unclear = True
+    elif len(base) == 1:
+        unclear = named not in ((), base)
+    else:
+        unclear = bool(base) or bool(named) or any(said_colours(rows, offer.name) for offer in offers)
+    if not unclear:
         return ""
-    return f"{DOUBT}: {choice.doubt}. Подтвердите наименование в строке или впишите цвет"
+    doubt = _doubt(said, written, "УПД")
+    return f"{doubt[0].upper()}{doubt[1:]}. {ASK}"
 
 
-def names_other_colour(name: object, item_type: object, *texts: object) -> bool:
+def names_other_colour(name: object, item_type: object, article: object, *texts: object) -> bool:
     """`name`, taken by the article for a wire whose own texts are `texts`, says a colour those texts do not."""
     named = name_colours(name)
-    return bool(named) and is_wire(name, item_type) and named != tuple(dict.fromkeys(
-        colour for text in texts for colour in name_colours(text)))
+    return bool(named) and is_wire(name, item_type, article) and named != tuple(dict.fromkeys(
+        colour for text in (article, *texts) for colour in name_colours(text)))

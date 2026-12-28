@@ -33,7 +33,7 @@ from app.workflows.stock_name_types import LotHints
 from app.workflows.stock_receipt import expected_in_receiving, placed_receiving_lines, procurement_line, purchasing_item
 from app.workflows.warehouse_article import infer_article_identity
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
-from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, is_wire, name_problem, said_words
+from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, is_wire, said_words
 
 from .application import (
     MANUAL_STOCK_LIMIT,
@@ -712,26 +712,13 @@ def _wire_offers(lots: Sequence[StockLot], others: Sequence[tuple[str, dict | No
                           for label, values in others if values), *named[1:]]
 
 
-def _wire_book(request: Request) -> ReferenceNames:
+def wire_book(request: Request) -> ReferenceNames:
+    """«Монтажные провода» as names. The callers ask `is_wire` first: any other article reads nothing here."""
     factory = _factory(request, "references_uow_factory")
     if factory is None:
         return ReferenceNames()
     with factory() as uow:
         return ReferenceNames(uow.tech_operations.list(tab=TechOperationTab.WIRE, query="", limit=10_000))
-
-
-def wire_line_problem(request: Request, receipt: WarehouseReceipt, lot: StockLot, lots: Sequence[StockLot]) -> str:
-    """Why a line of a delivery waits for a look at its colour — by the same names «article-info» offered; '' — it does not."""
-    rows = _wire_book(request).wire_rows(lot.article)
-    if not rows and not any(is_wire(item.name, item.item_type) for item in (lot, *lots)):
-        return ""
-    others = (
-        ("номенклатура закупок", purchasing_item(_factory(request, "purchasing_uow_factory"), lot.article)),
-        ("строка закупки", procurement_line(_factory(request, "procurement_uow_factory"), supplier=receipt.supplier,
-                                             invoice_number=receipt.invoice_number, article=lot.article)),
-    )
-    return name_problem(lot.article, lot.upd_name, lot.name, lot.item_type, rows,
-                        _wire_offers(lots, others))
 
 
 def _wire_named(info: dict | None, wire: WireChoice) -> dict | None:
@@ -786,8 +773,12 @@ def article_info(
         (f"строка закупки {line['legacy_id']}" if line else "", line),
     )
     facts = article_facts(uow_factory(), article, warehouse, others)
-    book = _wire_book(request)
-    wire = choose(article, (document,), book.wire_rows(article), _wire_offers(facts.lots, others), book.wire_text)
+    offers = _wire_offers(facts.lots, others)
+    wire, rows = None, ()
+    if is_wire(document, "", article) or any(is_wire(offer.name, offer.item_type) for offer in offers):
+        book = wire_book(request)
+        rows = book.wire_rows(article)
+        wire = choose(article, (document,), rows, offers, book.wire_text)
     expected = expected_in_receiving(
         _factory(request, "receiving_uow_factory"), _factory(request, "procurement_uow_factory"),
         supplier=supplier, invoice_number=invoice_number, article=article,
@@ -795,7 +786,7 @@ def article_info(
     return {
         "info": _with_full_name(facts.info, article, records, identity, uow_factory) if wire is None else _wire_named(facts.info, wire),
         "wire": None if wire is None else {"name": wire.name, "source": wire.source, "doubt": wire.doubt,
-                                                   "said": said_words(article, document, book.wire_rows(article))},
+                                                   "said": said_words(article, document, rows)},
         "places": facts.places,
         "expected": None if expected is None else {"order_number": expected.order_number, "supplier": expected.supplier},
     }

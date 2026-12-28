@@ -126,6 +126,7 @@ def wire_colour_name(text: object) -> str | None:
 
 _SHADES = frozenset({"темно", "светло", "ярко", "бледно"})
 _STEM_NAMES = {_fold(stem): name for name, stem, _aliases in _PALETTE}
+_NAMES = frozenset(_fold(name) for name, _stem, _aliases in _PALETTE)
 _STEMS = {name: stem for name, stem, _aliases in _PALETTE}
 # Aliases that say something else in a line of a document: «1 кор.» — a box, «SR-PVC» — the insulation.
 _NOT_IN_A_NAME = frozenset({"кор", "w", "sr", "gd"})
@@ -148,8 +149,9 @@ def colour_name(value: object) -> str:
 
 def name_colours(text: object, known: Iterable[object] = ()) -> tuple[str, ...]:
     """The colours a line of a document names («Провод НВ-4 600 0,20 черн.» → «чёрный»), in the palette's spelling, each
-    once, in their order. `known` — colours of the base outside the palette («хаки»), looked for as whole words. Two
-    names side by side are two colours («красный, белый»); joined by «-» or «/» — one two-colour wire («бело-синий», «ж/з»)."""
+    once, in their order. `known` — colours of the base outside the palette («хаки»), looked for as whole words. One
+    two-colour wire is a hyphened name («бело-синий», «чёрно-красный») or the PE sign «ж/з». Two full names side by side or
+    by «/» («красный, белый», «белый/синий») and other short pairs («б/к», «кр-ч») may be two wires: two colours."""
     value = str(text or "").lower().replace("ё", "е")
     found: list[str] = []
 
@@ -186,7 +188,13 @@ def name_colours(text: object, known: Iterable[object] = ()) -> tuple[str, ...]:
             continue
         joined = re.sub(r"\s?([-/])\s?", r"\1", word)
         whole = joined[:len(joined) - len(pieces[-1])] + plain(pieces[-1])
-        if parts := _parts(whole):
+        parts = _parts(whole)
+        if parts and parts[1] is not None:  # a pair: is it one wire's colour or two wires?
+            one = plain(pieces[-1]) in _NAMES and ("/" not in joined or pieces[0] in _STEM_NAMES) and len(pieces[0]) > 2
+            found.extend((_shown(parts),) if one else parts)
+        elif parts and parts[0] == _EARTH and ("/" in joined and any(len(piece) > 1 for piece in pieces)):
+            found.extend(("жёлтый", "зелёный"))
+        elif parts:
             found.append(_shown(parts))
         elif pieces[0] in _SHADES:
             found.append(whole)

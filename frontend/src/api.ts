@@ -522,7 +522,8 @@ export interface WarehouseReceiptAccept extends GrnInput {
   storage_location: string;
   labels: number;
   confirm_expected: boolean;
-  /** the storekeeper typed or confirmed the name himself: the server does not ask about the colour of a wire */
+  /** the storekeeper typed or confirmed the name himself: the server does not ask about the colour of a wire;
+   *  false — nobody looked; absent only from a window older than the field */
   confirm_color?: boolean;
   /** the item row as the УПД prints it (kept on the lot, read-only) */
   upd_name: string;

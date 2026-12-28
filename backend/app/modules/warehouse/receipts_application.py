@@ -66,8 +66,9 @@ class WireColourUnclear(WarehouseValidationError):
     """A hookup wire whose name nobody looked at says another colour than the document, or its colour is not known (422)."""
 
 
-# (delivery, the lot to be, the lots of its article) → why its colour needs a look, '' — it does not (`wire_names`).
-WireCheck = Callable[[WarehouseReceipt, StockLot, Sequence[StockLot]], str]
+# (the lot to be, the lots of its article) → the question about its colour, '' — none (`wire_names`). It reads nothing: it
+# runs in the acceptance's transaction, under the rack-layout lock.
+WireCheck = Callable[[StockLot, Sequence[StockLot]], str]
 
 
 # (delivery, article) → the receiving line awaiting it (anything with `order_number` and `supplier`) or None.
@@ -469,10 +470,11 @@ def accept_receipt_line(
             purpose=str(command.item.purpose or "").strip() or receipt.purpose,
         )
         draft = manual_lot(item, receipt)
-        if wire_check is not None and not command.confirm_color:
-            problem = wire_check(receipt, draft, [lot for lot, _ in uow.warehouse.article_lots(draft.article)])
-            if problem:
-                raise WireColourUnclear(problem)
+        question = ""
+        if wire_check is not None:
+            question = wire_check(draft, [lot for lot, _ in uow.warehouse.article_lots(draft.article)])
+            if question and not command.confirm_color:
+                raise WireColourUnclear(question)
         old = draft.grn_category == GrnCategory.OLD.value
         if (old or not command.confirm_expected) and expected is not None:
             found = expected(receipt, draft.article)
@@ -501,7 +503,10 @@ def accept_receipt_line(
             details={"receipt_id": str(receipt.id), "acceptance_id": str(command.acceptance_id),
                      "lot_id": str(placed.lot.id), "request_fingerprint": request_fingerprint,
                      "label_job_id": str(job_id) if job_id else "", "label_error": label_error,
-                     **({"reading": journal_note(command.reading, placed.lot.inbound)} if command.reading else {})}))
+                     **({"reading": journal_note(command.reading, placed.lot.inbound)} if command.reading else {}),
+                     # who (the actor) confirmed which name for which printed line, and what he was asked
+                     **({"wire_colour": {"question": question.rsplit(". ", 1)[0], "name": placed.lot.name,
+                                         "document": placed.lot.upd_name}} if question else {})}))
         uow.commit()
     return AcceptedLine(receipt=receipt, lot=placed.lot, label_job_id=job_id, label_error=label_error)
 

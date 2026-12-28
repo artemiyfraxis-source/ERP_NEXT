@@ -14,7 +14,7 @@ from app.modules.references.core_colors import _PALETTE, colour_name, is_wire_na
 from app.modules.references.domain import TechOperationTab
 from app.workflows.item_names import REF, SITE, SPEC, STOCK, ReferenceNames, StockNames, resolve_name
 from app.workflows.lot_names_refresh import Catalog, plan_changes
-from app.workflows.wire_names import DOCUMENT, Offer, WireRows, choose, name_problem
+from app.workflows.wire_names import DOCUMENT, Offer, WireRows, choose, is_wire, name_problem, names_other_colour
 from app.modules.warehouse.domain import StockLot
 
 MARK = "НВ-4 600 0,20"
@@ -43,8 +43,9 @@ ONE, SEVERAL = ("чёрный",), ("зелёный", "чёрный", "жёлто
 WRITTEN = {
     "черный": "чёрный", "Чёрный": "чёрный", "ЧЕРНЫЙ,": "чёрный", "черн.": "чёрный", "чр": "чёрный", "чёрная": "чёрный", "BK": "чёрный",
     "ж/з": "жёлто-зелёный", "желто-зеленый": "жёлто-зелёный", "жёлто - зелёный": "жёлто-зелёный", "зелено-желтый": "жёлто-зелёный",
-    "бело-синий": "бело-синий", "белый/синий": "бело-синий", "кр.": "красный", "красная": "красный",
+    "бело-синий": "бело-синий", "чёрно-красный": "чёрно-красный", "з/ж": "жёлто-зелёный", "кр.": "красный", "красная": "красный",
     "": None, "цветной": None, "100 м/кор": None, "черный, красный": None, "красный (зеленый)": None, "красный/черный/белый": None,
+    "белый/синий": None, "черный/красный": None, "желтый/зеленый": None, "б/к": None, "с-к": None, "кр-ч": None,
     "фиолетовый": "фиолетовый", "темно-зеленый": "тёмно-зелёный", "темно-красный": "темно-красный",
 }
 
@@ -99,7 +100,7 @@ def _receipt(document: str, colours: tuple, lots: list[Lot]) -> tuple[str, str]:
 
 def _spec(document: str, colours: tuple, lots: list[Lot]) -> tuple[str, str]:
     shown = resolve_name(MARK, document, "https://shop.example/x", base(*colours), StockNames(lots))
-    return shown.name, shown.hint if "Цвет не определён" in shown.hint else ""
+    return shown.name, shown.hint if "— проверьте" in shown.hint else ""
 
 
 @pytest.mark.parametrize("caller", [_receipt, _spec])
@@ -112,12 +113,12 @@ def test_the_name_never_says_another_colour(caller, stock, colours, written):
     named = name_colours(name)
     if said:
         assert named in ((said,), ()), name
-        if colours == SEVERAL:
-            assert named == (said,) and bool(doubt) == (said not in SEVERAL)
-    elif colours == SEVERAL:
-        assert doubt and " ".join(document.split()) == name  # the document's own words, nothing guessed
-    elif colours == () and any(stock) and caller is _receipt:
-        assert doubt and named == name_colours(document)
+        assert named == (said,), name  # never dropped either
+        assert bool(doubt) == (bool(colours) and said not in colours)
+    elif doubt:
+        assert " ".join(document.split()) == name  # the document's own words, nothing guessed
+    else:
+        assert named == () or colours == ONE and named == ONE, name
 
 
 def test_one_base_row_reads_as_before():
@@ -131,7 +132,7 @@ def test_a_wire_of_one_base_colour_is_not_named_by_it_when_the_document_says_ano
     lots = [Offer("Провод НВ-4 600, 0,20, черный", "", "Провод Монтажный")]
     choice = choose(MARK, (f"Провод {MARK} красный",), base("чёрный").wire_rows(MARK), lots)
     assert (choice.name, choice.source) == (f"Провод {MARK} красный", DOCUMENT)
-    assert choice.doubt == f"в базе нет провода {MARK} цвета «красный»"
+    assert choice.doubt == "цвета «красный» у этой марки в базе нет — проверьте"
 
 
 def test_other_items_are_not_asked_about_a_colour():
@@ -149,6 +150,50 @@ def test_a_mark_is_found_in_any_spelling(article):
 @pytest.mark.parametrize("article", ["НВ-4 600 0,35", "НВ-4 0,20", "НВМ 600 0,20", "", "НВ-4 600"])
 def test_another_mark_is_not_found(article):
     assert base(*SEVERAL).wire_rows(article) == ()
+
+
+LAST = ("", f"Провод {MARK}", f"Провод {MARK} черный", f"Провод {MARK} зеленый", f"Провод {MARK} малиновый", f"Провод {MARK} черный/красный")
+BASES = {"none": (), "blank": ("",), "black": ("чёрный",), "red": ("красный",), "several": SEVERAL, "odd": ("чёрный", "", "белый/синий")}
+
+
+@pytest.mark.parametrize("colours", BASES.values(), ids=BASES)
+@pytest.mark.parametrize("written", WRITTEN)
+def test_the_invariant_of_a_name_put_by_the_program(colours, written):
+    """Never a colour other than the document's, never a dropped one; every other case is a question — for what
+    «article-info» offers and, whatever name a request brings, for what «Принять» lets through without a word."""
+    document, book = f"Провод {MARK} {written}".strip(), base(*colours)
+    rows, said = book.wire_rows(MARK), name_colours(f"Провод {MARK} {written}")
+    of_base = tuple(dict.fromkeys(filter(None, map(colour_name, colours))))
+
+    def kept(name: str) -> bool:
+        named = name_colours(name)
+        return len(said) < 2 and (named == said or not said and len(of_base) == 1 and named == of_base)
+
+    for last, older in [(last, older) for last in LAST for older in LAST]:
+        offers = [Offer(name, "", "Провод Монтажный") for name in (last, older) if name]
+        choice = choose(MARK, (document,), rows, offers, book.wire_text)
+        name = next((offer.name for offer in offers), document) if choice is None else choice.name
+        if choice is not None and choice.doubt:
+            assert name == document
+        else:
+            assert kept(name), (last, older, name)
+            assert name_problem(MARK, document, name, "Провод Монтажный", rows, offers) == "", (last, older, name)  # no second question
+        for brought in LAST:
+            if brought and not name_problem(MARK, document, brought, "Провод Монтажный", rows, offers):
+                assert kept(brought), (last, older, brought)
+
+
+def test_a_base_name_reads_back_to_its_colour():
+    for colour in ("белый/синий", "кор", "Жёлто-зелёный", "хаки", "black"):
+        row = base(colour, "фиолетовый").wire_rows(MARK)[0]
+        shown = resolve_name(MARK, f"Провод {MARK} {row.colour}", "", base(colour, "фиолетовый"), StockNames())
+        assert name_colours(shown.name, (colour,)) == (row.colour,), shown.name
+
+
+@pytest.mark.parametrize("name", ["Силиконовый провод 28AWG красный", "МГТФ 0,12 белый", "UL1007 22AWG черный"])
+def test_a_wire_is_known_by_its_mark_without_a_type(name):
+    assert is_wire(name) and is_wire("", "", name.rsplit(" ", 1)[0])
+    assert names_other_colour(name, "", name.rsplit(" ", 1)[0], "")
 
 
 def test_the_colour_list_of_the_mirror_sheet_is_its_colours():
@@ -173,7 +218,7 @@ def test_the_spec_takes_the_colour_from_its_own_text():
 def test_a_spec_row_with_the_article_only_shows_the_article_and_says_why():
     shown = resolve_name(MARK, "", "", base(*SEVERAL), StockNames(_lots("зеленый")))
     assert (shown.name, shown.source) == (MARK, SPEC)
-    assert shown.hint.endswith("Цвет не определён — проверьте: в тексте строки цвета нет")
+    assert shown.hint.endswith(". В спецификации цвет не указан — проверьте")
 
 
 def test_a_wire_out_of_the_base_takes_only_the_lot_of_its_colour():
@@ -194,8 +239,9 @@ def test_the_server_names_what_is_wrong_with_the_colour():
         == "Цвет по УПД: чёрный, в наименовании — зелёный. Подтвердите цвет в строке или впишите другой"
     assert name_problem(f"{MARK} черный", "", "Провод зеленый", wire, rows).startswith("Цвет по артикулу: чёрный, ")
     assert name_problem(MARK, f"Провод {MARK} черный", "Провод НВ-4 600, 0,20, чёрн.", wire, rows) == ""
-    assert name_problem(MARK, f"Провод {MARK}", f"Провод {MARK}", wire, rows).startswith("Цвет не определён — проверьте: ")
-    assert name_problem(MARK, "", "Провод НВ-4 600, 0,20, зеленый", wire, rows).startswith("Цвет не определён")
+    assert "в наименовании — без цвета. " in name_problem(MARK, f"Провод {MARK} черный", f"Провод {MARK}", wire, rows)
+    assert name_problem(MARK, f"Провод {MARK}", f"Провод {MARK}", wire, rows).startswith("В УПД цвет не указан — проверьте. ")
+    assert name_problem(MARK, "", "Провод НВ-4 600, 0,20, зеленый", wire, rows).startswith("Цвет провода не указан — впишите его в наименование. ")
     # neither the base nor a lot knows the mark: only what the row itself says
     assert name_problem("ПВ-9 1", "Провод ПВ-9 1", "Провод ПВ-9 1", wire, ()) == ""
     assert name_problem("ПВ-9 1", "Провод ПВ-9 1 синий", "Провод ПВ-9 1 красный", wire, ()) != ""

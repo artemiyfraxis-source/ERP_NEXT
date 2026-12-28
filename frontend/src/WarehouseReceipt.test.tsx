@@ -1514,7 +1514,7 @@ it("«Продолжить» another delivery drops what was said of the scan be
 
 const BLACK = "Провод НВ-4 600 0,20 черный";
 const GREEN = "Провод НВ-4 600 0,20 зеленый";
-const DOUBT = "цвет не определён — проверьте";
+const DOUBT = "в УПД цвет не указан — проверьте";
 const wireLine = (name: string) => ({ article: "НВ-4 600 0,20", name, upd_name: name, item_type: "Провод Монтажный", quantity: "100", unit: "м" });
 /** The scan of a УПД with wires; `answer` — «article-info» by the document name of the row. */
 async function scanWires(names: string[], answer: (document: string) => unknown, handlers: Parameters<typeof mockApi>[0] = {}) {
@@ -1529,6 +1529,7 @@ async function scanWires(names: string[], answer: (document: string) => unknown,
   await screen.findByLabelText(`Наименование, строка ${names.length}`);
   return calls;
 }
+const countLine = () => document.querySelector(".wr-count")!.textContent!.replace(/\s+/g, " ").trim();
 const info = { name: "", series: "", item_type: "Провод Монтажный", unit: "м", source: "партия PPM.26.000009" };
 
 it("two colours of one wire: each row gets the name of its own document line; the refusal of the other colour asks for a look", async () => {
@@ -1541,15 +1542,15 @@ it("two colours of one wire: each row gets the name of its own document line; th
   type("Место", "1F4", 1);
   fireEvent.click(rowAccept(1));
   await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
-  expect(calls.find((call) => call.path.endsWith("/accept"))!.body).not.toHaveProperty("confirm_color"); // nobody looked: the server checks
+  expect(calls.find((call) => call.path.endsWith("/accept"))!.body).toMatchObject({ confirm_color: false }); // nobody looked: the server checks
 });
 
 it("a wire without a readable colour keeps the document's name, not italic, and waits for a look", async () => {
   const document = "Провод НВ-4 600 0,20";
   const calls = await scanWires([document], () => ({ info, places: [], expected: null,
-    wire: { name: document, source: "document", doubt: "в тексте строки цвета нет" } }));
-  const mark = await screen.findByText(DOUBT);
-  expect(mark).toHaveAttribute("title", "в тексте строки цвета нет");
+    wire: { name: document, source: "document", doubt: DOUBT } }));
+  await screen.findByText(DOUBT);
+  expect(countLine()).toBe("Строк 1 · готовы 0 · проверить цвет 1"); // a question, not «с ошибкой»
   expect(cellOf("Наименование")).toHaveValue(document);
   expect(cellOf("Наименование")).not.toHaveClass("wr-auto");
   type("Место", "1F4");
@@ -1569,7 +1570,7 @@ it("a wire without a readable colour keeps the document's name, not italic, and 
 
 it("the colour typed into the name is the storekeeper's: the mark goes and no later answer replaces it", async () => {
   await scanWires(["Провод НВ-4 600 0,20"], () => ({ info: { ...info, name: "Провод из справочника" }, places: [], expected: null,
-    wire: { name: "Провод НВ-4 600 0,20", source: "document", doubt: "в тексте строки цвета нет" } }));
+    wire: { name: "Провод НВ-4 600 0,20", source: "document", doubt: DOUBT } }));
   await screen.findByText(DOUBT);
   type("Наименование", BLACK);
   expect(screen.queryByText(DOUBT)).toBeNull();
@@ -1608,7 +1609,7 @@ it("the server's refusal of a colour brings the document's name back and asks fo
   await waitFor(() => expect(cellOf("Наименование")).toHaveValue(GREEN));
   type("Место", "1F4");
   fireEvent.click(rowAccept(1));
-  await screen.findByText(DOUBT);
+  await screen.findByText("Цвет по УПД: чёрный, в наименовании — зелёный");
   expect(refused).toBe(true);
   expect(cellOf("Наименование")).toHaveValue(BLACK);
   fireEvent.click(screen.getByRole("button", { name: /^Цвет по УПД: чёрный — верно/ }));
@@ -1619,7 +1620,7 @@ it("the server's refusal of a colour brings the document's name back and asks fo
 it("«Принять все» accepts the clear rows and names the wires left for a look, also one the server asks about", async () => {
   const names = [BLACK, "Провод НВ-4 600 0,20", GREEN, "Провод НВ-4 600 0,20 красный"];
   const calls = await scanWires(names, (document) => ({ info, places: [], expected: null,
-    wire: { name: document, source: "document", doubt: document === names[1] ? "в тексте строки цвета нет" : "", said: "" } }), {
+    wire: { name: document, source: "document", doubt: document === names[1] ? DOUBT : "", said: "" } }), {
     "POST /api/stock/receipts/r1/accept": (call) => (call.body?.name === GREEN && !call.body.confirm_color
       ? json({ detail: "Цвет по УПД: зелёный, в наименовании — чёрный. Подтвердите цвет в строке или впишите другой" }, 422) : undefined),
   });
@@ -1629,5 +1630,20 @@ it("«Принять все» accepts the clear rows and names the wires left fo
   fireEvent.click(screen.getByRole("button", { name: "Принять все 3" }));
   expect(await screen.findByText("Принято: 2 позиции — напечатайте этикетки. Проверьте цвет провода: строки 2, 3")).toBeInTheDocument();
   expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.name)).toEqual([names[0], names[2], names[3]]);
-  expect(screen.getAllByText(DOUBT)).toHaveLength(2);
+  expect(screen.getAllByText(DOUBT)).toHaveLength(1);
+  expect(screen.getByText("Цвет по УПД: зелёный, в наименовании — чёрный")).toBeInTheDocument();
+});
+
+it("the name wraps in a text area: Enter still goes one row down, a pasted line break becomes a space", async () => {
+  mockApi();
+  await openSupply();
+  const name = screen.getByLabelText("Наименование, строка 1");
+  expect(name.tagName).toBe("TEXTAREA");
+  type("Артикул", "A");
+  fireEvent.change(name, { target: { value: "Провод НВ-4 600 0,20\nзеленый" } });
+  expect(name).toHaveValue("Провод НВ-4 600 0,20 зеленый");
+  expect(name.parentElement).toHaveAttribute("data-value", "Провод НВ-4 600 0,20 зеленый"); // the copy that gives the height
+  name.focus();
+  expect(fireEvent.keyDown(name, { key: "Enter" })).toBe(false);
+  expect(screen.getByLabelText("Наименование, строка 2")).toHaveFocus();
 });

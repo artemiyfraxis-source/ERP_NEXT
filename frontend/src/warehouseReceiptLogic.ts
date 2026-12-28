@@ -105,7 +105,7 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   notice?: string;
   /** the answer of «Проверить правило» when it found no rule or failed — shown with the rule controls, never a refusal */
   ruleNote?: string;
-  /** a hookup wire whose colour is not known («в тексте строки цвета нет»): the row shows the document's name and waits for a look */
+  /** the question about the colour of a wire («в УПД цвет не указан — проверьте»): the row shows the document's name and waits */
   color_doubt?: string;
   /** what the row's document says of it, confirmed in one press: «Цвет по УПД: чёрный»; empty — no single colour in it */
   color_said?: string;
@@ -211,8 +211,8 @@ export function listedType(value: string, choices: string[]): string | null {
 }
 
 export type ProblemCell = LineKey | "labels";
-export type LineProblem = { text: string; cells: ProblemCell[]; check?: boolean };
-export const CHECK_COLOR = "цвет не определён — проверьте";
+/** `check` — a question about what was read, not an error; `color` — about the colour of a wire */
+export type LineProblem = { text: string; cells: ProblemCell[]; check?: boolean; color?: boolean };
 export const CHECK_QUANTITY = "Проверьте количество по документу";
 
 const MISSING_WORDS = { item_type: "тип", name: "наименование", unit: "единицу", place: "место" } as const;
@@ -224,7 +224,7 @@ const join = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join
 export function lineProblem(line: ReceiptLine, choices: string[], layout: WarehouseRackLayout | null = null): LineProblem | null {
   if (line.read_quantity !== undefined && !line.quantity.trim()) return { text: CHECK_QUANTITY, cells: ["quantity"], check: true };
   if (!line.article.trim()) return { text: "Укажите артикул", cells: ["article"] };
-  if (line.color_doubt) return { text: CHECK_COLOR, cells: ["name"], check: true };
+  if (line.color_doubt) return { text: line.color_doubt, cells: ["name"], check: true, color: true };
   const missing = (["item_type", "name", "unit", "place"] as const).filter((key) => !line[key].trim());
   if (missing.length) return { text: `Укажите ${join(missing.map((key) => MISSING_WORDS[key]))}`, cells: [...missing] };
   if (!knownUnit(line.unit)) return { text: `Незнакомая единица «${line.unit.trim()}»: выберите из списка`, cells: ["unit"] };
@@ -774,7 +774,7 @@ export function buildAccept(line: ReceiptLine, header: ReceiptHeader, place: str
     storage_location: place.trim(),
     labels,
     confirm_expected: confirmExpected,
-    ...(nameIsHis(line) ? { confirm_color: true } : {}),
+    confirm_color: nameIsHis(line),
     upd_name: line.upd_name.trim(),
     maker_article: line.maker_article.trim(),
     supplier_article: line.supplier_article.trim(),
@@ -814,16 +814,18 @@ function applyWire(line: ReceiptLine, wire: WarehouseArticleHints["wire"]): Rece
 /** Typed or confirmed by the storekeeper — not the reading's, not the lookup's, not the document's name put by itself. */
 export function nameIsHis(line: ReceiptLine): boolean {
   return Boolean(line.name_checked) || (Boolean(line.name.trim()) && !line.color_doubt && !line.auto.includes("name")
-    && !line.model.includes("name") && line.name.trim() !== line.upd_name.trim());
+    && !line.model.includes("name") && oneSpaced(line.name) !== oneSpaced(line.upd_name));
 }
+const oneSpaced = (value: string) => value.trim().replace(/\s+/g, " ");
 
 /** The server refused the row because of the colour of a wire: it waits for the same look as one marked by the lookup. */
-export const colorRefusal = (text: string): boolean => /^Цвет (не определён|по (УПД|артикулу): )/.test(text);
+const COLOR_ASK = /\. (Подтвердите цвет в строке или впишите другой|Обновите страницу \(вышла новая версия\)).*$/;
+export const colorRefusal = (text: string): boolean => COLOR_ASK.test(text);
 
 /** Such a refusal on the row: the document's own name comes back, the row asks for a look. */
 export const doubtColor = (line: ReceiptLine, why: string): ReceiptLine =>
   applyWire({ ...line, error: "", problem: undefined }, {
-    name: "", source: "document", doubt: why, said: why.startsWith("Цвет по ") ? why.split(",")[0] : "" });
+    name: "", source: "document", doubt: why.replace(COLOR_ASK, ""), said: why.startsWith("Цвет по ") ? why.split(",")[0] : "" });
 
 /** «Верно»: the storekeeper looked at the name, it stays as it is. */
 export function confirmColor(line: ReceiptLine): ReceiptLine {
@@ -831,11 +833,14 @@ export function confirmColor(line: ReceiptLine): ReceiptLine {
     auto: line.auto.filter((key) => key !== "name"), model: line.model.filter((key) => key !== "name") };
 }
 
+/** The lot's name may be the name of ONE colour of its article: a wire by its words, or any name with a colour word in it. */
+export const namesColour = (lot: Pick<WarehouseLot, "name" | "item_type">): boolean => [lot.item_type, lot.name].some((value) => /провод/i.test(text(value)))
+  || text(lot.name).split(/[\s,;/()-]+/).some((word) => COLOUR.test(word));
+
 /** A lot of the article already on the screen fills the row at once — but the name of a wire: the lots of every colour have
  *  one article, the server picks the name by the colour of the row. */
 export function fillFromLot(line: ReceiptLine, lot: Pick<WarehouseLot, "name" | "series" | "item_type" | "unit" | "manufacturer">): ReceiptLine {
-  const wire = [lot.item_type, lot.name].some((value) => /^\s*провод(?![а-яё])/i.test(text(value)));
-  return fillEmpty(line, { name: wire ? "" : lot.name, series: lot.series, item_type: lot.item_type, unit: lot.unit, manufacturer: lot.manufacturer },
+  return fillEmpty(line, { name: namesColour(lot) ? "" : lot.name, series: lot.series, item_type: lot.item_type, unit: lot.unit, manufacturer: lot.manufacturer },
     "по уже внесённой партии");
 }
 

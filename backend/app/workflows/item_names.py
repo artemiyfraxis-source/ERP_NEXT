@@ -16,7 +16,7 @@ edit stays stronger than any lookup). Order, first that knows the item:
    tooltip.
 
 A hookup wire with a row per colour takes a name from 1 and 3 only for the colour its own text names (`wire_names`):
-no colour, two, or one the base lacks → the stored name as written (else the article) with «Цвет не определён» in the hint.
+no colour, two, or one the base lacks → the stored name as written (else the article), the hint says why.
 
 Nothing found → «—» and a hint saying why (not in the references, not on the warehouse, what the site gave).
 
@@ -35,13 +35,14 @@ import re
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
+from app.modules.references.core_colors import name_colours
 from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TABS, TechOperationTab
 from app.modules.techcards.connector_housings import housing_of
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_names import clean_site_title
 from app.shared.article_match import compact
 from app.workflows.warehouse_article import LUG_ITEM_TYPE, infer_article_identity
-from app.workflows.wire_names import DOUBT, DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose
+from app.workflows.wire_names import DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose, is_wire, said_colours
 
 SPEC, SITE = "spec", "site"
 
@@ -300,14 +301,15 @@ def _is_link(link: str) -> bool:
 
 
 def _wire_choice(key: str, text: str, references: ReferenceNames | None, stock: StockNames | None) -> WireChoice | None:
-    """The base first, then the warehouse (the order of `resolve_name`): the lots are asked only about a mark whose row of
-    the colour the base does not have to give."""
+    """The base first, then the warehouse (the order of `resolve_name`). None — not a wire, or the usual order names it right."""
     rows = references.wire_rows(key) if references is not None else ()
-    if len({row.colour for row in rows}) > 1:
-        return choose(key, (text,), rows, (), references.wire_text)
-    if references is not None and references.name(key):
+    if any(row.colour for row in rows):
+        return choose(key, (text or key,), rows, (), references.wire_text, "спецификации")
+    usual = references.name(key) if references is not None else ""
+    said = said_colours(rows, key, text)
+    if usual and (not said or said == said_colours(rows, usual) or not is_wire(key, "", key)):
         return None
-    return choose(key, (text,), rows, stock.offers(key) if stock is not None else ())
+    return choose(key, (text or key,), rows, stock.offers(key) if stock is not None else (), where="спецификации")
 
 
 def resolve_name(
@@ -328,7 +330,7 @@ def resolve_name(
         found = references.name(key)
         if found:
             return ItemName(found, REF, f"Из справочника ERP{via}")
-    doubt = f". {DOUBT}: {wire.doubt}" if wire is not None and wire.doubt else ""
+    doubt = f". {wire.doubt[0].upper()}{wire.doubt[1:]}" if wire is not None and wire.doubt else ""
     if stored and (replaced or not _is_link(link)):
         return ItemName(stored, SPEC, "Из спецификации проекта" + (" (замена артикула КД)" if replaced else "") + doubt)
     if wire is not None and wire.source == STOCK:
@@ -339,6 +341,8 @@ def resolve_name(
     domain = site_domain(link)
     if stored:
         cleaned = clean_site_title(stored) or stored
+        if wire is not None and name_colours(cleaned) != name_colours(stored):
+            cleaned = stored  # the cleaning cut the wire's colour off («… жёлто - зелёный»)
         hint = f"С сайта {domain}" if domain else "С сайта поставщика"
         return ItemName(cleaned, SITE, hint + (f"; на сайте: «{stored}»" if cleaned != stored else "") + doubt)
     if wire is not None and wire.source == DOCUMENT:  # a known wire without a name of its own: the article as written
