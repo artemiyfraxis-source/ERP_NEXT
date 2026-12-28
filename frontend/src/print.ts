@@ -110,8 +110,10 @@ export function openPrintSheet(sheet: PrintSheet): void {
  * each page is a title/subtitle, a run of text paragraphs and plain tables, and a sign line. A table with no
  * rows is left out, as SUPPLYMAP does. */
 export interface PrintTable { columns: string[]; rows: string[][] }
-/** `figure` is ready SVG markup built by our own code (etkDraw.ts escapes every value) — never user HTML. */
-export type PrintBlock = { heading: string } | { text: string } | { table: PrintTable } | { figure: string };
+/** `figure` is ready SVG markup built by our own code (etkDraw.ts escapes every value) — never user HTML. `caption` — its
+ * heading, kept on the same sheet as the figure: a wrapper, not `break-after: avoid` on the heading, which Chrome before 108
+ * ignores in print; the rule sits on the wrapper, so the shared form stylesheet stays as it is. */
+export type PrintBlock = { heading: string } | { text: string } | { table: PrintTable } | { figure: string; caption?: string };
 export interface PrintPage { title: string; subtitle: string; blocks: PrintBlock[]; sign: string }
 
 function tableHtml(table: PrintTable): string {
@@ -126,7 +128,10 @@ function tableHtml(table: PrintTable): string {
 function blockHtml(block: PrintBlock): string {
   if ("heading" in block) return `<h2>${escapeHtml(block.heading)}</h2>`;
   if ("text" in block) return block.text ? `<p class="text">${escapeHtml(block.text)}</p>` : "";
-  if ("figure" in block) return block.figure ? `<div class="fig">${block.figure}</div>` : "";
+  if ("figure" in block) {
+    const figure = block.figure ? `<div class="fig">${block.figure}</div>` : "";
+    return figure && block.caption ? `<div style="page-break-inside: avoid; break-inside: avoid"><h2>${escapeHtml(block.caption)}</h2>${figure}</div>` : figure;
+  }
   return tableHtml(block.table);
 }
 
