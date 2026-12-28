@@ -69,6 +69,7 @@
 /* Количество из УПД под сомнением: поле жёлтое, рядом — слова и подтверждение прочитанного числа. */
 .rcv-table td.mark.rcv-check { color: var(--tone-warn); }
 .rcv-table td.mark.rcv-check > button { margin: 2px 0; white-space: nowrap; }
+@media (max-width: 640px) { .rcv-table td.mark.rcv-check > button { max-width: 100%; white-space: normal; } }
 .rcv-table input.qty.check { border-color: var(--tone-warn); background: var(--bg-orange-4); }
 .rcv-table input.qty.check::placeholder { color: var(--tone-warn); opacity: 1; }
 .rcv-table th.rcv-legend { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }

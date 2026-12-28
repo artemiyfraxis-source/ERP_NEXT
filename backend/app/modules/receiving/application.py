@@ -1107,6 +1107,8 @@ class AcceptDeliveryCommand:
     quality_authorized: bool = False
     # What the storekeeper answered in the window about a quantity the reader doubted — for the journal only.
     readings: dict[UUID, dict] = field(default_factory=dict)
+    # What was asked about the colour of a wire and confirmed («Принять по УПД») — for the journal only.
+    wire_colours: dict[UUID, dict] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1270,6 +1272,7 @@ def accept_delivery(command: AcceptDeliveryCommand, uow: UnitOfWork) -> Delivery
                             "accepted_quantity": str(line.accepted_quantity),
                             **({"reading": journal_note(command.readings[line.id], line.accepted_quantity)}
                                if line.id in command.readings else {}),
+                            **({"wire_colour": command.wire_colours[line.id]} if line.id in command.wire_colours else {}),
                         }
                         for line in results
                     ],

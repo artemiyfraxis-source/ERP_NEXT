@@ -19,10 +19,10 @@ from dataclasses import dataclass
 import re
 from typing import Any
 
-from app.modules.references.cables import hookup_series
+from app.modules.references.cables import hookup_series, hookup_series_rest
 from app.modules.references.core_colors import colour_name, name_colours
 from app.modules.references.domain import WIRE_COLOR_FIELD, wire_color_rows
-from app.modules.references.wire_marks import mark_key
+from app.modules.references.wire_marks import mark_key, mark_words
 from app.shared.article_match import fold
 
 REF, STOCK, DOCUMENT = "ref", "stock", "document"
@@ -192,3 +192,36 @@ def names_other_colour(name: object, item_type: object, article: object, *texts:
     named = name_colours(name)
     return bool(named) and (bool(rows) or is_wire(name, item_type, article)) and named != tuple(dict.fromkeys(
         colour for text in (article, *texts) for colour in name_colours(text)))
+
+
+# --- «Приёмка» по УПД: a printed row laid on an order line (the lot gets the ORDER's name) ---------------------------
+
+
+def _series_and_size(text: object) -> tuple[str, tuple[float, ...]] | None:
+    """(«НВ-4», (600, 0.2)) of «Провод НВ-4 600, 0,20 мм2 черный, бухта 100 м»: the numbers right after the series name."""
+    found = hookup_series_rest(str(text or ""))
+    if found is None:
+        return None
+    size: list[float] = []
+    for word in mark_words(found[1]):
+        number = re.fullmatch(r"(\d+(?:,\d+)?)(?:awg)?", word)
+        if number is None:
+            break
+        size.append(float(number[1].replace(",", ".")))
+    return (found[0], tuple(size)) if size else None
+
+
+def same_mark(one: object, other: object) -> bool | None:
+    """The same series and sizes; None — one of the texts names no known mark with its size."""
+    left, right = _series_and_size(one), _series_and_size(other)
+    return None if left is None or right is None else left == right
+
+
+def pair_question(printed: Sequence[str], ordered: Sequence[str]) -> str:
+    """Why a УПД row may not be the wire of the order line, by the colours their texts name; '' — one and the same colour, or
+    neither names any."""
+    if not printed and not ordered or len(printed) == 1 and tuple(printed) == tuple(ordered):
+        return ""
+    says = [f"в {where} — {', '.join(colours)}" if colours else f"в {where} цвет не указан"
+            for where, colours in (("УПД", printed), ("заказе", ordered))]
+    return f"{', '.join(says)} — проверьте цвет"

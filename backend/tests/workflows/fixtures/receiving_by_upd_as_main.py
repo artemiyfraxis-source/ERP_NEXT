@@ -79,6 +79,7 @@ class Waiting:
     invoice_date: date | None = None
     invoice_item_name: str = ""
     design_article: str = ""
+    wire: bool = False  # 28.12.2026: `proposal_view` reads it; the matching of this copy does not
 
 
 @dataclass(frozen=True)

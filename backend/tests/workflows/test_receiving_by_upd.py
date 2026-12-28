@@ -209,7 +209,17 @@ def _answer(proposal) -> dict:
 def _main(header, rows, lines, **asked) -> dict:
     """The answer of main's own `propose` (the frozen copy) to the same delivery."""
     book = as_main.SupplierBook(BOOK.by_inn, BOOK.by_key)
-    return _answer(as_main.propose(as_main.UpdHeader(**vars(header)), rows, [as_main.Waiting(**vars(item)) for item in lines], book, **asked))
+    lines = [as_main.Waiting(**vars(item)) for item in lines]
+    return _colourless(as_main.propose(as_main.UpdHeader(**vars(header)), rows, lines, book, **asked))
+
+
+def _colourless(proposal) -> dict:
+    """The answer without `wire` and `colors`: they stand beside it for the window's question about a wire (28.12.2026)."""
+    answer = _answer(proposal)
+    for part in (*answer["lines"], *answer["rows"]):
+        part.pop("colors", None)
+        part.pop("wire", None)
+    return answer
 
 
 def _only_unticked(before: dict, after: dict) -> set[str]:
@@ -259,8 +269,8 @@ def test_any_delivery_is_mains_but_for_the_tick_and_the_warning_of_a_contradicte
         before = _main(header, rows, lines, **asked)
         with monkeypatch.context() as patch:  # the step off: main to the byte
             patch.setattr(receiving_by_upd, "_contradiction", lambda upd, waiting: "")
-            assert json.dumps(_answer(propose(header, rows, lines, BOOK, **asked)), ensure_ascii=False) == json.dumps(before, ensure_ascii=False)
-        after = _answer(propose(header, rows, lines, BOOK, **asked))
+            assert json.dumps(_colourless(propose(header, rows, lines, BOOK, **asked)), ensure_ascii=False) == json.dumps(before, ensure_ascii=False)
+        after = _colourless(propose(header, rows, lines, BOOK, **asked))
         marked = _only_unticked(before, after)
         told += bool(marked)
         same += not marked
@@ -346,7 +356,7 @@ def test_the_pair_of_main_stays_unticked_with_the_two_articles_named(rows, lines
     ("НВИ 2.5-4", "Наконечник вилочный НВИ 2.5-4 КВТ", "", "", "Наконечник вилочный НВИ 25-4 КВТ жёлтый", _told("Наконечник вилочный НВИ 25-4 КВТ жёлтый", "НВИ 2.5-4")),
     ("НВИ 2 5-4", "Наконечник вилочный НВИ 2 5-4 КВТ", "", "", "Наконечник вилочный НВИ 2.5-4 КВТ жёлтый", ""),
     ("НВИ 2.5-4", "Наконечник вилочный НВИ 2.5-4 КВТ", "", "", "Наконечник вилочный НВИ 2 5-4 КВТ жёлтый", ""),
-    ("НВ-4 0,35", "Провод НВ-4, 0,35 красный", "НВ-4 0,35", "", "Провод", ""),  # a comma that lists
+    ("НВ-4 0,35", "Провод НВ-4, 0,35 красный", "НВ-4 0,35", "", "Провод красный", ""),  # a comma that lists
     # A separator in the order may be a sign lost too, whatever stands after it.
     ("НВИ 2.5-4", "Наконечник НВИ 2.5-4", "НВИ 2 5-4", "", "Наконечник", ""),
     ("НВИ 2.5-4", "Наконечник НВИ 2.5-4", "", "", "Наконечник НВИ 2 5-4", ""),
@@ -356,7 +366,7 @@ def test_the_pair_of_main_stays_unticked_with_the_two_articles_named(rows, lines
 ])
 def test_what_the_row_and_the_order_call_the_part(article, name, order, design, order_name, reason):
     upd, orders = [row(0, article=article, name=name)], [Waiting(line(1, article=order, name=order_name), design_article=design)]
-    before, after = _main(HEADER, upd, orders), _answer(propose(HEADER, upd, orders, BOOK))
+    before, after = _main(HEADER, upd, orders), _colourless(propose(HEADER, upd, orders, BOOK))
     assert before["lines"][0]["ticked"] and bool(_only_unticked(before, after)) == bool(reason)
     assert after["lines"][0]["warnings"] == ([reason] if reason else [])
 
@@ -372,7 +382,7 @@ def test_what_the_row_and_the_order_call_the_part(article, name, order, design, 
 ])
 def test_the_sellers_code_speaks_when_the_name_and_the_article_are_silent(article, name, code, order, order_name, reason):
     upd, orders = [row(0, article=article, name=name, supplier_code=code)], waiting(line(1, article=order, name=order_name))
-    before, after = _main(HEADER, upd, orders), _answer(propose(HEADER, upd, orders, BOOK))
+    before, after = _main(HEADER, upd, orders), _colourless(propose(HEADER, upd, orders, BOOK))
     assert before["lines"][0]["ticked"] and bool(_only_unticked(before, after)) == bool(reason)
     assert after["lines"][0]["warnings"] == ([reason] if reason else [])
 

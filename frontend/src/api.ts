@@ -4442,6 +4442,10 @@ export interface DeliveryLinePayload extends GrnInput {
 /** A line of «Принять по УПД»; `read_quantity` — the doubtful quantity as it was read, answered in the window: for the journal. */
 export interface UpdDeliveryLinePayload extends DeliveryLinePayload {
   read_quantity?: string;
+  /** the УПД rows on this line as printed: the server compares the colour of a wire with the order's */
+  upd_rows?: Array<{ article: string; name: string }>;
+  /** the storekeeper answered for the colour in the window */
+  confirm_color?: boolean;
 }
 
 export interface DeliveryPayload {
@@ -4466,6 +4470,9 @@ export interface UpdProposalLine {
   /** the quantity read is doubtful: `document_quantity` is empty, `read_quantity` is what was read — to confirm or retype */
   check?: boolean;
   read_quantity?: string;
+  /** a hookup wire of the order and the colours its name says — for the question about another colour */
+  wire?: boolean;
+  colors?: string[];
   /** the УПД rows (indexes into `rows`) this line takes, with their share */
   rows: { index: number; quantity: string }[];
   warnings: string[];
@@ -4481,6 +4488,9 @@ export interface UpdProposalRow {
   invoice_quantity: string;
   invoice_unit: string;
   check?: boolean;
+  /** as on `UpdProposalLine` */
+  wire?: boolean;
+  colors?: string[];
   /** receiving line ids the row went to */
   lines: string[];
   confidence: UpdConfidence;

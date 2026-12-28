@@ -5,7 +5,7 @@ import { WarehousePage } from "./WarehousePage";
 import { identityApi, warehouseApi, type ReceivingLine, type ScanAgentInfo, type UpdProposal, type WarehouseReceiptScan } from "./api";
 import { forgetPersonalViews } from "./personalViews";
 import { forgetScanDevice } from "./ScanAgent";
-import { expectedBanner, reassignRow, rowQuantity, sumQuantities } from "./receivingByUpdLogic";
+import { colorQuestion, expectedBanner, reassignRow, rowQuantity, sumQuantities } from "./receivingByUpdLogic";
 
 const base: ReceivingLine = {
   id: "", legacy_id: "", status: "В пути", version: 1, warehouse: "ЦАР", article: "", series: "", name: "",
@@ -418,4 +418,68 @@ describe("a file with unknown characters", () => {
     await scanInReceiving();
     expect(screen.queryByText(/расшифровки/)).toBeNull();
   });
+});
+
+// --- a hookup wire by its colour (28.12.2026) --------------------------------------------------------------------
+
+const wire = { ...base, article: "НВ-4 600 0,20", unit: "м", ordered_quantity: "500", item_type: "Провод Монтажный" };
+const [blackLine, greenLine]: ReceivingLine[] = [
+  { ...wire, id: "w1", legacy_id: "SM-1", name: "Провод черный", order_number: "З-1", version: 1 }, { ...wire, id: "w2", legacy_id: "SM-2", name: "Провод зеленый", order_number: "З-2", version: 1 }];
+const wireRow = (index: number, colour: string, colors: string[]) => ({ index, article: "НВ-4 600 0,20", name: `Провод ${colour}`, upd_name: `Провод ${colour}`, quantity: "500", unit: "м",
+  invoice_quantity: "", invoice_unit: "", lines: [], confidence: "article" as const, wire: true, colors });
+/** A green row on the black order, unticked by the server; the green order is open too when `both`. */
+const crossed = (both = false): UpdProposal => ({ ...proposal, matched: 0, unmatched: [], orders: ["З-1"], rows: [wireRow(0, "зеленый", ["зелёный"])], lines: [
+  { line: blackLine, ticked: false, document_quantity: "500", confidence: "article", by_invoice: false, rows: [{ index: 0, quantity: "500" }], warnings: [], wire: true, colors: ["чёрный"] },
+  ...(both ? [{ line: greenLine, ticked: false, document_quantity: "", confidence: "" as const, by_invoice: false, rows: [], warnings: [], wire: true, colors: ["зелёный"] }] : [])] });
+const ASK = "в УПД — зелёный, в заказе — чёрный — проверьте цвет";
+const acceptedLines = (call: Call) => json({ delivery_id: "d1", upd_file: "", registry: null, lines: (call.body?.lines as { id: string }[]).map((item) => ({ ...blackLine, id: item.id, status: "Принято", grn: "PPM-1" })) });
+
+it("a wire of another colour is asked about: one press takes it as ordered, a scanner's Enter and a bare tick do not", async () => {
+  const calls = mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed()), "POST /api/receiving/upd/accept": acceptedLines });
+  await scanInReceiving();
+  const black = "НВ-4 600 0,20 · Провод черный";
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  expect(screen.getByLabelText(`Пришло: ${black}`)).not.toBeChecked();
+  expect(screen.getByLabelText(`Пришло: ${black}`).closest("tr")).not.toHaveClass("off"); // the question is not dimmed as a line that did not come
+  expect(screen.getByText(/проверьте цвет провода у/)).toHaveTextContent("проверьте цвет провода у 1");
+  fireEvent.click(screen.getByLabelText(`Пришло: ${black}`)); // the tick alone answers nothing
+  expect(screen.getByRole("button", { name: "Принять 1 поз." })).toBeDisabled();
+  expect(screen.getByText(/проверьте цвет провода у/)).toBeInTheDocument();
+  const yes = screen.getByRole("button", { name: `Пришёл чёрный — верно: ${black}` });
+  yes.focus();
+  for (const key of "4601234") fireEvent.keyDown(yes, { key });
+  expect(fireEvent.keyDown(yes, { key: "Enter" })).toBe(false);
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  fireEvent.click(yes);
+  expect(screen.queryByText(ASK)).toBeNull();
+  fireEvent.change(screen.getByLabelText(`Категория ГРН: ${black}`), { target: { value: "PPM" } });
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 поз." }));
+  await waitFor(() => expect(calls.some((call) => call.path === "/api/receiving/upd/accept")).toBe(true));
+  expect((calls.find((call) => call.path === "/api/receiving/upd/accept")!.body!.lines as unknown[])[0]).toMatchObject({
+    id: "w1", confirm_color: true, upd_rows: [{ article: "НВ-4 600 0,20", name: "Провод зеленый" }] });
+});
+
+it("the row laid on the order of its own colour is asked about no more; laid on another one — asked again", async () => {
+  mockApi({ "POST /api/receiving/upd/proposal": () => json(crossed(true)) });
+  await scanInReceiving();
+  const target = screen.getByLabelText("Позиция приёмки для строки УПД 1");
+  fireEvent.change(target, { target: { value: "w2" } });
+  expect(screen.queryByText(ASK)).toBeNull();
+  expect(screen.getByLabelText("Пришло: НВ-4 600 0,20 · Провод зеленый")).toBeChecked();
+  fireEvent.change(target, { target: { value: "w1" } });
+  expect(screen.getByText(ASK)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Пришёл чёрный — верно/ }));
+  fireEvent.change(target, { target: { value: "w2" } });
+  fireEvent.change(target, { target: { value: "w1" } });
+  expect(screen.getByText(ASK)).toBeInTheDocument(); // the answer was about the row that stood there then
+});
+
+it.each([
+  [["зелёный"], ["зелёный"], ""], [["зелёный"], ["чёрный"], ASK], [[], ["чёрный"], "в УПД цвет не указан, в заказе — чёрный — проверьте цвет"],
+  [["чёрный"], [], "в УПД — чёрный, в заказе цвет не указан — проверьте цвет"], [[], [], ""],
+  [["чёрный", "красный"], ["чёрный", "красный"], "в УПД — чёрный, красный, в заказе — чёрный, красный — проверьте цвет"],
+])("the question by the colours: УПД %j, order %j", (printed, ordered, question) => {
+  expect(colorQuestion({ wire: true, colors: ordered, shares: [{ index: 0, quantity: "1", colors: printed }] })).toBe(question);
+  expect(colorQuestion({ colors: ordered, shares: [{ index: 0, quantity: "1", colors: printed }] })).toBe(""); // no wire on either side
+  expect(colorQuestion({ wire: true, colors: ordered, shares: [{ index: 0, quantity: "1", colors: printed }], color_checked: true })).toBe("");
 });
