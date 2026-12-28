@@ -72,6 +72,7 @@ from .shared.bulk_import import MAX_IMPORT_BODY_BYTES
 from .shared.http_auth import techcards_router_principal
 from .workflows import devices_api, employee_card_api, home_today_api, leave_api, search_api
 from .workflows import documents_api
+from .workflows import kd_one_file
 from .workflows import project_drawings_print
 from .modules.purchasing import api_documents as purchasing_documents_api
 from .modules.purchasing import api_internal_projects as purchasing_internal_projects_api
@@ -238,6 +239,7 @@ app.include_router(employee_card_api.router)
 app.include_router(leave_api.router)
 app.include_router(documents_api.router)
 app.include_router(project_drawings_print.router)
+app.include_router(kd_one_file.router)
 app.include_router(devices_api.router)
 app.include_router(search_api.router)
 app.include_router(home_today_api.router)
