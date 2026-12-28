@@ -1855,7 +1855,9 @@ def cancel_execution(session_id: UUID, principal: Annotated[Principal, Depends(p
 
 
 @router.post("/work/{session_id}/submit")
-def submit_execution(session_id: UUID, payload: SubmitWorkPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
+def submit_execution(session_id: UUID, payload: SubmitWorkPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)] = None, on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
+    from app.workflows.otk_sample import full_box_closer
+
     performer = _performer(uow_factory, principal, on_behalf_of)
     session, box, output, defect, continued = _execution(lambda: submit_and_continue(SubmitWorkCommand(
         session_id=session_id, actor=principal.actor, now=now,
@@ -1863,6 +1865,7 @@ def submit_execution(session_id: UUID, payload: SubmitWorkPayload, principal: An
         defect_character=payload.defect_character,
         defect_description=payload.defect_description, continue_work=payload.continue_work,
         over_inputs=payload.over_inputs, performer=performer, idempotency_key=_replay_key(idempotency_key),
+        close_full_boxes=full_box_closer(techcards_factory),
     ), uow_factory()))
     return {
         "session": _session_result(session), "box": _box_result(box),
@@ -1879,8 +1882,11 @@ def manual_output(
     principal: Annotated[Principal, Depends(production_edit_principal)],
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
 ) -> dict:
     """Ввод готовых мастером: штуки этапа, сделанные мимо терминала, и «отбить готовыми» пропущенные входы."""
+    from app.workflows.otk_sample import full_box_closer
+
     performer = _performer(uow_factory, principal, payload.operator_id)
     if payload.operator_id is not None and performer is None:
         performer = principal.actor
@@ -1888,6 +1894,7 @@ def manual_output(
     box, output, filled, closed = _execution(lambda: record_manual_output(ManualOutputCommand(
         task_id=task_id, operation_id=operation_id, good_quantity=Decimal(payload.good_quantity),
         actor=principal.actor, now=now, performer=performer, fill_inputs=payload.fill_inputs,
+        close_full_boxes=full_box_closer(techcards_factory),
     ), uow_factory(), moved))
     warnings = [f"Записано {_number(box.quantity)} шт на этап {box.operation_position}, коробка {box.code or box.number}."]
     if filled:
@@ -1952,7 +1959,9 @@ def box_outputs(
 
 
 @router.post("/boxes/{box_id}/correct")
-def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None) -> dict:
+def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(shop_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)], on_behalf_of: UUID | None = None) -> dict:
+    from app.workflows.otk_sample import full_box_closer
+
     performer = _performer(uow_factory, principal, on_behalf_of)
     box, output, defect = _execution(lambda: correct_box(CorrectBoxCommand(
         box_id=box_id, expected_version=payload.version, actor=principal.actor, now=now, performer=performer,
@@ -1960,6 +1969,7 @@ def correct_execution_box(box_id: UUID, payload: CorrectBoxPayload, principal: A
         defect_quantity=payload.defect_quantity,
         defect_character=payload.defect_character,
         defect_description=payload.defect_description, over_inputs=payload.over_inputs,
+        close_full_boxes=full_box_closer(techcards_factory),
     ), uow_factory()))
     return {
         "box": _box_result(box), "output": _output_result(output),
@@ -2019,11 +2029,14 @@ def hand_in_rework_defect(
     principal: Annotated[Principal, Depends(authenticated_principal)],
     now: Annotated[datetime, Depends(shop_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], TechcardsUnitOfWork] | None, Depends(techcards_uow_factory)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
     """«Сдать после доработки» (обход 08.12, PB-2a): брак с решением «Доработка» — снова годные той же операции, новая
     коробка, без входов. Сдаёт назначенный на этап монтажник («Задания» на правку) или мастер (правка «Ресурсного
     планирования»), мастер — и за монтажника (operator_id). Idempotency-Key: повтор с теми же числами — та же сдача."""
+    from app.workflows.otk_sample import full_box_closer
+
     master = section_allowed(principal, ("production",), "edit")
     if not master and not section_allowed(principal, ("myops",), "edit"):
         raise HTTPException(status_code=403, detail="Сдать после доработки может монтажник этапа или мастер.")
@@ -2036,6 +2049,7 @@ def hand_in_rework_defect(
     box, output, defect = _execution(lambda: hand_in_rework(ReworkHandInCommand(
         defect_id=defect_id, expected_version=payload.version, quantity=payload.quantity,
         actor=principal.actor, now=now, performer=performer, master=master, idempotency_key=key,
+        close_full_boxes=full_box_closer(techcards_factory),
     ), uow_factory()))
     return {"box": _box_result(box), "output": _output_result(output), "defect": _defect_result(defect),
             "warnings": [f"Сдано после доработки {_number(output.good_quantity)} шт по браку {defect.number}, "

@@ -32,6 +32,7 @@ from app.modules.production.qc_items import (
     conceded,
     covering_sample,
     defect_class_refusal,
+    full_box_closing,
     item_witness,
     task_escalation,
     vswr_witnesses,
@@ -445,6 +446,19 @@ MEASURE_THEN_ACCEPT = "сначала замер на стенде ВАЦ, за�
 # (`vswr._measurable`) — совет «сначала замер» был бы тупиком. Замер ему делают, пока оно ждёт ОТК после доработки.
 MEASURE_AFTER_REWORK = ("пока изделие в браке коробки или на доработке, замер не записать. Путь: «Доработка» → «Сдать после "
                         "доработки» → замер на стенде ВАЦ → приёмка коробки ОТК (паспорт без замера не выдаётся)")
+
+
+def full_box_closer(techcards_factory) -> Callable[[Any, Any], Callable[[datetime], object] | None]:
+    """`execution.BoxCloser`: место в очереди ОТК появляется — коробки, чьи изделия уже решены, закрываются
+    (`qc_items.full_box_closing`). ЭТК читается, только когда такие изделия есть; не прочитана — принятое в коробку не идёт."""
+    def prepare(uow, task) -> Callable[[datetime], object] | None:
+        def rule() -> VswrRule:
+            read = read_task_etk(techcards_factory, task)
+            return read.rule(lambda: bool(list(uow.vswr.outcomes(task_id=task.id))))
+
+        return full_box_closing(uow, task, rule)
+
+    return prepare
 
 
 def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit]], None]:
