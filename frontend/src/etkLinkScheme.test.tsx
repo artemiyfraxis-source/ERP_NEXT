@@ -1,5 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+// @ts-ignore — типы node в проекте не подключены, таблица стилей читается напрямую из src
+import { readFileSync } from "node:fs";
 import type { Principal, ProjectTechcard } from "./api";
 import { etkLinkScheme } from "./etkLinkScheme";
 import { etkPrintPages } from "./etkPrint";
@@ -131,6 +133,10 @@ it("an old ETK with neither pinout nor connections keeps the 3D harness scheme; 
   // Размер рисунка — правилу .etk-harness (styles.css): по центру блока, не крупнее предела и не выше доли экрана.
   expect(harness.style.getPropertyValue("--fig-w")).toBe(`${width}px`);
   expect(Number(harness.style.getPropertyValue("--fig-ratio"))).toBeCloseTo(width / height, 2);
+  // Нижний предел правила держит подпись разъёма не мельче 10 px на экране.
+  const caption = Number([...harness.querySelectorAll("text")].find((text) => text.textContent === "PHR-4")!.getAttribute("font-size"));
+  const styles = readFileSync("src/styles.css", "utf8") as string;
+  expect(caption * Number(/\.etk-harness \{[^}]*--fig-read: ([\d.]+)/.exec(styles)![1])).toBeGreaterThanOrEqual(10);
   expect(container.querySelector(".pin-links")).toBeNull();
 });
 

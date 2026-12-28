@@ -16,8 +16,10 @@ declare const process: { env: Record<string, string | undefined> };
  *  тридцатая высота, у разных карточек и режимов со сдвигом, и узкие места ниже — каждая высота. */
 const FULL = process.env.PF_GRID === "full", STEP = FULL ? 1 : 30;
 
-/** page — вкладка карточки проекта, window — окно листа, task — задание монтажника; short — оно же, когда содержимое ниже окна. */
-type Host = "page" | "window" | "task" | "short";
+/** page — вкладка карточки проекта, window — окно листа, task — задание монтажника; short — оно же, когда содержимое ниже
+ *  окна; fold — ещё и в блоке «Где эта операция в изделии», который перед каждой высотой закрывают и раскрывают. */
+type Host = "page" | "window" | "task" | "short" | "fold";
+const isTask = () => host === "task" || host === "short" || host === "fold";
 type Sketches = "off" | "on" | "auto";
 
 const css = (readFileSync("src/PfScheme.css", "utf8") as string).replace(/\/\*[\s\S]*?\*\//g, "");
@@ -74,21 +76,22 @@ function footHigh(foot: Element | null, width = inner()): number {
 }
 const blockHigh = (block: Element) => (block.classList.contains("pfs-compact") ? 32
   : 38 + ((block.querySelector(".pfs-bname")?.textContent?.length ?? 0) > 17 ? 18 : 0) + (block.querySelector(".pfs-bsub") ? 18 : 0)
-    + block.querySelectorAll(".pfs-bops li").length * (host === "task" || host === "short" ? 36 : 21) + (block.querySelector(".pfs-bart") ? 86 : 0));
+    + block.querySelectorAll(".pfs-bops li").length * (isTask() ? 36 : 21) + (block.querySelector(".pfs-bart") ? 86 : 0));
 
 const px = (node: HTMLElement | null, name: string) => parseFloat(node?.style.getPropertyValue(name) ?? "") || 0;
 const canvasNow = () => document.querySelector<HTMLElement>(".pfs-canvas");
 function canvasHigh(): number {
   const node = canvasNow(), avail = px(node, "--pf-avail-h");
   if (host === "window" || (host === "page" && !WINDOW_ONLY)) return Math.max(avail || 430, px(node, "--pf-need-h"));
-  if (host === "task" || host === "short") return avail || 300;
+  if (isTask()) return avail || 300;
   return px(node, "--pf-auto-h") || 420;
 }
 /** Высота над схемой с долей меньше половины пикселя — как у раскрытой «Схемы жгута» (243,27): на ней сходилось не всё. */
 const ABOVE = 35.27;
 const canvasTop = (width = inner()) => once(`top ${width}`, () => ABOVE + 1 + toolsHigh(document.querySelector(".pfs-tools")!, width));
-const below = () => (host === "task" ? 400 : host === "short" ? 20 : 0) + (host === "task" || host === "short" ? 96 : 1);
-const contentHigh = (width: number) => canvasTop(width) + canvasHigh() + footHigh(document.querySelector(".pfs-foot"), width) + below();
+const below = () => (host === "task" ? 400 : host === "page" || host === "window" ? 0 : 20) + (isTask() ? 96 : 1);
+const folded = () => document.querySelector<HTMLDetailsElement>("details")?.open === false;
+const contentHigh = (width: number) => folded() ? 200 : canvasTop(width) + canvasHigh() + footHigh(document.querySelector(".pfs-foot"), width) + below();
 /** Ширина схемы: содержимое выше рамки — полоса прокрутки отнимает своё (на странице — у страницы, над листом ещё шапка карточки). */
 function inner(): number {
   return once(`inner ${host} ${high} ${wide}`, innerNow);
@@ -116,7 +119,7 @@ beforeEach(() => {
     const frame = this.classList.contains("page-window") || this.classList.contains("etk-scheme-panel");
     if (!frame) return 0;
     // Окно задания с коротким содержимым — по содержимому, не выше предела; вкладка на странице — по содержимому.
-    if (host === "short") return Math.min(high, Math.round(contentHigh(inner())));
+    if (host === "short" || host === "fold") return Math.min(high, Math.round(contentHigh(inner())));
     return host === "page" ? Math.round(contentHigh(inner())) : high;
   });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
@@ -165,12 +168,12 @@ const title = (op: { title: string }) => op.title;
 const pick = () => undefined;
 
 function scheme(card: ReturnType<typeof harness>, sketches: Sketches) {
-  const task = host === "task" || host === "short";
+  const task = isTask();
   const body = <PfScheme route={card.route} list={card.list} batch={10} title={title} art={art} onPick={task ? undefined : pick}
     headNote={`Задание ПЗ-0003: сделано 2 из 6 ПФ${card.route.blocks.length > 10 ? " · в работе 1 · ждёт 3" : ""}`} actions={<button type="button">Править схему</button>}
     {...(task ? { mine: "b0", fitVisible: true, minScale: 0.8, footer: <div>Получить … Сдать …</div>, wheelZoom: false }
       : { sketches: { choice: sketches === "auto" ? null : sketches === "on", choose } })} />;
-  if (task) return <div className="page-window" style={{ maxHeight: high }}>{body}</div>;
+  if (task) return <div className="page-window" style={{ maxHeight: high }}>{host === "fold" ? <details><summary>Где эта операция в изделии</summary>{body}</details> : body}</div>;
   const panel = <div className="etk-scheme-panel">{body}</div>;
   return host === "window" ? <div className="page-window">{panel}</div> : panel;
 }
@@ -185,7 +188,14 @@ function sweep(kits: number, sketches: Sketches, from: number, to: number, step 
     vi.stubGlobal("innerHeight", value);
     try {
       if (!view) view = render(scheme(card, sketches));
-      else if (host === "short") view.rerender(scheme(card, sketches));
+      else if (host === "short" || host === "fold") view.rerender(scheme(card, sketches));
+      const fold = document.querySelector("details");
+      if (fold) {
+        fold.open = false; act(() => { fold.dispatchEvent(new Event("toggle")); });
+        fold.open = true; // `toggle` браузер пришлёт позже — а размеры сообщит сразу
+        act(() => { [...watchers].forEach((run) => run()); });
+        act(() => { fold.dispatchEvent(new Event("toggle")); });
+      }
       act(() => { window.dispatchEvent(new Event("resize")); [...watchers].forEach((run) => run()); });
       // Полоса прокрутки сменила ширину — браузер сообщает о ней ещё раз.
       for (let width = inner(), turn = 0; turn < 6; turn += 1) {
@@ -206,14 +216,14 @@ function sweep(kits: number, sketches: Sketches, from: number, to: number, step 
   return bad;
 }
 
-const WIDTHS: Record<Host, number[]> = { page: [986, 1056, 1610], window: [950, 1100, 1146, 1190, 1272, 1786], task: [660, 840, 950, 1040], short: [840, 950] };
+const WIDTHS: Record<Host, number[]> = { page: [986, 1056, 1610], window: [950, 1100, 1146, 1190, 1272, 1786], task: [660, 840, 950, 1040], short: [840, 950], fold: [840, 950] };
 
 describe("measuring the scheme reaches a fixed point at every size", () => {
-  it.each((["window", "page", "task", "short"] as Host[]).flatMap((place) => WIDTHS[place].map((width) => [place, width] as const)))("%s, canvas %i px wide", (place, width) => {
+  it.each((["window", "page", "task", "short", "fold"] as Host[]).flatMap((place) => WIDTHS[place].map((width) => [place, width] as const)))("%s, canvas %i px wide", (place, width) => {
     host = place; wide = width; points = 0;
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const bad: string[] = [];
-    (place === "task" || place === "short" ? ["off"] as Sketches[] : ["off", "on", "auto"] as Sketches[]).forEach((sketches) => {
+    (place === "page" || place === "window" ? ["off", "on", "auto"] as Sketches[] : ["off"] as Sketches[]).forEach((sketches) => {
       for (let kits = 2; kits <= 8; kits += 1) { plain = kits % 2 === 1; bad.push(...sweep(kits, sketches, 300, 900)); }
     });
     if (bad.length) throw new Error(`${bad.length} точек не сходятся:\n${bad.slice(0, 12).join("\n")}`);
@@ -228,6 +238,7 @@ describe("measuring the scheme reaches a fixed point at every size", () => {
     ["short", 840, "off", 4, 1260, 1300], // окно задания ниже предела: его высоту задавала сама схема
     ["window", 780, "off", 8, 390, 500, "plain"], // полоса прокрутки вкладки сужала её, инструменты переносились
     ["short", 950, "off", 2, 340, 370, "plain"], // то же — полоса прокрутки окна задания
+    ["fold", 950, "off", 2, 330, 380, "plain"], // то же в миг, когда блок уже раскрыт, а `toggle` ещё не пришёл
     ["page", 1056, "off", 6, 300, 420], // вкладку на странице растягивала сама схема (доля пикселя меньше половины)
   ] as Array<[Host, number, Sketches, number, number, number, "plain"?]>)("%s, canvas %i px, sketches %s, %i kits: every height from %i to %i", (place, width, sketches, kits, from, to, arrows) => {
     host = place; wide = width; plain = arrows === "plain";

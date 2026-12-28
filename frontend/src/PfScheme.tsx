@@ -158,6 +158,18 @@ export interface PfSchemeProps<T extends PfSchemeOperation> {
 /** Высота второй строки свёрнутого блока (`compactFooter`), px: 11 px текста и поля. */
 export const PF_COMPACT_FOOTER = 20;
 
+/** Блоки `<details>` между окном и схемой: пока хоть один закрыт, схемы не видно. */
+function foldsOver(node: Element, win: Element): HTMLDetailsElement[] {
+  const folds: HTMLDetailsElement[] = [];
+  for (let fold = node.closest("details"); fold && win.contains(fold); fold = fold.parentElement?.closest("details") ?? null) folds.push(fold);
+  return folds;
+}
+/** Окно задания держит место под полосу прокрутки, пока схема в нём видна (`data-pf-fit`, PfScheme.css). */
+function markFit(node: Element | null, win: HTMLElement) {
+  if (node && foldsOver(node, win).every((fold) => fold.open)) win.dataset.pfFit = "";
+  else delete win.dataset.pfFit;
+}
+
 export const PF_ZOOM_MIN = 0.3;
 export const PF_ZOOM_MAX = 2;
 const ZOOM_STEP = 0.1;
@@ -336,6 +348,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       // Окно задания: низ видимой части окна минус легенда, строка «Получить / Сдать» и подвал окна с кнопками.
       const win = node?.closest<HTMLElement>(".page-window");
       if (!node || !section || !win || win.clientHeight <= 0) return 0;
+      // `toggle` приходит чуть позже, чем блок раскрылся: отметка — до замера, чтобы он не застал окно без места под полосу.
+      markFit(node, win);
       const top = node.getBoundingClientRect().top - win.getBoundingClientRect().top + win.scrollTop;
       const below = [...section.children].filter((child) => child !== node && !child.classList.contains("pfs-tools") && !child.classList.contains("pfs-foot")).reduce((sum, child) => sum + (child as HTMLElement).offsetHeight, 0)
         + footHigh(section, win.offsetWidth);
@@ -359,9 +373,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   useLayoutEffect(() => {
     const win = fitVisible ? canvas.current?.closest<HTMLElement>(".page-window") : null;
     if (!win) return undefined;
-    const folds: HTMLDetailsElement[] = [];
-    for (let fold = canvas.current!.closest("details"); fold && win.contains(fold); fold = fold.parentElement?.closest("details") ?? null) folds.push(fold);
-    const mark = () => { if (folds.every((fold) => fold.open)) win.dataset.pfFit = ""; else delete win.dataset.pfFit; };
+    const folds = foldsOver(canvas.current!, win), mark = () => markFit(canvas.current, win);
     mark();
     folds.forEach((fold) => fold.addEventListener("toggle", mark));
     return () => { folds.forEach((fold) => fold.removeEventListener("toggle", mark)); delete win.dataset.pfFit; };

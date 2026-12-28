@@ -163,6 +163,7 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"]:has(> .pfe) { scrollbar-gutter: auto; }
 @supports not (scrollbar-gutter: stable) {
   .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"], .page-window[data-pf-fit] { overflow-y: scroll; }
+  .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"]:has(> .pfe) { overflow-y: hidden; }
 }
 
 @media (max-width: 640px) {
