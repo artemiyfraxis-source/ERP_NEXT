@@ -2,6 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Principal } from "./api";
+import { lazyParts } from "./test/lazyParts";
+
+// Ничего не скачано заранее: тест смотрит, что скачает сама оболочка.
+lazyParts.ahead = false;
 
 // Разделы качаются по одному; те, где ждут скан, — заранее всем, у кого они в меню (27.12.2026). Модули в файле
 // качаются один раз: сначала случаи, где качать нечего.
@@ -9,6 +13,7 @@ const fetched = vi.hoisted(() => new Set<string>());
 vi.mock("./FulfillmentPage", () => { fetched.add("kitting"); return { FulfillmentPage: () => <h1>Экран комплектации</h1> }; });
 vi.mock("./ProductionIntakePage", () => { fetched.add("intake"); return { ProductionIntakePage: () => <h1>Экран приёмки</h1> }; });
 vi.mock("./WarehousePage", () => { fetched.add("stock"); return { WarehousePage: () => <h1>Экран склада</h1> }; });
+vi.mock("./OperationEtk", () => { fetched.add("etk"); return { OperationEtk: () => null }; });
 
 const person = (department: string, permissions: Principal["permissions"]): Principal => ({
   user: { id: "10000000-0000-0000-0000-000000000001", email: "staff@example.test", name: "Сотрудник", department },
@@ -32,6 +37,15 @@ it("a person without the scanning sections in the menu fetches neither", async (
   serve(person("КБ", { requests: "view", procurement: "view" }));
   render(<App />);
   await menu();
+  await settle();
+  expect([...fetched]).toEqual([]);
+});
+
+it("the ТСД fetches no ЭТК window either, even for a person with «Задания»", async () => {
+  window.history.replaceState({}, "", "/?section=tsd");
+  serve(person("Склад", { myops: "edit", warehouse: "edit" }));
+  render(<App />);
+  await waitFor(() => expect(document.title).toBe("ТСД склада — Fraxis ERP"));
   await settle();
   expect([...fetched]).toEqual([]);
 });
@@ -61,4 +75,11 @@ it("whoever has them in the menu gets them ahead, own work or not: opened, they 
   // Any other section comes when it is opened.
   fireEvent.click(nav.getAllByRole("button", { name: "Склад" }).find((button) => button.classList.contains("nav-item"))!);
   expect(await screen.findByRole("heading", { name: "Экран склада" })).toBeInTheDocument();
+});
+
+it("a fitter with «Задания» in the menu gets the ЭТК window ahead", async () => {
+  serve(person("Монтажный участок", { myops: "edit" }));
+  render(<App />);
+  await menu();
+  await waitFor(() => expect([...fetched]).toContain("etk"));
 });

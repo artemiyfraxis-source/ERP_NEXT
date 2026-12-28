@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5176",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && node scripts/check-ahead-chunks.mjs",
     "test": "vitest run",
     "test:zones": "node scripts/test-zones.mjs",
     "check": "npm run test && npm run test:zones && npm run build && npm run build:tcgen",

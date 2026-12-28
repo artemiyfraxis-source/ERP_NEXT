@@ -9,14 +9,15 @@ import { etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
 import { MyRework, PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
 import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
-import { useNarrow } from "./EtkSheetShell";
+import { useNarrow } from "./useNarrow";
 import { DowntimeControl, StopDowntimeButton } from "./DowntimeControl";
 import { useOpenDowntimes, type Downtime } from "./downtimeApi";
 import { isFirst, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
 import { lastHandedAt } from "./taskCardApi";
 import { hours, stepKey } from "./productionShared";
 import { parseServerTime, serverDay } from "./serverTime";
-import { SubmitWorkForm, StartWorkForm, OperationEtk } from "./ProductionWorkForms";
+import { SubmitWorkForm, StartWorkForm } from "./ProductionWorkForms";
+import { OperationEtk } from "./operationEtkPart";
 import "./productionQueue.css";
 
 export { cuttingTitle, isDoneCard };

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ApiError,
   failureText,
@@ -20,13 +20,9 @@ import "./projectCard.css";
 import { CloseProjectWindow, ProjectNowTab } from "./ProjectNowTab";
 import { nextSteps, projectNowApi, type ProjectNow } from "./projectsApi";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
-import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { DeadlineWindow } from "./ProjectEditWindows";
 import { ItemDeliveryWindow } from "./ProjectData";
-import { PendingLesson } from "./AssemblyDrafts";
 import { PageWindow } from "./PageWindow";
-import { EtkWindowHead } from "./EtkSheetShell";
-import { EtkSheet, GeneratorPane, pendingTechcard, useCardSetupUnits, useTechcard } from "./ProjectEtk";
 import { AutoTextarea } from "./AutoTextarea";
 import { formatDay } from "./format";
 import { StatusChip } from "./StatusChip";
@@ -40,96 +36,17 @@ import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
 import { canSendKb, specSaves } from "./projectSpecApi";
 import { ProjectPrintWindow } from "./ProjectPrintWindow";
 import { NoticeLines } from "./NoticeLines";
+import { LazyPart, lazyPart } from "./lazySection";
 import { ProjectWindow } from "./ProjectWindow";
 
 // Редактор чертежа жгута — отдельным куском, вкладкой карточки проекта («Чертёж КБn»).
-const HarnessPage = lazy(() => import("./HarnessPage").then((module) => ({ default: module.HarnessPage })));
+const HarnessPage = lazyPart(() => import("./HarnessPage"), (module) => module.HarnessPage);
 // «Маршрут КБn» — холст маршрута позиции с чертежом, тоже отдельным куском (ядро поля жгута рисует карточки).
-const HarnessRouteView = lazy(() => import("./HarnessRouteView"));
-
-/** «Генератор» карточки проекта (SUPPLYMAP renderGen_ / mountGen_): сверху сборки проекта, ниже генератор выбранной.
-    Открытие генератора ничего не пишет (PRJ-04): карточку ТК сборки заводит первое настоящее действие — ввод в форме
-    (схема ПФ), «Сохранить черновик», «Выпустить» (`ensureCard` в панели генератора). */
-function GenTab({ card, principal, index, pick, done, builtId, onBuiltChange, openDrawing }: {
-  card: KitsetCard; openDrawing: (index: string) => void; principal: Principal; index: string; pick: (index: string) => void; done: (index: string) => void;
-  builtId: string; onBuiltChange: (draftId: string) => void;
-}) {
-  const assembly = card.assemblies.find((item) => item.index === index);
-  const known = assembly?.techcard?.card_id || "";
-  // Заведённая из панели карточка: держится, пока открыта эта сборка, и не даёт панели пересоздаться, когда карточка проекта перечитается.
-  const [made, setMade] = useState<ProjectTechcard | null>(null);
-  const madeFor = made && made.project === card.project && made.item_index === index ? made : null;
-  const { card: loaded, setCard: setLoaded, error: loadError } = useTechcard(madeFor ? "" : known);
-  const blank = useMemo(() => (assembly && !known && !assembly.excluded
-    ? pendingTechcard(card.project, assembly.index, assembly.name, card.calc_source) : null), [card.project, assembly?.index, assembly?.name, known, assembly?.excluded, card.calc_source]);  // eslint-disable-line react-hooks/exhaustive-deps
-  const techcard = madeFor ?? (known ? loaded : blank);
-  const onChange = useCallback((next: ProjectTechcard) => { setMade(next); setLoaded(next); }, [setLoaded]);
-  const ensureCard = useCallback(async () => {
-    const { card_id } = await kitsetsApi.openTechcard(card.project, index);
-    return techcardsApi.get(card_id);
-  }, [card.project, index]);
-  // Одна-две сборки — генератор первой открывается сразу, без лишнего клика (аудит 10.10, ПР-10). Снятые с заказа не в счёт.
-  const live = card.assemblies.filter((item) => !item.excluded);
-  const first = !index && live.length > 0 && live.length <= 2 ? live[0].index : "";
-  useEffect(() => { if (first) pick(first); }, [first]);  // eslint-disable-line react-hooks/exhaustive-deps
-  return <div className="kit-pane">
-    {card.assemblies.length > GEN_BUTTONS_MAX
-      // Много КБ: выбор списком (как на вкладке «ТК»); тот же `pick`, что у кнопок, — форма генератора ведёт себя так же.
-      ? <KbPicker assemblies={card.assemblies} value={index} pick={pick} what="Генератор" />
-      : <div className="seg-tabs sub" role="tablist" aria-label="Сборка">{card.assemblies.map((item) =>
-      // Снятая с заказа КБ — зачёркнута и не выбирается: генератор завёл бы ей техкарту.
-      item.excluded
-        ? <button key={item.index} role="tab" aria-selected={false} className="kb-off-tab" disabled title={`${item.index} снята с заказа: ${exclusionText(item.excluded)}`}>{item.index}</button>
-        : <button key={item.index} role="tab" aria-selected={item.index === index} className={item.index === index ? "on" : ""} onClick={() => pick(item.index)}>{item.index}</button>)}</div>}
-    {!index && !first && <div className="empty">{card.assemblies.length ? "Выберите сборку — генератор откроется здесь." : "В проекте нет сборок."}</div>}
-    {index && !assembly && <div className="empty">{index} в проекте нет — выберите сборку из списка.</div>}
-    {assembly && <p className="kit-meta"><strong>{assembly.index}</strong> {assembly.name} · кол-во {assembly.run} · ТК: {assembly.techcard?.issued ? `готова, ревизия ${assembly.techcard.revision}` : assembly.techcard?.stages ? "черновик" : assembly.techcard ? "не собрана" : "нет"}{assembly.kd.some((document) => document.kind === "harness") && <> · <button className="link-button" onClick={() => openDrawing(assembly.index)}>Чертёж жгута</button></>}</p>}
-    {loadError && <div className="error-banner" role="alert">{loadError}</div>}
-    {assembly && !loadError && !techcard && !assembly.excluded && <div className="empty">Читаю состав {index}…</div>}
-    {assembly?.excluded && <div className="empty">{assembly.index} снята с заказа — генератор для неё не открывается.</div>}
-    {techcard && !assembly?.excluded && <GeneratorPane key={`${card.project}:${index}`} card={techcard} principal={principal} onChange={onChange} ensureCard={ensureCard} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={() => openDrawing(index)}
-      onDone={(updated) => { if (updated.status === "Выдана") done(index); }} />}
-  </div>;
-}
-
-/** «ТК КБn»: электронная ТК сборки (SUPPLYMAP renderTc_). «Пересобрать» ведёт в генератор этой сборки. */
-function TcTab({ assembly, principal, rebuild, changed, builtId }: { assembly: KitsetAssembly; principal: Principal; rebuild: () => void; changed: () => void; builtId?: string }) {
-  const { card, setCard, error } = useTechcard(assembly.techcard?.card_id || "");
-  const setupUnits = useCardSetupUnits(assembly.techcard?.card_id || "");
-  // «Открыть лист ТК»: тот же лист окном на всю ширину (карточки открываются окнами); вкладка остаётся рабочей.
-  const [windowed, setWindowed] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [askClose, setAskClose] = useState(false);
-  const dirty = useRef(false);
-  if (error) return <div className="error-banner" role="alert">{error}</div>;
-  if (!card) return <div className="empty">Загрузка техкарты…</div>;
-  const onChange = (updated: ProjectTechcard) => { setCard(updated); changed(); };
-  const close = () => { if (dirty.current) setAskClose(true); else setWindowed(false); };
-  return <>
-    {builtId && <PendingLesson draftId={builtId} />}
-    <div hidden={windowed}><EtkSheet card={card} principal={principal} onRebuild={rebuild} setupUnits={setupUnits}
-      headActions={card.document ? <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setWindowed(true)}>Открыть лист ТК</button> : null}
-      title={<><strong>{assembly.index}</strong> <span>{assembly.name}</span> <span className="muted">кол-во {assembly.run}</span></>}
-      onChange={onChange} /></div>
-    {windowed && <PageWindow label={`Лист ТК ${card.project} · ${card.item_index}`} size="table" close={close}>
-      <div className="panel tc-window">
-        {!editing && <EtkWindowHead card={card} close={close} />}
-        <article className="project-etk tc-etk">
-          <EtkSheet card={card} principal={principal} compactHead onRebuild={() => { dirty.current = false; setWindowed(false); rebuild(); }} setupUnits={setupUnits} onChange={onChange}
-            onDirtyChange={(value) => { dirty.current = value; }} onEditingChange={setEditing} />
-        </article>
-      </div>
-      {askClose && <PageWindow label="Несохранённые правки" size="confirm" close={() => setAskClose(false)}><div className="panel">
-        <h2>Закрыть без сохранения?</h2>
-        <p>В окне есть несохранённый ввод: если закрыть окно сейчас, он пропадёт.</p>
-        <div className="form-actions">
-          <button type="button" className="secondary danger-text" onClick={() => { dirty.current = false; setAskClose(false); setWindowed(false); }}>Закрыть без сохранения</button>
-          <button type="button" className="primary" onClick={() => setAskClose(false)}>Вернуться к правке</button>
-        </div>
-      </div></PageWindow>}
-    </PageWindow>}
-  </>;
-}
+const HarnessRouteView = lazyPart(() => import("./HarnessRouteView"), (module) => module.default);
+// «ТК» и «Генератор» — лист ЭТК и генератор: по щелчку на вкладке.
+const TcTab = lazyPart(() => import("./ProjectTcTab"), (module) => module.TcTab);
+const GenTab = lazyPart(() => import("./ProjectGenTab"), (module) => module.GenTab);
+const ShipmentRequestWindow = lazyPart(() => import("./ShipmentRequestWindow"), (module) => module.ShipmentRequestWindow);
 
 export function deleteSummary(res: KitsetDeleteResult) {
   const parts = [`спецификация ${res.deleted}`];
@@ -186,10 +103,10 @@ const TABS = /^(now|supply|spec|gen|history|(gen|tc|hn|rt):.+)$/;
 const KB_TABS = [["tc", "ТК"], ["hn", "Чертёж"], ["rt", "Маршрут"]] as const;
 
 /** До стольких КБ в «Генераторе» остаются кнопки, больше — список. */
-const GEN_BUTTONS_MAX = 8;
+export const GEN_BUTTONS_MAX = 8;
 
 /** Выбор КБ над вкладкой «ТК» / «Чертёж» / «Маршрут»: при одной КБ молчит (выбирать нечего), при многих — список «КБ5 · название». */
-function KbPicker({ assemblies, value, pick, what }: { assemblies: KitsetAssembly[]; value: string; pick: (index: string) => void; what: string }) {
+export function KbPicker({ assemblies, value, pick, what }: { assemblies: KitsetAssembly[]; value: string; pick: (index: string) => void; what: string }) {
   if (assemblies.length < 2) return null;
   const at = assemblies.findIndex((item) => item.index === value);
   return <div className="kb-picker">
@@ -493,7 +410,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {printing && <ProjectPrintWindow project={card.project} close={() => setPrinting(false)} />}
     {deadlineOpen && <DeadlineWindow project={card.project} current={now?.deadline ?? card.deadline} close={() => setDeadlineOpen(false)} saved={load} />}
     {deliveryOpen && delivery && <ItemDeliveryWindow project={card.project} items={delivery} close={() => setDeliveryOpen(false)} onSaved={loadNow} />}
-    {requesting && <ShipmentRequestWindow initialProject={card.project} close={() => setRequesting(false)} reload={() => void loadNow()} />}
+    {requesting && <LazyPart frame={requestFrame(() => setRequesting(false))}><ShipmentRequestWindow initialProject={card.project} close={() => setRequesting(false)} reload={() => void loadNow()} /></LazyPart>}
     {permitting && <PackingPermissionWindow project={card.project} editable={managesShipping} close={() => setPermitting(false)} saved={loadNow} />}
     {issuing && <IssueKitWindow project={card.project} deadline={now?.deadline ?? card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
       setIssuing(false); outcome("issue").done(text, reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
@@ -522,9 +439,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       <SpecTab card={card} canEdit={canEdit} setNote={outcome("spec").done} setWarning={outcome("spec").warn} reload={reloadAll} />
     </div>}
     {tab.startsWith("gen") && !canGen && <div className="empty">«Генератор» открыт технологу — у вас нет этого раздела.</div>}
-    {tab.startsWith("gen") && canGen && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={(index) => setTab(`gen:${index}`)} builtId={builtDrafts[genIndex] || ""}
+    {tab.startsWith("gen") && canGen && <LazyPart><GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={(index) => setTab(`gen:${index}`)} builtId={builtDrafts[genIndex] || ""}
       onBuiltChange={(id) => setBuiltDrafts((current) => ({ ...current, [genIndex]: id }))}
-      done={(index) => { void load(); setTab(`tc:${index}`); outcome("gen").done(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} />}
+      done={(index) => { void load(); setTab(`tc:${index}`); outcome("gen").done(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} /></LazyPart>}
     {tab === "history" && <>
       {canEdit && <CommentForm project={card.project} changed={putCard} />}
       {/* Первое чтение «Где сейчас» (0 → 1) — не изменение: по прямой ссылке список читается один раз. */}
@@ -535,22 +452,22 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {tab.startsWith("hn:") && <KbPicker assemblies={hnAssemblies} value={tab.slice(3)} what="Чертёж" pick={(index) => setTab(`hn:${index}`)} />}
     {tab.startsWith("rt:") && <KbPicker assemblies={hnAssemblies} value={tab.slice(3)} what="Маршрут" pick={(index) => setTab(`rt:${index}`)} />}
     {tab.startsWith("hn:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-harness">
-      <Suspense fallback={<div className="empty">Загрузка редактора…</div>}>
+      <LazyPart key={tab}>
         <HarnessPage key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit}
           onBack={() => { setTab("now"); void load(); }} />
-      </Suspense>
+      </LazyPart>
     </div>}
     {tab.startsWith("rt:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-route">
-      <Suspense fallback={<div className="empty">Загрузка маршрута…</div>}>
+      <LazyPart key={tab}>
         <HarnessRouteView key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit} onOpenDrawing={() => setTab(`hn:${tab.slice(3)}`)} />
-      </Suspense>
+      </LazyPart>
     </div>}
     {tab.startsWith("tc:") && (() => {
       const assembly = card.assemblies.find((item) => `tc:${item.index}` === tab);
       const picker = <KbPicker assemblies={tcTabs} value={tab.slice(3)} what="ТК" pick={(index) => setTab(`tc:${index}`)} />;
       if (assembly?.excluded) return <>{picker}<div className="empty">{assembly.index} снята с заказа — её техкарта здесь не открывается.</div></>;
       if (!assembly?.techcard) return <>{picker}<div className="empty">Сборка не найдена.</div></>;
-      return <>{picker}<div className="kit-pane"><TcTab key={assembly.techcard.card_id} assembly={assembly} principal={principal} rebuild={() => openGen(assembly.index)} changed={() => void load()} builtId={builtDrafts[assembly.index]} /></div></>;
+      return <>{picker}<div className="kit-pane"><LazyPart key={assembly.techcard.card_id}><TcTab key={assembly.techcard.card_id} assembly={assembly} principal={principal} rebuild={() => openGen(assembly.index)} changed={() => void load()} builtId={builtDrafts[assembly.index]} /></LazyPart></div></>;
     })()}
   </section>;
 }
@@ -701,3 +618,9 @@ function CommentForm({ project, changed }: { project: string; changed: (card: Ki
     {error && <div className="error-banner" role="alert">{error}</div>}
   </>;
 }
+
+/** Рамка окна «Заявка на отгрузку», пока его код качается. */
+const requestFrame = (close: () => void) => (content: ReactNode) =>
+  <PageWindow label="Заявка на отгрузку" size="table" close={close}><div className="panel">
+    <div className="manual-stock-head"><div><h2>Заявка на отгрузку</h2></div><button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button></div>
+    {content}</div></PageWindow>;

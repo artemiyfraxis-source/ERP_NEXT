@@ -1629,7 +1629,7 @@ it("«Принять все» accepts the clear rows and names the wires left fo
   names.forEach((_name, index) => type("Место", "1F4", index + 1));
   names.forEach((_name, index) => type("Кол-во", String(index + 1), index + 1));
   fireEvent.click(screen.getByRole("button", { name: "Принять все 3" }));
-  expect(await screen.findByText("Принято: 2 позиции — напечатайте этикетки. Проверьте цвет провода: строки 2, 3")).toBeInTheDocument();
+  expect(await screen.findByText("Принято: 2 позиции — напечатайте этикетки. Проверьте цвет: строки 2, 3")).toBeInTheDocument();
   expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.name)).toEqual([names[0], names[2], names[3]]);
   expect(screen.getAllByText(DOUBT)).toHaveLength(1);
   expect(screen.getByText("Цвет по УПД: зелёный, в наименовании — чёрный")).toBeInTheDocument();
