@@ -76,8 +76,11 @@ def compare_questions(held: Iterable[HeldKb], marks: Iterable[QuestionMark]) -> 
     return [mark.id for mark in open_.values()], ask
 
 
-def why_held(change: HeldKb, history: KbHistory) -> str:
-    return history.why(change.index) or (INDEX_TAKEN if change.kind == HELD_NEW else "")
+def why_held(change: HeldKb, history: KbHistory, kitset: Kitset | None) -> str:
+    """A new КБ of his on the index of another КБ of ours: the work under that index is of ours, not of his."""
+    if change.kind == HELD_NEW and kitset is not None and any(kb_index(item.index) == change.index for item in kitset.assemblies):
+        return INDEX_TAKEN
+    return history.why(change.index)
 
 
 def sync_questions(uow, partner: PartnerProject, kitset: Kitset, held: Iterable[HeldKb], history: KbHistory,
@@ -90,7 +93,7 @@ def sync_questions(uow, partner: PartnerProject, kitset: Kitset, held: Iterable[
         uow.partner_questions.ask(
             project=kitset.project, index=change.index, kind=change.kind, partner_number=partner.number,
             partner=change.partner, ours=kitset.assembly(change.index), digest=change.digest,
-            why=why_held(change, history), now=now)
+            why=why_held(change, history, kitset), now=now)
     return tuple(ask)
 
 

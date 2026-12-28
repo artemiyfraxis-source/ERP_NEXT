@@ -6,7 +6,7 @@
 .pq table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
 .pq > table th, .pq > table td { padding: 6px 16px; border-bottom: 1px solid var(--border); text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .pq > table tr:last-child > * { border-bottom: 0; }
-.pq > table th { width: 1%; font-weight: 600; white-space: nowrap; }
+.pq > table th { width: 1%; background: none; color: var(--foreground); font-size: 13px; font-weight: 600; white-space: nowrap; }
 .pq > table td:last-child { width: 1%; text-align: right; white-space: nowrap; }
 .pq .pq-why { color: var(--muted-foreground); }
 @media (max-width: 720px) {

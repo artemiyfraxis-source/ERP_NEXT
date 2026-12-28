@@ -28,6 +28,9 @@ from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWo
 from app.modules.production.domain import MARKS_ISSUED_EVENT, FinishBasis, ProductionOperation, ProductionStatus, ProductionTask
 from app.modules.production.infrastructure import ProductionTaskDeliveryRow, SqlAlchemyProductionUnitOfWork
 from app.modules.production.plan import KIT_STAGES, PLAN_KINDS, KbProgress, PlanEvent
+from app.modules.requests.application import CreateRequestsCommand, create_requests
+from app.modules.requests.domain import DEFAULT_CATEGORY, DELIVERY_POINTS, RequestDraft, RequestStatus
+from app.modules.requests.infrastructure import RequestRow, SqlAlchemyUnitOfWork as SqlAlchemyRequestsUnitOfWork
 from app.modules.shipping.domain import FinishedGood
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
@@ -232,8 +235,8 @@ def test_the_first_merge_over_a_calc_project_in_work_changes_nothing_and_asks_wh
     assert kitsets[PROJECT] == before  # not even a version
     assert _events(sessions) == [] and links[PROJECT].adopted_at == NOW
     [event] = _events(sessions, pp.SKIPPED_EVENT)
-    assert event["kbs"] == "КБ2 (1)" and _sb("205") in event["summary"]
-    assert f"Не применено: КБ с историей: {PROJECT} — КБ2 (1)" in text
+    assert event["kbs"] == "новая КБ2 (1)" and _sb("205") in event["summary"] and event["why"] == "КБ2: под этим индексом у нас другая КБ"
+    assert f"Не применено: КБ с историей: {PROJECT} — новая КБ2 (1)" in text
 
     # The next poll of the same version asks about 208 and 501: he does not have them, and used to empty them here.
     _reconcile(sessions, _case_feed(), pp.Mode.FULL, now=LATER)
@@ -334,6 +337,20 @@ def _takes_a_lot(rows, place):
     return place == first and rows[place].per_unit > 0 and not rows[place].tolling
 
 
+def _ordered(sessions, article="B2", cancel=False):
+    """«Заказать недостающее»: the purchase names the project and the article, not a КБ."""
+    [request] = create_requests(CreateRequestsCommand(
+        creation_key="p", actor=BY, now=NOW, designation_base=PROJECT, to_procurement=True, drafts=(RequestDraft(
+            purpose="Обеспечение производства", delivery_point=DELIVERY_POINTS[0], name="Разъём", item_type="Соед", quantity=D(60),
+            unit="шт", quality_document="Нет", procurement_deadline=date(2027, 1, 30), planned_date=date(2027, 1, 30),
+            project_reference=PROJECT, category=DEFAULT_CATEGORY, design_article=article, comment=""),),
+    ), SqlAlchemyRequestsUnitOfWork(sessions))
+    if cancel:
+        with sessions() as session:
+            session.execute(update(RequestRow).where(RequestRow.id == request.id).values(status=RequestStatus.CANCELLED.value))
+            session.commit()
+
+
 def _good(sessions, project=PROJECT, kb="КБ2", **moved):
     good = FinishedGood.create(project=project, item_index=kb, customer="АО", article=project + kb, name="Жгут", ordered=D(60),
                                unit="шт")
@@ -366,6 +383,8 @@ def _stage(sessions, *values, project=PROJECT, kb="КБ2", progress=None):
     (_kit, "есть заявка на комплектацию"),
     (_reserve, "в составе выбран ГРН, есть резерв склада"),
     (lambda s: _lot(s), "в составе выбран ГРН"),
+    (_ordered, "материал заказан"),
+    (lambda s: _stage(s, "В работе", kb="KБ2"), "этап отмечен вручную"),
     (lambda s: _good(s, accepted=D(1)), "есть движение готовой продукции"),
     (lambda s: _good(s, accepted=D(2), shipped=D(2), sent=D(2)), "есть движение готовой продукции"),
     *((lambda s, stage=stage: _stage(s, stage), "этап отмечен вручную") for stage in KIT_STAGES[1:]),
@@ -387,7 +406,8 @@ def test_every_kind_of_work_keeps_the_kb(sessions, work, why):
     lambda s: _task(s, ProductionStatus.CANCELLED), lambda s: _kit(s, cancel=True), _good, lambda s: None,
     lambda s: _stage(s, "Новый"), lambda s: _stage(s, "Отгружено", "авто"), lambda s: _stage(s, "В работе", "Новый"),
     lambda s: _stage(s, "Отгружено", kb="КБ3"), lambda s: _stage(s, "Отгружено", kb=""),
-    lambda s: _stage(s, progress=KbProgress(run=60, started=0))])
+    lambda s: _stage(s, progress=KbProgress(run=60, started=0)),
+    lambda s: _ordered(s, cancel=True), lambda s: _ordered(s, "ДРУГОЕ")])
 def test_cancelled_work_a_cleared_stage_and_an_untouched_goods_row_are_no_history(sessions, work):
     _case(sessions)
     work(sessions)
@@ -480,7 +500,7 @@ def test_a_kb_the_card_lost_is_not_added_over_its_work(sessions):
     ours = _state(sessions)[0][PROJECT]
     assert ours.assembly("КБ6") is not None and ours.assembly("КБ7") is None
     [event] = _events(sessions, pp.SKIPPED_EVENT)
-    assert event["kbs"] == "КБ7 (1)" and event["why"] == "КБ7: ЭТК выдана" and _sb("701") in event["summary"]
+    assert event["kbs"] == "новая КБ7 (1)" and event["why"] == "КБ7: ЭТК выдана" and _sb("701") in event["summary"]
     with SqlAlchemyShippingUnitOfWork(sessions) as uow:
         good = next(item for item in uow.goods.for_project(PROJECT) if item.item_index == "КБ7")
     assert (good.name, good.ordered) == ("Жгут", 60)
@@ -492,14 +512,14 @@ def test_a_deleted_project_with_work_left_is_not_created_again_and_is_told_once(
     _good(sessions, accepted=D(5))
     with caplog.at_level("WARNING", logger=pp.__name__):
         text = _reconcile(sessions, _case_feed(), pp.Mode.FULL)
-        assert f"{PROJECT}: не заведён — по этим КБ у нас уже есть работа: КБ2 (1)" in text
+        assert f"{PROJECT}: не заведён — по этим КБ у нас уже есть работа: новая КБ2 (1)" in text
         _reconcile(sessions, _case_feed(), pp.Mode.FULL, now=LATER)
     kitsets, links, _ = _state(sessions)
     assert PROJECT not in kitsets and links[PROJECT].adopted_at is None
     [event] = _events(sessions, pp.SKIPPED_EVENT)
     assert event["why"] == "КБ2: есть движение готовой продукции"
-    assert caplog.messages == [f"Не применено: КБ с историей: {PROJECT} — КБ 1: КБ2 (1)"]
-    assert f"  {PROJECT} — КБ2 (1)" in _reconcile(sessions, _case_feed(), pp.Mode.FULL, dry_run=True)
+    assert caplog.messages == [f"Не применено: КБ с историей: {PROJECT} — КБ 1: новая КБ2 (1)"]
+    assert f"  {PROJECT} — новая КБ2 (1)" in _reconcile(sessions, _case_feed(), pp.Mode.FULL, dry_run=True)
     _reconcile(sessions, _case_feed("v2"), pp.Mode.FULL, now=LATER)
     assert len(_events(sessions, pp.SKIPPED_EVENT)) == 2
 

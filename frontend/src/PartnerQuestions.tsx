@@ -46,11 +46,12 @@ function Names({ question }: { question: PartnerQuestion }) {
   if (question.kind === "new") return <><dt>У партнёра</dt><dd>{after || "без названия"} · {pieces(question.run.after)}</dd></>;
   if (question.kind === "dropped") return <><dt>Сейчас у нас</dt><dd>{before} · {pieces(question.run.before)}</dd><dt>У партнёра</dt><dd>этой КБ в списке больше нет</dd></>;
   const parts = difference(before ?? "", after);
+  const run = (value: string | null) => question.run.before === question.run.after ? pieces(value) : <mark>{pieces(value)}</mark>;
   const marked = (text: string) => <>{parts.start}{text && <mark>{text}</mark>}{parts.end}</>;
   return <>
-    <dt>Сейчас у нас</dt><dd>{before === after ? before : marked(parts.left)} · {pieces(question.run.before)}</dd>
+    <dt>Сейчас у нас</dt><dd>{before === after ? before : marked(parts.left)} · {run(question.run.before)}</dd>
     <dt>{question.partner_index && question.partner_index !== question.index ? `У партнёра (${question.partner_index})` : "У партнёра"}</dt>
-    <dd>{before === after ? after : marked(parts.right)} · {pieces(question.run.after)}{question.run.note && <span className="muted"> — {question.run.note}</span>}</dd>
+    <dd>{before === after ? after : marked(parts.right)} · {run(question.run.after)}{question.run.note && <span className="muted"> — {question.run.note}</span>}</dd>
   </>;
 }
 

@@ -144,3 +144,10 @@ it("names a new and a dropped КБ for what they are", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Сравнить и решить: КБ16" }));
   expect(screen.getByText("этой КБ в списке больше нет")).toBeInTheDocument();
 });
+
+it("marks a run that differs", async () => {
+  list = [question({ name: { before: "Сборка", after: "Сборка" }, run: { before: "60", after: "50", note: "" } })];
+  show();
+  const window_ = await openWindow();
+  expect([...window_.querySelectorAll("mark")].map((item) => item.textContent)).toEqual(["60 шт", "50 шт"]);
+});

@@ -436,7 +436,7 @@ def _summary(changes) -> str:
 
 
 def _held_text(held: Iterable[HeldKb]) -> str:
-    return ", ".join(f"{item.index} ({len(item.changes)})" for item in held)
+    return ", ".join(f"{'новая ' if item.kind == HELD_NEW else ''}{item.index} ({len(item.changes)})" for item in held)
 
 
 @dataclass(frozen=True)
@@ -481,7 +481,7 @@ def _ask(uow, project: PartnerProject, kitset: Kitset, now: datetime, held: tupl
          ) -> tuple[HeldKb, ...]:
     asked = sync_questions(uow, project, kitset, held, history, now)
     if asked:
-        _audit_held(uow, project, kitset.project, now, asked, history)
+        _audit_held(uow, project, kitset.project, now, asked, history, kitset)
     return asked
 
 
@@ -518,11 +518,11 @@ def _ask_again(uow, project: PartnerProject, kitset: Kitset, marks: Iterable[Que
 
 
 def _audit_held(uow, project: PartnerProject, ours: str, now: datetime, held: tuple[HeldKb, ...],
-                history: KbHistory) -> None:
+                history: KbHistory, kitset: Kitset | None = None) -> None:
     _audit(uow, SKIPPED_EVENT, ours, now, {
         "partner": project.number, "version": project.version, "flag": NOT_APPLIED,
         "kbs": _held_text(held), "changes": str(sum(len(item.changes) for item in held)),
-        "why": "; ".join(f"{item.index}: {why_held(item, history)}" for item in held)[:2000],
+        "why": "; ".join(f"{item.index}: {why_held(item, history, kitset)}" for item in held)[:2000],
         "summary": _summary(change for item in held for change in item.changes),
     })
 
