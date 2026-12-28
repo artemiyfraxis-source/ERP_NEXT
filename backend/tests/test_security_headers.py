@@ -66,7 +66,8 @@ def test_a_rejected_body_is_not_echoed_back():
 KEPT = "public, max-age=31536000, immutable"
 # names of one `vite build`: a hash may hold «-», and `legacy` is part of some names
 HASHED = ("MachinesPage-CCgy7UIT.js", "index-BqrWYMIQ.css", "connectorTopView-C90-WCS5.js", "legacy-fallback-SYsvF5s4.js",
-          "index-legacy-DhcPQNhC.js", "polyfills-legacy-CCSGu3Pw.js")
+          "index-legacy-DhcPQNhC.js", "polyfills-legacy-CCSGu3Pw.js",
+          "Metal049A-xqA-aq6I.jpg", "sto-frak-002-2026-C00p0gDU.pdf")
 # no hash in the name (the second half of a word is eight letters too), or bytes the build rewrites after the hash
 ASKED_EACH_TIME = ("legacy-fallback.js", "legacy-safari-nomodule.js", "connectorTopView.js", "plain.js", "index-l8dKtkMX.js",
                    "polyfills-EEHPv29v.js")
