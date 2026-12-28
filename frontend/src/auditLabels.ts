@@ -869,12 +869,12 @@ function quantityAnswer(value: unknown): string {
   return said === "подтверждено" ? `${shownRead}, подтверждено${taken}` : taken ? `${shownRead}, ${said}${taken}` : `${shownRead}, принято ${trimNumber(expected)}`;
 }
 
-/** О цвете провода спросили, и кладовщик подтвердил имя (`receipts_application`, 28.12.2026): вопрос, имя, строка УПД. */
+/** О цвете спросили (`wire: false` — не провод), и кладовщик подтвердил имя (`receipts_application`, 28.12.2026): вопрос, имя, строка УПД. */
 function wireColour(value: unknown): string {
   if (!value || typeof value !== "object" || Array.isArray(value)) return "";
-  const { question, name, document } = value as Record<string, unknown>;
+  const { question, name, document, wire } = value as Record<string, unknown>;
   const said = [question, name, document].map((item) => typeof item === "string" ? item.trim() : "");
-  return said[1] ? `цвет провода: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
+  return said[1] ? `${wire === false ? "цвет" : "цвет провода"}: спросили «${said[0]}», подтверждено «${said[1]}»${said[2] ? `, в УПД «${said[2]}»` : ""}` : "";
 }
 
 /** «changes» — JSON-строка (или объект) вида {поле: [было, стало]}: «площадка: ЦАР → ЖУК»; пустое — ничего. */

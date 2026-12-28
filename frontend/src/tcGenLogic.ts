@@ -8,6 +8,8 @@
  * `POST /api/techcards/projects/{id}/build` (etk_builder.py читает ровно эти ключи).
  */
 import { lookupCableRec } from "./cableMatch";
+import { COAX_SHIELD_CLAMP, COAX_SHIELD_OPTIONS, coaxShieldKind_, type CoaxShieldKind } from "./coaxShieldKind";
+import { opTypeName } from "./opTypeName";
 import { markKey } from "./wireMarks";
 import { hasMarkSerial } from "./markSerial";
 import { CORE_COLORS_FIELD, coreColorKnown, parseCoreList } from "./coreSchemes";
@@ -1020,36 +1022,7 @@ const COAX_PIN_CRIMP_CODE_ = "PRS_PIN_coax";
 /** Префикс opKey разделки конца FAKRA/HFM: она входит в блок своей стороны, а не в «Нарезанный кабель» (pf_split.py, routeCards.ts). */
 export const FAKRA_STRIP_KEY_ = "coaxSideStrip";
 const COLLET_RE_ = /цанг/i;
-/** Тип экрана разъёма на сборку: обжим втулки, пайка экрана, прижимной (зажим: оплётка отогнута на зажимное кольцо, гайка).
-    Накручивающийся, компрессионный, Push-On и «корпусом» владелец 26.10 свёл к прижимному — старые значения открываются как «прижим». */
-export const COAX_SHIELD_CLAMP = "прижим";
-export const COAX_SHIELD_OPTIONS: ReadonlyArray<readonly [string, string]> = [
-  ["обжим", "Обжим втулки"], ["пайка", "Пайка экрана"], ["прижим", "Прижимной (зажим)"],
-];
-export type CoaxShieldKind = "обжим" | "пайка" | "прижим" | "";
-/** «Тип экрана» БД.КОАКС любыми словами → обжим / пайка / прижим; не распознано (или пусто) — "" (тип не выбирается по базе). */
-export function coaxShieldKind_(text: string | undefined | null): CoaxShieldKind {
-  const t = String(text || "").toLowerCase();
-  if (/прижим|зажим|clamp|компресс|compress|накру[тч]|резьб|twist|самообжим|push-?on|корпус/.test(t)) return COAX_SHIELD_CLAMP;
-  if (/пайк|паян|solder/.test(t)) return "пайка";
-  if (/обжим|crimp/.test(t)) return "обжим";
-  return "";
-}
 
-/** Русское название операции генератора по её `type` (как `OPERATION_TYPE_NAMES` на сервере): когда в конфиге нет `label`. */
-const OP_TYPE_NAMES: Record<string, string> = {
-  cutWire: "Резка", cutWireStrip: "Резка с разделкой", cutWireCrimp: "Резка с обжимом", cutTut: "Резка ТУТ",
-  prsTerm: "Опрессовка терминалов", prsTermA: "Опрессовка терминалов (А)", prsTermB: "Опрессовка терминалов (В)",
-  insTerm: "Монтаж терминалов", insTermA: "Монтаж терминалов (А)", insTermB: "Монтаж терминалов (В)",
-  insHousing: "Монтаж в корпус", insTut: "Надеть ТУТ", heatTut: "Усадка ТУТ", insWrap: "Обмотка", insMark: "Маркировка",
-  tin: "Лужение", twist: "Свивка", splice: "Сращивание", seal: "Герметизация", solderConn: "Пайка разъёма",
-  stripCable: "Разделка кабеля", foldCore: "Загибка жил", endCap: "Установка заглушек", coaxCut: "Резка кабеля",
-  coaxCutTut: "Резка ТУТ", coaxStrip: "Разделка коаксиала", coaxShield: "Опрессовка втулки экрана",
-  coaxSolderShield: "Пайка экрана", coaxPin: "Пайка центрального контакта", coaxPinCrimp: "Опрессовка центрального контакта", coaxCapCrimp: "Монтаж крышки (обжим)",
-  coaxSupportCrimp: "Обжим опорной гильзы HFM", coaxConnColor: "Цветовая маркировка разъёмов", coaxCapScrew: "Монтаж крышки (винт)", coaxHousing: "Монтаж корпуса", coaxInsSleeve: "Монтаж втулки экрана",
-  coaxInsTut: "Монтаж ТУТ", coaxHeat: "Усадка ТУТ",
-};
-export const opTypeName = (type: string) => OP_TYPE_NAMES[type] || "Операция";
 
 const OP_CATEGORY_MAP: Record<string, string> = {
   cutWire: "Резка",
@@ -7601,3 +7574,5 @@ export function coaxDiaFromRecords(rows: Array<Record<string, string>>): CoaxCab
   });
   return { byCable };
 }
+
+export { COAX_SHIELD_CLAMP, COAX_SHIELD_OPTIONS, coaxShieldKind_, opTypeName, type CoaxShieldKind };

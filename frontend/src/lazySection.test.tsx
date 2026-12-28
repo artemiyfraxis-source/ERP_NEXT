@@ -33,7 +33,7 @@ describe("lazySection", () => {
     expect(screen.queryByText("Загрузка…")).toBeNull();
   });
 
-  it("a fetch ahead that failed is not remembered: opening the section asks again", async () => {
+  it("React does not remember a failed preload(): opening the section calls load() again (the browser does — see ahead())", async () => {
     const load = vi.fn<() => Promise<typeof chunk>>().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValue(chunk);
     const Section = lazySection(load, (module) => module.Page);
     await expect(Section.preload()).rejects.toThrow("Failed to fetch");

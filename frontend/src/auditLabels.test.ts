@@ -363,6 +363,8 @@ it("the storekeeper's answer about a doubtful УПД quantity is a phrase in bot
 it("a confirmed colour of a wire says the question, the name and the УПД line", () => {
   expect(auditDetails({ label_error: "", wire_colour: { question: "Цвет по УПД: чёрный, в наименовании — зелёный", name: "Провод зеленый", document: "Провод черный" } },
     "grn.receipt_accepted")).toBe("цвет провода: спросили «Цвет по УПД: чёрный, в наименовании — зелёный», подтверждено «Провод зеленый», в УПД «Провод черный»");
+  expect(auditDetails({ wire_colour: { question: "Цвет по УПД: белый, в наименовании — чёрный", name: "Трубка черная", document: "Трубка белая", wire: false } }, "grn.receipt_accepted"))
+    .toBe("цвет: спросили «Цвет по УПД: белый, в наименовании — чёрный», подтверждено «Трубка черная», в УПД «Трубка белая»");
 });
 
 it("names the customers directory events and their details in Russian", () => {

@@ -3,10 +3,9 @@ import { DataTable, SearchSeedContext, TableFrameContext, type DataColumn, type 
 import { hasAccess, urlParam } from "./navigation";
 import { EquipmentCards } from "./EquipmentCards";
 import { EquipmentForm } from "./EquipmentForm";
-import { ReferenceInstrumentRegistry } from "./ReferenceInstrumentRegistry";
+import { LazyPart, lazyPart } from "./lazySection";
 import { INV_KEY, applicatorTokens, groupModels } from "./equipmentModel";
 import { TechcardsPage } from "./TechcardsPage";
-import { ConnectorGallery } from "./ConnectorGallery";
 import { CableTable, kindSelect } from "./CableTables";
 import { ColumnViewsProvider } from "./ColumnViews";
 import { AddColumnButton, cellFailure, fieldCellEdit, filledIn, useColumnRemoval } from "./CustomColumn";
@@ -68,6 +67,10 @@ export { mapKey, repeatedMapKeys } from "./referenceMaps";
 const EMPTY_MAPS: ReferenceMaps = { suppliers: [], countries: [], gost_awg: [] };
 const GROUPS = REFERENCE_TAB_GROUPS;
 const CABLE_TABS: Record<CableTab, CableKind> = { cab_coax: "coax", cab_wire: "wire", cab_multi: "multi", cab_lan: "lan" };
+// Вкладки «Разъёмы» (галерея и сечения) и «Средства измерений» — тяжёлые и нужны не всем: качаются по щелчку.
+const ConnectorGallery = lazyPart(() => import("./ConnectorGallery"), (module) => module.ConnectorGallery);
+const ReferenceInstrumentRegistry = lazyPart(() => import("./ReferenceInstrumentRegistry"), (module) => module.ReferenceInstrumentRegistry);
+
 // Keys of the tabs these replaced (saved tab, `initialTab`): «Провода и кабели» → монтажные, «Коаксиальные кабели:
 // D1 · D2 · D3» → коаксиальные кабели; «Материалы» (15.10.2026) → «Оболочки», куда ушла бóльшая часть строк.
 // «Прочие кабели» закрыты 20.10.2026: сохранённая вкладка ведёт в многожильные.
@@ -795,8 +798,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     <div hidden={stockLog}>
 
     {tab === "templates" && <TechcardsPage principal={principal} view="templates" embedded onCount={setOpCount} />}
-    {tab === "connectors" && <ConnectorGallery canEdit={canRemove} />}
-    {tab === "ob_measuring" && <ReferenceInstrumentRegistry key={instrumentRevision} onCount={(count, quantity) => setInstrumentCount({ count, quantity })} />}
+    {tab === "connectors" && <LazyPart><ConnectorGallery canEdit={canRemove} /></LazyPart>}
+    {tab === "ob_measuring" && <LazyPart><ReferenceInstrumentRegistry key={instrumentRevision} onCount={(count, quantity) => setInstrumentCount({ count, quantity })} /></LazyPart>}
     {(tab === "cov" || tab === "heat_shrink") && <CoveringsTable key={tab} tab={tab} revision={coveringRevision} canEdit={canRemove}
       onCount={(value) => setCoveringCounts((current) => ({ ...current, [tab]: value }))}
       onChanged={() => { setCoveringCounts({}); loadBases(); void loadMaterialIndex(); }} />}
