@@ -26,7 +26,7 @@ import { PageWindow } from "./PageWindow";
 import { DowntimeReport } from "./DowntimeReport";
 import { ProductionNormFact } from "./ProductionNormFact";
 import { ShopWorkloadView, useWorkload } from "./ShopWorkload";
-import { PlanLoadSheet, withWritten, writtenKeys, type SheetMark } from "./PlanLoadSheet";
+import { PlanLoadSheet, readSavedColumns, withWritten, writtenKeys, type SheetMark } from "./PlanLoadSheet";
 import { addDays, shopToday } from "./serverTime";
 import { matchesWords } from "./DataTable";
 import { CALENDAR_STALE } from "./shopCalendar";
@@ -187,6 +187,8 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
   const shiftUnknown = calendar === "failed" ? <LoadFailure text={SHIFT_UNKNOWN} onRetry={loadCalendar} /> : null;
 
   useEffect(() => { void reload(); loadCalendar(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Свои колонки листа — вместе с планом, а не после него.
+  useEffect(() => { void readSavedColumns(principal.user.id); }, [principal.user.id]);
   // Задания и сотрудники нужны только «Загрузке»: читаются, когда её открыли, и заново при каждом возвращении на неё.
   useEffect(() => { if (tab === "load") loadPeople(); }, [tab]);
 
