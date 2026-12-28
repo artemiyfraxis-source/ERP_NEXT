@@ -3,7 +3,7 @@ of a database dump. Invented numbers and names, shaped like the case."""
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from datetime import datetime
 from decimal import Decimal
 import json
@@ -60,9 +60,10 @@ def on_disk(tmp_path):
     engine.dispose()
 
 
-def _damage(sessions, monkeypatch):
+def _damage(sessions, monkeypatch, prepare=lambda sessions: None):
     """The first contact and the next version as they went before the guard: no КБ is known to have a history."""
     _case(sessions)
+    prepare(sessions)
     before = _state(sessions)[0][PROJECT]
     with monkeypatch.context() as patched:
         patched.setattr(pp, "kb_history", lambda session, project, kitset=None: KbHistory({}))
@@ -92,7 +93,8 @@ def test_a_check_shows_every_kb_and_writes_nothing(sessions, monkeypatch):
     text = restore.format_result(result)
     assert _state(sessions) == state and not result.applied and _events(sessions, restore.EVENT) == []
     assert f"КБ2: «{_sb('205')}» → «{_sb('206')}», строк с количеством 1 → 2" in text
-    assert "    B1: 0 → 1\n    B2: 0 → 1\n    Z1: 1 → нет\n" in text
+    assert ("    B1: на 1 шт 0 → 1; на 1 шт у партнёра 0 → —\n    B2: на 1 шт 0 → 1; на 1 шт у партнёра 0 → —\n"
+            "    ПРОВЕРЬТЕ ГЛАЗАМИ — строка есть только с одной стороны:\n      Z1: на 1 шт 1 · Соед · Имя Z1 → нет\n") in text
     assert "КБ5: строк с количеством 0 → 2" in text
     assert "КБ2" in text and "ERP партнёра эту КБ больше не изменит: ЭТК выдана" in text
     assert text.count("ИСТОРИИ НЕТ") == 3
@@ -105,12 +107,14 @@ def test_apply_returns_the_kbs_and_nothing_else_and_is_journaled(sessions, monke
     result = _restore(sessions, before, apply=True, expected_version=3, reason="сверка по индексу")
     kitsets, links, _ = _state(sessions)
     ours = kitsets[PROJECT]
-    assert result.applied and result.reserve_error == "" and ours.version == 4 and ours.updated_by == BY.name
+    assert result.applied and result.reserve_errors == () and ours.version == 4 and ours.updated_by == BY.name
     for index in DAMAGED:
         assert (ours.assembly(index).name, _rows(ours, index)) == (before.assembly(index).name, _rows(before, index))
     assert ours.assembly("КБ1") == damaged.assembly("КБ1")
     assert ours.calc_source == before.calc_source  # the cut lengths of КБ that never read them are behind the calculation
     [event] = _events(sessions, restore.EVENT)
+    assert event["rows"]["КБ2"] == ["B1: на 1 шт 0 → 1; на 1 шт у партнёра 0 → —", "B2: на 1 шт 0 → 1; на 1 шт у партнёра 0 → —",
+                                     "Z1: на 1 шт 1 · Соед · Имя Z1 → нет"]
     assert event["kbs"] == "КБ2, КБ3, КБ4, КБ5" and event["reason"] == "сверка по индексу" and event["version"] == "3 → 4"
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         notes = [item.text for item in uow.plan_events.of_project(PROJECT) if item.field == restore.JOURNAL_FIELD]
@@ -125,7 +129,7 @@ def test_apply_returns_the_kbs_and_nothing_else_and_is_journaled(sessions, monke
 
     # A repeat has nothing to write.
     again = _restore(sessions, before, ["КБ2"], apply=True, expected_version=_state(sessions)[0][PROJECT].version, reason="ещё раз")
-    assert not again.applied and "уже как в снимке" in restore.format_result(again)
+    assert not again.changed and "уже как в снимке" in restore.format_result(again)
     assert len(_events(sessions, restore.EVENT)) == 1
 
 
@@ -139,7 +143,7 @@ def test_a_dump_taken_before_the_write_undoes_it(sessions, monkeypatch):
         (kb.name, _rows(damaged, kb.index)) for kb in damaged.assemblies]
 
 
-def test_kit_requests_are_shown_and_never_written_and_reserves_follow_the_card(sessions, monkeypatch):
+def test_kit_requests_are_shown_and_never_written_and_a_reserve_goes_only_with_consent(sessions, monkeypatch):
     before, _ = _damage(sessions, monkeypatch)
     stock = lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)  # noqa: E731
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:  # КБ2 was sent before the feed damaged it
@@ -156,12 +160,23 @@ def test_kit_requests_are_shown_and_never_written_and_reserves_follow_the_card(s
         requests, held = uow.fulfillment.for_project(PROJECT), uow.kit_reserves.for_project(PROJECT)
     assert [item.article for item in held if item.active] == ["B1"]
 
-    result = _restore(sessions, before, apply=True, expected_version=6, reason="сверка")
+    state = _state(sessions)
+    check = restore.format_result(_restore(sessions, before))
+    grn = next(item.grn for item in held if item.active)
+    assert f"    резерв B1 · {grn} · 60 → 0 — ВЕРНЁТСЯ НА СКЛАД" in check and "--release-reserves (на склад вернётся" in check
+    with pytest.raises(KitsetValidationError, match="--release-reserves") as refused:
+        _restore(sessions, before, apply=True, expected_version=6, reason="сверка")
+    assert f"КБ3: резерв B1 {grn}: 60 → 0; КБ3: ГРН {grn} уйдёт со строкой B1" in str(refused.value)
+    assert _state(sessions) == state
+    with stock() as uow:
+        assert uow.kit_reserves.for_project(PROJECT) == held  # neither the check nor the refusal touched it
+
+    result = _restore(sessions, before, apply=True, expected_version=6, reason="сверка", release_reserves=True)
     text = restore.format_result(result)
     number = requests[0].number
     assert f"заявка {number} · основная · Новая · строк 2, ждут 2 · расходится с составом, карточка предлагает пересчёт → " \
            "пересчёт не предлагается" in text
-    assert "резерв B1" in text and "резерв снимется" in text and "СНИМЕТСЯ" in text
+    assert f"B1: на 1 шт 1 · Соед · Имя B1 · ГРН {grn} СНИМЕТСЯ → нет" in text and result.reserve_errors == ()
     plans = {plan.index: plan.history for plan in result.plans}
     assert plans["КБ2"] == "есть заявка на комплектацию" and plans["КБ3"] == ""  # the released reserve keeps nothing
     with stock() as uow:
@@ -189,6 +204,120 @@ def test_what_people_added_since_stays_and_the_run_is_only_named(sessions, monke
     assert "ТИРАЖ не меняем: сейчас 70, в снимке 60" in restore.format_result(result)
 
 
+def _with_reserve(sessions):
+    _reserve(sessions, kb="КБ2")
+
+
+def _lot(sessions):
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        return next(item for item in uow.warehouse.list(limit=10) if item.article == "B1")
+
+
+def _take(sessions, quantity):
+    """Somebody else has taken this much of the lot meanwhile."""
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        lot = uow.warehouse.get(_lot(sessions).id)
+        uow.warehouse.add(lot.reserve(quantity))
+        uow.commit()
+
+
+@pytest.mark.parametrize("taken, words, reserved", [
+    (0, "Резерв ГРН взят снова: {grn} (60 шт).", 60),
+    (99960, "Резерв ГРН взят снова: {grn} (40 шт). Резерв взят не весь: «B1» — не хватает 20 шт.", 40),
+    (100000, "Резерв не взят: «B1» — в {grn} свободного нет.", 0),
+])
+def test_a_reserve_the_feed_gave_back_is_taken_again(sessions, monkeypatch, taken, words, reserved):
+    before, _ = _damage(sessions, monkeypatch, _with_reserve)
+    lot = _lot(sessions)
+    assert lot.reserved == 0  # released by the poll that emptied the row; the ГРН stayed in it
+    if taken:
+        _take(sessions, D(taken))
+    said = words.format(grn=lot.grn)
+    check = restore.format_result(_restore(sessions, before, ["КБ2"]))
+    assert f"    ГРН без резерва: {said}" in check and _lot(sessions).reserved == taken
+    result = _restore(sessions, before, ["КБ2"], apply=True, expected_version=4, reason="сверка")
+    assert result.retaken == {"КБ2": said} and "Резервы названных КБ сверены" in restore.format_result(result)
+    assert _lot(sessions).reserved == taken + reserved
+
+
+def test_a_reserve_that_would_shrink_is_refused_too_and_other_kbs_are_not_touched(sessions, monkeypatch):
+    before, _ = _damage(sessions, monkeypatch)
+    _reserve(sessions, kb="КБ3")  # B1 at 1 per piece; the file has it at a half in КБ3, and nothing to say of КБ4
+    _reserve(sessions, kb="КБ4")
+    kb3 = replace(before.assembly("КБ3"), components=(KitComponent("B1", "Соед", per_unit=D("0.5")),))
+    less = replace(before, assemblies=tuple(kb3 if item.index == "КБ3" else item for item in before.assemblies))
+    with pytest.raises(KitsetValidationError, match="резерв B1 .*: 60 → 30"):
+        _restore(sessions, less, ["КБ3"], apply=True, expected_version=5, reason="сверка")
+    _restore(sessions, less, ["КБ3"], apply=True, expected_version=5, reason="сверка", release_reserves=True)
+    with SqlAlchemyFulfillmentUnitOfWork(sessions) as uow:
+        assert sorted((item.item_index, item.quantity) for item in uow.kit_reserves.for_project(PROJECT) if item.active) == [
+            ("КБ3", 30), ("КБ4", 60)]
+
+
+def test_a_repeat_brings_the_reserves_in_line_after_they_failed(sessions, monkeypatch):
+    before, _ = _damage(sessions, monkeypatch, _with_reserve)
+    with monkeypatch.context() as broken:
+        real, calls = restore._settle, []
+
+        def second_fails(*args):
+            calls.append(1)
+            if len(calls) == 2:  # the first is the trial under the lock
+                raise RuntimeError("связь")
+            return real(*args)
+
+        broken.setattr(restore, "_settle", second_fails)
+        result = _restore(sessions, before, ["КБ2"], apply=True, expected_version=4, reason="сверка")
+    assert result.applied and result.reserve_errors == ("RuntimeError: связь",) and _lot(sessions).reserved == 0
+    assert "РЕЗЕРВЫ НЕ СВЕРЕНЫ: RuntimeError: связь. Повторите команду с --expected-version 5" in restore.format_result(result)
+    again = _restore(sessions, before, ["КБ2"], apply=True, expected_version=5, reason="сверка")
+    assert again.applied and not again.changed and again.reserve_errors == () and _lot(sessions).reserved == 60
+    assert _state(sessions)[0][PROJECT].version == 5 and len(_events(sessions, restore.EVENT)) == 1
+
+
+def _with_card(sessions, change):
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        card = uow.kitsets.get(PROJECT)
+        kb = card.assembly("КБ2")
+        uow.kitsets.save(replace(card, version=card.version + 1, assemblies=tuple(
+            change(kb) if item is kb else item for item in card.assemblies)))
+        uow.commit()
+
+
+def test_every_written_field_is_shown_and_a_persons_number_is_marked(sessions, monkeypatch):
+    assert set(restore._FIELD_WORDS) == {item.name for item in fields(KitComponent)} - {"article"}
+    before, _ = _damage(sessions, monkeypatch)
+
+    def edited(kb):
+        first, second, new = kb.components
+        return replace(kb, calc_ops=({"op": "резка"},), components=(
+            replace(first, scrap_pct=D(7), src_scrap=D(3), type="Провод", per_unit=D(2), src_per=D(0)),
+            replace(second, per_unit=D(0), src_per=D(4)), new, KitComponent("РУЧН", "Соед", per_unit=D(1), manual=True)))
+
+    _with_card(sessions, edited)
+    result = _restore(sessions, before, ["КБ2"], apply=True, expected_version=4, reason="сверка")
+    text = restore.format_result(result)
+    assert ("B1: тип Провод → Соед; на 1 шт 2 → 1 (ВПИСАНО ЧЕЛОВЕКОМ); % брака 7 → 0 (ВПИСАНО ЧЕЛОВЕКОМ); на 1 шт у партнёра 0 → —; "
+            "% брака у партнёра 3 → —") in text
+    assert "B2: на 1 шт 0 → 1 (ВПИСАНО ЧЕЛОВЕКОМ)" in text  # a zero is typed as well as any number
+    assert "НОМЕРА СТРОК СДВИНУТСЯ" in text and "РУЧН: kit-3 → kit-2" in text
+    assert _state(sessions)[0][PROJECT].assembly("КБ2").calc_ops == ({"op": "резка"},)  # read since: not written over
+
+
+def test_two_kbs_of_one_index_are_refused(sessions, monkeypatch):
+    before, _ = _damage(sessions, monkeypatch)
+    double = replace(before, assemblies=(*before.assemblies, before.assembly("КБ2")))
+    with pytest.raises(KitsetValidationError, match="Индекс КБ стоит дважды: КБ2"):
+        _restore(sessions, double, ["КБ2"])
+
+
+def test_the_partners_own_number_goes_to_the_exclusion_list(sessions, monkeypatch):
+    before, _ = _damage(sessions, monkeypatch)
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.partner_projects.put(replace(uow.partner_projects.by_our_key(PROJECT), partner_number="778К.2"))
+        uow.commit()
+    assert "внесите в PARTNER_PROJECTS_EXCLUDE его номер проекта: 778К.2" in restore.format_result(_restore(sessions, before))
+
+
 def test_refusals_write_nothing(sessions, monkeypatch):
     before, _ = _damage(sessions, monkeypatch)
     state = _state(sessions)
@@ -214,7 +343,9 @@ def test_a_file_that_is_no_whole_dump_is_refused(sessions):
         (kb.index, kb.name, kb.components, kb.calc_ops) for kb in card.assemblies]
     assert read.updated_at.isoformat() == "2026-12-11T23:49:20.427478+03:00"
     for broken, words in ((text.split("\n\\.")[0], "нет конца"), ("\n".join(text.split("\n")[4:]), "нет блока"),
-                          (text.replace(f"\t{card.version}\t", "\t", 1), "не то число столбцов"), (_dump(card, card), "не один раз")):
+                          (text.replace(f"\t{card.version}\t", "\t", 1), "не то число столбцов"), (_dump(card, card), "не один раз"),
+                          (text.replace('[{\"index', '[{\"inde', 1).replace('[{"index', '[{index', 1), "не читается"),
+                          ("COPY public.techcard_kitsets (project, version, updated_at, assemblies) FROM stdin;\n\\.", "нет столбцов")):
         with pytest.raises(Usage, match=words):
             restore.read_snapshot(broken, PROJECT)
     with pytest.raises(Usage, match="в снимке нет"):
@@ -237,9 +368,14 @@ def test_the_command_line_checks_then_writes(tmp_path, on_disk, monkeypatch, cap
     assert restore.main([*base, "--apply"]) == 2 and restore.main([*base[:-1], str(tmp_path / "нет")]) == 2
     assert restore.main([*base, "--apply", "--expected-version", "2", "--actor", "tech", "--reason", "сверка"]) == 1
     assert "ОТКАЗ" in capsys.readouterr().err and _state(sessions) == state
+    monkeypatch.setattr(restore, "MAX_DUMP_BYTES", 10)
+    assert restore.main(base) == 2 and "одной таблицы" in capsys.readouterr().err
+    monkeypatch.setattr(restore, "MAX_DUMP_BYTES", 10**9)
     assert restore.main([*base, "--apply", "--expected-version", "3", "--actor", "кто-то", "--reason", "сверка"]) == 2
     assert restore.main([*base, "--apply", "--expected-version", "3", "--actor", "tech", "--reason", "сверка"]) == 0
     assert "Записано: КБ — 2, карточка версии 4" in capsys.readouterr().out
+    monkeypatch.setattr(restore, "_settle", lambda *args: (("КБ2 · B1: партия занята",), {}))
+    assert restore.main([*base, "--apply", "--expected-version", "4", "--actor", "tech", "--reason", "сверка"]) == 3
     ours = _state(sessions)[0][PROJECT]
     assert ours.assembly("КБ2").name == _sb("206") and ours.assembly("КБ3").name == _sb("206") and ours.updated_by == "Технолог Т."
 

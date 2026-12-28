@@ -1,32 +1,38 @@
 """Return named КБ of one project to the name and composition of an earlier card — a repair command:
 
     python -m app.workflows.kitset_restore --project "777К.2" --kb КБ2 --kb КБ3 --snapshot FILE
-    … --apply --expected-version 8 --actor <e-mail | login | id> --reason "…"
+    … --apply --expected-version 8 --actor <e-mail | login | id> --reason "…" [--release-reserves]
 
-FILE is the text of `pg_dump --data-only -t techcard_kitsets` (a whole dump will do): the `COPY …techcard_kitsets (…)` block
-with its header. Without `--apply` the whole path runs and is rolled back: КБ by КБ it prints what is stored and what will
-be, the kit requests and the reserves of the КБ, and whether the partner's next version may change the КБ again.
+FILE is the text of `pg_dump --data-only -t techcard_kitsets` — of that ONE table: the `COPY …techcard_kitsets (…)` block with
+its header. Without `--apply` the whole path runs and is rolled back: КБ by КБ it prints every field that changes, the rows
+that appear or go, the kit requests and the reserves, and whether the partner's next version may change the КБ again.
 
-* The КБ gets the name, the rows and the calc sheet lines of the file. A row keeps the ГРН, the «Наименование» and the link
-  it has NOW (matched by the article, in order), and a row a technologist added since stays: the partner's feed never writes
-  over those. A quantity a person typed after the feed is named in the report and goes back to the file's.
+* The КБ gets the name and the rows of the file; its calc sheet lines only when the card has none. A row keeps the ГРН, the
+  «Наименование» and the link it has NOW (matched by the article, in order), and a row a technologist added since stays: the
+  partner's feed never writes over those. A number a person typed after the feed is named and goes back to the file's.
 * The run is not touched: it has a window of its own, with a reason and the kit request behind it. A difference is printed.
 * A partner project whose restored КБ never read its calc sheet lines gets the calculation link of the file back.
 * Kit requests are never written. The report says which of them differ from the composition before and after: those are the
   ones the project card offers to recount.
+* Reserves of the NAMED КБ only: the ones the card holds follow the restored rows, and a row with a ГРН but no reserve (the
+  feed's change gave it back) takes it again from what the lot has now (`kitset_reserve.retake_reserves`). What this does is
+  tried first, under the same lock and before the card is written; when a reserve would go or shrink, or a picked ГРН would
+  leave with its row, `--apply` refuses unless `--release-reserves` is given.
 * The bridge does not apply the partner version it has already applied: nothing comes back until the partner sends another one,
   and a КБ with a history is not touched even then (`kb_history`). A КБ without one is named here.
 
 One write transaction under the project lock: the card over `--expected-version`, one journal comment per КБ, one audit event
-`techcards.kitset_kb_from_snapshot`. Then the reserves of the project follow the stored card, as after any card change.
-To undo, run the command with a dump taken before it. Exit: 0 — done or checked, 1 — refused, nothing written, or written
-but a reserve did not follow, 2 — wrong arguments."""
+`techcards.kitset_kb_from_snapshot` with every changed row, before and after. The reserves follow in their own transactions;
+a repeat of the command brings them in line again even when the composition has nothing left to change.
+To undo, run the command with a dump taken before it: that returns names and rows — not the reserves released meanwhile and
+not the «partner:» link. Exit: 0 — done or checked, 1 — refused, nothing written, 2 — wrong arguments, 3 — the card is as asked,
+some reserve did not follow (repeat the command)."""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from decimal import Decimal
 import json
@@ -40,30 +46,30 @@ from uuid import UUID, uuid4
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.fulfillment.application import kit_requests_of
+from app.modules.fulfillment.application import active_kit_reserves
 from app.modules.fulfillment.domain import FulfillmentKind, FulfillmentStatus, item_index_key, kb_of
-from app.modules.fulfillment.infrastructure import (
-    SqlAlchemyFulfillmentRepository, SqlAlchemyFulfillmentUnitOfWork, SqlAlchemyKitReserveRepository,
-)
+from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository, SqlAlchemyFulfillmentUnitOfWork
 from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository
 from app.modules.production.plan import PLAN_KINDS, PlanEvent, normalize_project_number
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import KitsetRow, SqlAlchemyKitsetRepository
 from app.modules.techcards.kitsets import (
-    KitAssembly, KitComponent, Kitset, KitsetValidationError, KitsetVersionConflict, project_key,
+    KitAssembly, KitComponent, Kitset, KitsetValidationError, KitsetVersionConflict, index_key, project_key,
 )
 from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.workflows import kitset_reserve as reserve_flow
 from app.workflows.goods_item_correction_cli import Usage, person
-from app.workflows.kb_exclusion import _begin
-from app.workflows.kb_history import RESERVE, kb_history
+from app.workflows.kb_exclusion import _begin, _InTransaction
+from app.workflows.kb_history import RESERVE, KbHistory, kb_history
 
 EVENT = "techcards.kitset_kb_from_snapshot"
 JOURNAL_FIELD = "kb_from_snapshot"
 CHECKER = Actor(id=UUID(int=0), name="Проверка без записи", department="ERP")
 _COPY = re.compile(r"^COPY (?:\w+\.)?techcard_kitsets \(([^)]*)\) FROM stdin;$")
+_COLUMNS = {"project", "version", "customer", "calc_source", "assemblies", "created_at", "updated_at", "updated_by"}
+MAX_DUMP_BYTES = 200 * 1024 * 1024  # the whole table is a few MB; more is a dump of the whole database
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}
 
 
@@ -87,6 +93,8 @@ def read_snapshot(text: str, project: str) -> Kitset:
             header = _COPY.match(line)
             if header:
                 columns, blocks = [name.strip().strip('"') for name in header[1].split(",")], blocks + 1
+                if absent := sorted(_COLUMNS - set(columns)):
+                    raise Usage(f"В блоке techcard_kitsets нет столбцов: {', '.join(absent)} — нужна таблица целиком")
             continue
         if line == r"\.":
             columns = None
@@ -97,12 +105,15 @@ def read_snapshot(text: str, project: str) -> Kitset:
         row = dict(zip(columns, map(_cell, cells)))
         if project_key(row["project"]) != project_key(project):
             continue
-        found.append(SqlAlchemyKitsetRepository._domain(KitsetRow(
-            project=row["project"], customer=row["customer"] or "", calc_source=row["calc_source"] or "",
-            assemblies=json.loads(row["assemblies"] or "[]"), version=int(row["version"] or 0),
-            created_at=datetime.fromisoformat(row["created_at"]), updated_at=datetime.fromisoformat(row["updated_at"]),
-            updated_by=row["updated_by"] or "", folder_url=row.get("folder_url"),
-        )))
+        try:
+            found.append(SqlAlchemyKitsetRepository._domain(KitsetRow(
+                project=row["project"], customer=row["customer"] or "", calc_source=row["calc_source"] or "",
+                assemblies=json.loads(row["assemblies"] or "[]"), version=int(row["version"] or 0),
+                created_at=datetime.fromisoformat(row["created_at"]), updated_at=datetime.fromisoformat(row["updated_at"]),
+                updated_by=row["updated_by"] or "", folder_url=row.get("folder_url"),
+            )))
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError) as error:
+            raise Usage(f"Строка проекта «{project}» в снимке не читается ({type(error).__name__}) — файл изменён или обрезан") from None
     if not blocks:
         raise Usage("В файле нет блока «COPY … techcard_kitsets (…) FROM stdin;» — нужен текст pg_dump с этой таблицей")
     if columns is not None:
@@ -129,7 +140,11 @@ def restored_assembly(now: KitAssembly, then: KitAssembly) -> KitAssembly:
             row, lot=held.lot, name=held.name or row.name, link=held.link or row.link))
     listed = {row.article for row in then.components}
     rows += [row for row in now.components if row.manual and row.article not in listed]
-    return replace(now, name=then.name, components=tuple(rows), calc_ops=then.calc_ops)
+    return replace(now, name=then.name, components=tuple(rows), calc_ops=now.calc_ops or then.calc_ops)
+
+
+# (КБ, article, lot id, ГРН) → quantity: what the card holds on the warehouse for the named КБ.
+Held = dict[tuple[str, str, UUID, str], Decimal]
 
 
 @dataclass(frozen=True)
@@ -138,9 +153,10 @@ class KbPlan:
     before: KitAssembly
     after: KitAssembly
     run_then: Decimal
-    history: str  # why the partner cannot change the КБ any more; '' — nothing keeps it
+    history: str = ""  # why the partner cannot change the КБ any more; '' — nothing keeps it
     requests: tuple[str, ...] = ()
     reserves: tuple[str, ...] = ()
+    losses: tuple[str, ...] = ()  # a reserve or a picked ГРН the restore gives back to the warehouse
 
     @property
     def changed(self) -> bool:
@@ -154,9 +170,10 @@ class RestoreResult:
     snapshot: Kitset
     plans: list[KbPlan] = field(default_factory=list)
     calc_source: tuple[str, str] | None = None
-    partner: bool = False
-    applied: bool = False
-    reserve_error: str = ""
+    partner: str = ""  # the partner's number of the project; '' — the bridge does not lead it
+    applied: bool = False  # `--apply` went through: written, or there was nothing to write
+    retaken: dict[str, str] = field(default_factory=dict)  # КБ → what became of the reserves of its ГРН
+    reserve_errors: tuple[str, ...] = ()
 
     @property
     def changed(self) -> list[KbPlan]:
@@ -186,24 +203,50 @@ def _requests_of(before: Kitset, after: Kitset, requests: Iterable[Any], units) 
     return found
 
 
-def _reserves_of(after: Kitset, reserves: Iterable[Any], requests: Iterable[Any], units) -> dict[str, list[tuple[str, bool]]]:
-    """КБ → its active reserves and what the resync after the write does to each (`kitset_reserve._sync_rows`): words, and
-    whether the reserve stays."""
-    wants = reserve_flow.row_wants(after, units)
-    sent = kit_requests_of(requests, after.project)
-    found: dict[str, list[tuple[str, bool]]] = {}
-    for reserve in reserves:
-        if not reserve.active:
-            continue
-        want = wants.get(reserve_flow.row_key(reserve.item_index, reserve.article))
+def _held_in(uow, project: str, kbs: set[str]) -> Held:
+    found: Held = {}
+    for reserve in active_kit_reserves(uow, project):
         kb = item_index_key(reserve.item_index)
-        asks = ("КБ уже отправлена на комплектацию — резерв спецификации снимется" if kb in sent
-                else "строки с ГРН в составе не будет — резерв снимется" if want is None or want.lot is None
-                else f"состав попросит {_number(want.batch)} {want.unit}")
-        found.setdefault(kb, []).append((
-            f"{reserve.article} · {reserve.grn} · держит {_number(reserve.quantity)} {reserve.unit} · {asks}",
-            kb not in sent and want is not None and want.lot is not None and want.batch > 0))
+        if kb in kbs:
+            key = kb, reserve.article.strip(), reserve.lot_id, reserve.grn
+            found[key] = found.get(key, Decimal("0")) + reserve.quantity
     return found
+
+
+def _settle(kitset: Kitset, indexes: list[str], actor: Actor, now: datetime, fulfillment_uow: Callable[[], Any],
+            units) -> tuple[tuple[str, ...], dict[str, str]]:
+    """The reserves of the named КБ after the card: held ones follow their rows, a ГРН without a reserve takes it again.
+    → (what failed, КБ → what a person must know)."""
+    with fulfillment_uow() as uow:
+        keys = {(kb, article) for kb, article, _lot, _grn in _held_in(uow, kitset.project, {item_index_key(i) for i in indexes})}
+    errors = reserve_flow.sync_rows(kitset.project, kitset, keys, actor, now, fulfillment_uow, strict=False,
+                                    reference_units=units)
+    told = reserve_flow.retake_reserves(kitset, indexes, actor, now, fulfillment_uow, reference_units=units)
+    return tuple(errors), told
+
+
+def _tried(session, kitset: Kitset, indexes: list[str], actor: Actor, now: datetime, units,
+           ) -> tuple[Held, Held, tuple[str, ...], dict[str, str]]:
+    """`_settle` on the command's own session, then undone: the reserves as they are, as they would be, and its words. The
+    command holds the project lock, so nobody writes the project's reserves between this and the real run."""
+    kbs = {item_index_key(index) for index in indexes}
+
+    def fulfillment():
+        return _InTransaction(SqlAlchemyFulfillmentUnitOfWork(lambda: session))
+
+    def held() -> Held:
+        with fulfillment() as uow:
+            return _held_in(uow, kitset.project, kbs)
+
+    before = held()
+    trial = session.begin_nested()
+    try:
+        errors, told = _settle(kitset, indexes, actor, now, fulfillment, units)
+        session.flush()
+        after = held()
+    finally:
+        trial.rollback()
+    return before, after, errors, told
 
 
 # ── The command ──────────────────────────────────────────────────────────
@@ -212,7 +255,7 @@ def _reserves_of(after: Kitset, reserves: Iterable[Any], requests: Iterable[Any]
 def restore_kbs(
     snapshot: Kitset, indexes: Iterable[str], actor: Actor, now: datetime, techcards_uow: Callable[[], Any],
     fulfillment_uow: Callable[[], Any], *, reason: str = "", expected_version: int | None = None, apply: bool = False,
-    reference_units: dict[str, str] | None = None,
+    release_reserves: bool = False, reference_units: dict[str, str] | None = None,
 ) -> RestoreResult:
     """See the module doc. `apply` False — the same transaction, rolled back."""
     reason = re.sub(r"\s+", " ", reason).strip()
@@ -235,6 +278,10 @@ def restore_kbs(
                    if kitset.assembly(index) is None]
         if missing:
             raise KitsetValidationError(f"Нет КБ: {', '.join(missing)}. Ничего не записано.")
+        twice = [index for index in chosen for kitset in (current, snapshot)
+                 if sum(index_key(item.index) == index for item in kitset.assemblies) > 1]
+        if twice:
+            raise KitsetValidationError(f"Индекс КБ стоит дважды: {', '.join(dict.fromkeys(twice))} — какую возвращать, неясно.")
         after = {current.assembly(index).index: restored_assembly(current.assembly(index), snapshot.assembly(index))
                  for index in chosen}
         updated = replace(current, assemblies=tuple(after.get(item.index, item) for item in current.assemblies))
@@ -246,44 +293,73 @@ def restore_kbs(
         history = kb_history(uow.session, current.project, updated)
         kits = SqlAlchemyFulfillmentRepository(uow.session).for_project(current.project)
         requests = _requests_of(current, updated, kits, reference_units)
-        reserves = _reserves_of(updated, SqlAlchemyKitReserveRepository(uow.session).for_project(current.project), kits,
-                                reference_units)
+        held, settled, result.reserve_errors, result.retaken = _tried(
+            uow.session, updated, list(after), actor, now, reference_units)
         for index, assembly in after.items():
-            key = item_index_key(index)
-            held = reserves.get(key, ())
-            why = history.why(index)
-            if why == RESERVE and not any(stays for _, stays in held):
-                why = ""  # the restore itself gives the only thing that kept the КБ back to the warehouse
-            result.plans.append(KbPlan(
-                index, current.assembly(index), assembly, snapshot.assembly(index).run, why,
-                tuple(requests.get(key, ())), tuple(words for words, _ in held)))
+            result.plans.append(_plan(index, current.assembly(index), assembly, snapshot.assembly(index).run, history,
+                                      requests, held, settled))
         link = uow.partner_projects.by_our_key(project_key(current.project))
-        result.partner = link is not None and link.adopted_at is not None
+        result.partner = link.partner_number if link is not None and link.adopted_at is not None else ""
+        losses = [f"{plan.index}: {text}" for plan in result.plans for text in plan.losses]
+        if apply and losses and not release_reserves:
+            raise KitsetValidationError(
+                "Восстановление вернёт на склад то, что держат эти КБ: " + "; ".join(losses)
+                + ". Ничего не записано. Согласны — та же команда с --release-reserves.")
         if not result.changed:
-            return result
-        updated = replace(updated, version=current.version + 1, updated_at=now, updated_by=actor.name)
-        uow.kitsets.save(updated, expected_version=current.version)
-        taken = f"{snapshot.updated_at:%d.%m.%Y}"
-        events = SqlAlchemyPlanEventRepository(uow.session)
-        for plan in result.changed:
-            events.add(PlanEvent(
-                project=normalize_project_number(current.project), occurred_at=now, who=actor.name, kind=PLAN_KINDS["note"],
-                text=f"{plan.index}: название и состав возвращены к карточке от {taken} · причина: {reason}",
-                item_index=plan.index, field=JOURNAL_FIELD, reason=reason))
-        uow.audit.add(AuditEvent(
-            id=uuid4(), aggregate_id=actor.id, event_type=EVENT, actor=actor, occurred_at=now, details={
-                "project": current.project, "kbs": ", ".join(plan.index for plan in result.changed), "reason": reason,
-                "snapshot": f"версия {snapshot.version} от {taken}", "version": f"{current.version} → {updated.version}",
-                "summary": "; ".join(_change_words(plan) for plan in result.changed)[:2000],
-            }))
-        uow.session.flush()
-        if not apply:
-            return result  # leaving the unit of work rolls everything back
-        uow.commit()
-        result.applied = True
-    result.reserve_error = reserve_flow.resync_project(
-        result.project, actor, now, techcards_uow, fulfillment_uow, reference_units=reference_units)
+            result.applied = apply
+        else:
+            _write(uow, current, updated, result, reason, actor, now)
+            if apply:
+                uow.commit()
+                result.applied = True
+    # Here the card is committed, or it already was as asked: the same reserves again, now for good. A check — nothing more.
+    if apply:
+        try:
+            with techcards_uow() as uow:
+                stored = uow.kitsets.get(result.project)
+            result.reserve_errors, result.retaken = _settle(stored, list(after), actor, now, fulfillment_uow, reference_units)
+        except Exception as error:  # noqa: BLE001 — the card is written; the person repeats the command for the reserves
+            result.reserve_errors, result.retaken = (f"{type(error).__name__}: {error}",), {}
     return result
+
+
+def _plan(index: str, before: KitAssembly, after: KitAssembly, run_then: Decimal, history: KbHistory,
+          requests: dict[str, list[str]], held: Held, settled: Held) -> KbPlan:
+    kb = item_index_key(index)
+    mine = {key: (held.get(key, Decimal("0")), settled.get(key, Decimal("0"))) for key in (*held, *settled) if key[0] == kb}
+    reserves = [f"{article} · {grn} · {_number(was)} → {_number(will)}" + (" — ВЕРНЁТСЯ НА СКЛАД" if will < was else "")
+                for (_kb, article, _lot, grn), (was, will) in mine.items()]
+    losses = [f"резерв {article} {grn}: {_number(was)} → {_number(will)}"
+              for (_kb, article, _lot, grn), (was, will) in mine.items() if will < was]
+    losses += [f"ГРН {old.lot.grn} уйдёт со строкой {article}"
+               for (article, _), old, new in _pairs(before, after) if old is not None and new is None and old.lot is not None]
+    # A reserve keeps the КБ from the partner only if it is there after the restore.
+    why = [reason for reason in history.reasons(index) if reason != RESERVE]
+    if any(will > 0 for _was, will in mine.values()):
+        why.append(RESERVE)
+    return KbPlan(index, before, after, run_then, ", ".join(why), tuple(requests.get(kb, ())), tuple(reserves), tuple(losses))
+
+
+def _write(uow, current: Kitset, updated: Kitset, result: RestoreResult, reason: str, actor: Actor, now: datetime) -> None:
+    snapshot = result.snapshot
+    updated = replace(updated, version=current.version + 1, updated_at=now, updated_by=actor.name)
+    uow.kitsets.save(updated, expected_version=current.version)
+    taken = f"{snapshot.updated_at:%d.%m.%Y}"
+    events = SqlAlchemyPlanEventRepository(uow.session)
+    for plan in result.changed:
+        events.add(PlanEvent(
+            project=normalize_project_number(current.project), occurred_at=now, who=actor.name, kind=PLAN_KINDS["note"],
+            text=f"{plan.index}: название и состав возвращены к карточке от {taken} · причина: {reason}",
+            item_index=plan.index, field=JOURNAL_FIELD, reason=reason))
+    uow.audit.add(AuditEvent(
+        id=uuid4(), aggregate_id=actor.id, event_type=EVENT, actor=actor, occurred_at=now, details={
+            "project": current.project, "kbs": ", ".join(plan.index for plan in result.changed), "reason": reason,
+            "snapshot": f"версия {snapshot.version} от {taken}", "version": f"{current.version} → {updated.version}",
+            # The former composition, row by row: the card keeps only the new one.
+            "rows": {plan.index: [*_changes(plan), *_come_and_gone(plan)] for plan in result.changed},
+            "summary": "; ".join(_change_words(plan) for plan in result.changed)[:2000],
+        }))
+    uow.session.flush()
 
 
 # ── Report ───────────────────────────────────────────────────────────────
@@ -298,13 +374,24 @@ def _change_words(plan: KbPlan) -> str:
     return f"{plan.index}{name} строк с количеством {_live(plan.before)} → {_live(plan.after)}"
 
 
-def _row_words(row: KitComponent | None) -> str:
-    if row is None:
-        return "нет"
-    return " ".join(filter(None, (_number(row.per_unit), "давальческий" if row.tolling else "")))
+# Every field of a composition row in words: whatever the restore writes is said, a field added later too.
+_FIELD_WORDS = {
+    "type": "тип", "name": "наименование", "link": "ссылка", "per_unit": "на 1 шт", "scrap_pct": "% брака", "lot": "ГРН",
+    "manual": "строка технолога", "tolling": "давальческий", "supplier": "поставщик", "in_kp": "в КП",
+    "src_per": "на 1 шт у партнёра", "src_scrap": "% брака у партнёра", "drawing_name": "наименование по КД",
+}
 
 
-def _rows(plan: KbPlan) -> list[str]:
+def _value_words(value: object) -> str:
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, Decimal):
+        return _number(value)
+    return str(getattr(value, "grn", value) or "—")
+
+
+def _pairs(before: KitAssembly, after: KitAssembly):
+    """((article, its number among the rows of the article), the row now, the row after): both lists, in order."""
     def by_place(assembly: KitAssembly) -> dict[tuple[str, int], KitComponent]:
         seen: dict[str, int] = {}
         found = {}
@@ -313,45 +400,94 @@ def _rows(plan: KbPlan) -> list[str]:
             found[row.article, seen[row.article]] = row
         return found
 
-    before, after = by_place(plan.before), by_place(plan.after)
-    lines, same = [], 0
-    for key in dict.fromkeys((*after, *before)):
-        old, new = before.get(key), after.get(key)
-        if old is not None and new is not None and (old.per_unit, old.tolling) == (new.per_unit, new.tolling):
-            same += 1
+    old, new = by_place(before), by_place(after)
+    return [(key, old.get(key), new.get(key)) for key in dict.fromkeys((*new, *old))]
+
+
+def _typed(row: KitComponent, name: str) -> bool:
+    """The number differs from the partner's one stored with it: a person typed it, a 0 as well."""
+    source = {"per_unit": row.src_per, "scrap_pct": row.src_scrap}.get(name)
+    return source is not None and getattr(row, name) != source
+
+
+def _changes(plan: KbPlan) -> list[str]:
+    """Rows on both sides: every field that will be written over."""
+    lines = []
+    for (article, _), old, new in _pairs(plan.before, plan.after):
+        if old is None or new is None or old == new:
             continue
-        lot = old.lot if old is not None and old.lot is not None and new is None else None
-        typed = old is not None and old.src_per is not None and old.per_unit not in (old.src_per, Decimal("0"))
-        lines.append(f"    {key[0]}: {_row_words(old)} → {_row_words(new)}" + (f" — ГРН {lot.grn} СНИМЕТСЯ" if lot else "")
-                     + (" — ЧИСЛО ВПИСАНО ЧЕЛОВЕКОМ" if typed else ""))
-    return [*lines, *([f"    без изменений строк: {same}"] if same else [])]
+        lines.append(f"{article}: " + "; ".join(
+            f"{_FIELD_WORDS.get(item.name, item.name)} {_value_words(getattr(old, item.name))} → {_value_words(getattr(new, item.name))}"
+            + (" (ВПИСАНО ЧЕЛОВЕКОМ)" if _typed(old, item.name) else "")
+            for item in fields(KitComponent) if getattr(old, item.name) != getattr(new, item.name)))
+    return lines
+
+
+def _come_and_gone(plan: KbPlan) -> list[str]:
+    """Rows only one side has — the feed's, or added and removed by a technologist since the file."""
+    def said(row: KitComponent) -> str:
+        return " · ".join(filter(None, (
+            f"на 1 шт {_number(row.per_unit)}", row.type, row.name, "давальческий" if row.tolling else "",
+            "строка технолога" if row.manual else "", f"ГРН {row.lot.grn} СНИМЕТСЯ" if row.lot is not None else "")))
+
+    lines = []
+    for (article, _), old, new in _pairs(plan.before, plan.after):
+        if new is None:
+            lines.append(f"{article}: {said(old)} → нет")
+        elif old is None:
+            lines.append(f"{article}: нет → {said(new).replace(' СНИМЕТСЯ', '')}")
+    return lines
+
+
+def _shifted(plan: KbPlan) -> list[str]:
+    """Rows whose place changes: the generator keeps them by it (`kit-N`), a saved form would point at another row."""
+    places = [{id(row): place for place, row in enumerate(item.components)} for item in (plan.before, plan.after)]
+    return [f"{article}: kit-{places[0][id(old)]} → kit-{places[1][id(new)]}"
+            for (article, _), old, new in _pairs(plan.before, plan.after)
+            if old is not None and new is not None and places[0][id(old)] != places[1][id(new)]]
 
 
 def format_result(result: RestoreResult) -> str:
-    out = [f"Проект {result.project}, карточка сейчас версии {result.version}; снимок — версия {result.snapshot.version}, "
+    out = [f"Проект {result.project}, карточка до команды версии {result.version}; снимок — версия {result.snapshot.version}, "
            f"сохранена {result.snapshot.updated_at:%d.%m.%Y %H:%M} ({result.snapshot.updated_by})"]
-    if result.calc_source:
-        out.append("Ссылка на расчёт возвращается: у КБ не прочитаны строки листа расчёта (длины резки)")
+    if result.calc_source and result.changed:
+        out.append(f"Ссылка на расчёт: {result.calc_source[0]} → {result.calc_source[1]} (у КБ не прочитаны длины резки)")
     for plan in result.plans:
         out.append(f"{plan.index}: " + (_change_words(plan)[len(plan.index):].strip() if plan.changed else "уже как в снимке"))
-        if plan.changed:
-            out += _rows(plan)
+        out += [f"    {text}" for text in _changes(plan)]
+        same = sum(old == new for _, old, new in _pairs(plan.before, plan.after))
+        if plan.changed and same:
+            out.append(f"    без изменений строк: {same}")
+        if (plan.before.calc_ops or ()) != (plan.after.calc_ops or ()):
+            out.append(f"    строки листа расчёта: {len(plan.before.calc_ops or ())} → {len(plan.after.calc_ops or ())}")
+        if look := _come_and_gone(plan):
+            out += ["    ПРОВЕРЬТЕ ГЛАЗАМИ — строка есть только с одной стороны:", *(f"      {text}" for text in look)]
+        if moved := _shifted(plan):
+            out += ["    НОМЕРА СТРОК СДВИНУТСЯ — сохранённая форма генератора укажет на другую строку:",
+                    *(f"      {text}" for text in moved)]
         if plan.before.run != plan.run_then:
             out.append(f"    ТИРАЖ не меняем: сейчас {_number(plan.before.run)}, в снимке {_number(plan.run_then)} — окно «Изменить тираж»")
         out += [f"    заявка {text}" for text in plan.requests] or ["    заявок на комплектацию нет"]
         out += [f"    резерв {text}" for text in plan.reserves] or ["    резервов нет"]
+        if plan.index in result.retaken:
+            out.append(f"    ГРН без резерва: {result.retaken[plan.index]}")
         if plan.history:
             out.append(f"    ERP партнёра эту КБ больше не изменит: {plan.history}")
         elif result.partner:
-            out.append("    ИСТОРИИ НЕТ: следующая версия партнёра изменит КБ снова — внесите проект в PARTNER_PROJECTS_EXCLUDE")
-    if not result.changed:
-        out.append("Менять нечего — ничего не записано.")
-    elif result.applied:
-        out.append(f"Записано: КБ — {len(result.changed)}, карточка версии {result.version + 1}. Заявки не менялись.")
-        out.append(f"РЕЗЕРВЫ НЕ ПЕРЕСЧИТАНЫ: {result.reserve_error}" if result.reserve_error else "Резервы сверены с карточкой.")
+            out.append("    ИСТОРИИ НЕТ: следующая версия партнёра изменит КБ снова — внесите в PARTNER_PROJECTS_EXCLUDE его номер "
+                       f"проекта: {result.partner}")
+    again = f"--expected-version {result.version + bool(result.changed)}"
+    losses = any(plan.losses for plan in result.plans)
+    if result.applied:
+        out.append(f"Записано: КБ — {len(result.changed)}, карточка версии {result.version + 1}. Заявки не менялись." if result.changed
+                   else "Состав менять нечего — карточка не тронута.")
+        out.append(f"РЕЗЕРВЫ НЕ СВЕРЕНЫ: {'; '.join(result.reserve_errors)}. Повторите команду с {again}." if result.reserve_errors
+                   else "Резервы названных КБ сверены с составом.")
     else:
+        if result.reserve_errors:
+            out.append(f"РЕЗЕРВЫ НЕ СОЙДУТСЯ: {'; '.join(result.reserve_errors)}")
         out.append(f"Проверка: ничего не записано. Записать — та же команда с --apply --expected-version {result.version} "
-                   "--actor <логин> --reason \"…\"")
+                   "--actor <логин> --reason \"…\"" + (" --release-reserves (на склад вернётся названное выше)" if losses else ""))
     return "\n".join(out)
 
 
@@ -366,6 +502,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expected-version", type=int, help="версия карточки, которую показала проверка")
     parser.add_argument("--actor", help="кто запускает: e-mail, логин или id — это имя пойдёт в журнал")
     parser.add_argument("--reason", default="", help="причина — в журнал проекта")
+    parser.add_argument("--release-reserves", action="store_true",
+                        help="согласие вернуть на склад резервы и ГРН, которым в прежнем составе нет места")
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -383,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
     from app.workflows.project_kitset import material_units, reference_records
 
     try:
+        if args.snapshot.stat().st_size > MAX_DUMP_BYTES:
+            raise Usage(f"Файл больше {MAX_DUMP_BYTES // 2**20} МБ — дайте выгрузку одной таблицы: pg_dump --data-only -t techcard_kitsets")
         snapshot = read_snapshot(args.snapshot.read_text(encoding="utf-8"), args.project)
     except (OSError, UnicodeDecodeError, Usage) as error:
         print(error, file=sys.stderr)
@@ -397,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         result = restore_kbs(
             snapshot, args.kb, actor, shop_now(), lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
             lambda: SqlAlchemyFulfillmentUnitOfWork(sessions), reason=args.reason, expected_version=args.expected_version,
-            apply=args.apply,
+            apply=args.apply, release_reserves=args.release_reserves,
             reference_units=material_units(reference_records(lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions))))
     except Usage as error:
         print(error, file=sys.stderr)
@@ -408,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         engine.dispose()
     print(format_result(result))
-    return 1 if result.reserve_error else 0
+    return 3 if result.applied and result.reserve_errors else 0
 
 
 if __name__ == "__main__":
