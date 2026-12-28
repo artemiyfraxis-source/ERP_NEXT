@@ -216,6 +216,7 @@ it("maps English enum values to Russian and hides hashes", () => {
   expect(auditDetails({ quality_state: "RELEASED", status: "created", match_kind: "manual", via: "project", source: "delivery" }))
     .toBe("качество: допущено · статус: создан · как найдено: вручную · через: проект · источник: поставка");
   expect(auditDetails({ match_kind: "fuzzy-name" })).toBe("как найдено: по сходству: наименование");
+  expect(auditDetails({ match_kind: "fuzzy-other_colour" })).toBe("как найдено: по сходству: другой цвет");
   expect(auditDetails({ version: "856872c13cf5…", file_name: "акт.pdf" })).toBe("файл: акт.pdf");
 });
 
