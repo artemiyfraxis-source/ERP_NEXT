@@ -291,12 +291,16 @@ export function etkStationTime(operation: Row, { exact = false }: { exact?: bool
 export function equipmentLine(operation: Row): Array<{ name: string; inventory: string; gap?: boolean }> {
   const tooling = list(obj(operation.card).tooling).filter((tool) => str(tool.section).trim() === "Оборудование" && str(tool.name).trim());
   const items: Array<{ name: string; inventory: string; gap?: boolean }> = tooling.map((tool) => ({ name: str(tool.name).trim().replace(/\s*\|\s*/g, " — "), inventory: str(tool.inventory_number).trim() }));
+  return [...items, ...applicatorLines(operation)];
+}
+
+/** Аппликаторы операции из её полей обжима: «аппликатор A14»; обжим есть, а аппликатора в карте нет — `gap`. */
+export function applicatorLines(operation: Row): Array<{ name: string; inventory: string; gap?: boolean }> {
   const fields = obj(operation.fields), entries = etkCrimpEnds(fields);
   const raw = [...entries.map((entry) => entry.applicator ?? ""), ...("applicator" in fields ? [str(fields.applicator)] : [])];
   const known = [...new Set(raw.map((value) => crimpText(value)).filter((value) => value && !value.includes(ETK_NOT_SET)))];
-  known.forEach((name) => items.push({ name: `аппликатор ${name}`, inventory: "" }));
-  if (!known.length && (entries.length || "applicator" in fields)) items.push({ name: "аппликатор", inventory: "", gap: true });
-  return items;
+  if (!known.length && (entries.length || "applicator" in fields)) return [{ name: "аппликатор", inventory: "", gap: true }];
+  return known.map((name) => ({ name: `аппликатор ${name}`, inventory: "" }));
 }
 
 /** «Взять: …» — что на входе одной строкой; длиннее `limit` знаков — только число позиций (таблица — в «Входе»). Печать листа
