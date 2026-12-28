@@ -28,11 +28,14 @@ from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWo
 from app.modules.production.domain import MARKS_ISSUED_EVENT, FinishBasis, ProductionOperation, ProductionStatus, ProductionTask
 from app.modules.production.infrastructure import ProductionTaskDeliveryRow, SqlAlchemyProductionUnitOfWork
 from app.modules.production.plan import KIT_STAGES, PLAN_KINDS, KbProgress, PlanEvent
+from app.modules.requests.application import CreateRequestsCommand, create_requests
+from app.modules.requests.domain import DEFAULT_CATEGORY, DELIVERY_POINTS, RequestDraft, RequestStatus
+from app.modules.requests.infrastructure import RequestRow, SqlAlchemyUnitOfWork as SqlAlchemyRequestsUnitOfWork
 from app.modules.shipping.domain import FinishedGood
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot
-from app.modules.techcards.partner_feed import parse_feed, write_from_partner
+from app.modules.techcards.partner_feed import MOVED, accepted_assembly, pair_assemblies, parse_feed, write_from_partner
 from app.modules.warehouse.domain import StockLot
 from app.shared.events import AuditEvent
 from app.shared.persistence import create_schema
@@ -80,7 +83,7 @@ def _raw_feed(rnd, ours, number=PROJECT, version="v1"):
         _row(row.article, str(row.per_unit), type_=row.type, tolling=row.tolling) for row in item.components]}
         for item in ours.assemblies]
     for _ in range(rnd.randint(1, 5)):
-        kind = rnd.choice(["reorder", "remove", "rename", "insert", "rows", "run", "tolling"])
+        kind = rnd.choice(["reorder", "remove", "rename", "insert", "rows", "run", "tolling", "scrap"])
         kb = rnd.choice(kbs) if kbs else None
         if kind == "insert":
             kbs.insert(rnd.randint(0, len(kbs)), {"name": f"Сборка Н.{rnd.randint(1, 9)}", "run": 5,
@@ -97,6 +100,9 @@ def _raw_feed(rnd, ours, number=PROJECT, version="v1"):
             kb["components"] = [*kb["components"][1:], _row(f"X{rnd.randint(1, 3)}", rnd.choice(["1", "3"]))]
         elif kind == "run":
             kb["run"] = rnd.choice([0, 7])
+        elif kind == "scrap":
+            for row in kb["components"]:
+                row["scrap"] = 3
         else:
             for row in kb["components"]:
                 row["tolling"] = not row.get("tolling")
@@ -107,35 +113,95 @@ def _random_feed(rnd, ours):
     return parse_feed({"generated_at": "2026-12-04T09:00:00", "projects": [_raw_feed(rnd, ours)]}).projects[0]
 
 
+def _renumbered(ours, partner):
+    """His list under our indexes, as `pair_assemblies` reads it, and the КБ of his that find no place of their own."""
+    pairs = pair_assemblies(ours.assemblies, partner.assemblies)
+    mine = {place: ours.assemblies[number].index for number, place in pairs.items()}
+    taken = {item.index for item in ours.assemblies}
+    homeless = {item.index for place, item in enumerate(partner.assemblies) if place not in mine and item.index in taken}
+    return replace(partner, assemblies=tuple(
+        replace(item, index=mine.get(place, item.index)) for place, item in enumerate(partner.assemblies)
+        if place in mine or item.index not in taken)), homeless
+
+
 @pytest.mark.parametrize("first_contact", [True, False])
 def test_whatever_the_partner_sends_a_kb_with_a_history_stays_as_it_is_and_the_others_change_as_before(first_contact):
-    skipped_seen = 0
+    held_seen = homeless_seen = moved = 0
     for seed in range(600):
         rnd = random.Random(seed)
         ours = _random_kitset(rnd)
         partner = _random_feed(rnd, ours)
         worked = {item.index for item in ours.assemblies if rnd.random() < 0.5}
-        plain = as_main.write_from_partner(partner, ours, who="П", now=NOW, first_contact=first_contact)
+        his, homeless = _renumbered(ours, partner)
+        plain = as_main.write_from_partner(his, ours, who="П", now=NOW, first_contact=first_contact)
         same = write_from_partner(partner, ours, who="П", now=NOW, first_contact=first_contact)
-        assert same.kitset == plain.kitset and not same.skipped  # no history — the merge main had, changes and all
-        assert [vars(item) for item in same.changes] == [vars(item) for item in plain.changes]
+        # No history — the merge main had, over his list read under our numbers, changes and all.
+        assert same.kitset == plain.kitset and {(item.kind, item.index) for item in same.held} == {("new", i) for i in homeless}
+        assert [vars(item) for item in same.changes if item.kind != MOVED] == [vars(item) for item in plain.changes], seed
         merge = write_from_partner(partner, ours, who="П", now=NOW, first_contact=first_contact,
                                    protected=worked.__contains__)
         assert [item.index for item in merge.kitset.assemblies] == [item.index for item in plain.kitset.assemblies]
-        skipped = {item.index for item in merge.skipped}
-        assert skipped <= worked
+        held = {item.index for item in merge.held if item.kind != "new"}
+        assert held <= worked and {item.index for item in merge.held if item.kind == "new"} == homeless
         for before in ours.assemblies:
             after, unguarded = merge.kitset.assembly(before.index), plain.kitset.assembly(before.index)
             if before.index not in worked:
                 assert after == unguarded, seed
                 continue
-            assert after == before, seed  # the name, every row, quantity, customer-material flag and the run
-            # Nothing is dropped in silence: what the merge would have changed is named.
+            assert after == before, seed  # the whole КБ: nothing of the feed is noted in it
+            # Nothing is dropped in silence: what the merge would have changed is held.
             if _identity(unguarded) != _identity(before):
-                assert before.index in skipped, seed
+                assert before.index in held, seed
         assert not {change.index for change in merge.changes} & worked  # and is not told as applied
-        skipped_seen += len(skipped)
-    assert skipped_seen > 300
+        # There is a question exactly while accepting would change something: accepted, he has nothing left to ask.
+        accepted = replace(ours, assemblies=tuple(
+            accepted_assembly(item, next(held.partner for held in merge.held if held.index == item.index and held.kind != "new"),
+                              index=item.index) if item.index in held else item for item in ours.assemblies))
+        again = write_from_partner(partner, accepted, who="П", now=NOW, first_contact=first_contact, protected=worked.__contains__)
+        renamed = {item.index for item in accepted.assemblies} if pair_assemblies(accepted.assemblies, partner.assemblies) != (
+            pair_assemblies(ours.assemblies, partner.assemblies)) else set()  # his name may make it another КБ of the list
+        assert renamed or not [item for item in again.held if item.kind != "new"], seed
+        held_seen, homeless_seen = held_seen + len(held), homeless_seen + len(homeless)
+        moved += sum(item.kind == MOVED for item in same.changes)
+    assert held_seen > 200 and homeless_seen > 50 and moved > 200
+
+
+def test_a_list_in_another_order_is_the_same_list():
+    for seed in range(200):
+        rnd = random.Random(seed)
+        ours = replace(_random_kitset(rnd), calc_source=f"partner:{PROJECT}")
+        kbs = list(_raw_feed(random.Random(0), ours)["assemblies"])
+        plain = [{"name": item.name, "run": int(item.run), "components": [
+            _row(row.article, str(row.per_unit), type_=row.type, tolling=row.tolling) for row in item.components]}
+            for item in ours.assemblies]
+        rnd.shuffle(plain)
+        feed = {"generated_at": "2026-12-04T09:00:00", "projects": [_project(PROJECT, "v1", [
+            {**kb, "index": f"КБ{place}"} for place, kb in enumerate(plain, start=1)])]}
+        merge = write_from_partner(parse_feed(feed).projects[0], ours, who="П", now=NOW, protected=lambda index: True)
+        assert merge.held == () and merge.kitset.assemblies == ours.assemblies, (seed, len(kbs))
+
+
+@pytest.mark.parametrize("ours, theirs, pairs", [
+    # his list has one КБ more in front: every КБ of ours is found under its new number
+    ([("КБ1", "АБВГ.001.02.00000.206.00"), ("КБ2", "АБВГ.001.02.00000.207.00")],
+     [("КБ1", "АБВГ.001.02.00000.205.00"), ("КБ2", "АБВГ.001.02.00000.206.00"), ("КБ3", "АБВГ.001.02.00000.207.00")], {0: 1, 1: 2}),
+    # the designation decides, not the words around it; the execution belongs to it
+    ([("КБ1", "Жгут НСАМ.685621.028")], [("КБ1", "Кабель НСАМ.685621.028-01"), ("КБ2", "Кабель НСАМ.685621.028")], {0: 1}),
+    # no designation: the whole name, spaces and case aside
+    ([("КБ1", "Кабель  кулера"), ("КБ2", "Шлейф Т01")], [("КБ1", "шлейф т01"), ("КБ2", "Кабель кулера")], {0: 1, 1: 0}),
+    # a name that stands twice tells nothing: the index
+    ([("КБ1", "Кабельная сборка"), ("КБ2", "Кабельная сборка")], [("КБ1", "Кабельная сборка"), ("КБ2", "Кабельная сборка")], {0: 0, 1: 1}),
+    ([("КБ1", "А"), ("КБ2", "Б"), ("КБ3", "Б")], [("КБ1", "Б"), ("КБ2", "В")], {0: 0, 1: 1}),
+    # neither side knows the other's designation: a renamed КБ, the index
+    ([("КБ1", "АБВГ.001.02.00000.206.00")], [("КБ1", "АБВГ.001.02.00000.999.00")], {0: 0}),
+    # an index typed with Latin letters, in either list
+    ([("КБ5", "")], [("KБ5", "Новое имя")], {0: 0}), ([("KБ5", "")], [("КБ5", "Новое имя")], {0: 0}),
+    ([("КБ1", "А")], [], {}), ([], [("КБ1", "А")], {}),
+])
+def test_a_kb_is_paired_by_what_it_is_and_only_then_by_its_index(ours, theirs, pairs):
+    project = parse_feed({"generated_at": None, "projects": [_project(PROJECT, "v1", [
+        {"index": index, "name": name, "run": 1, "components": []} for index, name in theirs])]}).projects[0]
+    assert pair_assemblies([KitAssembly(index, name, D(1)) for index, name in ours], project.assemblies) == pairs
 
 
 # ── the case: the partner numbers the same КБ otherwise ──
@@ -148,6 +214,10 @@ def _sb(number):
 OURS = {"КБ1": ("201", "A1", "A2"), "КБ2": ("206", "B1", "B2"), "КБ3": ("207", "C1"), "КБ4": ("208", "D1", "D2"),
         "КБ5": ("501", "E1", "E2")}
 THEIRS = {"КБ1": ("201", "A1", "A2"), "КБ2": ("205", "Z1"), "КБ3": ("206", "B1", "B2"), "КБ4": ("207", "C1")}
+
+
+# The same list with КБ2 replaced by another КБ and КБ3 rebuilt: no designation of ours stands elsewhere.
+CHANGED = {**OURS, "КБ2": ("205", "Z1"), "КБ3": ("207", "C9")}
 
 
 def _case(sessions, **assemblies):
@@ -164,25 +234,25 @@ def _case_feed(version="v1", theirs=THEIRS):
         for index, (number, *arts) in theirs.items()])]}
 
 
-def test_the_first_merge_over_a_calc_project_in_work_changes_nothing_and_says_so(sessions):
+def test_the_first_merge_over_a_calc_project_in_work_changes_nothing_and_asks_what_it_must(sessions):
     _case(sessions)
     for index in OURS:
         _issue(sessions, PROJECT, index)
     before = _state(sessions)[0][PROJECT]
 
+    # His 206 and 207 are our КБ2 and КБ3 whatever their numbers: nothing to ask. His 205 is a КБ we do not have.
     text = _reconcile(sessions, _case_feed(), pp.Mode.FULL)
     kitsets, links, _ = _state(sessions)
     assert kitsets[PROJECT] == before  # not even a version
     assert _events(sessions) == [] and links[PROJECT].adopted_at == NOW
     [event] = _events(sessions, pp.SKIPPED_EVENT)
-    assert event["kbs"] == "КБ2 (4), КБ3 (4), КБ4 (4)"
-    assert "«Кабельная сборка АБВГ.001.02.00000.206.00» → «Кабельная сборка АБВГ.001.02.00000.205.00»" in event["summary"]
-    assert f"Не применено: КБ с историей: {PROJECT} — КБ2 (4), КБ3 (4), КБ4 (4)" in text
+    assert event["kbs"] == "новая КБ2 (1)" and _sb("205") in event["summary"] and event["why"] == "КБ2: под этим индексом у нас другая КБ"
+    assert f"Не применено: КБ с историей: {PROJECT} — новая КБ2 (1)" in text
 
-    # КБ5 is only ours: kept on the first contact, and emptied by the next version before 28.12.2026.
-    _reconcile(sessions, _case_feed("v2", {key: THEIRS[key] for key in ("КБ1", "КБ2")}), pp.Mode.FULL, now=LATER)
+    # The next poll of the same version asks about 208 and 501: he does not have them, and used to empty them here.
+    _reconcile(sessions, _case_feed(), pp.Mode.FULL, now=LATER)
     assert _state(sessions)[0][PROJECT] == before
-    assert _events(sessions, pp.SKIPPED_EVENT)[-1]["kbs"] == "КБ2 (4), КБ3 (2), КБ4 (3), КБ5 (3)"
+    assert _events(sessions, pp.SKIPPED_EVENT)[-1]["kbs"] == "КБ4 (3), КБ5 (3)"
 
 
 def test_a_feed_that_agrees_with_our_kbs_skips_nothing(sessions):
@@ -278,6 +348,20 @@ def _takes_a_lot(rows, place):
     return place == first and rows[place].per_unit > 0 and not rows[place].tolling
 
 
+def _ordered(sessions, article="B2", cancel=False):
+    """«Заказать недостающее»: the purchase names the project and the article, not a КБ."""
+    [request] = create_requests(CreateRequestsCommand(
+        creation_key="p", actor=BY, now=NOW, designation_base=PROJECT, to_procurement=True, drafts=(RequestDraft(
+            purpose="Обеспечение производства", delivery_point=DELIVERY_POINTS[0], name="Разъём", item_type="Соед", quantity=D(60),
+            unit="шт", quality_document="Нет", procurement_deadline=date(2027, 1, 30), planned_date=date(2027, 1, 30),
+            project_reference=PROJECT, category=DEFAULT_CATEGORY, design_article=article, comment=""),),
+    ), SqlAlchemyRequestsUnitOfWork(sessions))
+    if cancel:
+        with sessions() as session:
+            session.execute(update(RequestRow).where(RequestRow.id == request.id).values(status=RequestStatus.CANCELLED.value))
+            session.commit()
+
+
 def _good(sessions, project=PROJECT, kb="КБ2", **moved):
     good = FinishedGood.create(project=project, item_index=kb, customer="АО", article=project + kb, name="Жгут", ordered=D(60),
                                unit="шт")
@@ -310,6 +394,8 @@ def _stage(sessions, *values, project=PROJECT, kb="КБ2", progress=None):
     (_kit, "есть заявка на комплектацию"),
     (_reserve, "в составе выбран ГРН, есть резерв склада"),
     (lambda s: _lot(s), "в составе выбран ГРН"),
+    (_ordered, "материал заказан"),
+    (lambda s: _stage(s, "В работе", kb="KБ2"), "этап отмечен вручную"),
     (lambda s: _good(s, accepted=D(1)), "есть движение готовой продукции"),
     (lambda s: _good(s, accepted=D(2), shipped=D(2), sent=D(2)), "есть движение готовой продукции"),
     *((lambda s, stage=stage: _stage(s, stage), "этап отмечен вручную") for stage in KIT_STAGES[1:]),
@@ -319,10 +405,10 @@ def test_every_kind_of_work_keeps_the_kb(sessions, work, why):
     _case(sessions)
     work(sessions)
     before = _state(sessions)[0][PROJECT]
-    _reconcile(sessions, _case_feed(), pp.Mode.FULL)
+    _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL)
     after = _state(sessions)[0][PROJECT]
     assert after.assembly("КБ2") == before.assembly("КБ2")
-    assert after.assembly("КБ3").name == _sb("206")  # a КБ nobody has worked on follows the partner as before
+    assert [row.article for row in after.assembly("КБ3").components if row.per_unit] == ["C9"]  # nobody has worked on it
     [event] = _events(sessions, pp.SKIPPED_EVENT)
     assert event["why"] == f"КБ2: {why}"
 
@@ -331,11 +417,12 @@ def test_every_kind_of_work_keeps_the_kb(sessions, work, why):
     lambda s: _task(s, ProductionStatus.CANCELLED), lambda s: _kit(s, cancel=True), _good, lambda s: None,
     lambda s: _stage(s, "Новый"), lambda s: _stage(s, "Отгружено", "авто"), lambda s: _stage(s, "В работе", "Новый"),
     lambda s: _stage(s, "Отгружено", kb="КБ3"), lambda s: _stage(s, "Отгружено", kb=""),
-    lambda s: _stage(s, progress=KbProgress(run=60, started=0))])
+    lambda s: _stage(s, progress=KbProgress(run=60, started=0)),
+    lambda s: _ordered(s, cancel=True), lambda s: _ordered(s, "ДРУГОЕ")])
 def test_cancelled_work_a_cleared_stage_and_an_untouched_goods_row_are_no_history(sessions, work):
     _case(sessions)
     work(sessions)
-    _reconcile(sessions, _case_feed(), pp.Mode.FULL)
+    _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL)
     assert _state(sessions)[0][PROJECT].assembly("КБ2").name == _sb("205")
     assert not [event for event in _events(sessions, pp.SKIPPED_EVENT) if "КБ2" in event["kbs"]]
 
@@ -401,7 +488,7 @@ def test_the_dry_run_names_the_kbs_it_would_leave_alone_and_writes_nothing(sessi
     _case(sessions)
     _issue(sessions, PROJECT, "КБ2")
     before = _state(sessions)
-    text = _reconcile(sessions, _case_feed(), pp.Mode.FULL, dry_run=True)
+    text = _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL, dry_run=True)
     assert f"Не применено: КБ с историей, проектов 1:\n  {PROJECT} — КБ2 (4)" in text
     assert _state(sessions) == before
 
@@ -424,7 +511,7 @@ def test_a_kb_the_card_lost_is_not_added_over_its_work(sessions):
     ours = _state(sessions)[0][PROJECT]
     assert ours.assembly("КБ6") is not None and ours.assembly("КБ7") is None
     [event] = _events(sessions, pp.SKIPPED_EVENT)
-    assert event["kbs"] == "КБ7 (1)" and event["why"] == "КБ7: ЭТК выдана" and _sb("701") in event["summary"]
+    assert event["kbs"] == "новая КБ7 (1)" and event["why"] == "КБ7: ЭТК выдана" and _sb("701") in event["summary"]
     with SqlAlchemyShippingUnitOfWork(sessions) as uow:
         good = next(item for item in uow.goods.for_project(PROJECT) if item.item_index == "КБ7")
     assert (good.name, good.ordered) == ("Жгут", 60)
@@ -436,14 +523,14 @@ def test_a_deleted_project_with_work_left_is_not_created_again_and_is_told_once(
     _good(sessions, accepted=D(5))
     with caplog.at_level("WARNING", logger=pp.__name__):
         text = _reconcile(sessions, _case_feed(), pp.Mode.FULL)
-        assert f"{PROJECT}: не заведён — по этим КБ у нас уже есть работа: КБ2 (1)" in text
+        assert f"{PROJECT}: не заведён — по этим КБ у нас уже есть работа: новая КБ2 (1)" in text
         _reconcile(sessions, _case_feed(), pp.Mode.FULL, now=LATER)
     kitsets, links, _ = _state(sessions)
     assert PROJECT not in kitsets and links[PROJECT].adopted_at is None
     [event] = _events(sessions, pp.SKIPPED_EVENT)
     assert event["why"] == "КБ2: есть движение готовой продукции"
-    assert caplog.messages == [f"Не применено: КБ с историей: {PROJECT} — КБ 1: КБ2 (1)"]
-    assert f"  {PROJECT} — КБ2 (1)" in _reconcile(sessions, _case_feed(), pp.Mode.FULL, dry_run=True)
+    assert caplog.messages == [f"Не применено: КБ с историей: {PROJECT} — КБ 1: новая КБ2 (1)"]
+    assert f"  {PROJECT} — новая КБ2 (1)" in _reconcile(sessions, _case_feed(), pp.Mode.FULL, dry_run=True)
     _reconcile(sessions, _case_feed("v2"), pp.Mode.FULL, now=LATER)
     assert len(_events(sessions, pp.SKIPPED_EVENT)) == 2
 
@@ -468,9 +555,50 @@ def test_the_worker_log_says_what_was_not_applied_without_the_customer(sessions,
     _case(sessions)
     _issue(sessions, PROJECT, "КБ2")
     with caplog.at_level("WARNING", logger=pp.__name__):
-        _reconcile(sessions, _case_feed(), pp.Mode.FULL)
+        _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL)
     assert caplog.messages == [f"Не применено: КБ с историей: {PROJECT} — КБ 1: КБ2 (4)"]
     assert "Заказчик" not in caplog.text
+
+
+@pytest.mark.parametrize("work, why", [(_kit, "есть заявка на комплектацию"), (_ordered, "материал заказан")])
+def test_work_written_while_the_poll_rewrote_its_kb_is_a_line_in_the_log(sessions, monkeypatch, caplog, work, why):
+    """Committed before the check that follows the poll's commit. B2 is bought for the КБ2 there was: his has only Z1."""
+    _case(sessions)
+    check, states = pp._log_worked_meanwhile, []
+
+    def after_the_commit(rewritten, factory):
+        work(sessions)
+        states.append((_state(sessions), len(_events(sessions))))
+        check(rewritten, factory)
+        states.append((_state(sessions), len(_events(sessions))))
+
+    monkeypatch.setattr(pp, "_log_worked_meanwhile", after_the_commit)
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    assert caplog.messages == [f"{pp.WORKED_MEANWHILE}: {PROJECT} — КБ2 ({why})"]  # КБ3 is rewritten too: no work, no word
+    assert "Заказчик" not in caplog.text and states[0] == states[1]
+
+
+def test_a_poll_nobody_raced_or_whose_check_failed_goes_on(sessions, monkeypatch, caplog):
+    _case(sessions)
+    _kit(sessions, kb="КБ1")  # a КБ with work that the poll has not touched
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    assert caplog.messages == [] and _state(sessions)[0][PROJECT].assembly("КБ2").name == _sb("205")
+
+    asked, read = [], pp.kb_history
+
+    def broken(session, project, kitset=None):
+        asked.append(project)
+        if len(asked) > 1:  # the first is the merge's own
+            raise RuntimeError("no connection")
+        return read(session, project, kitset)
+
+    monkeypatch.setattr(pp, "kb_history", broken)
+    _reconcile(sessions, _case_feed("v2", {**CHANGED, "КБ2": ("205", "Z2")}), pp.Mode.FULL, now=LATER)
+    assert len(asked) == 2 and caplog.messages == [f"partner project {PROJECT}: check after the merge failed"]
+    rows = _state(sessions)[0][PROJECT].assembly("КБ2").components
+    assert [row.article for row in rows if row.per_unit] == ["Z2"]
 
 
 # ── two writers ──
@@ -514,7 +642,7 @@ def test_an_issue_that_is_being_written_while_the_poll_runs_keeps_its_kb(postgre
 
     def poll():
         try:
-            _reconcile(postgres, _case_feed(), pp.Mode.FULL)
+            _reconcile(postgres, _case_feed(theirs=CHANGED), pp.Mode.FULL)
         except BaseException as error:  # noqa: BLE001
             failed.append(error)
 
@@ -529,5 +657,32 @@ def test_an_issue_that_is_being_written_while_the_poll_runs_keeps_its_kb(postgre
     thread.join(30)
     assert not thread.is_alive() and failed == []
     after = _state(postgres)[0][PROJECT]
-    assert after.assembly("КБ2") == before.assembly("КБ2") and after.assembly("КБ3").name == _sb("206")
+    assert after.assembly("КБ2") == before.assembly("КБ2") and [
+        row.article for row in after.assembly("КБ3").components if row.per_unit] == ["C9"]
     assert _events(postgres, pp.SKIPPED_EVENT)[0]["why"] == "КБ2: ЭТК выдана"
+
+
+def test_a_kit_request_typed_by_hand_while_the_poll_writes_waits_for_nobody_and_counts_from_the_next_poll(postgres, monkeypatch, caplog):
+    """`POST /api/issues` takes no project lock: here it is committed inside the poll's transaction, right after the poll has
+    read the history. What is left is what «the poll first, the request after» leaves — and nothing is changed under it since."""
+    _case(postgres)
+    read, done = pp._guard, []
+
+    def raced(uow, kitset, *rest):
+        found = read(uow, kitset, *rest)
+        if not done:
+            done.append(True)
+            _kit(postgres)  # the same thread: waiting for the poll's lock would end in a lock timeout
+        return found
+
+    monkeypatch.setattr(pp, "_guard", raced)
+    with caplog.at_level("WARNING", logger=pp.__name__):
+        _reconcile(postgres, _case_feed(theirs=CHANGED), pp.Mode.FULL)
+    assert caplog.messages == [f"{pp.WORKED_MEANWHILE}: {PROJECT} — КБ2 (есть заявка на комплектацию)"]
+    monkeypatch.undo()
+    written = _state(postgres)[0][PROJECT]
+    assert done == [True] and written.assembly("КБ2").name == _sb("205") and _events(postgres, pp.SKIPPED_EVENT) == []
+
+    _reconcile(postgres, _case_feed("v2", {**CHANGED, "КБ2": ("205", "Z2")}), pp.Mode.FULL, now=LATER)
+    assert _state(postgres)[0][PROJECT].assembly("КБ2") == written.assembly("КБ2")
+    assert _events(postgres, pp.SKIPPED_EVENT)[0]["why"] == "КБ2: есть заявка на комплектацию"

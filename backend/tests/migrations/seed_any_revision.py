@@ -578,6 +578,13 @@ _SHAPED_VALUES: dict[tuple[str, str], Any] = {
     ("receiving_lines", "revision_root_id"): lambda i: None,  # No fabricated UUID lineage without a revision.
     ("techcard_kit_exclusions", "item_index"): lambda i: f"КБ{i + 1}",  # 0265: CHECK upper-cased, non-empty.
     ("techcard_kit_exclusions", "restored_by"): lambda i: None,  # 0265: live exclusions, restored_at is NULL too.
+    # 0285: an open question «партнёр изменил КБ» — both variants are there, a 64-sign digest, nobody has decided yet.
+    ("techcard_partner_questions", "kind"): lambda i: "changed",
+    ("techcard_partner_questions", "item_index"): lambda i: f"КБ{i + 1}",
+    ("techcard_partner_questions", "digest"): lambda i: hashlib.sha256(str(i).encode()).hexdigest(),
+    **{("techcard_partner_questions", side): lambda i: {"index": f"КБ{i + 1}", "name": f"Сборка {i}", "run": "1", "components": []}
+       for side in ("partner", "ours")},
+    **{("techcard_partner_questions", name): lambda i: None for name in ("decision", "decided_by", "decided_at")},
     # 0218 rejects the same raw GRN on unrelated receipts. Generic "grn-0" in each
     # table used to fabricate exactly that conflict; give independent fixtures distinct identities.
     **{(table, "grn"): (lambda prefix: lambda i: f"{prefix}-{i}")(prefix) for table, prefix in (

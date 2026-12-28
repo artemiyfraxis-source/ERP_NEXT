@@ -1,0 +1,46 @@
+/* «Партнёр изменил КБ, по которым уже работали»: блок «Где сейчас» и окно сравнения (PartnerQuestions.tsx). */
+.pq { overflow: hidden; background: var(--card); border: 1px solid color-mix(in srgb, var(--tone-warn) 35%, var(--border)); border-radius: 8px; }
+.pq-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 16px; background: color-mix(in srgb, var(--tone-warn) 7%, var(--card)); border-bottom: 1px solid var(--border); }
+.pq-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.pq-head span { color: var(--muted-foreground); font-size: 13px; }
+.pq table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pq > table th, .pq > table td { padding: 6px 16px; border-bottom: 1px solid var(--border); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.pq > table tr:last-child > * { border-bottom: 0; }
+.pq > table th { width: 1%; background: none; color: var(--foreground); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.pq > table td:last-child { width: 1%; text-align: right; white-space: nowrap; }
+.pq .pq-why { color: var(--muted-foreground); }
+@media (max-width: 720px) {
+  .pq > table, .pq > table tbody { display: block; }
+  .pq > table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+  .pq > table tr:last-child { border-bottom: 0; }
+  .pq > table th, .pq > table td { width: auto; padding: 0; border: 0; }
+  .pq > table .pq-why, .pq > table td:last-child { grid-column: 1 / -1; width: auto; text-align: left; }
+  .pq > table td:last-child { margin-top: 4px; }
+}
+.pq-names { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 16px; margin: 0; font-size: 14px; }
+.pq-names dt { color: var(--muted-foreground); font-size: 13px; }
+.pq-names dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.pq-names mark { padding: 0 2px; border-radius: 3px; background: color-mix(in srgb, var(--tone-warn) 22%, transparent); color: inherit; }
+.pw-table.pq-rows td { white-space: normal; overflow-wrap: anywhere; }
+.pw-table.pq-rows th { white-space: normal; }
+.pw-table.pq-rows td.num { white-space: nowrap; }
+.pw-table.pq-rows td strong { display: inline; }
+.pq-rows .num { width: 128px; }
+.pq-rows .pq-removed { color: var(--tone-danger); font-weight: 600; }
+.pq-rows .pq-added { color: var(--tone-ok); font-weight: 600; }
+.pq-rows .pq-changed { font-weight: 600; }
+.pq-typed { margin-left: 8px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.pq-fold > summary { width: fit-content; padding: 6px 0; color: var(--muted-foreground); font-size: 13px; cursor: pointer; }
+.pq-same { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+@media (max-width: 640px) {
+  .pq-names { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .pq-names dd { margin-bottom: 8px; }
+  /* Телефон: строка состава карточкой — артикул, под ним подписанные значения; пустых подписей нет. */
+  .pq-rows, .pq-rows tbody { display: block; }
+  .pq-rows thead { display: none; }
+  .pq-rows tr { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px; border-bottom: 1px solid var(--border); }
+  .pw-table.pq-rows td, .pw-table.pq-rows .num { width: auto; padding: 0; border: 0; text-align: left; }
+  .pq-rows td:first-child { flex: 1 1 100%; font-weight: 600; }
+  .pq-rows td:empty { display: none; }
+  .pq-rows td[data-label]::before { content: attr(data-label) " "; color: var(--muted-foreground); font-weight: 400; }
+}

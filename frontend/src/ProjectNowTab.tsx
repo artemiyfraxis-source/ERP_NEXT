@@ -4,6 +4,7 @@ import { formatDay, formatNumber, toNumber } from "./format";
 import { buildBoard, type BoardCard } from "./intakeBoard";
 import { FOCUS_OF } from "./intakeFocus";
 import { intakeApi, type DispatchShipment, type IntakeRow } from "./productionIntakeApi";
+import { PartnerQuestions } from "./PartnerQuestions";
 import { normalizeProjectNumber } from "./projectNumber";
 import type { ProjectNow } from "./projectsApi";
 import { KbTable } from "./ProjectSostavTab";
@@ -123,6 +124,7 @@ export function ProjectNowTab({ card, now, canEdit, canGen, canManage, permitPac
       <span><strong>Упаковка не разрешена:</strong> {forbidden.map((kb) => kb.index).join(", ")} — {formatNumber(forbidden.reduce((sum, kb) => sum + num(kb.waiting_pack), 0))} шт на складе ГП.</span>
       <button type="button" className="secondary small" aria-haspopup="dialog" onClick={permitPacking}>Разрешить упаковку…</button>
     </div>}
+    <PartnerQuestions project={project} version={card.version ?? 0} canEdit={canEdit} refreshKey={refreshKey} reload={reload} setNote={setNote} setWarning={setWarning} />
     <KbTable card={card} now={now} canEdit={canEdit} canGen={canGen} reload={reload} setNote={setNote} setError={setError} setWarning={setWarning}
       openGen={openGen} openTc={openTc} openDrawing={openDrawing} toShipment={toShipment} />
     {now?.rights && hidden.length > 0 && <p className="muted now-note">Часть колонок скрыта: разделы {hidden.join(", ")} вам не открыты.</p>}

@@ -30,6 +30,8 @@ PIECE_SCRAP_DEFAULT = Decimal("0")
 # «Выдаём вровень» (владелец, 10.10.2026): запас на брак пока НЕ добавляется к «на партию» — ни в выдачу, ни в резерв
 # ГРН, ни в потребность снабжения; нехватку довыдают отдельной заявкой («Довыдача»). «% брака» строк хранится и
 # правится как прежде — вернуть запас = True здесь и `KIT_SCRAP_APPLIED` в ProjectsPage.tsx.
+# Включая запас, пересмотрите и вопросы о КБ партнёра: пока он не считается, расхождение в одном «% брака» вопросом не
+# бывает (`partner_feed.SCRAP_ASKS`; тест `test_scrap_asks_only_when_it_counts` держит их вместе).
 SCRAP_APPLIED = False
 # Счётные единицы: половинки штуки не бывает, партия округляется вверх до целого.
 PIECE_UNITS = frozenset({"шт"})
@@ -228,6 +230,22 @@ def project_key(value: object) -> str:
     """`projNoNorm_`: spaces out, upper case, Latin homoglyphs → Cyrillic, «2000К» ≡ «2000К.1»."""
     normalized = re.sub(r"\s+", "", str(value or "").strip().upper()).translate(_HOMOGLYPHS)
     return re.sub(r"^([1-9]\d*(?:К[А-Я]?|МФ)(?:\.[А-Я]{1,3})?)\.?$", r"\1.1", normalized)
+
+
+# Two forms of a decimal designation in a name: the six-part one («БЦТС.002.02.00000.201.00») and the classic ЕСКД one —
+# developer code, six digits of the classifier, three of the serial, optionally the execution («НСАМ.685621.028»,
+# «НСАМ.685621.028-01»; owner 14.12.2026, 389К.3: the pull attached nothing and said nothing). The execution is part
+# of the designation: a «-01» drawing is not the drawing of the base assembly.
+DECIMAL_DESIGNATION_RE = re.compile(
+    r"(?<![А-ЯЁA-Z0-9])(?P<designation>[А-ЯЁA-Z]{2,6}\.(?:\d{3}\.\d{2}\.\d{5}\.\d{3}\.\d{2}|\d{6}\.\d{3}(?:-\d{2,3})?))(?!\d)",
+    re.IGNORECASE,
+)
+
+
+def designation_of(name: object) -> str:
+    """The decimal designation in a name, casefolded; '' — none."""
+    matched = DECIMAL_DESIGNATION_RE.search(str(name or ""))
+    return matched.group("designation").casefold() if matched else ""
 
 
 def item_id(project: object, index: object) -> str:

@@ -12,7 +12,7 @@ from app.modules.techcards.kitsets import (
 from app.modules.techcards.kitset_infrastructure import _component, _component_json
 from app.modules.techcards.partner_feed import (
     ADDED, ADOPTED, AMBIGUOUS, ASSEMBLY_ADDED, ASSEMBLY_DROPPED, ASSEMBLY_KEPT, COMPOSITION_CHANGES, DIVERGED, DROPPED,
-    KEPT, LINKED, REPLACED, ROW_KEPT, SPELLING, MATCHED, MATCHED_SHORT, OURS_ONLY,
+    KEPT, LINKED, REPLACED, SPELLING, MATCHED, MATCHED_SHORT, OURS_ONLY,
     PARTNER_ONLY, PER_MISSING, RUN, RUN_KEPT, UNKNOWN_TYPE, UPDATED, PartnerFeedError, empty_articles,
     customer_key, is_test_counterparty, match_report, missing_per, missing_poll, parse_feed, unknown_types, write_from_partner,
 )
@@ -666,46 +666,3 @@ def test_first_contact_zeroes_an_unmatched_row_of_ours_without_grn_or_reserve_in
     assert [(change.kind, change.article) for change in merge.changes] == [(DROPPED, "RST-9001"), (ADDED, "UVW-8002")]
     need = {line.article: line.need for line in supply_lines(merge.kitset, [])}
     assert need["RST-9001"] == 0 and need["UVW-8002"] == 40  # the old part is not bought, the partner's new one is
-
-
-def test_first_contact_keeps_an_unmatched_row_of_ours_with_a_grn_and_reports_the_replacement():
-    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-6")
-    old = row("RST-9001", "3", lot=lot)
-    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (old,))])
-    merge = write_from_partner(partner(kb("КБ1", 10, component("UVW-8002", per=4))), current, who="Лента", now=NOW,
-                               first_contact=True)
-    first, added = merge.kitset.assemblies[0].components
-    assert first == old and added.article == "UVW-8002"
-    (kept,) = [change for change in merge.changes if change.kind == ROW_KEPT]
-    assert kept.article == "RST-9001" and "замена: наша строка с ГРН ГРН-6 оставлена" in kept.detail
-    assert REPLACED not in {change.kind for change in merge.changes} and DROPPED not in {
-        change.kind for change in merge.changes}
-
-
-def test_first_contact_keeps_an_unmatched_row_of_ours_holding_a_reserve_without_a_grn():
-    old = row("RST-9001", "3")
-    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (old,))])
-    merge = write_from_partner(partner(kb("КБ1", 10, component("UVW-8002", per=4))), current, who="Лента", now=NOW,
-                               first_contact=True, reserved=lambda index, article: (index, article) == ("КБ1", "RST-9001"))
-    assert merge.kitset.assemblies[0].components[0] == old
-    (kept,) = [change for change in merge.changes if change.kind == ROW_KEPT]
-    assert "замена: наша строка с резервом оставлена" in kept.detail
-
-
-def test_first_contact_splits_ambiguous_rows_of_ours_by_grn_too():
-    lot = KitLot(lot_id=None, warehouse="ЦАР", grn="ГРН-7")
-    long_, short_ = row("ТУТ 7/3,5ММ СИНЯЯ ДЛИННАЯ", "1", lot=lot), row("ТУТ 7/3,5ММ СИНЯЯ КОРОТКАЯ", "2")
-    current = kitset(assemblies=[KitAssembly("КБ1", "Жгут", Decimal("10"), (long_, short_))])
-    merge = write_from_partner(partner(kb("КБ1", 10, component("ТУТ 7/3,5ММ, СИНЯЯ", per=1))), current, who="Лента",
-                               now=NOW, first_contact=True)
-    first, second, added = merge.kitset.assemblies[0].components
-    assert first == long_  # bound to a ГРН: kept as it is
-    assert (second.article, second.per_unit) == ("ТУТ 7/3,5ММ СИНЯЯ КОРОТКАЯ", 0)  # no ГРН, no reserve: zeroed
-    assert added.article == "ТУТ 7/3,5ММ, СИНЯЯ"
-    kinds = [change.kind for change in merge.changes]
-    assert kinds.count(AMBIGUOUS) == 2 and kinds.count(ROW_KEPT) == 1 and kinds.count(DROPPED) == 1
-    # Not the first contact: both are zeroed, the bound one a reported «замена».
-    later = write_from_partner(partner(kb("КБ1", 10, component("ТУТ 7/3,5ММ, СИНЯЯ", per=1))), current, who="Лента",
-                               now=NOW)
-    assert [item.per_unit for item in later.kitset.assemblies[0].components[:2]] == [0, 0]
-    assert [change.kind for change in later.changes].count(REPLACED) == 1

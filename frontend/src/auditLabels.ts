@@ -456,6 +456,8 @@ const EVENT_NAMES: Record<string, string> = {
   "techcards.kitset_harness_revision_restored": "Ревизия чертежа жгута восстановлена",
   "techcards.kitset_partner_changed": "Состав проекта изменён из ERP партнёра",
   "techcards.partner_change_skipped": "Изменение партнёра не применено: КБ с историей",
+  "techcards.partner_change_accepted": "Принят вариант КБ из ERP партнёра",
+  "techcards.partner_change_kept": "Оставлен наш вариант КБ, изменение партнёра не принято",
   "techcards.kitset_kb_from_snapshot": "Название и состав КБ возвращены к прежней карточке",
   "techcards.kitset_run_changed": "Тираж проекта изменён",
   "techcards.operation_created": "Операция ТК создана",
@@ -959,6 +961,12 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       details.because === "calibration" ? "калибровка закончилась: проверка пойдёт с первого подключения"
         : details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : "начата новая"].filter(Boolean)
       : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
+  }
+  if (eventType === "techcards.partner_change_accepted" || eventType === "techcards.partner_change_kept") {
+    const rows = Array.isArray(details.rows) ? details.rows.map(shown).filter(Boolean).join("; ") : "";
+    return [`проект: ${shown(details.project)}`, `КБ: ${shown(details.item_index)}`, `название: ${shown(details.name)}`,
+      rows && `${eventType === "techcards.partner_change_accepted" ? "состав" : "партнёр предлагал"}: ${rows}`,
+      details.why ? `почему спрашивали: ${shown(details.why)}` : ""].filter(Boolean);
   }
   if (eventType === "techcards.kitset_kb_from_snapshot") {
     return [`проект: ${shown(details.project)}`, `КБ: ${shown(details.kbs)}`, `снимок: ${shown(details.snapshot)}`,

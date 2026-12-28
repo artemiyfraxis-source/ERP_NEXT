@@ -157,6 +157,15 @@ it("says which КБ kept its composition against the partner's change, and why",
     .toBe("проект: 777К.2 · КБ и число изменений: КБ2 (4) · почему: КБ2: ЭТК выдана · партнёр хотел: КБ2 B1 на 1 шт: 1 → 0");
 });
 
+it("says what was decided about the partner's change of a КБ", () => {
+  const details = { project: "777К.2", item_index: "КБ2", partner: "777К.2", question: "5b7c1d2e-0000-4000-8000-000000000001", why: "ЭТК выдана",
+    name: "Сборка 206 → Сборка 205", rows: ["B1: 1 → 0", "Z1: нет → 1"] };
+  expect(auditEventName("techcards.partner_change_accepted")).toBe("Принят вариант КБ из ERP партнёра");
+  expect(auditDetails(details, "techcards.partner_change_accepted"))
+    .toBe("проект: 777К.2 · КБ: КБ2 · название: Сборка 206 → Сборка 205 · состав: B1: 1 → 0; Z1: нет → 1 · почему спрашивали: ЭТК выдана");
+  expect(auditDetails(details, "techcards.partner_change_kept")).toContain("партнёр предлагал: B1: 1 → 0; Z1: нет → 1");
+});
+
 it("says which КБ were put back to an earlier card and why", () => {
   expect(auditEventName("techcards.kitset_kb_from_snapshot")).toBe("Название и состав КБ возвращены к прежней карточке");
   expect(auditDetails({ project: "777К.2", kbs: "КБ2", snapshot: "версия 6 от 11.12.2026", version: "8 → 9", reason: "ошибка сверки",

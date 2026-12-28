@@ -23,12 +23,14 @@ from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import _component_json
 from app.modules.techcards.kitsets import KitComponent, KitsetValidationError, KitsetVersionConflict
+from app.modules.techcards.partner_feed import PartnerMerge
 from app.shared.persistence import create_schema
 from app.workflows import kitset_restore as restore
 from app.workflows import partner_projects as pp
 from app.workflows.goods_item_correction_cli import Usage
 from app.workflows.kb_history import KbHistory
 from app.workflows.project_kitset import issue_from_kitset
+from tests.workflows.fixtures import partner_merge_as_main as as_main
 from tests.workflows.test_partner_kb_history import BY, PROJECT, _case, _case_feed, _reserve, _sb, postgres  # noqa: F401
 from tests.workflows.test_partner_projects import LATER, NOW, _events, _issue, _reconcile, _state, sessions  # noqa: F401
 
@@ -62,6 +64,12 @@ def on_disk(tmp_path):
     engine.dispose()
 
 
+def _by_index(project, current, *, who, now, first_contact=False, **_rules):
+    """The merge of that day: the partner's list over ours by the КБ index."""
+    merge = as_main.write_from_partner(project, current, who=who, now=now, first_contact=first_contact)
+    return PartnerMerge(merge.kitset, merge.changes)
+
+
 def _damage(sessions, monkeypatch, prepare=lambda sessions: None):
     """The first contact and the next version as they went before the guard: no КБ is known to have a history."""
     _case(sessions)
@@ -69,6 +77,7 @@ def _damage(sessions, monkeypatch, prepare=lambda sessions: None):
     before = _state(sessions)[0][PROJECT]
     with monkeypatch.context() as patched:
         patched.setattr(pp, "kb_history", lambda session, project, kitset=None: KbHistory({}))
+        patched.setattr(pp, "write_from_partner", _by_index)
         _reconcile(sessions, _case_feed("v1"), pp.Mode.FULL)
         _reconcile(sessions, _case_feed("v2"), pp.Mode.FULL, now=LATER)
     after = _state(sessions)[0][PROJECT]
