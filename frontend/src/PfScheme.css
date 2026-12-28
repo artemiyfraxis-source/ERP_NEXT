@@ -155,6 +155,13 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .etk-scheme-panel:not([hidden]):has(> .pfs-scheme) { display: flex; flex-direction: column; overflow: auto; }
 .etk-scheme-panel > .pfs-scheme { flex: 1 0 auto; margin: 0; }
 .page-window .etk-scheme-panel > .pfs-scheme > .pfs-canvas { flex: 1 1 auto; height: auto; min-height: max(var(--pf-avail-h, 430px), var(--pf-need-h, 0px)); }
+/* Место под полосу прокрутки вкладки занято всегда: появляясь от высоты схемы, полоса сужала бы вкладку, инструменты
+   переносились бы и меняли высоту схемы (правило — у footHigh в PfScheme.tsx). То же у окна задания, пока в нём схема
+   (data-pf-fit ставит PfScheme). Chrome до 94 — полоса видна всегда. */
+.page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"], .page-window[data-pf-fit] { scrollbar-gutter: stable; }
+@supports not (scrollbar-gutter: stable) {
+  .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"], .page-window[data-pf-fit] { overflow-y: scroll; }
+}
 
 @media (max-width: 640px) {
   .pfs-scheme.worker .pfs-hint-line { display: none; }

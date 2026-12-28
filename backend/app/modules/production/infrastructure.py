@@ -3880,6 +3880,17 @@ class SqlAlchemyQcReviewRepository:
                 self.session.execute(select(row.serial_id, row.attempt, row.reason, row.defect_description)
                                      .where(row.serial_id.in_(ids)).order_by(row.serial_id, row.attempt))}
 
+    def left_others_waiting(self, serial_ids: Sequence[UUID]) -> set[tuple[UUID, int]]:
+        """(изделие, попытка), принятые «Принять партию», часть которой осталась ждать, — по записи `waiting` журнала."""
+        found: set[tuple[UUID, int]] = set()
+        for begin in range(0, len(serial_ids), 500):
+            for serial_id, details in self.session.execute(select(AuditEventRow.aggregate_id, AuditEventRow.details).where(
+                    AuditEventRow.aggregate_id.in_(serial_ids[begin:begin + 500]),
+                    AuditEventRow.event_type == "production.qc_item_accepted_by_batch")):
+                if details.get("waiting"):
+                    found.add((serial_id, int(details["attempt"])))
+        return found
+
     def items_in_progress(self, task_id: UUID) -> bool:
         """У задания есть изделия в ОТК по номерам, чья коробка ещё не принята."""
         return self.session.scalar(select(func.count()).select_from(ProductionQcReviewRow).join(

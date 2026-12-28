@@ -354,6 +354,13 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const panel = canvas.current?.parentElement?.parentElement;
     setPageSheet(Boolean(panel?.classList.contains("etk-scheme-panel") && !panel.closest(".page-window")));
   }, []);
+  // Окно задания, пока в нём схема: место под полосу прокрутки занято всегда (PfScheme.css) — до первого замера.
+  useLayoutEffect(() => {
+    const win = fitVisible ? canvas.current?.closest<HTMLElement>(".page-window") : null;
+    if (!win) return undefined;
+    win.dataset.pfFit = "";
+    return () => { delete win.dataset.pfFit; };
+  }, [fitVisible]);
   useLayoutEffect(() => {
     const next = measureAvail();
     if (Math.abs(next - avail) > 1) setAvail(next);

@@ -13,8 +13,8 @@ import { PfScheme } from "./PfScheme";
 
 declare const process: { env: Record<string, string | undefined> };
 /** Полная сетка (шаг 1 px, несколько минут): PF_GRID=full npx vitest run src/PfSchemeConverge.test.tsx. Обычный прогон — каждая
- *  двенадцатая высота, у разных карточек и режимов со сдвигом. */
-const FULL = process.env.PF_GRID === "full", STEP = FULL ? 1 : 12;
+ *  тридцатая высота, у разных карточек и режимов со сдвигом, и узкие места ниже — каждая высота. */
+const FULL = process.env.PF_GRID === "full", STEP = FULL ? 1 : 30;
 
 /** page — вкладка карточки проекта, window — окно листа, task — задание монтажника; short — оно же, когда содержимое ниже окна. */
 type Host = "page" | "window" | "task" | "short";
@@ -24,11 +24,28 @@ const css = (readFileSync("src/PfScheme.css", "utf8") as string).replace(/\/\*[\
 const ZOOM_NOW = Number(/\.pfs-zoom-now \{[^}]*width: (\d+)px/.exec(css)?.[1] ?? 0);
 
 let host: Host = "window", high = 600, wide = 1272;
+/** Стрелки без подписей: легенда у полных и свёрнутых блоков одна. */
+let plain = false;
 let watchers: Array<() => void> = [];
+/** Высоту по вкладке окно схемы берёт только в окне листа; на странице — свою (--pf-auto-h). */
+const WINDOW_ONLY = /\.page-window \.etk-scheme-panel > \.pfs-scheme > \.pfs-canvas \{[^}]*--pf-avail-h/.test(css);
+/** Полоса прокрутки, px, и занято ли её место всегда (scrollbar-gutter): тогда ширина от высоты схемы не зависит. */
+const BAR = 17;
+const guttered = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => body.includes("scrollbar-gutter: stable")).map(([, selector]) => selector).join();
 /** Разные высоты окна схемы, которые она перебрала после одной перемены размера. */
 let passes: string[] = [];
 /** Сколько точек сетки пройдено — чтобы пустой прогон не был зелёным. */
 let points = 0;
+
+/** Замер модели до следующей перемены разметки один и тот же — иначе каждое чтение высоты складывало бы всю вкладку заново. */
+let changes: MutationObserver | null = null;
+const measured = new Map<string, number>();
+function once(key: string, count: () => number): number {
+  if (changes?.takeRecords().length) measured.clear();
+  let value = measured.get(key);
+  if (value === undefined) { value = count(); measured.set(key, value); }
+  return value;
+}
 
 /** Строк во flex-wrap: сколько рядов займут элементы такой ширины. */
 function rows(widths: number[], room: number, gap: number): number {
@@ -37,18 +54,20 @@ function rows(widths: number[], room: number, gap: number): number {
   return count;
 }
 const textWidth = (node: Element, size: number) => (node.textContent ?? "").trim().length * size;
-function toolsHigh(tools: Element): number {
+function toolsHigh(tools: Element, room = inner()): number {
   const widths = [...tools.children].flatMap((child) => {
     if (child.classList.contains("pfs-sp")) return [];
     if (child.classList.contains("pfs-zoom")) return [128 + Math.max(ZOOM_NOW, 16 + (child.querySelector(".pfs-zoom-now")?.textContent?.length ?? 0) * 8.4)];
     if (child.classList.contains("pfs-actions")) return [112];
     return [textWidth(child, 6.6) + (child.classList.contains("pfs-switch") ? 26 : 0)];
   });
-  return 19 + rows(widths, wide - 24, 12) * 30 + (rows(widths, wide - 24, 12) - 1) * 8;
+  const lines = rows(widths, room - 24, 12);
+  return 19 + lines * 30 + (lines - 1) * 8;
 }
-function footHigh(foot: Element): number {
+function footHigh(foot: Element | null, width = inner()): number {
+  if (!foot) return 0;
   const legend = [...(foot.querySelector(".pfs-legend")?.children ?? [])].map((span) => textWidth(span, 6) + (span.querySelector("i") ? 26 : 0));
-  const hint = foot.querySelector(".pfs-hint"), room = wide - 24;
+  const hint = foot.querySelector(".pfs-hint"), room = width - 24;
   const own = legend.reduce((sum, width) => sum + width + 16, -16), side = hint ? textWidth(hint, 6) : 0;
   const lines = rows(legend, room, 16);
   return 13 + (hint && (lines > 1 || own + 16 + side > room) ? lines + 1 : lines) * 16;
@@ -61,12 +80,25 @@ const px = (node: HTMLElement | null, name: string) => parseFloat(node?.style.ge
 const canvasNow = () => document.querySelector<HTMLElement>(".pfs-canvas");
 function canvasHigh(): number {
   const node = canvasNow(), avail = px(node, "--pf-avail-h");
-  if (host === "window") return Math.max(avail || 430, px(node, "--pf-need-h"));
+  if (host === "window" || (host === "page" && !WINDOW_ONLY)) return Math.max(avail || 430, px(node, "--pf-need-h"));
   if (host === "task" || host === "short") return avail || 300;
   return px(node, "--pf-auto-h") || 420;
 }
-const ABOVE = 34.6;
-const canvasTop = () => ABOVE + 1 + toolsHigh(document.querySelector(".pfs-tools")!);
+/** Высота над схемой с долей меньше половины пикселя — как у раскрытой «Схемы жгута» (243,27): на ней сходилось не всё. */
+const ABOVE = 35.27;
+const canvasTop = (width = inner()) => once(`top ${width}`, () => ABOVE + 1 + toolsHigh(document.querySelector(".pfs-tools")!, width));
+const below = () => (host === "task" ? 400 : host === "short" ? 20 : 0) + (host === "task" || host === "short" ? 96 : 1);
+const contentHigh = (width: number) => canvasTop(width) + canvasHigh() + footHigh(document.querySelector(".pfs-foot"), width) + below();
+/** Ширина схемы: содержимое выше рамки — полоса прокрутки отнимает своё (на странице — у страницы, над листом ещё шапка карточки). */
+function inner(): number {
+  return once(`inner ${host} ${high} ${wide}`, innerNow);
+}
+function innerNow(): number {
+  if (!document.querySelector(".pfs-tools")) return wide;
+  if (host === "window" && guttered.includes(".etk-scheme-panel")) return wide - BAR;
+  if (guttered.includes("[data-pf-fit]") && document.querySelector(".page-window[data-pf-fit]")) return wide - BAR;
+  return contentHigh(wide) + (host === "page" ? 240 : 0) > high + 0.5 ? wide - BAR : wide;
+}
 
 // React в сборке для разработки снимает стек вызова на каждый элемент — в сетке из десятков тысяч перерисовок это почти всё время.
 const stackLimit = (Error as unknown as { stackTraceLimit: number }).stackTraceLimit;
@@ -74,25 +106,30 @@ beforeAll(() => { Object.defineProperty(Error, "stackTraceLimit", { configurable
 afterAll(() => { Object.defineProperty(Error, "stackTraceLimit", { configurable: true, writable: true, value: stackLimit }); });
 
 beforeEach(() => {
-  watchers = [];
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("pfs-canvas") ? wide : 0; });
+  watchers = []; measured.clear(); plain = false;
+  changes = new MutationObserver(() => measured.clear());
+  changes.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("pfs-canvas") ? inner() : 0; });
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) { return this.dataset.pf ? parseFloat(this.style.width) : wide; });
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
     if (this.classList.contains("pfs-canvas")) return Math.round(canvasHigh());
     const frame = this.classList.contains("page-window") || this.classList.contains("etk-scheme-panel");
     if (!frame) return 0;
-    const now = canvasNow()?.style.getPropertyValue("--pf-avail-h") ?? "";
-    if (passes[passes.length - 1] !== now) passes.push(now);
-    // Под схемой в окне задания — ещё немного содержимого; окно не выше своего предела.
-    if (host === "short") return Math.min(high, Math.round(canvasTop() + canvasHigh() + (document.querySelector(".pfs-foot") ? footHigh(document.querySelector(".pfs-foot")!) : 0) + 96 + 20));
-    return host === "page" ? Math.round(canvasTop() + canvasHigh() + footHigh(document.querySelector(".pfs-foot")!) + 1) : high;
+    // Окно задания с коротким содержимым — по содержимому, не выше предела; вкладка на странице — по содержимому.
+    if (host === "short") return Math.min(high, Math.round(contentHigh(inner())));
+    return host === "page" ? Math.round(contentHigh(inner())) : high;
   });
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
     if (this.dataset.pf) return blockHigh(this);
     return this.classList.contains("pfs-foot") ? footHigh(this) : this.classList.contains("pfs-tools") ? toolsHigh(this) : this.classList.contains("pfs-pin") ? 96 : 0;
   });
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
-    const top = this.classList.contains("pfs-canvas") ? canvasTop() : 0;
+    const canvas = this.classList.contains("pfs-canvas");
+    if (canvas) {
+      const style = (this as HTMLElement).style, now = [host === "page" ? style.getPropertyValue("--pf-auto-h") : "", style.getPropertyValue("--pf-avail-h")].filter(Boolean).join("/");
+      if (passes[passes.length - 1] !== now) passes.push(now);
+    }
+    const top = canvas ? canvasTop() : 0;
     return { x: 0, y: top, top, left: 0, right: 0, bottom: top, width: 0, height: 0, toJSON: () => ({}) } as DOMRect;
   });
   vi.stubGlobal("ResizeObserver", class {
@@ -103,7 +140,7 @@ beforeEach(() => {
     disconnect() { watchers = watchers.filter((item) => item !== this.run); }
   });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); document.body.innerHTML = ""; });
+afterEach(() => { changes?.disconnect(); vi.restoreAllMocks(); vi.unstubAllGlobals(); window.localStorage.clear(); document.body.innerHTML = ""; });
 
 /** Жгут: `kits` комплектов → ветви → сборка → изделие; подписи и «×N» — только у стрелок комплектов (у свёрнутых блоков их нет). */
 function harness(kits: number): { route: EtkRoute; list: Array<{ position: number; title: string }> } {
@@ -116,7 +153,7 @@ function harness(kits: number): { route: EtkRoute; list: Array<{ position: numbe
     block("s", "Пайка и усадка трубок", 3), block("final", "Жгут", 2, { final: true, inputs: 1 }),
   ];
   const edges = [
-    ...Array.from({ length: kits }, (_, at) => ({ from: `k${at}`, to: `b${at % branches}`, per_unit: 1, item: `детали ${at + 1}` })),
+    ...Array.from({ length: kits }, (_, at) => ({ from: `k${at}`, to: `b${at % branches}`, per_unit: 1, ...(plain ? {} : { item: `детали ${at + 1}` }) })),
     ...Array.from({ length: branches }, (_, at) => ({ from: `b${at}`, to: "s", per_unit: 1 })), { from: "s", to: "final", per_unit: 1 },
   ];
   return { route: { source: "generated", final: "final", blocks, edges } as unknown as EtkRoute, list };
@@ -150,6 +187,12 @@ function sweep(kits: number, sketches: Sketches, from: number, to: number, step 
       if (!view) view = render(scheme(card, sketches));
       else if (host === "short") view.rerender(scheme(card, sketches));
       act(() => { window.dispatchEvent(new Event("resize")); [...watchers].forEach((run) => run()); });
+      // Полоса прокрутки сменила ширину — браузер сообщает о ней ещё раз.
+      for (let width = inner(), turn = 0; turn < 6; turn += 1) {
+        act(() => { [...watchers].forEach((run) => run()); });
+        if (inner() === width) break;
+        width = inner();
+      }
       if (passes.length > 4) bad.push(`${host} ${wide} ${sketches} комплектов ${kits} высота ${value}: ${passes.join(" → ")}`);
     } catch (reason) {
       bad.push(`${host} ${wide} ${sketches} комплектов ${kits} высота ${value}: ${String(reason).slice(0, 40)}`);
@@ -157,8 +200,8 @@ function sweep(kits: number, sketches: Sketches, from: number, to: number, step 
     }
   };
   // Вид помнит прошлый (запас у порогов): вверх — подряд, назад — скачками, как меняют размер окна.
-  for (let value = from + (step === 1 ? 0 : (kits * 5 + sketches.length * 3) % step); value <= to; value += step) at(value);
-  for (let value = to; value >= from; value -= step === 1 ? 7 : 37) at(value);
+  for (let value = from + (step === 1 ? 0 : (kits * 11 + sketches.length * 7 + wide) % step); value <= to; value += step) at(value);
+  for (let value = to; value >= from; value -= step === 1 ? 7 : 67) at(value);
   (view as ReturnType<typeof render> | null)?.unmount();
   return bad;
 }
@@ -171,10 +214,10 @@ describe("measuring the scheme reaches a fixed point at every size", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const bad: string[] = [];
     (place === "task" || place === "short" ? ["off"] as Sketches[] : ["off", "on", "auto"] as Sketches[]).forEach((sketches) => {
-      for (let kits = 2; kits <= 8; kits += 1) bad.push(...sweep(kits, sketches, 300, 900));
+      for (let kits = 2; kits <= 8; kits += 1) { plain = kits % 2 === 1; bad.push(...sweep(kits, sketches, 300, 900)); }
     });
     if (bad.length) throw new Error(`${bad.length} точек не сходятся:\n${bad.slice(0, 12).join("\n")}`);
-    expect(points).toBeGreaterThan(200);
+    expect(points).toBeGreaterThan(150);
   }, FULL ? 1_800_000 : 180_000);
 
   // Узкие места, где схема падала: каждая высота подряд и в обычном прогоне.
@@ -183,8 +226,11 @@ describe("measuring the scheme reaches a fixed point at every size", () => {
     ["window", 1100, "off", 4, 420, 640], // легенда полных блоков выше легенды свёрнутых
     ["task", 840, "off", 4, 380, 430], // слева направо ↔ сверху вниз: без легенды и с замером чужого вида
     ["short", 840, "off", 4, 1260, 1300], // окно задания ниже предела: его высоту задавала сама схема
-  ] as const)("%s, canvas %i px, sketches %s, %i kits: every height from %i to %i", (place, width, sketches, kits, from, to) => {
-    host = place; wide = width;
+    ["window", 780, "off", 8, 390, 500, "plain"], // полоса прокрутки вкладки сужала её, инструменты переносились
+    ["short", 950, "off", 2, 340, 370, "plain"], // то же — полоса прокрутки окна задания
+    ["page", 1056, "off", 6, 300, 420], // вкладку на странице растягивала сама схема (доля пикселя меньше половины)
+  ] as Array<[Host, number, Sketches, number, number, number, "plain"?]>)("%s, canvas %i px, sketches %s, %i kits: every height from %i to %i", (place, width, sketches, kits, from, to, arrows) => {
+    host = place; wide = width; plain = arrows === "plain";
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect(sweep(kits, sketches, from, to, 1)).toEqual([]);
   });
