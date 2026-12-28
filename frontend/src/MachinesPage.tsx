@@ -14,7 +14,7 @@ import "./machines.css";
 
 // Карточки станков и приборов и «Запросы на наладку» — по щелчку: список оборудования их не ждёт.
 const WorkJournal = lazyPart(() => import("./ManualJobsPage"), (module) => module.WorkJournal);
-const AnalyserCard = lazyPart(() => import("./AnalyserCard"), (module) => module.AnalyserCard);
+const AnalyserCard = lazyPart(() => import("./AnalyserCard"), (module) => module.AnalyserCard, "AnalyserCard");
 const EquipmentSetupPage = lazyPart(() => import("./EquipmentSetupPage"), (module) => module.EquipmentSetupPage);
 const MachineSetupWindow = lazyPart(() => import("./MachineSetupWindow"), (module) => module.MachineSetupWindow);
 const MachineWorkCard = lazyPart(() => import("./MachineWorkCard"), (module) => module.MachineWorkCard);
@@ -314,7 +314,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
   // списке — списка оборудования не дожидаясь.
   const benchWanted = wantsBench.current || Boolean(otkSerial) || Boolean(benchNumber) || rows.some((row) => row.vna);
   useEffect(() => {
-    if (benchWanted) AnalyserCard.preload().catch(() => undefined);
+    if (benchWanted) AnalyserCard.ahead().catch(() => undefined);
   }, [benchWanted]);
   // Ни одного анализатора (ни S2VNA, ни Arinst) агенты не видят и рабочее место ВАЦ не отвечает; пропадает, когда прибор появился.
   const noAnalyser = analyserLink && !opened && !benchNumber && !rows.some((row) => row.vna);

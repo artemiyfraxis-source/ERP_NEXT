@@ -66,7 +66,7 @@ import { ViewAsBanner } from "./ViewAs";
 import { FOREIGN_LAYER } from "./PageWindow";
 
 // Каждый раздел меню — свой кусок сборки: входной скрипт несёт только оболочку и «Сегодня».
-const FulfillmentPage = lazySection(() => import("./FulfillmentPage"), (module) => module.FulfillmentPage);
+const FulfillmentPage = lazySection(() => import("./FulfillmentPage"), (module) => module.FulfillmentPage, "FulfillmentPage");
 const ProcurementPage = lazySection(() => import("./ProcurementPage"), (module) => module.ProcurementPage);
 const PurchasingRefsPage = lazySection(() => import("./PurchasingRefsPage"), (module) => module.PurchasingRefsPage);
 const PrimaryDocsPage = lazySection(() => import("./PrimaryDocsPage"), (module) => module.PrimaryDocsPage);
@@ -79,7 +79,7 @@ const ProductionRegistry = lazySection(() => import("./ProductionRegistry"), (mo
 const RequestsPage = lazySection(() => import("./RequestsPage"), (module) => module.RequestsPage);
 const ReceivingPage = lazySection(() => import("./ReceivingPage"), (module) => module.ReceivingPage);
 const WarehousePage = lazySection(() => import("./WarehousePage"), (module) => module.WarehousePage);
-const ProductionIntakePage = lazySection(() => import("./ProductionIntakePage"), (module) => module.ProductionIntakePage);
+const ProductionIntakePage = lazySection(() => import("./ProductionIntakePage"), (module) => module.ProductionIntakePage, "ProductionIntakePage");
 const CustomersPage = lazySection(() => import("./CustomersPage"), (module) => module.CustomersPage);
 const ReferencesPage = lazySection(() => import("./ReferencesPage"), (module) => module.ReferencesPage);
 const NotificationsPage = lazySection(() => import("./NotificationsPage"), (module) => module.NotificationsPage);
@@ -92,9 +92,12 @@ const ComponentLibraryPage = lazySection(() => import("./ComponentLibraryPage"),
 const StaffPage = lazySection(() => import("./StaffPage"), (module) => module.StaffPage);
 const EmployeeCardPage = lazySection(() => import("./EmployeeCardPage"), (module) => module.EmployeeCardPage);
 const AccessPage = lazySection(() => import("./AccessPage"), (module) => module.AccessPage);
-/** Качается заранее, в простое, тем, у кого пункт в меню: разделы, где ждут скан (открытый слышит сканер сразу), и окно
- *  «ЭТК» из «Заданий» (первый щелчок после релиза на планшете у стола не ждёт). */
-const AHEAD: Partial<Record<Section, { preload: () => Promise<unknown> }>> = { kitting: FulfillmentPage, intake: ProductionIntakePage, myops: OperationEtk };
+/** Качается заранее, в простое, тем, у кого пункт в меню (`ahead`: оборванная связь ничего не портит, downloadChunk.ts):
+ *  сначала разделы, где ждут скан (открытый слышит сканер сразу), и только за ними — окно «ЭТК» из «Заданий» (первый
+ *  щелчок после релиза на планшете у стола не ждёт), чтобы не отнимать у них канал. */
+type Ahead = Partial<Record<Section, { ahead: () => Promise<unknown> }>>;
+const AHEAD_SCAN: Ahead = { kitting: FulfillmentPage, intake: ProductionIntakePage };
+const AHEAD_THEN: Ahead = { myops: OperationEtk };
 
 /** `user`: with `section=card` — whose card (empty — own); with `section=staff` — whose edit form opens at once.
  *  `tsd`: the ТСД screen (`?section=tsd`) — full screen, its own PIN sign-in. */
@@ -280,10 +283,14 @@ export function App() {
   useEffect(() => {
     // ТСД — свой экран: разделы ему не нужны, а Chrome 70 разбирал бы их впустую.
     if (place.tsd) return;
-    const wanted = visibleNav.flatMap(({ id }) => AHEAD[id] ?? []);
-    if (!wanted.length) return;
+    const scan = visibleNav.flatMap(({ id }) => AHEAD_SCAN[id] ?? []);
+    const then = visibleNav.flatMap(({ id }) => AHEAD_THEN[id] ?? []);
+    if (!scan.length && !then.length) return;
+    let live = true;
     // Не скачалось — раздел или окно само попробует ещё раз и скажет об ошибке, когда его откроют.
-    return whenIdle(() => { for (const part of wanted) part.preload().catch(() => undefined); });
+    const fetchAhead = (parts: typeof scan) => Promise.allSettled(parts.map((part) => part.ahead()));
+    const cancel = whenIdle(() => { void fetchAhead(scan).then(() => { if (live) void fetchAhead(then); }); });
+    return () => { live = false; cancel(); };
   }, [visibleNav, place.tsd]);
   // «Мои дела» for the home screen and the numbers of «Моя работа». The quick part (`/api/today`) is read on every return
   // to the home screen and every two minutes while the tab is in sight (a hidden tab polls nothing and catches up when it

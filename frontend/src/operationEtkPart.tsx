@@ -1,7 +1,7 @@
 import type { ComponentProps } from "react";
 import { LazyPart, lazyPart } from "./lazySection";
 
-const Body = lazyPart(() => import("./OperationEtk"), (module) => module.OperationEtk);
+const Body = lazyPart(() => import("./OperationEtk"), (module) => module.OperationEtk, "OperationEtk");
 
 /** «ЭТК операции» — и в «Заданиях», и на «Сегодня»: тело окна качается по щелчку «ЭТК». Пока качается — та же шапка с
  *  «×»; всё окно, с кнопками работы, появляется разом, поэтому набрать в нём что-то раньше нечего. */
@@ -12,4 +12,4 @@ export const OperationEtk = Object.assign(function OperationEtk(props: Component
     {content}</div>}>
     <Body {...props} />
   </LazyPart>;
-}, { preload: Body.preload });
+}, { preload: Body.preload, ahead: Body.ahead });

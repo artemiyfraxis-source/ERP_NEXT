@@ -1,17 +1,19 @@
 import { lazy, Suspense, useState, type ComponentType, type ReactNode } from "react";
 import { isConnectionLost } from "./api";
+import { downloadChunk } from "./downloadChunk";
 import { askServerBuild, ChunkNotRequested, renewOnNextOpen, SectionErrorBoundary } from "./ErrorBoundary";
 
 /* Раздел — отдельный кусок сборки (27.12.2026: один скрипт на 5,6 МБ шёл по внешнему адресу 4–8 с после каждого релиза).
    `React.lazy` и для уже скачанного куска один раз показывает «Загрузка…» (и держит её 300 мс), а до показа раздел не
-   слышит сканер. Поэтому скачанный раздел рисуется сразу, а разделы со сканом качаются заранее (`preload`). */
+   слышит сканер. Поэтому скачанный раздел рисуется сразу, а разделы со сканом качаются заранее (`ahead`). */
 
-/** Тот же компонент по типу пропсов, плюс `preload`. */
-export type LazySection<C> = C & { preload: () => Promise<unknown> };
+/** Тот же компонент по типу пропсов, плюс `preload` (import() сразу) и `ahead` (вперёд, пока никто не просил: import()
+ *  только после того, как файлы куска скачаны, — см. downloadChunk.ts; без имени куска `chunk` не делает ничего). */
+export type LazySection<C> = C & { preload: () => Promise<unknown>; ahead: () => Promise<unknown> };
 
 type AnyComponent = ComponentType<any>;
 
-export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C): LazySection<C> {
+export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C, chunk?: string): LazySection<C> {
   let ready: AnyComponent | null = null;
   let pending: Promise<{ default: AnyComponent }> | null = null;
   let Lazy = lazy(fetchChunk);
@@ -37,7 +39,12 @@ export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, p
     const [Component] = useState<AnyComponent>(() => ready ?? Lazy);
     return <Component {...props} />;
   }
-  return Object.assign(Section, { preload: fetchChunk }) as unknown as LazySection<C>;
+  let coming: Promise<unknown> | null = null;
+  function ahead(): Promise<unknown> {
+    if (pending || !chunk) return pending ?? Promise.resolve();
+    return coming ??= downloadChunk(chunk).then((found) => found ? fetchChunk() : undefined).finally(() => { coming = null; });
+  }
+  return Object.assign(Section, { preload: fetchChunk, ahead }) as unknown as LazySection<C>;
 }
 
 /* Часть раздела (28.12.2026): окно или вкладка, чей код нужен только после щелчка, — ЭТК, генератор, доска, карточка
@@ -45,8 +52,8 @@ export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, p
    рендером. */
 const parts: Array<() => Promise<unknown>> = [];
 
-export function lazyPart<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C): LazySection<C> {
-  const part = lazySection(load, pick);
+export function lazyPart<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C, chunk?: string): LazySection<C> {
+  const part = lazySection(load, pick, chunk);
   parts.push(part.preload);
   return part;
 }

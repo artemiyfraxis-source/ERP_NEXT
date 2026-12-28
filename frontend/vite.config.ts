@@ -84,7 +84,8 @@ export default defineConfig({
   ],
   // Один файл стилей, его подключает <link> из index.html. Иначе старый бандл (SystemJS) вставляет CSS каждого куска, и
   // входного тоже, тегом <style>, который CSP блокирует. Порядок правил — src/entryStyles.ts.
-  build: { cssTarget: "chrome64", cssCodeSplit: false,
+  // `manifest` — список кусков сборки (`/.vite/manifest.json`): по нему разделы и окна качаются вперёд (downloadChunk.ts).
+  build: { cssTarget: "chrome64", cssCodeSplit: false, manifest: true,
     // Меню, «несохранённые правки» и метка статуса нужны первой загрузке. Без подсказки сборщик разносит их по трём
     // файлам (их берут и отложенные окна), и «Сегодня» просит на два файла больше (28.12.2026).
     rolldownOptions: { output: { codeSplitting: { includeDependenciesRecursively: false,
