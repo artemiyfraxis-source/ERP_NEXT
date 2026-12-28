@@ -10,6 +10,7 @@ import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkO
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
 import { etkBothEnds, etkConnectorShown, etkEndLetter } from "./etkEndLetter";
 import { etkStripKind } from "./etkStrip";
+import { stripNorm as stripNormText } from "./etkStripTolerance";
 import { formatQty, plural, unitLabel } from "./format";
 
 type Row = Record<string, unknown>;
@@ -242,21 +243,22 @@ function entryNorm(entries: EtkCrimpEnd[], pick: (entry: EtkCrimpEnd) => { value
 type StripItem = { ends: string[]; labels: string[]; value: string };
 
 /** Зачистка концов `ends`: у каждой записи обжима своя (концы и сечения — как crimpDrafts), конец без записи — `fallback`;
- *  одинаковые длины сливаются в одну строку, подпись сечения — только когда у конца несколько разных длин. */
-function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: string) => unknown): StripItem[] {
+ *  одинаковые длины сливаются в одну строку, подпись сечения — только когда у конца несколько разных длин. `show` — длина конца с
+ *  допуском, до слияния: у концов с одним числом и разным допуском — разные строки. */
+function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: string) => unknown, show: (value: string, end: string) => string = (value) => value): StripItem[] {
   const items: StripItem[] = [], covered = new Set<string>();
   entries.filter((entry) => entry.ends.some((end) => ends.includes(end))).forEach((entry) => {
     const value = stripValue(entry.strip);
     if (!value) return;
     const label = entry.section?.trim() || entry.wire?.trim() || "";
     entry.ends.filter((end) => ends.includes(end)).forEach((end) => {
-      items.push({ ends: [end], labels: label ? [label] : [], value });
+      items.push({ ends: [end], labels: label ? [label] : [], value: show(value, end) });
       covered.add(end);
     });
   });
   ends.filter((end) => !covered.has(end)).forEach((end) => {
     const value = stripValue(fallback(end));
-    if (value) items.push({ ends: [end], labels: [], value });
+    if (value) items.push({ ends: [end], labels: [], value: show(value, end) });
   });
   const merged: StripItem[] = [];
   items.forEach((item) => {
@@ -691,27 +693,29 @@ function pullNorm(operation: Row): EtkNorm {
  *  «Зачистка жил»; у коаксиала под пайку — ступени L3–L1. `missing` — концы, где операция слой снимает, а длины в карте нет. */
 type StripLayer = { label: string; items: StripItem[]; missing: string[] };
 
-function stripLayers(operation: Row): StripLayer[] {
+function stripLayers(operation: Row, facts = true): StripLayer[] {
   const fields = obj(operation.fields), strip = obj(fields.strip), entries = etkCrimpEnds(fields), kind = etkStripKind(operation);
   const on = (end: string) => strip[end === "B" ? "b" : "a"] === true;
-  const layer = (label: string, key: "len" | "core" | "braid", own: EtkCrimpEnd[], gap: (end: string) => boolean): StripLayer => {
+  const layer = (label: string, key: "len" | "core" | "braid", own: EtkCrimpEnd[], gap: (end: string) => boolean, tolerance = false): StripLayer => {
     const value = (end: string) => (on(end) ? strip[`${key}${end}`] : "");
-    const items = stripItems(own, ["A", "B"], value).map((item) => ({ ...item, value: mmText(item.value) }));
+    const items = stripItems(own, ["A", "B"], value, (text, end) => (tolerance && facts ? stripNormText(operation, end === "B" ? "B" : "A", text) : text))
+      .map((item) => ({ ...item, value: mmText(item.value) }));
     const covered = items.flatMap((item) => item.ends);
     return { label, items, missing: ["A", "B"].filter((end) => on(end) && !covered.includes(end) && gap(end)) };
   };
-  if (kind === "wire") return [layer("Зачистка", "len", entries, () => true)];
+  if (kind === "wire") return [layer("Зачистка", "len", entries, () => true, true)];
   if (kind === "coax") return [layer("Оболочка (L3)", "len", [], () => true), layer("Оплётка (L2)", "braid", [], () => true), layer("Диэлектрик (L1)", "core", [], () => true)];
   // Оболочки у операции нет, когда названы только жилы (их зачистка — своей операцией); жил — когда поля о них в карте нет.
-  return [layer("Снятие оболочки", "len", [], (end) => !stripValue(strip[`core${end}`])), layer("Зачистка жил", "core", entries, (end) => `core${end}` in strip)];
+  return [layer("Снятие оболочки", "len", [], (end) => !stripValue(strip[`core${end}`])), layer("Зачистка жил", "core", entries, (end) => `core${end}` in strip, true)];
 }
 
 const itemText = (operation: Row, item: StripItem) => `${item.ends.map((end) => endName(operation, end)).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} ${item.value}`;
 const layerText = (operation: Row, layer: StripLayer) => layer.items.map((item) => itemText(operation, item)).join(", ");
 
-/** Норма «Зачистки» одной строкой: у провода «А 4 мм, В 6 мм», у кабеля и коаксиала — каждый слой со своим именем. */
-function stripNorm(operation: Row): EtkNorm {
-  const layers = stripLayers(operation).filter((layer) => layer.items.length);
+/** Норма «Зачистки» одной строкой: у провода «А 4 мм, В 6 мм», у кабеля и коаксиала — каждый слой со своим именем.
+ *  Без `facts` — одни числа карты: такой остаётся строка, которую лист развести не берётся. */
+function stripNorm(operation: Row, facts = false): EtkNorm {
+  const layers = stripLayers(operation, facts).filter((layer) => layer.items.length);
   return plain(etkStripKind(operation) === "wire" ? layers.map((layer) => layerText(operation, layer)).join("; ")
     : layers.map((layer) => `${layerName(layer.label)} ${layerText(operation, layer)}`).join("; "));
 }
@@ -740,7 +744,7 @@ function sleeveLengthNorm(_operation: Row, gen: Row): EtkNorm {
 const QUANTITIES: Quantity[] = [
   { test: (text) => /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел|тестов)|(?:из|за)мерить\s+длину\s+(?!зачистк|лужени)|длина\s+должна\s+соответствовать\s+заданн/i.test(text),
     what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
-  { test: (text) => /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i.test(text), what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
+  { test: (text) => /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i.test(text), what: "Зачистка", tool: /штангенц/i, norm: (operation) => stripNorm(operation) },
   { test: (text) => /длин\S*\s+лужени/i.test(text), what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
   { test: (text) => etkMeasuresText(text, ETK_CHECK_HEIGHT), what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
   { test: (text) => etkMeasuresText(text, ETK_CHECK_PULL), what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
@@ -961,7 +965,7 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
   // Резка коаксиала (`coaxCut`): ступени L1–L3 — в эскизе и программе, поля зачистки у неё нет; «нет в карте» про зачистку было бы неправдой.
   const coaxial = /^coax/i.test(str(operation.type));
   const normOf = (quantity: Quantity): EtkNorm => {
-    const norm = quantity.norm(operation, gen);
+    const norm = quantity === strip ? stripNorm(operation, true) : quantity.norm(operation, gen);
     return !norm.text && (quantity === length || quantity.what === "Длина отрезка") ? plain(cutNorm) : norm;
   };
 
@@ -1000,7 +1004,7 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
     if (!row.norm && cutNorm && found.length === 1 && found[0].what === "Длина отрезка") return [{ ...row, what: length.what, norm: cutNorm, measured: true }];
     if (found.includes(strip) && own && !(/^±\s?\d/.test(own) && /мм$/.test(own)) && etkStripKind(operation) !== "wire") {
       // Допуск другого вида («срез экрана — 10–40 мм») — не длина зачистки: слова шага со своей нормой, длины карты — под своими именами.
-      return [{ ...row, what: sentenceCase(text.replace(/[.!]$/, "")), rest: "", norm: [row.norm, stripNorm(operation).text].filter(Boolean).join("; ") }];
+      return [{ ...row, what: sentenceCase(text.replace(/[.!]$/, "")), rest: "", norm: [row.norm, stripNorm(operation, true).text].filter(Boolean).join("; ") }];
     }
     const norms = found.map(normOf);
     if (!found.includes(strip) && found.length < 2) return [row];

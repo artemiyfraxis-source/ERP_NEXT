@@ -15,7 +15,7 @@
 .pfs-zoom button:hover:not(:disabled) { background: var(--accent); }
 .pfs-zoom button:disabled { color: var(--muted-foreground); cursor: default; opacity: .5; }
 .pfs-zoom button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
-.pfs-zoom-now { display: inline-grid; place-items: center; min-width: 56px; padding: 0 8px; border-inline: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.pfs-zoom-now { display: inline-grid; place-items: center; box-sizing: border-box; width: 68px; padding: 0 8px; border-inline: 1px solid var(--border); font-variant-numeric: tabular-nums; }
 .pfs-zoom .pfs-fit { border-left: 1px solid var(--border); color: var(--bg-teal-17); font-weight: 600; }
 
 .pfs-canvas { position: relative; isolation: isolate; flex: none; height: var(--pf-auto-h, 420px); min-height: 280px; overflow: hidden; outline: none; cursor: grab; touch-action: pan-y;
@@ -95,7 +95,7 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-block.mine.st-work, .pfs-block.mine.st-done { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary), 0 0 0 5px var(--bg-teal-14); }
 
 /* Карточка выбранного блока: в координатах окна, крупным шрифтом при любом масштабе. */
-.pfs-pop { position: absolute; z-index: 6; box-sizing: border-box; max-height: calc(100% - 16px); overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
+.pfs-pop { position: absolute; z-index: 6; box-sizing: border-box; max-height: calc(100% - 16px); overflow: auto; overscroll-behavior: contain; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px;
   background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .16); font-size: 13px; line-height: 1.35; cursor: default; }
 .pfs-pop-head { display: flex; align-items: flex-start; gap: 8px; }
 .pfs-pop h4 { flex: 1; min-width: 0; margin: 0 0 4px; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
@@ -120,10 +120,20 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-art > div:has(> svg.etk-pf-compact) { height: auto; max-height: 220px; overflow: auto; }
 .pfs-art svg.etk-pf-compact { height: auto; }
 .pfs-art small { color: var(--muted-foreground); font-size: 11px; }
+.pfs-switch { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 30px; color: var(--foreground); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.pfs-tiny { flex: none; min-height: 30px; padding: 4px 0; border: 0; background: none; color: var(--bg-teal-17); font-size: 13px; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.pfs-tiny.off { visibility: hidden; }
+.pfs-tiny:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+/* Эскиз в блоке («Эскизы»): по ширине блока, не выше PF_ART_MAX (PfScheme.tsx) — высота блока известна без загрузки картинок. */
+.pfs-bart { margin: 0 10px 6px; padding: 3px; border: 1px solid var(--sheet-line); border-radius: 6px; background: #fff; }
+.pfs-bart > div { max-height: 110px; overflow: hidden; }
+.pfs-bart svg { display: block; width: 100%; height: auto; max-height: 110px; }
+.pfs-bart > img { display: block; width: 100%; height: 110px; object-fit: contain; }
 .pfs-pop-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; padding-top: 6px; border-top: 1px solid var(--sheet-line); color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
 .pfs-pop-out { padding-top: 4px; color: var(--muted-foreground); font-size: 12px; }
 .pfs-pop-out b { color: var(--foreground); font-weight: 600; font-variant-numeric: tabular-nums; }
-.pfs-pop-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+/* Кнопки видны, и когда карточка с эскизом выше окна схемы: листается содержимое над ними. */
+.pfs-pop-actions { position: sticky; bottom: -10px; display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 -10px; padding: 6px 0 10px; background: var(--card); }
 .pfs-pop-link { display: inline-flex; align-items: center; text-decoration: none; }
 
 .pfs-overlay { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
@@ -145,6 +155,13 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .etk-scheme-panel:not([hidden]):has(> .pfs-scheme) { display: flex; flex-direction: column; overflow: auto; }
 .etk-scheme-panel > .pfs-scheme { flex: 1 0 auto; margin: 0; }
 .page-window .etk-scheme-panel > .pfs-scheme > .pfs-canvas { flex: 1 1 auto; height: auto; min-height: max(var(--pf-avail-h, 430px), var(--pf-need-h, 0px)); }
+/* Место под полосу прокрутки вкладки занято всегда: появляясь от высоты схемы, полоса сужала бы вкладку, инструменты
+   переносились бы и меняли высоту схемы (правило — у footHigh в PfScheme.tsx). То же у окна задания, пока в нём схема
+   (data-pf-fit ставит PfScheme). Chrome до 94 — полоса видна всегда. */
+.page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"], .page-window[data-pf-fit] { scrollbar-gutter: stable; }
+@supports not (scrollbar-gutter: stable) {
+  .page-window .etk-sheet-shell > .etk-scheme-panel[role="tabpanel"], .page-window[data-pf-fit] { overflow-y: scroll; }
+}
 
 @media (max-width: 640px) {
   .pfs-scheme.worker .pfs-hint-line { display: none; }
@@ -155,6 +172,7 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 @media (pointer: coarse) {
   .pfs-zoom button { min-width: 44px; min-height: 40px; }
   .pfs-op { min-height: 36px; align-items: center; }
+  .pfs-switch, .pfs-tiny { min-height: 40px; }
   .pfs-pop-x { width: 40px; height: 40px; }
 }
 

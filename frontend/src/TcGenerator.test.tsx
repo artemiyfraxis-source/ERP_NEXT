@@ -229,6 +229,52 @@ it("says beside «нет нормы» why the base gives the wire nothing", asyn
   await shown({ ...nothing, by_section: [section] }, "Подбор по сечению: 0,12 мм² → нет нормы");
 });
 
+it("shows the norm the server gave a wire: of the contact's table, the calculated one with its mark, or the reason beyond the limit", async () => {
+  const near = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах";
+  const far = "провод толще последнего в таблице контакта (22 AWG) на 4 шага по AWG, допустимо не больше 1";
+  const row = { section: "0,5 мм² (20 AWG)", crimp_height: "", pull_force: "", applicator: "", range_only: false, found: false };
+  const shown = async (own: Record<string, unknown>, line: string) => {
+    mockApi((path) => (path === "/api/references/technology/resolve-terminal" ? json({ applicator: "S12", crimp_height: "", pull_force: "", by_section: [{ ...row, ...own }] }) : undefined));
+    const view = render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
+    expect(await screen.findAllByText(line)).toHaveLength(2);
+    view.unmount();
+  };
+  await shown({ found: true, crimp_height: "0,70-0,80", pull_force: "39,2", applicator: "S12" }, "Подбор по сечению: 0,5 мм² (20 AWG) → S12, h=0,70-0,80, F=39,2");
+  // Усилие у расчётной нормы — с других контактов, а пометки о нём в ответе нет: числа без неё не показываем.
+  await shown({ crimp_height: "0,77-0,88", pull_force: "39,2", note: near }, `Подбор по сечению: 0,5 мм² (20 AWG) → h=0,77-0,88 (${near})`);
+  await shown({ gap: far }, `Подбор по сечению: 0,5 мм² (20 AWG) → нет нормы: ${far}`);
+  // Высота вне таблицы от прежнего сервера — без пометки: своей нормой производителя она не выглядит.
+  await shown({ crimp_height: "0,77-0,88" }, "Подбор по сечению: 0,5 мм² (20 AWG) → h=0,77-0,88 (расчётная: нет в таблице производителя)");
+});
+
+it("names a wire that goes nowhere and a double crimp with one wire before the ETK is issued, and the build itself stays the same", async () => {
+  mockApi();
+  const onBuild = vi.fn();
+  render(<TcGenerator card={card} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  const [pinsA, pinsB] = await screen.findAllByPlaceholderText("1, 3 или 1-2");
+  fireEvent.change(pinsA, { target: { value: "1" } });
+  fireEvent.change(pinsB, { target: { value: "1" } });
+  fireEvent.click(screen.getAllByRole("checkbox", { name: /Двойной обжим/ })[0]);
+  for (const button of screen.getAllByRole("button", { name: "Подтвердить распиновку" })) fireEvent.click(button);
+  expect(screen.getAllByText("✓ Проверена: 1 провод, прямой порядок, без контакта: № 1.2")).toHaveLength(2);
+
+  toCheck();
+  const check = screen.getByRole("region", { name: "Проверка перед выпуском" });
+  expect(check).toHaveTextContent("№ 1.2 МГТФ 0,12 — на схеме нет контакта ни на одном разъёме.");
+  expect(check).toHaveTextContent("А1 (XHP-2), контакт 1 — подключите второй провод или снимите двойной обжим.");
+  // «К распиновке» — к разъёму, раскрытым; потом выпуск с причиной.
+  const row = within(check).getAllByRole("listitem").find((item) => item.textContent?.includes("Двойной обжим с одним проводом"))!;
+  fireEvent.click(within(row).getByRole("button", { name: "К распиновке" }));
+  expect(await screen.findByLabelText("Контакты А1: МГТФ 0,12")).toHaveValue("1");
+  toCheck();
+  pressIssue("образец");
+  await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
+  const texts = ["Провод не подключён: № 1.2 МГТФ 0,12 — на схеме нет контакта ни на одном разъёме", "Двойной обжим с одним проводом: А1 (XHP-2), контакт 1 — подключите второй провод или снимите двойной обжим"];
+  const sent = onBuild.mock.calls[0][4] as Array<{ key: string; reason: string; form?: true }>;
+  for (const text of texts) expect(sent.filter((entry) => entry.key === text).map((entry) => [entry.reason, entry.form])).toEqual([["образец", undefined], ["", true]]);
+  expect(JSON.stringify(onBuild.mock.calls[0][0])).not.toMatch(/не подключён|с одним проводом/);
+});
+
 it("asks for a contact with two wires as for two — wire by wire, as the card will have it — and shows their height with its mark", async () => {
   const note = "по сумме сечений 0,24 мм² — подтвердить на пробных образцах", asked: Array<Record<string, unknown>> = [];
   mockApi((path, init) => {

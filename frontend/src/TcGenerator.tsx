@@ -160,7 +160,7 @@ import { formConfig, rulesFromConfig, restorable, restoreCheck, restoreDistance,
 import { readDraft, writeDraft } from "./genDraft";
 import { GeneratorDraftNote, useGeneratorDraft } from "./useGeneratorDraft";
 import { GenChanges, GenCheckList, GenSteps, GenWindowHead, IssueWarningsWindow, type GenStep } from "./GenCheck";
-import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
+import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, wiringWarnings, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
 import { formatServerMoment } from "./serverTime";
 import { useOwnTimers } from "./ownTimers";
 import { PageWindow } from "./PageWindow";
@@ -208,6 +208,14 @@ const RULES_COLUMNS: DataColumn<RulesChange & { n: number }>[] = [
 const RULES_LINE_STYLE = { fontSize: 12.5, color: "var(--muted-foreground)" } as const;
 /** «Копировать разъём…» (G3): ссылка справа в шапке разъёма и полоса с числом копий (styles.css вне задачи — стиль здесь). */
 const COPY_OPEN_STYLE = { marginLeft: "auto", whiteSpace: "nowrap" } as const;
+/** Норма сечения словами ответа сервера: запись справочника; высота вне таблицы контакта — с её пометкой («расчётная: … +10 % …»), той же, что в «Проверке» и в ЭТК; нет ни той ни другой —
+ *  «нет нормы» и причина. Усилие отрыва у расчётной высоты взято у других контактов, а пометки о нём в ответе нет — здесь его не пишем. */
+function sectionNorm(item: TerminalResolution["by_section"][number]): string {
+  if (item.found) return `${item.applicator || "аппл. —"}, h=${withMark(item.crimp_height || "—", item.note)}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}`;
+  if (item.crimp_height && !item.gap) return `${item.applicator ? `${item.applicator}, ` : ""}h=${withMark(item.crimp_height, item.note || "расчётная: нет в таблице производителя")}`;
+  return `нет нормы${item.gap ? `: ${item.gap}` : ""}`;
+}
+
 const COPY_STRIP_STYLE = { display: "flex", flexWrap: "wrap", alignItems: "end", gap: "8px 10px", padding: "8px 10px", border: "1px solid var(--border)",
   borderRadius: 8, background: "color-mix(in srgb, var(--primary) 4%, var(--card))" } as const;
 
@@ -1075,7 +1083,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const active = gen.activeWires_();
   const compLabel = (id: string) => { const c = gen.getCompById(id); return c ? c.art || c.name : "?"; };
   const links = gen.connections_();
-  const pinEnds = pinoutEnds(gen, S);
+  // Провод без контакта и двойной обжим с одним проводом (обход 26.12, PRJ-03) — строками «Проверки»; у разъёма итог распиновки называет провод, который остался без контакта.
+  const wiringGaps = gen.wiringGaps_();
+  const looseAt = (idxs: Set<number>) => wiringGaps.loose.filter((row) => idxs.has(row.idx)).flatMap((row) => row.nums);
+  const pinEnds = pinoutEnds(gen, S).map((end) => {
+    const nums = looseAt(new Set(end.wires.filter((w) => w.pins.length).map((w) => w.idx)));
+    return nums.length ? { ...end, summary: `${end.summary}, без контакта: № ${nums.join(", ")}` } : end;
+  });
   const pinOpenEnds = pinEnds.filter((end) => !end.checked);
   const pinUnitList = pinUnits(gen, S);
   const pinFree = freeSide(gen, S);
@@ -1581,7 +1595,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         </>}
       </div>}
       {crimp && norm && (norm.by_section.length > 0 || norm.gap) && <div className="ep-norm">
-        <span>Подбор по сечению: {norm.by_section.length === 0 ? `сечение? → нет нормы: ${norm.gap}` : norm.by_section.map((item) => `${item.section || "сечение?"} → ${item.found ? `${item.applicator || "аппл. —"}, h=${withMark(item.crimp_height || "—", item.note)}${item.pull_force ? `, F=${item.pull_force}` : ""}${item.range_only ? " (по вилке)" : ""}` : `нет нормы${item.gap ? `: ${item.gap}` : ""}`}`).join("; ")}</span>
+        <span>Подбор по сечению: {norm.by_section.length === 0 ? `сечение? → нет нормы: ${norm.gap}` : norm.by_section.map((item) => `${item.section || "сечение?"} → ${sectionNorm(item)}`).join("; ")}</span>
         {pickApplicator && pickApplicator !== terValues.applicator && <button type="button" className="btn-link" title={`Аппликатор ${pickApplicator} — в поле «Аппликатор»`} onClick={() => setTer("applicator", pickApplicator)}>Применить</button>}
       </div>}
       {crimp ? <div className="chip-row ep-opts">
@@ -1889,6 +1903,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     routeProblem: !manualTab && !reworkTab && routeOverride ? routeProblem(routeOverride, routeOps, finalName) || undefined : undefined,
     manualProblem: manualTab ? manualProblem(manual, finalName) || undefined : undefined,
     pinout: reworkTab ? [] : pinOpenEnds.map((end) => ({ id: end.id, key: end.name ?? end.key, conn: end.conn })),
+    wiring: manualTab ? [] : wiringWarnings(wiringGaps, pinEnds.find((end) => end.wires.some((w) => wiringGaps.loose.some((row) => row.idx === w.idx)))?.id ?? pinEnds[0]?.id),
     unusedKit: formCheck?.error || !formCheck ? [] : kitOutside(formCheck),
     canRemoveKit: !!kitEdit,
     warnings: formCheck && !formCheck.error ? formCheck.warnings : [],

@@ -168,7 +168,7 @@ describe("PfScheme — reading the scheme", () => {
     expect(onPick).toHaveBeenCalledWith(23);
   });
 
-  it("puts the small card of the selected block where it covers neither the block, its inputs nor its consumer; the sketch opens on «Эскиз»", () => {
+  it("puts the small card of the selected block where it covers neither the block, its inputs nor its consumer; the sketch is open until «Скрыть эскиз»", () => {
     canvasSize(1310, 480);
     let geometry: PfSchemeGeometry | null = null;
     const art = () => ({ main: { svg: "<svg></svg>" } }) as unknown as ReturnType<NonNullable<Parameters<typeof PfScheme<Op>>[0]["art"]>>;
@@ -181,9 +181,30 @@ describe("PfScheme — reading the scheme", () => {
       return left < rect.x + rect.width && rect.x < left + width && top < rect.y + rect.height && rect.y < top + 160;
     };
     expect(["sp2", "brA3", "brA4", "trA"].filter(overlaps)).toEqual([]);
-    expect(within(card).queryByRole("img")).toBeNull();
-    fireEvent.click(within(card).getByRole("button", { name: "Эскиз" }));
+    // Эскиз виден сразу; спрятанный остаётся спрятанным и у следующего блока.
     expect(within(card).getByRole("img", { name: "Эскиз ПФ 11" })).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Скрыть эскиз" }));
+    expect(within(card).queryByRole("img")).toBeNull();
+    fireEvent.click(box(/^ПФ 14 · /));
+    expect(within(screen.getByRole("group", { name: "Карточка ПФ 14" })).queryByRole("img")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Эскиз" }));
+    expect(screen.getByRole("img", { name: "Эскиз ПФ 14" })).toBeInTheDocument();
+  });
+
+  it("the wheel over the block's card scrolls the card and does not zoom; operations of a folded block stand above the sketch", () => {
+    canvasSize(1310, 480);
+    const art = () => ({ main: { svg: "<svg></svg>" } }) as unknown as ReturnType<NonNullable<Parameters<typeof PfScheme<Op>>[0]["art"]>>;
+    const { container } = render(scheme(PF_FIXTURE_17, { art }));
+    fireEvent.click(box(/^ПФ 11 · /));
+    const card = screen.getByRole("group", { name: "Карточка ПФ 11" });
+    const sketch = within(card).getByRole("img", { name: "Эскиз ПФ 11" }), operations = within(card).getByRole("list", { name: "Операции ПФ 11" });
+    expect(operations.compareDocumentPosition(sketch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const zoom = container.querySelector(".pfs-zoom-now")!.textContent;
+    // `true` — действие браузера (прокрутка карточки) не отменено.
+    expect(fireEvent.wheel(sketch, { deltaY: 200 })).toBe(true);
+    expect(container.querySelector(".pfs-zoom-now")!.textContent).toBe(zoom);
+    expect(fireEvent.wheel(container.querySelector(".pfs-canvas")!, { deltaY: 200 })).toBe(false);
+    expect(container.querySelector(".pfs-zoom-now")!.textContent).not.toBe(zoom);
   });
 
   it("lays the scheme top to bottom on a phone and hides the kit labels there", () => {
