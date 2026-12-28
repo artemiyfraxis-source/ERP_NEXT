@@ -1070,6 +1070,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const queuedAt = epoch.current;
     const run = async () => {
       let accepted = 0;
+      // the wires whose colour needs a look: they never stop the others, the note names them
+      const look = row === null ? snapshot.flatMap((line, index) => (line.color_doubt && !line.accepted ? [index] : [])) : [];
+      const lookNote = () => (look.length ? `Проверьте цвет провода: ${look.length > 1 ? "строки" : "строка"} ${[...look].sort((a, b) => a - b).map((at) => at + 1).join(", ")}` : "");
       try {
         // the window took over another delivery since the click: the storekeeper presses «Принять» again
         if (epoch.current !== queuedAt) return;
@@ -1096,6 +1099,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           const body: WarehouseReceiptAccept = line.unknown && line.sent ? line.sent
             : buildAccept(withGrn(line, grn), headerRef.current, line.place, 0, Boolean(line.confirm_expected));
           let refused = false;
+          let unclear = false;
           try {
             const result = await warehouseApi.acceptReceiptLot(saved.id, body);
             markAccepted(id, result, 0);
@@ -1118,21 +1122,23 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
               }
             } else {
               const text = failureText(reason, "Не удалось принять строку");
+              unclear = reason.status === 422 && colorRefusal(text);
+              if (unclear) look.push(at);
               const awaited = reason.status === 409 && text.startsWith(EXPECTED_409);
               patchById(id, (current) => ({
                 // the colour of a wire: the document's name comes back and the row asks for a look, not for a correction
-                ...(reason.status === 422 && colorRefusal(text) ? doubtColor(current, text)
+                ...(unclear ? doubtColor(current, text)
                   : { ...current, error: text, problem: { text, cells: refusalCells(text) }, expected_conflict: awaited }), unknown: false, sent: undefined }));
             }
           }
           if (row === null) setAccepting({ done: index + 1, total: rows.length });
-          if (refused && row === null) {
+          if (refused && !unclear && row === null) {
             // «Принять все» stops at the first refusal: it is shown in its row, the rows after it wait
-            setNote(`Принято: ${accepted} ${plural(accepted, POSITIONS)}; строка ${at + 1} не принята — причина в строке, остальные ждут`);
+            setNote(`Принято: ${accepted} ${plural(accepted, POSITIONS)}; строка ${at + 1} не принята — причина в строке, остальные ждут${look.length ? `. ${lookNote()}` : ""}`);
             return;
           }
         }
-        if (row === null) setNote(`Принято: ${accepted} ${plural(accepted, POSITIONS)} — напечатайте этикетки`);
+        if (row === null) setNote([accepted || !look.length ? `Принято: ${accepted} ${plural(accepted, POSITIONS)} — напечатайте этикетки` : "", lookNote()].filter(Boolean).join(". "));
       } finally {
         setAccepting(null);
         setInFlight((current) => new Set([...current].filter((id) => !taken.includes(id))));
@@ -1364,8 +1370,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     } else if (state.kind === "problem" && state.problem.check) {
       head = <>
         <span className="wr-status-warn" title={state.problem.text === CHECK_COLOR ? line.color_doubt : undefined}>{state.problem.text}</span>
-        {state.problem.text === CHECK_COLOR && line.name.trim() && <ConfirmQuantity text="как в УПД" label={`Верно, наименование как в УПД, строка ${row + 1}`}
-          disabled={rowLocked(line)} onConfirm={() => patchLine(row, confirmColor)} />}
+        {state.problem.text === CHECK_COLOR && <>
+          {/* one press answers it; only a hand presses: the end of a scan does not (HandKey) */}
+          {line.name.trim() && <HandKey className="secondary small" disabled={rowLocked(line)} onPress={() => patchLine(row, confirmColor)}>
+            {line.color_said ? `${line.color_said} — верно` : "Верно: как в УПД"}<span className="visually-hidden-text">, строка {row + 1}</span></HandKey>}
+          <button type="button" className="rg-link" disabled={rowLocked(line)} onClick={() => cell(row, "name")?.focus()}>
+            {line.name.trim() ? "Другой цвет" : "Вписать"}<span className="visually-hidden-text">, строка {row + 1}</span></button>
+        </>}
         {state.problem.text !== CHECK_COLOR && line.read_quantity && <ConfirmQuantity text={`${line.read_quantity} ${line.unit}`} label={`Верно, ${line.read_quantity} ${line.unit}, строка ${row + 1}`}
           disabled={rowLocked(line)} onConfirm={() => setCell(row, "quantity", line.read_quantity ?? "")} />}
       </>;

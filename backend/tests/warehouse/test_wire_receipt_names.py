@@ -58,7 +58,7 @@ def test_the_photo_two_rows_of_one_article_get_their_own_colours(wires):
     # what the screen did before — the last lot's name on the black row — the server does not take
     refused = _accept(client, receipt, **WIRE, name="Провод НВ-4 600, 0,20, зеленый", upd_name=PHOTO["черный"])
     assert refused.status_code == 422
-    assert refused.json()["detail"] == "Цвет в наименовании — зелёный, в документе — чёрный: проверьте"
+    assert refused.json()["detail"] == "Цвет по УПД: чёрный, в наименовании — зелёный. Подтвердите цвет в строке или впишите другой"
     assert _accept(client, receipt, **WIRE, name=black["info"]["name"], upd_name=PHOTO["черный"]).status_code == 200
 
 
@@ -67,7 +67,7 @@ def test_a_mark_the_base_does_not_have_keeps_the_document_name(wires):
     _green_lot(client, receipt)
     found = _info(client, PHOTO["черный"])
     assert found["info"]["name"] == "" and found["info"]["item_type"] == "Провод Монтажный"
-    assert found["wire"] == {"name": PHOTO["черный"], "source": "document", "doubt": ""}
+    assert found["wire"] == {"name": PHOTO["черный"], "source": "document", "doubt": "", "said": "Цвет по УПД: чёрный"}
     assert _accept(client, receipt, **WIRE, name=PHOTO["черный"], upd_name=PHOTO["черный"]).status_code == 200
 
 
@@ -81,10 +81,11 @@ def test_an_unclear_colour_names_nothing_and_waits_for_a_look(wires, document, w
     add("чёрный", "зелёный")
     _green_lot(client, receipt)
     found = _info(client, document)
-    assert found["info"]["name"] == "" and found["wire"] == {"name": document, "source": "document", "doubt": why}
+    assert found["info"]["name"] == "" and found["wire"] == {
+        "name": document, "source": "document", "doubt": why, "said": "Цвет по УПД: малиновый" if "малиновый" in document else ""}
     line = {**WIRE, "name": document or "Провод", "upd_name": document}
     refused = _accept(client, receipt, **line)
-    assert (refused.status_code, refused.json()["detail"]) == (422, f"Цвет не определён — проверьте: {why}")
+    assert (refused.status_code, refused.json()["detail"]) == (422, f"Цвет не определён — проверьте: {why}. Подтвердите наименование в строке или впишите цвет")
     with sessions() as session:
         assert len(session.scalars(select(StockLotRow)).all()) == 1  # nothing went on stock
     looked = _accept(client, receipt, **line, confirm_color=True)

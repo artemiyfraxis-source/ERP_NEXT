@@ -156,6 +156,10 @@
 @media (max-width: 640px) {
   .wr-head { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .wr-head > .wr-supplier, .wr-head > .wr-scan-field, .wr-head > label:last-of-type, .wr-head > .wr-head-note { grid-column: 1 / -1; }
+  /* rows are cards here (responsive.css): no table width, nothing pinned over the card — «Проверка» with its buttons is read whole */
+  .wr-window .wr-table, .wr-window .wr-table.is-wide { min-width: 0; }
+  .wr-window .wr-table .wr-stick { position: static; background: none; box-shadow: none; }
+  .wr-window .wr-table td.wr-col-article, .wr-window .wr-table td.wr-col-name, .wr-window .wr-table td.wr-col-place, .wr-window .wr-table td.wr-col-status { grid-column: 1 / -1; }
 }
 @media (pointer: coarse) {
   .wr-head input, .wr-head select, .wr-more input, .wr-window .wr-table input, .wr-window .wr-table select { min-height: 44px; height: 44px; }

@@ -107,6 +107,8 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   ruleNote?: string;
   /** a hookup wire whose colour is not known («в тексте строки цвета нет»): the row shows the document's name and waits for a look */
   color_doubt?: string;
+  /** what the row's document says of it, confirmed in one press: «Цвет по УПД: чёрный»; empty — no single colour in it */
+  color_said?: string;
   /** the storekeeper typed the name or confirmed it: nothing by the article replaces it or asks about its colour */
   name_checked?: boolean;
   /** the storekeeper confirmed a second lot identical to an accepted row of this delivery («Принять ещё раз?») */
@@ -803,7 +805,7 @@ function applyWire(line: ReceiptLine, wire: WarehouseArticleHints["wire"]): Rece
   if (!wire || wire.source !== "document") return line.color_doubt ? { ...line, color_doubt: undefined } : line;
   const name = wire.name || line.upd_name;
   return {
-    ...line, name, color_doubt: wire.doubt || undefined, auto: line.auto.filter((key) => key !== "name"), model: line.model.filter((key) => key !== "name"),
+    ...line, name, color_doubt: wire.doubt || undefined, color_said: wire.said || undefined, auto: line.auto.filter((key) => key !== "name"), model: line.model.filter((key) => key !== "name"),
     // laid by the program, not by a person: the row is still as it was read
     ...(line.asRead ? { asRead: { ...line.asRead, name } } : {}),
   };
@@ -816,11 +818,12 @@ export function nameIsHis(line: ReceiptLine): boolean {
 }
 
 /** The server refused the row because of the colour of a wire: it waits for the same look as one marked by the lookup. */
-export const colorRefusal = (text: string): boolean => /^Цвет (не определён|в наименовании)/.test(text);
+export const colorRefusal = (text: string): boolean => /^Цвет (не определён|по (УПД|артикулу): )/.test(text);
 
 /** Such a refusal on the row: the document's own name comes back, the row asks for a look. */
 export const doubtColor = (line: ReceiptLine, why: string): ReceiptLine =>
-  applyWire({ ...line, error: "", problem: undefined }, { name: "", source: "document", doubt: why });
+  applyWire({ ...line, error: "", problem: undefined }, {
+    name: "", source: "document", doubt: why, said: why.startsWith("Цвет по ") ? why.split(",")[0] : "" });
 
 /** «Верно»: the storekeeper looked at the name, it stays as it is. */
 export function confirmColor(line: ReceiptLine): ReceiptLine {

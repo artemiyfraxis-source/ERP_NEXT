@@ -129,16 +129,28 @@ def choose(article: object, texts: Sequence[object], rows: Sequence[WireRow], of
     return WireChoice(written, DOCUMENT)
 
 
+def said_words(article: object, document: object, rows: Sequence[WireRow]) -> str:
+    """«Цвет по УПД: чёрный» — what the storekeeper confirms in one press; '' — the line names no single colour."""
+    said = said_colours(rows, article, document)
+    if len(said) != 1:
+        return ""
+    return f"Цвет по {'УПД' if said_colours(rows, document) else 'артикулу'}: {said[0]}"
+
+
 def name_problem(article: object, document: object, name: object, item_type: object, rows: Sequence[WireRow],
                  offers: Sequence[Offer] = ()) -> str:
-    """Why «Принять» asks to look at the colour of a line nobody looked at; '' — nothing speaks against the name."""
+    """The question «Принять» asks about the colour of a line nobody looked at, with what to do in the row; '' — nothing
+    speaks against the name. The window reads the text by its start (`colorRefusal`)."""
     if not rows and not is_wire(name, item_type) and not any(is_wire(offer.name, offer.item_type) for offer in offers):
         return ""
     said, named = said_colours(rows, article, document), said_colours(rows, name)
     if len(said) == 1 and named and named != said:
-        return f"Цвет в наименовании — {', '.join(named)}, в документе — {said[0]}: проверьте"
+        return (f"{said_words(article, document, rows)}, в наименовании — {', '.join(named)}. "
+                "Подтвердите цвет в строке или впишите другой")
     choice = choose(article, (document,), rows, offers)
-    return f"{DOUBT}: {choice.doubt}" if choice is not None and choice.doubt else ""
+    if choice is None or not choice.doubt:
+        return ""
+    return f"{DOUBT}: {choice.doubt}. Подтвердите наименование в строке или впишите цвет"
 
 
 def names_other_colour(name: object, item_type: object, *texts: object) -> bool:

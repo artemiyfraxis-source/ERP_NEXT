@@ -33,7 +33,7 @@ from app.workflows.stock_name_types import LotHints
 from app.workflows.stock_receipt import expected_in_receiving, placed_receiving_lines, procurement_line, purchasing_item
 from app.workflows.warehouse_article import infer_article_identity
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
-from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, is_wire, name_problem
+from app.workflows.wire_names import DOCUMENT, Offer, WireChoice, choose, is_wire, name_problem, said_words
 
 from .application import (
     MANUAL_STOCK_LIMIT,
@@ -761,8 +761,8 @@ def article_info(
     balance (in `warehouse`), newest first, at most 5; `expected` — the line «Приёмка» is still waiting for.
     «XHP-4@JST» is looked up as «XHP-4», and «JST» fills an empty «Производитель» (owner 23.10.2026).
     `document` — the line as the УПД prints it: a hookup wire is named by its colour, never by the last lot's
-    (`wire_names`); `wire` — what the line is called then: `{name, source: ref | stock | document, doubt}`, null — not a
-    wire, or nothing speaks against the usual name."""
+    (`wire_names`); `wire` — what the line is called then: `{name, source: ref | stock | document, doubt, said}`, null —
+    not a wire, or nothing speaks against the usual name."""
     split = split_article_cell(article)
     article = split.article or article
     records = []
@@ -794,7 +794,8 @@ def article_info(
     )
     return {
         "info": _with_full_name(facts.info, article, records, identity, uow_factory) if wire is None else _wire_named(facts.info, wire),
-        "wire": None if wire is None else {"name": wire.name, "source": wire.source, "doubt": wire.doubt},
+        "wire": None if wire is None else {"name": wire.name, "source": wire.source, "doubt": wire.doubt,
+                                                   "said": said_words(article, document, book.wire_rows(article))},
         "places": facts.places,
         "expected": None if expected is None else {"order_number": expected.order_number, "supplier": expected.supplier},
     }

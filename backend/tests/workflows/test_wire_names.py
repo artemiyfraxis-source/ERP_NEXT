@@ -191,7 +191,8 @@ def test_the_server_names_what_is_wrong_with_the_colour():
     rows = base(*SEVERAL).wire_rows(MARK)
     wire = "Провод Монтажный"
     assert name_problem(MARK, f"Провод {MARK} черный", "Провод НВ-4 600, 0,20, зеленый", wire, rows) \
-        == "Цвет в наименовании — зелёный, в документе — чёрный: проверьте"
+        == "Цвет по УПД: чёрный, в наименовании — зелёный. Подтвердите цвет в строке или впишите другой"
+    assert name_problem(f"{MARK} черный", "", "Провод зеленый", wire, rows).startswith("Цвет по артикулу: чёрный, ")
     assert name_problem(MARK, f"Провод {MARK} черный", "Провод НВ-4 600, 0,20, чёрн.", wire, rows) == ""
     assert name_problem(MARK, f"Провод {MARK}", f"Провод {MARK}", wire, rows).startswith("Цвет не определён — проверьте: ")
     assert name_problem(MARK, "", "Провод НВ-4 600, 0,20, зеленый", wire, rows).startswith("Цвет не определён")
