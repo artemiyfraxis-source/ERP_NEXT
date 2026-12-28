@@ -181,6 +181,19 @@ def test_the_economy_of_an_equipment_card_is_numbers(tab, field, value, refused)
     assert checked_numbers(tab, {field: value}, {field: value, "Описание": "другое"})[1] == []  # a stored value is not checked
 
 
+def test_the_server_refuses_letters_in_the_cost_of_a_unit_and_writes_nothing(references_api):  # noqa: F811
+    unit = {"Тип": "Оборудование", "Инв. номер": "ОБ.901", "Наменование": "Пресс", "Артикул": "П-1"}
+    bad = references_api.post(URL, json={"tab": "ob", "fields": {**unit, OB_COST: "abc"}})
+    assert bad.status_code == 422 and bad.json()["detail"].startswith("Стоимость: укажите число") and _records(references_api, "ob") == []
+    made = references_api.post(URL, json={"tab": "ob", "fields": {**unit, OB_COST: "900 000,00", OB_POWER: "~1000"}})
+    assert made.status_code == 201, made.text
+    patch = lambda value: references_api.patch(f"{URL}/{made.json()['id']}", json={"edits": [{"field": OB_COST, "old": "900 000,00", "value": value}]})  # noqa: E731
+    refused = patch("-5")
+    assert refused.status_code == 422 and "«-5»" in refused.json()["detail"]
+    assert _records(references_api, "ob")[0]["fields"][OB_COST] == "900 000,00"
+    assert patch("950 000,00").status_code == 200 and _records(references_api, "ob")[0]["fields"][OB_COST] == "950 000,00"
+
+
 def test_every_equipment_number_of_the_mirror_reads():
     from app.modules.references.domain import EQUIPMENT_TABS
     from app.modules.references.load_mirror import BUNDLED_MIRROR
