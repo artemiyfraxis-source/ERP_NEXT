@@ -84,10 +84,16 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-checks thead th:nth-child(2) { width: 32%; }
 .etk-st-checks-2 thead th:nth-child(1) { width: 62%; }
 .etk-st-checks-2 thead th:nth-child(2) { width: 38%; }
+.etk-st-checks-n thead th:nth-child(1) { width: 48px; }
+.etk-st-checks .etk-st-step { text-align: right; white-space: nowrap; }
+.etk-st-checks td.etk-st-step { color: var(--muted-foreground); font-size: 13px; }
+.etk-st-checks-n thead th:nth-child(2) { width: 36%; }
+.etk-st-checks-n:not(.etk-st-checks-2) thead th:nth-child(3) { width: 30%; }
+.etk-st-checks-2.etk-st-checks-n thead th:nth-child(2) { width: 58%; }
 .etk-st-checks tbody th { color: var(--foreground); }
 .etk-st-checks .etk-st-norm { font-size: 16px; font-weight: 700; }
 .etk-st-checks td.etk-st-ref { font-size: 13px; line-height: 1.4; }
-.etk-st-measure > th { box-shadow: inset 3px 0 0 var(--ctl-line); }
+.etk-st-measure > :first-child { box-shadow: inset 3px 0 0 var(--ctl-line); }
 .etk-st-line { display: block; }
 .etk-st-kind, .etk-st-rest { display: block; max-width: 90ch; margin-top: 2px; color: var(--muted-foreground); font-size: 13px; font-weight: 400; line-height: 1.4; }
 /* «Текст карты»: строка не длиннее ~96 знаков; широкий блок — две колонки, шаг не рвётся между ними. */
@@ -224,6 +230,9 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st-checks tr { display: grid; gap: 2px; padding: 8px 0 8px 10px; border-bottom: 1px solid var(--sheet-line); }
   .etk-st-checks tr.etk-st-measure { box-shadow: inset 3px 0 0 var(--ctl-line); }
   .etk-st-checks tbody th, .etk-st-checks tbody td { padding: 0; border: 0; box-shadow: none; }
+  .etk-st-checks tr.etk-st-measure > td.etk-st-step { box-shadow: none; }
+  .etk-st-checks tbody td.etk-st-step { width: auto; text-align: left; font-size: 13px; }
+  .etk-st-checks tbody td.etk-st-step::before { content: "шаг "; }
   .etk-st-checks .etk-st-norm { order: 1; font-size: 17px; }
   .etk-st-checks .etk-st-tool { order: 2; color: var(--muted-foreground); font-size: 14px; }
   .etk-st-checks .etk-st-tool:empty { display: none; }

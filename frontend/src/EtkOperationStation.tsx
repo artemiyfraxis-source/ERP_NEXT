@@ -171,23 +171,27 @@ function NormParts({ text }: { text: string }) {
   return parts.length < 2 ? <>{text}</> : <>{parts.map((part, index) => <span key={index} className="etk-st-line">{part}</span>)}</>;
 }
 
-function Checks({ rows }: { rows: EtkCheckRow[] }) {
+/** `numbered` — ниже есть «Текст карты» со ссылками «5–7 — см. «Проверить»»: у строк стоят номера шагов карты. */
+function Checks({ rows, numbered }: { rows: EtkCheckRow[]; numbered: boolean }) {
   // Ни у одной проверки нет прибора — пустую колонку «Чем» не показываем (на телефоне она съедала ширину).
   const anyTool = rows.some((row) => row.tool);
   return <section className="etk-st-box">
     <h4>Проверить</h4>
-    <table className={`etk-st-table etk-st-checks${anyTool ? "" : " etk-st-checks-2"}`}>
-      <thead><tr><th scope="col">Что проверить</th>{anyTool && <th scope="col">Чем</th>}<th scope="col">Норма</th></tr></thead>
+    <table className={`etk-st-table etk-st-checks${anyTool ? "" : " etk-st-checks-2"}${numbered ? " etk-st-checks-n" : ""}`}>
+      <thead><tr>{numbered && <th scope="col" className="etk-st-step">Шаг</th>}<th scope="col">Что проверить</th>{anyTool && <th scope="col">Чем</th>}<th scope="col">Норма</th></tr></thead>
       <tbody>{rows.map((row, index) => {
         // Величину проверяют (высота, отрыв, длина), а числа в карте нет — пробел технолога, а не пустая клетка.
-        const norm = etkCheckNorm(row), { what, more } = checkParts(row);
+        const { what, more } = checkParts(row), gaps = row.gaps ?? [];
+        const norm = gaps.length ? { text: row.norm, gap: false, warn: false } : etkCheckNorm(row);
         return <tr key={`${row.number}:${index}`} className={[row.measured ? "etk-st-measure" : "", row.note ? "etk-st-calc" : ""].filter(Boolean).join(" ") || undefined}>
+          {numbered && <td className="etk-st-step">{row.number}</td>}
           <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{what}{more && !row.measured && !row.rest ? ": " : ""}
             {more && <small className="etk-st-rest">{more}</small>}
             {row.kind && !row.measured && <small className="etk-st-kind">{row.kind}</small>}</th>
           {anyTool && <td className="etk-st-tool"><NormParts text={row.tool} /></td>}
           <td className={row.measured ? "etk-st-norm" : "etk-st-ref"}>{norm.gap ? <span className="etk-st-gap">{ETK_GAP}</span>
-            : norm.warn ? <span className="etk-st-warn">{norm.text}</span> : norm.text ? <NormParts text={norm.text} /> : <span className="etk-st-ref">—</span>}
+            : norm.warn ? <span className="etk-st-warn">{norm.text}</span> : norm.text ? <NormParts text={norm.text} /> : gaps.length === 0 && <span className="etk-st-ref">—</span>}
+            {gaps.map((name) => <span key={name} className="etk-st-line etk-st-gap">{name} — {ETK_GAP}</span>)}
             {row.also && <small className="etk-st-rest">{row.also}</small>}</td>
         </tr>;
       })}</tbody>
@@ -214,7 +218,6 @@ export function SolderLine({ operation }: { operation: Row }) {
  *  шаги карты и есть «Как делать» (ревью #1396). */
 function CardSteps({ operation }: { operation: Row }) {
   const { lines, steps, lifted } = etkCardLines(operation);
-  if (steps === lifted) return null;
   return <EtkFold block="st:Текст карты" className="etk-st-fold" summary={<>Текст карты <span className="etk-st-take">{countLabel(steps, ["шаг", "шага", "шагов"])}{lifted > 0 && `, из них ${lifted} — в «Проверить»`}</span></>}>
     <div className="etk-st-card-box"><ol className="etk-st-card-steps" role="list">{lines.map((line, index) => <li key={`${line.number}:${index}`}>
       <span className="etk-st-card-n">{line.number}</span>
@@ -288,6 +291,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const generator = etkConfigOp(document)(operation);
   const short = etkShortSteps(operation, generator);
   const checks = etkScreenCheckRows(operation, undefined, generator);
+  const cardText = etkCardLines(operation).lines.some((line) => !line.lifted);
   const handoff = etkHandoff(operation, document);
   // Экран «У станка» — точное время резки («3,5 с») и «на отрез» / «на партию (по скорости станка)»; печать листа — как была (L17).
   const time = etkStationTime(operation, { exact: true });
@@ -336,8 +340,8 @@ export function EtkOperationStation({ operation, allOps, document, number, total
         {!slots.tooling && solderMissing.length > 0 && <SolderLine operation={operation} />}
         {short.steps.length > 0 && <Steps steps={short.steps} composed={short.composed} />}
         {links}
-        {checks.length > 0 && <Checks rows={checks} />}
-        {short.composed && <CardSteps operation={operation} />}
+        {checks.length > 0 && <Checks rows={checks} numbered={short.composed && cardText} />}
+        {short.composed && cardText && <CardSteps operation={operation} />}
         {slots.defects}
       </div>
       <div className="etk-st-side">

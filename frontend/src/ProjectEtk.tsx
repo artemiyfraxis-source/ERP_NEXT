@@ -539,7 +539,9 @@ function ShrinkPanel({ operation }: { operation: Record<string, unknown> }) {
 function withApplicators(operation: EtkOperation): EtkTool[] {
   const tooling = operation.card?.tooling ?? [], raw = operation as Record<string, unknown>;
   const listed = tooling.filter((tool) => tool.section === "Оборудование");
-  const extra = applicatorLines(raw).filter((item) => item.gap || !tooling.some((tool) => tool.name?.includes(item.name.replace(/^аппликатор\s+/, ""))));
+  // Код целиком: «A1» — не «A14» и не часть «S10/A1».
+  const words = (text: string) => ` ${text.replace(/[|,;()«»]+/g, " ").replace(/\s+/g, " ").trim()} `;
+  const extra = applicatorLines(raw).filter((item) => item.gap || !tooling.some((tool) => words(tool.name ?? "").includes(words(item.name.replace(/^аппликатор\s+/, "")))));
   return [...tooling, ...extra.map((item, index) => ({ section: "Оборудование", number: String(listed.length + index + 1),
     name: `А${item.name.slice(1)}`, missing: item.gap ? ETK_GAP : undefined }))];
 }
@@ -770,7 +772,7 @@ export function ToolingBySection({ tooling, fixed = false, unit, poolUnits }: { 
         <span className="tr-n">{tool.number}</span>
         <span>{toolTitle(tool, unit, poolUnits)}{tool.missing && <> — <span className="etk-st-gap">{tool.missing}</span></>}
           {toolSub(tool) && <small>{toolSub(tool)}</small>}</span>
-        {tool.norm && <b className="tr-norm">{formatQty(tool.norm, tool.unit)}</b>}
+        {tool.norm && <b className="tr-norm">{formatQty(tool.norm, tool.unit, { digits: 12 })}</b>}
       </div>)}
     </div>;
   })}</div>;

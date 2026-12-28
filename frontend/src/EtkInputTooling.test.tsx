@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { etkStationDocumentHtml } from "./etkPrintStation";
+import controlSteps from "./__fixtures__/etkControlSteps.json";
+import { etkCheckNorm } from "./etkStationData";
+import { etkRefDocs } from "./test/etkMainRenders";
 import { etkCardLines, etkCheckRows, etkScreenCheckRows } from "./etkSheetModel";
 
 /* Лист операции «У станка»: «Вход», «Оснастка», «Проверить» и «Текст карты» (владелец 28.12.2026: «доработка визуала входа и
@@ -119,6 +122,15 @@ describe("«Оснастка»", () => {
     expect(closed.summary("Оснастка")).toBe("ОснасткаEW-05F+M — Автомат мерной резки проводовОБ.915");
   });
 
+  it("код аппликатора сравнивается целиком («A1» — не «A14»); норма расхода не округляется", async () => {
+    const operation = { position: 1, code: "PRS", type: "prsTerm", title: "Обжим", components: [], semis: [], fields: { crimpEnds: [{ ends: ["A"], art: "T-1", wire: "НВ4", applicator: "A1", crimpHeight: "0,9", pullForce: "40", strip: "3" }] },
+      card: { name: "Обжим", steps: [], tooling: [tool("Оборудование", "1", "Аппликатор A14"), tool("Расходники", "1", "Флюс", { norm: "0,0004", unit: "кг" })] } };
+    expect(sections((await sheet(operation)).container).slice(1)).toEqual(["Оборудование1Аппликатор A142Аппликатор A1", "Расходники1Флюс0,0004 кг"]);
+    cleanup();
+    (operation.card.tooling[0] as Row).name = "Аппликатор A1 | сменный";
+    expect(sections((await sheet(operation)).container)[1]).toBe("Оборудование1Аппликатор A1 — сменный");
+  });
+
   it("аппликатор из свёрнутой строки есть и в списке; его нет в карте — «нет в карте»", async () => {
     const crimp = (applicator: string) => ({ position: 1, code: "PRS", type: "prsTerm", title: "Обжим", components: [], semis: [],
       fields: { crimpEnds: [{ ends: ["A"], art: "T-1", wire: "НВ4 0,5", applicator, crimpHeight: "0,9", pullForce: "40", strip: "3" }] },
@@ -141,36 +153,85 @@ describe("«Оснастка»", () => {
 });
 
 describe("«Проверить»: одна проверка — одна строка со своей нормой", () => {
-  it("концы разведены, повтор в ходе партии назван своими словами, «Длина отрезка» резки получает длину реза", async () => {
+  it("концы разведены, повтор в ходе партии назван своими словами, «Длина отрезка» резки получает длину реза, номера — шагов карты", async () => {
     const { container } = await sheet(cut());
-    const rows = [...container.querySelectorAll(".etk-st-checks tbody tr")].map((row) => [row.querySelector("th")!.textContent, row.querySelector("td:last-child")!.textContent, row.className]);
+    const rows = [...container.querySelectorAll(".etk-st-checks tbody tr")].map((row) => [row.querySelector(".etk-st-step")!.textContent, row.querySelector("th")!.textContent, row.querySelector("td:last-child")!.textContent, row.className]);
     expect(rows).toEqual([
-      ["Проверить с лупой зачищенные концы и изоляцию пробных образцов: распушение жилы и подрезка проволочек не допускаются", "ГОСТ 23592-96, п. 4.2.2ГОСТ 23587-96, п. 5.5", ""],
-      ["КонтрольДлина реза", "216 ±3 мм", "etk-st-measure"],
-      ["КонтрольЗачистка конца А", "4 мм", "etk-st-measure"],
-      ["КонтрольЗачистка конца В", "6 мм", "etk-st-measure"],
-      ["КонтрольКонтролировать исполнителем длину, зачисткучерез каждые 50 шт., после замены бухты и после регулировки ножей", "длина реза 216 ±3 ммзачистка А 4 мм, В 6 мм", "etk-st-measure"],
+      ["5", "Проверить с лупой зачищенные концы и изоляцию пробных образцов: распушение жилы и подрезка проволочек не допускаются", "ГОСТ 23592-96, п. 4.2.2ГОСТ 23587-96, п. 5.5", ""],
+      ["6", "КонтрольДлина реза", "216 ±3 мм", "etk-st-measure"],
+      ["7", "КонтрольЗачистка конца А", "4 мм", "etk-st-measure"],
+      ["7", "КонтрольЗачистка конца В", "6 мм", "etk-st-measure"],
+      ["9", "КонтрольКонтролировать исполнителем длину, зачисткучерез каждые 50 шт., после замены бухты и после регулировки ножей", "длина реза 216 ±3 ммзачистка А 4 мм, В 6 мм", "etk-st-measure"],
     ]);
-    // Ни одной строки «Контроль» без нормы и ни одной пары одинаковых строк.
-    expect(new Set(rows.map((row) => row.join("|"))).size).toBe(rows.length);
   });
 
-  const checks = (steps: Row[], over: Row = {}) => etkScreenCheckRows({ ...cut(over), card: { ...(cut().card as Row), steps } }).map((row) => [row.what, row.norm]);
+  const screenOf = (steps: Row[], over: Row = {}) => etkScreenCheckRows({ ...cut(over), card: { ...(cut().card as Row), steps } });
+  const checks = (steps: Row[], over: Row = {}) => screenOf(steps, over).map((row) => [row.what, row.norm]);
+  const strip = (value: Row) => ({ fields: { ...(cut().fields as Row), strip: value } });
 
-  it("шаг про один конец берёт только его норму; равные длины — одной строкой; допуск «±» шага — к каждой длине", () => {
-    expect(checks([step(1, "Контроль", "Проверить длину зачистки стороны В штангенциркулем.", "по КД")])).toEqual([["Зачистка конца В", "6 мм"]]);
-    const equal = { fields: { ...(cut().fields as Row), strip: { a: true, b: true, lenA: "5", lenB: "5" } } };
-    expect(checks([CUT_STEPS[6]], equal)).toEqual([["Зачистка концов А и В", "5 мм"]]);
+  it("концы собираются по всему шагу: «зачистки стороны А и длину зачистки и лужения стороны В» — обе строки (713К.4, шаг 8)", () => {
+    const text = "ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ: Измерить общую длину отрезков линейкой. Измерить длину зачистки стороны А и длину зачистки и лужения стороны В штангенциркулем.";
+    expect(checks([step(8, "Контроль", text, "IPC/WHMA-A-620F (Раздел 3)")], strip({ a: true, b: true, lenA: "5", lenB: "3" }))).toEqual([["Длина реза", "216 ±3 мм"], ["Зачистка конца А", "5 мм"], ["Зачистка конца В", "3 мм"]]);
+    for (const both of ["Проверить длину зачистки стороны А (под пайку) и стороны В штангенциркулем.", "Измерить длину зачистки стороны А (3 мм) и В.", "Измерить длину зачистки стороны А, у второй — так же."]) {
+      expect(checks([step(1, "Контроль", both)]).map(([what]) => what), both).toEqual(["Зачистка конца А", "Зачистка конца В"]);
+    }
+  });
+
+  it("шаг про один конец берёт только его норму; у конца нет числа — красный пробел, а не норма другого конца", () => {
+    const onlyB = step(1, "Контроль", "Проверить длину зачистки стороны В штангенциркулем.", "по КД");
+    expect(checks([onlyB])).toEqual([["Зачистка конца В", "6 мм"]]);
+    const noB = strip({ a: true, b: true, lenA: "4", lenB: "" });
+    expect(checks([onlyB], noB)).toEqual([["Зачистка конца В", ""]]);
+    expect(checks([CUT_STEPS[6]], noB)).toEqual([["Зачистка конца А", "4 мм"], ["Зачистка конца В", ""]]);
+    expect(screenOf([CUT_STEPS[8]], noB)[0]).toMatchObject({ norm: "длина реза 216 ±3 мм; зачистка А 4 мм", gaps: ["зачистка конца В"] });
+    const optional = step(1, "Контроль", "Проверить длину зачистки стороны В штангенциркулем (если сторона В зачищается).", "по КД");
+    expect(checks([optional])).toEqual([["Зачистка конца В", "6 мм"]]);
+    expect(checks([optional], strip({ a: true, b: false, lenA: "4", lenB: "" }))).toEqual([["Проверить длину зачистки стороны В штангенциркулем (если сторона В зачищается)", "конец В не зачищается"]]);
+  });
+
+  it("равные длины — одной строкой; допуск «±» шага — к каждой длине; буква конца — документа", () => {
+    expect(checks([CUT_STEPS[6]], strip({ a: true, b: true, lenA: "5", lenB: "5" }))).toEqual([["Зачистка концов А и В", "5 мм"]]);
     expect(checks([step(1, "Контроль", "Измерить длину зачистки.", "±0,5 мм")])).toEqual([["Зачистка конца А", "4 ±0,5 мм"], ["Зачистка конца В", "6 ±0,5 мм"]]);
     expect(checks([CUT_STEPS[6]], { endLetters: "АБ" }).map(([what]) => what)).toEqual(["Зачистка конца А", "Зачистка конца Б"]);
   });
 
-  it("один и тот же шаг дважды — одна строка; две величины одного шага — две строки, каждая со своим прибором", () => {
-    expect(checks([CUT_STEPS[6], { ...CUT_STEPS[6], number: "8" }])).toEqual([["Зачистка конца А", "4 мм"], ["Зачистка конца В", "6 мм"]]);
-    // Другими словами о том же — тоже одна строка, но слова второго шага не пропадают.
-    const said = etkScreenCheckRows({ ...cut(), card: { ...(cut().card as Row), steps: [CUT_STEPS[6], step(8, "Контроль", "Измерить длину зачистки на готовой партии.")] } });
-    expect(said.map((row) => [row.what, row.rest])).toEqual([["Зачистка конца А", "Измерить длину зачистки на готовой партии"], ["Зачистка конца В", ""]]);
-    const both = etkScreenCheckRows({ ...cut(), card: { ...(cut().card as Row), steps: [step(1, "Контроль", "Измерить общую длину отрезков линейкой. Измерить длину зачистки штангенциркулем.", "IPC/WHMA-A-620F (Раздел 3)")] } });
+  it("кабель: в полях длина оболочки, а не жилы — строка остаётся прежней, конец «зачисткой» не назван", () => {
+    const text = step(1, "Контроль", "Измерить штангенциркулем длину снятия оболочки, длину экрана и длину зачистки жил пробных образцов.", "L разделки — по КД");
+    const cable = { ...cut(), type: "stripCable", code: "STRIP_CABLE", fields: { strip: { a: true, b: true, lenA: "20", lenB: "25", coreA: "3", coreB: "3" } } };
+    const operation = { ...cable, card: { ...(cut().card as Row), steps: [text] } };
+    expect(etkScreenCheckRows(operation).map((row) => [row.what, row.norm])).toEqual(etkCheckRows(operation).map((row) => [row.what, row.norm]));
+  });
+
+  it("повтор: чего в карте нет, названо красным; высота обжима стоит при «обжим»; у своего усилия остаётся «≥»", async () => {
+    const repeat = (what: string, tolerance = "по КД") => step(9, "Контроль", `Контролировать исполнителем ${what} через каждые 50 шт., после замены бухты.`, tolerance);
+    const [noStrip] = screenOf([repeat("длину, зачистку")], strip({ a: true, b: true, lenA: "", lenB: "" }));
+    expect(noStrip).toMatchObject({ norm: "длина реза 216 ±3 мм", gaps: ["зачистка"], measured: true });
+    const [nothing] = screenOf([repeat("длину, зачистку")], { fields: {} });
+    expect(nothing).toMatchObject({ norm: "", gaps: ["длина реза", "зачистка"], measured: false });
+    const crimped = { type: "cutWireCrimp", code: "CUT_WIRE+1crimp", fields: { ...(cut().fields as Row), crimpEnds: [{ ends: ["A"], art: "T-1", wire: "НВ4", crimpHeight: "0,9", pullForce: "40", strip: "4" }] } };
+    expect(screenOf([repeat("длину, зачистку и обжим", "по КД, ДИ контакта")], crimped)[0]).toMatchObject({ norm: "длина реза 216 ±3 мм; зачистка А 4 мм, В 6 мм; высота обжима 0,9 мм", also: "по КД, ДИ контакта", gaps: [] });
+    // Высота есть не у всех проводов: под «обжим» её не подставляем, а названную шагом подписываем проводом, второй провод — пробелом.
+    const half = { ...crimped, fields: { ...crimped.fields, crimpEnds: [{ ends: ["A"], art: "T-1", wire: "w", section: "20 AWG", crimpHeight: "1,00" }, { ends: ["A"], art: "T-1", wire: "w", section: "2×22 AWG", crimpHeight: "" }] } };
+    expect(screenOf([repeat("длину и обжим")], half)[0].norm).toBe("длина реза 216 ±3 мм");
+    expect(screenOf([repeat("высоту обжима")], half)[0]).toMatchObject({ norm: "высота обжима 20 AWG: 1,00 мм", gaps: ["высота обжима 2×22 AWG"] });
+    const hex = screenOf([step(1, "Контроль", "Измерить штангенциркулем размер обжатой гильзы по граням (HEX) через каждые 50–100 шт.", "По ДИ разъёма")], crimped)[0];
+    expect(hex).toMatchObject({ norm: "По ДИ разъёма", measured: false }); // высота обжима терминала — не её норма
+    expect(screenOf([step(1, "Контроль", "Проверить усилие отрыва на разрывной машине через каждые 50 шт.", "40 Н")], crimped)[0].norm).toBe("≥ 40 Н");
+    const { container } = await sheet(cut({ fields: {}, card: { ...(cut().card as Row), steps: [repeat("длину, зачистку")] } }));
+    expect([...container.querySelectorAll(".etk-st-checks .etk-st-gap")].map((item) => item.textContent)).toEqual(["длина реза — нет в карте", "зачистка — нет в карте"]);
+  });
+
+  it("шаг, повторённый слово в слово, — одна строка с двумя номерами; разные слова — разные строки со словами каждого шага", () => {
+    const twice = screenOf([CUT_STEPS[6], { ...CUT_STEPS[6], number: "8" }]);
+    expect(twice.map((row) => [row.number, row.what, row.norm])).toEqual([["7, 8", "Зачистка конца А", "4 мм"], ["7, 8", "Зачистка конца В", "6 мм"]]);
+    const other = screenOf([CUT_STEPS[6], step(8, "Контроль", "Измерить длину зачистки на готовой партии.")]);
+    expect(other.map((row) => [row.number, row.what, row.norm, row.rest])).toEqual([
+      ["7", "Зачистка конца А", "4 мм", "Проверить длину зачистки сторон А и В штангенциркулем"], ["7", "Зачистка конца В", "6 мм", ""],
+      ["8", "Зачистка конца А", "4 мм", "Измерить длину зачистки на готовой партии"], ["8", "Зачистка конца В", "6 мм", ""]]);
+  });
+
+  it("две величины одного шага — две строки, каждая со своим прибором", () => {
+    const both = screenOf([step(1, "Контроль", "Измерить общую длину отрезков линейкой. Измерить длину зачистки штангенциркулем.", "IPC/WHMA-A-620F (Раздел 3)")]);
     expect(both.map((row) => [row.what, row.tool, row.norm])).toEqual([
       ["Длина реза", "Линейка металлическая ГОСТ 427-75", "216 ±3 мм"],
       ["Зачистка конца А", "Штангенциркуль ШЦ-I ГОСТ 166-89", "4 мм"], ["Зачистка конца В", "Штангенциркуль ШЦ-I ГОСТ 166-89", "6 мм"],
@@ -183,6 +244,51 @@ describe("«Проверить»: одна проверка — одна стр�
     expect(JSON.stringify(operation)).toBe(before);
     expect(etkCheckRows(operation).map((row) => [row.what, row.norm]).slice(1)).toEqual([["Длина отрезка", ""], ["Зачистка", "А 4 мм, В 6 мм"], ["Зачистка", "А 4 мм, В 6 мм"]]);
     expect(etkStationDocumentHtml("ТК", card(operation))).not.toContain("Зачистка конца");
+  });
+});
+
+/* Экран не показывает меньше карты: каждая норма, которую `etkCheckRows` даёт шагу (её печатает лист), стоит на экране в строке этого же
+   шага; строка «Контроль» без нормы — только красный пробел. */
+describe("ни одна норма не теряется", () => {
+  const letterIn = (text: string, letter: string) => new RegExp(`(?<![\\p{L}\\d])[${letter === "А" ? "АA" : "ВБB"}](?![\\p{L}\\d])`, "u").test(text);
+  /** «216 ±3 мм; А 4 мм, В 6 мм» → величины с буквой конца, где она есть. */
+  const atoms = (norm: string) => norm.split(/;\s+/).flatMap((part) => part.split(/,\s+(?=[АВБ](?:\s\([^)]*\))?\s\d)/)).filter(Boolean)
+    .map((part) => { const end = part.match(/^([АВБ])(?:\s\([^)]*\))?\s(\d.*)$/); return end ? { end: end[1], value: end[2] } : { end: "", value: part }; });
+  function lost(operation: Row): string[] {
+    const steps = ((operation.card as Row).steps as Row[]).map((item, index) => ({ item, number: String(item.number || index + 1) })).filter(({ item }) => item.kind === "Контроль");
+    const screenRows = etkScreenCheckRows(operation), out: string[] = [];
+    screenRows.filter((row) => row.measured && !row.norm.trim()).forEach((row) => out.push(`контроль без нормы: ${row.what}`));
+    etkCheckRows(operation).forEach((row, index) => {
+      const { item, number } = steps[index], text = String(item.text), own = screenRows.filter((other) => other.number.split(", ").includes(number));
+      if (!own.length) out.push(`нет строк шага ${number}: ${text}`);
+      atoms(row.norm).forEach(({ end, value }) => {
+        const shown = own.some((other) => { const all = `${other.what} ${other.norm} ${other.also ?? ""}`; return all.includes(value) && (!end || letterIn(all, end)); });
+        // Единственное исключение: шаг сам назвал другой конец, а этот — нет: норма этого конца ему чужая.
+        const foreign = Boolean(end) && !letterIn(text, end) && letterIn(text, end === "А" ? "В" : "А");
+        if (!shown && !foreign) out.push(`${number}: ${text} — потеряно «${end} ${value}», на экране: ${own.map((other) => `${other.what} · ${other.norm}`).join(" | ")}`);
+      });
+      // Пробел карты, который видел прежний экран, остаётся пробелом или получает число.
+      if (etkCheckNorm(row).gap && !own.some((other) => other.norm || other.gaps?.length || etkCheckNorm(other).gap)) out.push(`${number}: пробел пропал — ${text}`);
+    });
+    return out;
+  }
+
+  it.each(Object.entries(etkRefDocs()))("собранная карта %s: все нормы каждого шага на экране", (_name, doc) => {
+    ((doc.operations ?? []) as Row[]).filter((operation) => Array.isArray((operation.card as Row | undefined)?.steps)).forEach((operation) => expect(lost(operation)).toEqual([]));
+  });
+
+  const crimpEnds = [{ ends: ["A"], art: "T-1", wire: "НВ4 0,5", section: "0,5 мм²", crimpHeight: "0,9", pullForce: "40", strip: "4" }, { ends: ["B"], art: "T-2", wire: "НВ4 0,5", section: "0,35 мм²", crimpHeight: "0,8", pullForce: "30", strip: "6" }];
+  const base = cut().fields as Row;
+  const shapes: Array<[string, Row]> = [
+    ["резка, оба конца", cut()], ["резка, буквы А и Б", cut({ endLetters: "АБ" })],
+    ["резка, конец В не зачищен", cut({ fields: { ...base, strip: { a: true, b: false, lenA: "4", lenB: "" } } })],
+    ["резка, у конца В нет длины", cut({ fields: { ...base, strip: { a: true, b: true, lenA: "4", lenB: "" } } })], ["резка, длины зачистки нет", cut({ fields: { ...base, strip: { a: true, b: true, lenA: "", lenB: "" } } })], ["резка без чисел", cut({ fields: {} })],
+    ["обжим двух концов", cut({ type: "prsTerm", code: "PRS", fields: { crimpEnds } })], ["резка с обжимом", cut({ type: "cutWireCrimp", fields: { ...base, crimpEnds } })],
+    ["кабель в оболочке", cut({ type: "stripCable", code: "STRIP_CABLE", fields: { strip: { a: true, b: true, lenA: "20", lenB: "25", coreA: "3", coreB: "3" } } })],
+  ];
+  it.each(shapes)("%s: шаги «Контроль» шаблонов цеха", (_name, operation) => {
+    const found = (controlSteps as string[][]).flatMap(([text, tolerance]) => lost({ ...operation, card: { ...(operation.card as Row), steps: [step(1, "Контроль", text, tolerance)] } }));
+    expect(found).toEqual([]);
   });
 });
 
