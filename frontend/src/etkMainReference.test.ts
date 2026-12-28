@@ -4,9 +4,9 @@
 // (`git worktree add <папка> origin/main`), там `cd frontend && ETK_REF_WRITE=src/test/etkMainReference.json npx vitest run
 // src/etkMainReference.test.ts`, перенести json в ветку и закоммитить. С ветки эталон не снимать: он потеряет main, поэтому запись
 // отказывает, когда HEAD не лежит на origin/main или файлы репозитория правлены. Осознанное исключение — ETK_REF_REASON="почему":
-// причина пишется в json рядом с SHA.
+// причина пишется в json рядом с SHA main, от которого идёт ветка.
 // Сейчас эталон переснят с ветки etk-strip-tolerance-1228 (REASON и TAKEN ниже): допуск зачистки по умолчанию на экране и печати листа операции —
-// изменились только «print station» и виды экрана 713К.4. Комплект ЭТК, ТД и прочие карты — прежние.
+// изменился только конец В операции 3 карты 713К.4 (диапазон карты «2–3 мм»). Комплект ЭТК, ТД и прочие карты — прежние.
 // Эталон временный: после репетиции букв концов на копии прода задача T5 заменит его обычным снимком.
 // @ts-ignore — типы node в проекте не подключены: хеш, запись эталона и SHA копии
 import { createHash } from "node:crypto";
@@ -25,8 +25,8 @@ const VIEW_COUNT = 142;
 
 /** Единственное осознанное отличие от main, с которым эталон переснят. Причина действует только для этого снимка: TAKEN —
  *  отпечаток всех его видов, и следующий пересъём с ветки (любой изменившийся вид) снова красный. */
-const REASON = "ЭТК-ДОПУСК 28.12: зачистка на листе операции — ±1 мм у простого конца, ±0,2 мм под контакт, диапазон карты или контакта — норма; 713К.4";
-const TAKEN = "b2a2edc2bcedc918";
+const REASON = "ЭТК-ДОПУСК 28.12: зачистка на листе операции — ±1 мм у простого конца, ±0,2 мм под контакт, карта говорит сама — без допуска; 713К.4, операция 3, конец В";
+const TAKEN = "492f08a20a752e34";
 
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
 const WRITE = env.ETK_REF_WRITE;
@@ -34,7 +34,7 @@ const git = (command: string): string => String(execSync(`git ${command}`, { std
 /** SHA, с которого снимают эталон: коммит main без правок в файлах репозитория, кроме самих файлов эталона. */
 function referenceHead(): Pick<Reference, "main" | "reason"> {
   const main = git("rev-parse HEAD"), reason = (env.ETK_REF_REASON ?? "").trim();
-  if (reason) return { main, reason };
+  if (reason) return { main: git("merge-base HEAD origin/main"), reason }; // main, с которым сравнивают, а не коммит ветки
   try {
     git("merge-base --is-ancestor HEAD origin/main");
     git(`diff --quiet HEAD -- ":(top)" ${["src/etkMainReference.test.ts", "src/test/etkMainRenders.ts", "src/test/etkMainReference.json"].map((file) => `":(top,exclude)frontend/${file}"`).join(" ")}`);

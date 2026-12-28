@@ -7,7 +7,7 @@
 //                                                                  у контакта в БД.ТЕР свой диапазон — он и есть норма
 //   лужёный конец, оболочка кабеля, ступени коаксиала              нет
 //
-// Допуск появляется, только когда карта о длине этого конца сама ничего не говорит, а маршрут карты точно знает, что с концом будет.
+// Допуск появляется, только когда вся карта — эта и другие операции — о длине зачистки сама ничего не говорит, а маршрут карты точно знает, что с концом будет.
 // Сомнение — число карты без допуска, как было.
 import { crimpText, etkCrimpEnds, etkCutEnds } from "./etkDraw";
 import { etkConfigOp } from "./etkPfArt";
@@ -31,8 +31,8 @@ const bare = (value: string): string => { const found = value.trim().match(BARE)
 export const isBareStrip = (value: string): boolean => Boolean(bare(value));
 
 const RANGE = /^(\d+(?:[.,]\d+)?)\s*[–—-]\s*(\d+(?:[.,]\d+)?)(?:\s*мм)?$/;
-/** «3,00 - 3,50» → «3,00–3,50 мм»; не диапазон — пусто. */
-const rangeText = (value: string): string => { const found = value.trim().match(RANGE); return found && number(found[1]) < number(found[2]) ? `${found[1]}–${found[2]} мм` : ""; };
+/** «3,00 - 3,50», «6,35 - 7,62 (справочно)» → «3,00–3,50 мм», «6,35–7,62 мм»; не диапазон — пусто. */
+const rangeText = (value: string): string => { const found = value.trim().replace(/\s*\([^)]*\)$/, "").match(RANGE); return found && number(found[1]) < number(found[2]) ? `${found[1]}–${found[2]} мм` : ""; };
 const inside = (value: string, range: string): boolean => { const found = range.match(RANGE); return Boolean(found) && number(value) >= number(found![1]) && number(value) <= number(found![2]); };
 
 /* ── Что будет с концом по маршруту карты ────────────────────────────────────────────────────────────────────── */
@@ -82,7 +82,7 @@ function routeOf(operation: Row, document: Row | null | undefined, end: StripEnd
   if (!Object.keys(config).length || !operations.some((other) => same(other) && other.type === operation.type)) return nothing;
   const cut = isWireCut(operation) ? etkCutEnds(operation)[end === "B" ? "b" : "a"].kind : null;
   if (cut === "crimp" || (isPress(operation) && pressedEnds(operation).includes(end))) return { fate: "crimp", presses: [operation] };
-  if (cut !== "strip" && !(operation.type === "stripCable" && obj(obj(operation.fields).strip)[end === "B" ? "b" : "a"] === true)) return nothing;
+  if (cut !== "strip") return nothing; // ручная разделка отдельной операцией: откуда её провод, маршрут не говорит
   // Провода берутся из самой карты, чтобы сравнивать одни и те же строки.
   const own = wiresOf(operations.find(same)!), cuts = operations.filter(isWireCut).flatMap(wiresOf), others = operations.filter((other) => !same(other) && (isPress(other) || isTinning(other)));
   if (!own.length || own.some((wire) => !cuts.includes(wire))) return nothing;
@@ -101,19 +101,24 @@ function routeOf(operation: Row, document: Row | null | undefined, end: StripEnd
   return routes.every((route) => route.fate === routes[0].fate) ? { fate: routes[0].fate, presses: [...new Set(routes.flatMap((route) => route.presses))] } : nothing;
 }
 
-/** Диапазон зачистки контакта (БД.ТЕР): из записей обжима и строки терминала сборки, для проводов операции. Диапазонов несколько или
- *  строки сборки у обжима нет — `null`: неизвестно; пусто — у контакта одно число или ничего. */
+/** Зачистка контакта из БД.ТЕР для проводов операции: строка сборки (`terminalNorm.bySection`), в которой назван каждый провод, и запись
+ *  обжима этого конца. Диапазон — он; одно число или пустая ячейка — пусто (допуск ±0,2 мм); строки с нашим проводом нет, ячейки зачистки в
+ *  ней нет, в ячейке не число и не диапазон, у проводов по-разному — `null`: неизвестно. */
 function contactRange(operation: Row, presses: Row[], end: StripEnd, document: Row | null | undefined): string | null {
-  const configOf = etkConfigOp(document), names = new Set(wiresOf(operation).flatMap((wire) => [norm(wire.art), norm(wire.name)]).filter(Boolean));
-  const values = presses.flatMap((press) => {
+  const configOf = etkConfigOp(document), found = new Set<string | null>();
+  const read = (value: unknown): string | null => { const text = crimpText(value); return rangeText(text) || (!text || bare(text) ? "" : null); };
+  for (const press of presses) {
     const config = configOf(press), second = end === "B" && config.terminalNormB ? obj(config.terminalNormB) : null;
     const terminal = second ?? ((config.side === "B" ? "B" : "A") === end ? obj(config.terminalNorm) : {}), sections = list(terminal.bySection);
-    const mine = sections.filter((row) => !Array.isArray(row.wires) || !row.wires.length || row.wires.some((wire) => names.has(norm(wire))));
-    return [...etkCrimpEnds(obj(press.fields)).filter((entry) => entry.ends.includes(end)).map((entry) => entry.strip ?? ""), ...mine.map((row) => str(row.strip)), str(terminal.strip)];
-  });
-  const ranges = new Set(values.map((value) => rangeText(crimpText(value))).filter(Boolean));
-  if (ranges.size) return ranges.size === 1 ? [...ranges][0] : null;
-  return presses.every((press) => Object.keys(configOf(press)).length > 0) ? "" : null; // строки сборки нет — какой у контакта диапазон, карта не знает
+    // Запись обжима несёт число станка вместо ячейки контакта, поэтому из неё берётся только диапазон.
+    etkCrimpEnds(obj(press.fields)).filter((entry) => entry.ends.includes(end)).map((entry) => rangeText(crimpText(entry.strip))).filter(Boolean).forEach((range) => found.add(range));
+    for (const wire of wiresOf(operation)) {
+      const mine = sections.filter((row) => Array.isArray(row.wires) && row.wires.some((name) => [norm(wire.art), norm(wire.name)].includes(norm(name))));
+      if (!mine.length) found.add(null);
+      mine.forEach((row) => found.add("strip" in row ? read(row.strip) : null));
+    }
+  }
+  return found.size === 1 ? [...found][0] : null;
 }
 
 /* ── Что о длине конца говорит сама карта ────────────────────────────────────────────────────────────────────── */
@@ -141,16 +146,46 @@ function limits(text: string, own: Set<number>): boolean {
   return found.length > 0 && (BOUND.test(text) || found.some(([, from, to]) => Boolean(to) || !own.has(number(from))));
 }
 
-/** Говорит ли карта сама о длине зачистки: шаг о ней — с любым пределом в тексте или допуске; прочие шаги, строки допуска и дефектов —
- *  с пределом и словом о зачищенном или названном конце. Тогда допуска по умолчанию нет ни у одного конца. */
-function cardLimits(operation: Row): boolean {
+const STRIP_WORD = /зачист/iu, STRIPPED = /зачист|зачищ|огол[её]н/iu;
+/** Допуск без подписи — «±0,5 мм», «не более 3 мм», «5–6 мм»; «Вылет жилы — не более 1,5 мм» назвал другую величину. */
+const unlabelled = (tolerance: string) => tolerance.split(/[;\n]/).some((part) => MM_ONE.test(part) && !/\p{L}{2,}/u.test(part.replace(/мм/giu, " ").replace(new RegExp(BOUND.source, "giu"), " ").replace(/не(?![а-яё])/giu, " ")));
+const MM_ONE = new RegExp(MM.source, "iu");
+
+/** Допуск тестового реза: сборщик ставит его из допуска длины реза этой операции — это длина реза, а не зачистки. */
+const isTestCut = (operation: Row, text: string, tolerance: string) => {
+  const cut = str(obj(operation.fields).cutTolerance).replace(/\s+/g, "");
+  return Boolean(cut) && tolerance.replace(/\s+/g, "") === cut && /тестов[а-яё]*\s+рез/iu.test(text) && !STRIP_LENGTH.test(text);
+};
+
+/** Шаг или дефект любой операции карты, который говорит о длине зачистки и называет предел: «длина зачистки» с любым пределом в тексте или
+ *  допуске, предел в одной фразе с «зачистк…» («зачистка 10±2 мм»), допуск без подписи у шага о зачистке. Чей это конец и провод, не
+ *  разбирается: сомнение — число карты у всей карты. */
+function limitsStrip(operation: Row): boolean {
+  const card = obj(operation.card), own = ownNumbers(operation);
+  const phrase = (text: string) => text.split(/[;\n]|\.\s/).some((part) => STRIP_WORD.test(part) && limits(part, own));
+  return list(card.steps).some((step) => {
+    const text = str(step.text), tolerance = str(step.tolerance);
+    if (isTestCut(operation, text, tolerance)) return phrase(text);
+    if (STRIP_LENGTH.test(`${text}\n${tolerance}`)) return limits(text, own) || limits(tolerance, own);
+    return phrase(text) || phrase(tolerance) || (STRIP_WORD.test(text) && limits(tolerance, own) && unlabelled(tolerance));
+  }) || str(card.defects).split("\n").some((line) => STRIP_WORD.test(line) && limits(line, own));
+}
+
+/** Пределы самой операции: сверх `limitsStrip` — любой предел в допуске шага, где есть «зачист…», и предел рядом со словом о зачищенном,
+ *  лужёном или названном конце. */
+function limitsHere(operation: Row): boolean {
   const card = obj(operation.card), own = ownNumbers(operation);
   const lines = (text: string) => text.split(/\n/).some((line) => ABOUT_END.test(line) && limits(line, own));
   return list(card.steps).some((step) => {
     const text = str(step.text), tolerance = str(step.tolerance);
-    return STRIP_LENGTH.test(`${text}\n${tolerance}`) ? limits(text, own) || limits(tolerance, own) : lines(text) || lines(tolerance);
+    if (lines(text) || lines(tolerance)) return true;
+    return STRIPPED.test(text) && limits(tolerance, own) && !isTestCut(operation, text, tolerance);
   }) || lines(str(card.defects));
 }
+
+/** Говорит ли карта о длине зачистки сама — эта операция или любая другая: тогда допуска по умолчанию нет. */
+const cardLimits = (operation: Row, document: Row | null | undefined): boolean =>
+  limitsHere(operation) || [operation, ...list(obj(document).operations)].some(limitsStrip);
 
 /** Диапазон, который шаг о длине зачистки прямо назвал для конца; назван и другой — пусто. Шаг о высоте обжима — не о зачистке. */
 function saidRange(operation: Row, end: StripEnd): string {
@@ -172,7 +207,7 @@ export type StripFact = { norm: string; tolerance: string };
 
 /** Операция со знанием карты целиком: её читают строки «Проверить», числа, чипы и печать листа. */
 export function withStripFacts(operation: Row, document?: Row | null): Row {
-  const silent = etkStripKind(operation) !== "coax" && !cardLimits(operation);
+  const silent = etkStripKind(operation) !== "coax" && !cardLimits(operation, document);
   const fact = (end: StripEnd): StripFact => {
     const said = saidRange(operation, end);
     if (said || !silent) return { norm: said, tolerance: "" };
