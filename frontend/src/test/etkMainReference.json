@@ -1,6 +1,6 @@
 {
- "main": "0a9335b8abfb4f6155019176edb03b7c60ed3646",
- "reason": "ЭТК-ДОПУСК 28.12: зачистка на листе операции — ±1 мм у простого конца, ±0,2 мм под контакт, карта говорит сама — без допуска; 713К.4 (операция 3, конец В) и карта «допуск зачистки»",
+ "main": "ec16c03d80117f1a8cdbef016e4714f53e2d6e9d",
+ "reason": "ПОДПИСИ ПУЧКОВ 28.12: на схеме жгута подписи («10 пров.») — поверх пучков и разъёмов, на свободном месте своего пучка; 713К.4 — рисунок жгута и эскиз изделия; новая карта «жгут без распиновки» — его печать в комплекте и в ТД",
  "now": "2026-12-01T12:00:00Z",
  "views": {
   "713К.4": {
@@ -15,11 +15,11 @@
    "sheet station": "85a08922441c19de",
    "sheet full": "9899fe5151f1913b",
    "sheet task": "d025948c6ee73190",
-   "harness": "8e720a6bcf941190",
+   "harness": "c04c6e3640822864",
    "wire map": "d35c539472bfb51d",
    "connections": "d63d92f4e7cb296a",
    "tubes": "afbea61fe97ee656",
-   "pf art": "fa5f51fabfb19b41",
+   "pf art": "1bd216bc7dc02a06",
    "print station": "d03b328aad327446",
    "print kit": "da139248f5a7239c",
    "td kit": "afcd59a941a197a9"
@@ -178,6 +178,27 @@
    "print station": "9fd4111b43b09f84",
    "print kit": "c98633a03453451e",
    "td kit": "26781da85e498d12"
+  },
+  "жгут без распиновки": {
+   "chips": "554bfd862db6e3dc",
+   "numbers": "89b06fdd9694e24a",
+   "params": "473038a3829ac8c2",
+   "steps": "9d65fda61bd7d304",
+   "figure": "d090e768187413ea",
+   "specs": "1693d03a11448e92",
+   "station": "a60b9a985947e5c1",
+   "sheet": "0e79dc39cdcbd666",
+   "sheet station": "88036125e53c0115",
+   "sheet full": "23609ec65b6f7b5a",
+   "sheet task": "f26414dcfb118554",
+   "harness": "ce3af0197e40a007",
+   "wire map": "4244e4313f15b210",
+   "connections": "be0445f205a6478d",
+   "tubes": "afbea61fe97ee656",
+   "pf art": "332ef2b7dc19465c",
+   "print station": "d9181c2aaf14d823",
+   "print kit": "ff73fcf96375bbbf",
+   "td kit": "a548936912a2d560"
   },
   "оглавление и Э4": {
    "toc": "7d005678586c8ae1",
