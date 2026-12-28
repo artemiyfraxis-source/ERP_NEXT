@@ -935,7 +935,7 @@ it("a calendar that failed alone is named where absences and holidays are drawn,
   const sheetBlock = screen.getByRole("region", { name: "Загрузка цеха" });
   // The sheet holds dates only: drawn, with the warning. Hours need the shift: no grid on a default one.
   expect(await within(sheetBlock).findByText(CALENDAR_WARNING)).toBeInTheDocument();
-  expect(sheetBlock.querySelector(".zg-table")).not.toBeNull();
+  await waitFor(() => expect(sheetBlock.querySelector(".zg-table")).not.toBeNull());
   fireEvent.click(screen.getByRole("tab", { name: "Загрузка" }));
   const blocks = ["Загрузка по людям", "Загрузка станков"].map((name) => screen.getByRole("region", { name }));
   for (const block of blocks) {
@@ -1161,7 +1161,7 @@ it("counts what needs a decision above the sheet; a number filters the rows, sho
   // Отгруженные и закрытые решения не требуют: 706К.1 с прошедшим сроком и 705К.1 без срока не в счёт.
   expect(chips()).toEqual(["Просрочено 1", "Не успевают 1", "Стоят 1", "Без срока 1", "Загрузка недели 180 % →"]);
   fireEvent.click(within(strip()).getByRole("button", { name: "Просрочено 1" }));
-  expect(projects()).toEqual(["702К.1"]);
+  await waitFor(() => expect(projects()).toEqual(["702К.1"]));
   expect(new URLSearchParams(window.location.search).get("show")).toBe("overdue");
   expect(sheetRow("702К.1").querySelector(".zg-why-text")?.textContent).toBe("Срок прошёл: 1 раб. день");
   // Действие открывает то же окно «Дедлайн»; ничего не записано.
@@ -1186,7 +1186,7 @@ it("the sheet stays the registry's projects; one line under it names the rest an
   render(<ProductionPlanPage principal={principal} />);
   const line = await screen.findByRole("button", { name: "В листе 3 проекта. Ещё 2 проекта вне реестра учтены в загрузке, из них не успевают: 1 →" });
   expect(document.querySelector(".page-count")?.textContent).toBe("3");
-  expect(projects()).toEqual(["702К.1", "703К.1", "701К.1"]);
+  await waitFor(() => expect(projects()).toEqual(["702К.1", "703К.1", "701К.1"]));
   // Число полосы — только проекты листа: 999К.4 назван строкой ниже.
   expect(chips()).toContain("Не успевают 1");
   fireEvent.click(line);
@@ -1381,7 +1381,7 @@ it("a status write re-reads the forecast too: lifting a blocker updates «Не �
   });
   render(<ProductionPlanPage principal={principal} />);
   await waitFor(() => expect(chips().slice(1, 3)).toEqual(["Не успевают 1", "Стоят 1"]));
-  fireEvent.click(screen.getByRole("button", { name: "Снять блокер… · 703К.1" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Снять блокер… · 703К.1" }));
   fireEvent.click(screen.getByRole("button", { name: "Снять СТОП" }));
   await waitFor(() => expect(chips().slice(1, 3)).toEqual(["Не успевают 0", "Стоят 0"]));
   expect(asked.filter((call) => call === "GET /api/production/workload")).toHaveLength(2);
