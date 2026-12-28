@@ -7,8 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const file = (name: string, extra: object = {}) => ({ file: `assets/${name}.js`, ...extra });
 const MANIFEST = {
-  "src/Part.tsx": file("Part-aaaa", { name: "Part", imports: ["_shared.js", "index.html"] }),
-  "src/Part-legacy.tsx": file("Part-legacy-bbbb", { name: "Part", imports: ["_shared-legacy.js"] }),
+  "src/Part.tsx": file("Part-aaaa", { name: "OperationEtk", imports: ["_shared.js", "index.html"] }),
+  "src/Part-legacy.tsx": file("Part-legacy-bbbb", { name: "OperationEtk", imports: ["_shared-legacy.js"] }),
   "_shared.js": file("shared-cccc", { imports: ["_deep.js"] }),
   "_deep.js": file("deep-dddd", { imports: ["_shared.js"] }),
   "_shared-legacy.js": file("shared-legacy-eeee"),
@@ -39,10 +39,10 @@ describe("downloadChunk", () => {
   it("fetches the chunk and everything it imports, not the entry the page already runs; the list — once", async () => {
     const asked = serve();
     const { downloadChunk } = await tab();
-    await expect(downloadChunk("Part")).resolves.toBe(true);
+    await expect(downloadChunk("OperationEtk")).resolves.toBe(true);
     expect([...asked].sort()).toEqual(["/.vite/manifest.json", "/assets/Part-aaaa.js", "/assets/deep-dddd.js", "/assets/shared-cccc.js"]);
     asked.length = 0;
-    await downloadChunk("Part");
+    await downloadChunk("OperationEtk");
     expect(asked).not.toContain("/.vite/manifest.json");
   });
 
@@ -50,7 +50,7 @@ describe("downloadChunk", () => {
     vi.stubEnv("LEGACY", "true");
     const asked = serve();
     const { downloadChunk } = await tab();
-    await downloadChunk("Part");
+    await downloadChunk("OperationEtk");
     expect([...asked].sort()).toEqual(["/.vite/manifest.json", "/assets/Part-legacy-bbbb.js", "/assets/shared-legacy-eeee.js"]);
   });
 
@@ -64,8 +64,8 @@ describe("downloadChunk", () => {
   it("no list or a file missing — refused, and the next call reads the list again", async () => {
     const asked = serve({ lost: ["/.vite/manifest.json"], gone: ["/assets/deep-dddd.js"] });
     const { downloadChunk } = await tab();
-    await expect(downloadChunk("Part")).rejects.toThrow("Failed to fetch");
-    await expect(downloadChunk("Part")).rejects.toThrow("404 /assets/deep-dddd.js");
+    await expect(downloadChunk("OperationEtk")).rejects.toThrow("Failed to fetch");
+    await expect(downloadChunk("OperationEtk")).rejects.toThrow("404 /assets/deep-dddd.js");
     expect(asked.filter((path) => path === "/.vite/manifest.json")).toHaveLength(2);
   });
 });
@@ -83,7 +83,7 @@ describe("ahead()", () => {
       serve({ lost: [path] });
       const { lazySection } = await tab();
       const load = vi.fn(async () => ({ Window }));
-      const Part = lazySection(load, (module) => module.Window, "Part");
+      const Part = lazySection(load, (module) => module.Window, "OperationEtk");
       await expect(Part.ahead()).rejects.toThrow("Failed to fetch");
       expect(load).not.toHaveBeenCalled();
       render(<Opener Part={Part} />);
@@ -96,7 +96,7 @@ describe("ahead()", () => {
     serve();
     const { lazySection } = await tab();
     const load = vi.fn(async () => ({ Window }));
-    const Part = lazySection(load, (module) => module.Window, "Part");
+    const Part = lazySection(load, (module) => module.Window, "OperationEtk");
     await Promise.all([Part.ahead(), Part.ahead()]);
     await Part.ahead();
     expect(load).toHaveBeenCalledTimes(1);

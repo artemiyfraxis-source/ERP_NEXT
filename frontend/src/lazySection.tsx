@@ -1,4 +1,5 @@
 import { lazy, Suspense, useState, type ComponentType, type ReactNode } from "react";
+import type aheadChunks from "./aheadChunks.json";
 import { isConnectionLost } from "./api";
 import { downloadChunk } from "./downloadChunk";
 import { askServerBuild, ChunkNotRequested, renewOnNextOpen, SectionErrorBoundary } from "./ErrorBoundary";
@@ -13,7 +14,11 @@ export type LazySection<C> = C & { preload: () => Promise<unknown>; ahead: () =>
 
 type AnyComponent = ComponentType<any>;
 
-export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C, chunk?: string): LazySection<C> {
+/** Имя куска сборки, который качают вперёд, — только из aheadChunks.json: сборка проверяет, что каждое названо в ней
+ *  (scripts/check-ahead-chunks.mjs). */
+export type AheadChunk = keyof typeof aheadChunks;
+
+export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C, chunk?: AheadChunk): LazySection<C> {
   let ready: AnyComponent | null = null;
   let pending: Promise<{ default: AnyComponent }> | null = null;
   let Lazy = lazy(fetchChunk);
@@ -52,7 +57,7 @@ export function lazySection<M, C extends AnyComponent>(load: () => Promise<M>, p
    рендером. */
 const parts: Array<() => Promise<unknown>> = [];
 
-export function lazyPart<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C, chunk?: string): LazySection<C> {
+export function lazyPart<M, C extends AnyComponent>(load: () => Promise<M>, pick: (module: M) => C, chunk?: AheadChunk): LazySection<C> {
   const part = lazySection(load, pick, chunk);
   parts.push(part.preload);
   return part;

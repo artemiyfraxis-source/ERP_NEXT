@@ -10,7 +10,8 @@ async function arrived(url: string, init?: RequestInit): Promise<Response> {
   return response;
 }
 
-// Список читается один раз на вкладку: он про те файлы, из которых собрана открытая страница.
+// Список читается один раз на вкладку. На вкладке, открытой до выпуска, это может быть уже список новой сборки: тогда
+// вперёд скачаются лишние файлы, а щелчок покажет «Вышла новая версия» (старых файлов на сервере уже нет).
 let listed: Promise<Record<string, Chunk>> | null = null;
 
 function list(): Promise<Record<string, Chunk>> {
