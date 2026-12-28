@@ -15,7 +15,12 @@ const RESOLVE_CHECK = 'if(!import.meta.resolve)throw Error("import.meta.resolve 
  *  inline loader scripts in index.html and a `data:` module at the top of every modern chunk that throws where
  *  `import.meta.resolve` is missing (Chrome 70 on the ТСД), so that such a browser runs the legacy bundle instead. The
  *  same behaviour without either: the loaders become small files next to the bundle, the data: module becomes the same
- *  check as the chunk's first statement. A plugin update that changes its inline code fails the build here. */
+ *  check as the chunk's first statement. A plugin update that changes its inline code fails the build here.
+ *
+ *  The chunks rewritten in `generateBundle` keep the name hashed before the rewrite, so the server does not keep them a
+ *  year: backend/app/shared/security_headers.py (`_named_by_content`) names them — today `index-<hash>.js` and
+ *  `polyfills-<hash>.js`. A new entry page with another name, or a rewrite of other chunks here, would silently get that
+ *  year: keep the two lists together. */
 function legacyWithoutInlineScripts(): Plugin {
   const detect = `import.meta.url;import("_").catch(()=>1);(async function*(){})().next();if(import.meta.resolve)window.__vite_is_modern_browser=true`;
   return {
