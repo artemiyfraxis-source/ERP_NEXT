@@ -126,7 +126,8 @@ describe("ProjectNowTab", () => {
     expect(within(table).getByRole("columnheader", { name: "Комплектация" })).toBeTruthy();
     expect(screen.getByText(/«ОТК», «Приёмка с производства» вам не открыты/)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Отгрузки проекта" })).toBeNull();
-    expect(fetch).not.toHaveBeenCalled();
+    // Ничего из закрытых разделов не читается; вопросы по КБ партнёра — часть самой карточки.
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => !url.endsWith("/partner-questions"))).toEqual([]);
   });
 
   it("one row answers «где КБ и что дальше»: stage, manual quantities next to task runs, techcard and actions (PRJ-11)", () => {

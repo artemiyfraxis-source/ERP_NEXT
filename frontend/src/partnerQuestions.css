@@ -1,0 +1,35 @@
+/* «Партнёр изменил КБ, по которым уже работали»: блок «Где сейчас» и окно сравнения (PartnerQuestions.tsx). */
+.pq { overflow: hidden; background: var(--card); border: 1px solid color-mix(in srgb, var(--tone-warn) 35%, var(--border)); border-radius: 8px; }
+.pq-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 16px; background: color-mix(in srgb, var(--tone-warn) 7%, var(--card)); border-bottom: 1px solid var(--border); }
+.pq-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.pq-head span { color: var(--muted-foreground); font-size: 13px; }
+.pq table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pq > table th, .pq > table td { padding: 6px 16px; border-bottom: 1px solid var(--border); text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.pq > table tr:last-child > * { border-bottom: 0; }
+.pq > table th { width: 1%; font-weight: 600; white-space: nowrap; }
+.pq > table td:last-child { width: 1%; text-align: right; white-space: nowrap; }
+.pq .pq-why { color: var(--muted-foreground); }
+@media (max-width: 720px) {
+  .pq > table, .pq > table tbody { display: block; }
+  .pq > table tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+  .pq > table tr:last-child { border-bottom: 0; }
+  .pq > table th, .pq > table td { width: auto; padding: 0; border: 0; }
+  .pq > table .pq-why, .pq > table td:last-child { grid-column: 1 / -1; width: auto; text-align: left; }
+  .pq > table td:last-child { margin-top: 4px; }
+}
+.pq-names { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 4px 16px; margin: 0; font-size: 14px; }
+.pq-names dt { color: var(--muted-foreground); font-size: 13px; }
+.pq-names dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.pq-names mark { padding: 0 2px; border-radius: 3px; background: color-mix(in srgb, var(--tone-warn) 22%, transparent); color: inherit; }
+.pw-table.pq-rows td { white-space: normal; overflow-wrap: anywhere; }
+.pw-table.pq-rows th { white-space: normal; }
+.pq-rows .num { width: 128px; }
+.pq-rows .pq-removed { color: var(--tone-danger); font-weight: 600; }
+.pq-rows .pq-added { color: var(--tone-ok); font-weight: 600; }
+.pq-rows .pq-changed { font-weight: 600; }
+.pq-same { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+@media (max-width: 640px) {
+  .pq-names { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .pq-names dd { margin-bottom: 8px; }
+  .pq-rows .num { width: 72px; }
+}
