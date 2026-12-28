@@ -1,15 +1,15 @@
 import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { refreshOpenDowntimes } from "./downtimeApi";
 import { ApiError, failureText, productionApi, productionPlanApi, type Principal, type ProductionBox, type ProductionOperator, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee, hasFullAccess, openPlace, setUrlParam, urlParam, useUrlChoice } from "./navigation";
-import { ResourceBoard } from "./ResourceBoard";
 import { ShopNow } from "./ShopNow";
 import { ProjectDeadlines as DeadlinesTab } from "./ProjectDeadlines";
 import type { ProjectDeadlines } from "./masterBoardModel";
-import { CalendarForm, SkillsForm } from "./ProductionCalendarSkills";
 import { MyQueue, isDoneCard } from "./ProductionQueue";
-import { TaskDetail, ownSite } from "./ProductionTaskCard";
+import { ownSite } from "./ownSite";
+import { LazyPart, lazyPart } from "./lazySection";
+import { PageWindow } from "./PageWindow";
 import { NO_NOTICE, splitNotice, writeTaskParam, type PageNotice } from "./taskCardApi";
 import { PageNoticeView } from "./TaskCardWindows";
 import { OperatorExecution, ShownBox } from "./ProductionWorkForms";
@@ -18,6 +18,12 @@ import { CALENDAR_STALE, NO_CALENDAR, readShopCalendar, type ShopCalendar } from
 export { clock, workedSeconds } from "./productionTime";
 export { isDoneCard, ownPieces, spanText, cardNorm, handedText } from "./ProductionQueue";
 export { etkRevisionNotice, goodPrefill } from "./ProductionWorkForms";
+
+// Доска «План по людям», карточка задания и окна календаря и компетенций — по щелчку: «Цех сейчас» и «Задания» их не ждут.
+const ResourceBoard = lazyPart(() => import("./ResourceBoard"), (module) => module.ResourceBoard);
+const TaskDetail = lazyPart(() => import("./ProductionTaskCard"), (module) => module.TaskDetail);
+const CalendarForm = lazyPart(() => import("./ProductionCalendarSkills"), (module) => module.CalendarForm);
+const SkillsForm = lazyPart(() => import("./ProductionCalendarSkills"), (module) => module.SkillsForm);
 
 export function ProductionPage({ principal, mine = false }: { principal: Principal; mine?: boolean }) {
   const [tasks, setTasks] = useState<ProductionTask[]>([]);
@@ -263,8 +269,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
         <button type="button" className="secondary" onClick={() => pickOperator("")}>Вернуться к моим заданиям</button>
       </span></div>}
     {/* Сохранённый календарь сразу на доске: отгул и свободные часы — без F5 (walk 08.12). */}
-    {showCalendar && canEdit && loaded && <CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} />}
-    {showSkills && canEdit && loaded && <SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} />}
+    {showCalendar && canEdit && loaded && <LazyPart frame={windowFrame("Календарь цеха", () => setShowCalendar(false))}>
+      <CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} /></LazyPart>}
+    {showSkills && canEdit && loaded && <LazyPart frame={windowFrame("Компетенции", () => setShowSkills(false))}>
+      <SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} /></LazyPart>}
     {!mine && canOverview && SHOW_TRACEABILITY && <TraceabilitySearch />}
     {/* «Коробки на подтверждение» убраны (владелец, 13.10.2026: «ОТК подтверждает и все»): сданная коробка сразу идёт
         на вход следующей операции, коробку последней операции принимает или возвращает «Очередь ОТК». */}
@@ -275,7 +283,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       onSubmitted={(number, box) => setShown({ number, box, fixed: false })} onCorrected={(number, box) => setShown({ number, box, fixed: true })} />}
     {mine && !viewedMissing && <MyQueue key={`queue:${viewAs}`} onShowBox={(id) => setBoxFocus((current) => ({ id, seq: (current?.seq ?? 0) + 1 }))} principal={principal} tasks={tasks} cuttingGroups={cuttingGroups} returnedBoxes={returnedBoxes} master={canOverview} session={execution.session} busy={busy} mutate={mutate} readOnly={readOnly} onBehalfOf={onBehalfOf} onSubmitted={(number, box) => setShown({ number, box, fixed: false })} />}
     {shown && <ShownBox shown={shown} boxes={execution.boxes} tasks={tasks} close={() => setShown(null)} />}
-    {!mine && selectedTask && <TaskDetail
+    {!mine && selectedTask && <LazyPart key={selectedTask.id}><TaskDetail
       key={`${selectedTask.id}:${selectedTask.version}`}
       task={selectedTask}
       project={projectDeadlines[selectedTask.project.toLowerCase()]}
@@ -293,19 +301,19 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       busy={busy}
       mutate={mutate}
       back={closeTask}
-    />}
+    /></LazyPart>}
     {!mine && !selectedTask && canOverview && view === "now" && <ShopNow principal={principal}
       openTask={openTask}
       openPlan={() => setView("plan")} openSkills={canEdit ? () => setShowSkills(true) : undefined} />}
     {!mine && !selectedTask && canOverview && view === "deadlines" && <DeadlinesTab principal={principal}
       openPlan={(project) => { setUrlParam("project", project); setView("plan"); }} />}
-    {!mine && !selectedTask && loaded && canOverview && view === "plan" && <ResourceBoard
+    {!mine && !selectedTask && loaded && canOverview && view === "plan" && <LazyPart><ResourceBoard
       tasks={tasks} operators={operators} site={viewerSite} skills={skills} absences={absences}
       shift={shift} calendarMissing={calendar === null} holidays={holidays} projectDeadlines={projectDeadlines}
       canEdit={canEdit && calendar !== null} busy={busy} mutate={mutate}
       openProject={canSee(principal, "projects") ? (project) => openPlace("projects", { project }) : undefined}
       openTask={openTask}
-    />}
+    /></LazyPart>}
     {mine && !viewedMissing && loadedFor === viewAs && !loadError && !tasks.length && !cuttingGroups.length && !(execution.session && !execution.session.cutting_group_id) && !returnedBoxes.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}
   </section>;
 }
@@ -354,3 +362,9 @@ function duration(seconds: number) {
   const minutes = Math.ceil((seconds % 3600) / 60);
   return hours ? `${hours} ч ${minutes} мин` : `${minutes} мин`;
 }
+
+/** Рамка окна, пока его код качается: то же имя и «×». */
+const windowFrame = (label: string, close: () => void) => (content: ReactNode) =>
+  <PageWindow label={label} size="table" close={close}><div className="panel">
+    <div className="manual-stock-head"><div><h2>{label}</h2></div><button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button></div>
+    {content}</div></PageWindow>;
