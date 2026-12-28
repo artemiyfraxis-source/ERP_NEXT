@@ -437,7 +437,9 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
                 continue
             tool = instrument_tool(instruments.get(check.instrument_id)) if check.instrument_id else ""
             when = day(_iso(_local(check.checked_at or review.decided_at)))
-            tool = tool or " ".join(str(check.tools or "").split()) or DASH
+            # Размер числом без прибора — средство из ЭТК за использованное не выдаём (как в паспорте изделия).
+            planned = "" if check.kind == "dimensions" and check.result == "ok" else check.tools
+            tool = tool or " ".join(str(planned or "").split()) or DASH
             own.append({"kind": check.kind, "title": label, "criterion": f"{check.title}: {check.criterion}",
                         "result": RESULTS.get(check.result or ""), "tool": f"{tool}, {when}" if when else tool})
         measurement = (accepted_measurement(review, measurements) if linked or not (batched or by_sample)

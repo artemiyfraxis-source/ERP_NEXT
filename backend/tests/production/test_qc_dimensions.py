@@ -25,6 +25,7 @@ from app.modules.production.qc_items import (
     tolerance_range,
 )
 from app.modules.production.vswr import LossVerdict, VswrVerdict
+from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_board_projects import _statements
 from tests.production.test_qc_dims_control import _control
@@ -235,6 +236,78 @@ def test_dot_and_comma_are_stored_in_one_form_and_an_in_tolerance_value_is_not_f
     assert _record(client, serial, rows[1], version, result="ok", value="1.20", instrument_id=ruler).status_code == 200
     saved = _dim_rows(_card(client, serial))[1]
     assert (saved["value"], saved["out_of_tolerance"]) == ("1,20", False)
+
+
+# Владелец 28.12.2026 о «Размерах»: число или «годно» с прибором? — «и так и так». Ни один способ не навязывает другой.
+@pytest.mark.parametrize("body,stored", [
+    ({"result": None, "value": "500,4"}, ("ok", "500,4", False)),                      # число в допуске само значит «годно»
+    ({"result": "ok", "value": "500.4"}, ("ok", "500,4", False)),
+    ({"result": "ok", "value": "", "tool": True}, ("ok", "", True)),                   # «годно» и прибор, числа нет
+    ({"result": "ok", "value": "498", "tool": True}, ("ok", "498", True)),
+    ({"result": None, "value": "507"}, (None, "507", False)),                          # вне допуска решает контролёр
+    ({"result": "fail", "value": "507"}, ("fail", "507", False)),
+    ({"result": "ok", "value": "507", "tool": True}, ("ok", "507", True)),             # как и раньше: с прибором и пометкой «вне допуска»
+])
+def test_a_size_is_recorded_by_a_number_or_by_the_mark_with_the_instrument_as_given(production_api, body, stored):  # noqa: F811
+    client, _ = production_api
+    _task, serial = _start(client, "qc-both-1", POINTS)
+    card = _card(client, serial)
+    ruler = _control(client)["id"]
+    sent = {key: value for key, value in body.items() if key != "tool"} | ({"instrument_id": ruler} if body.get("tool") else {})
+    response = _record(client, serial, _dim_rows(card)[0], card["item"]["version"], **sent)
+    assert response.status_code == 200, response.text
+    row = _dim_rows(_card(client, serial))[0]
+    assert (row["result"], row["value"], row["instrument_id"] == ruler) == stored
+    assert bool(row["checked_by"] and row["checked_at"]) is (stored[0] is not None)
+    with app.state.production_uow_factory() as uow:
+        [details] = [event.details for event in uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.qc_item_checked"))]
+    assert (details["result"], details["value"], details["instrument_id"]) == (stored[0], stored[1], ruler if stored[2] else None)
+
+
+def test_neither_a_number_nor_an_instrument_is_not_a_check_of_the_size(production_api):  # noqa: F811
+    client, _ = production_api
+    _task, serial = _start(client, "qc-both-2", [("Длина отрезка", "500 ± 5 мм"), ("Прозвонить цепи", "")])
+    card = _card(client, serial)
+    row, version = _dim_rows(card)[0], card["item"]["version"]
+    empty = _record(client, serial, row, version, result="ok", value="")
+    assert empty.status_code == 422 and "впишите размер или выберите СИ" in empty.json()["detail"]
+    # Число вне допуска «годным» само не бывает: нужен прибор, которым проверено, — или «не годно».
+    beyond = _record(client, serial, row, version, result="ok", value="507")
+    assert beyond.status_code == 422 and "507 мм вне допуска" in beyond.json()["detail"]
+    # Прибор назван — его поверка проверяется, как раньше, есть число или нет.
+    created = client.post("/api/production/instruments", json={"inventory_number": "СИ-011", "name": "Штангенциркуль",
+                                                               "instrument_type": "Штангенциркуль", "status": "Поверка не подтверждена"})
+    for value in ("", "500"):
+        unverified = _record(client, serial, row, version, result="ok", value=value, instrument_id=created.json()["instrument"]["id"])
+        assert unverified.status_code == 422 and "Поверка" in unverified.json()["detail"]
+    assert _card(client, serial)["item"]["version"] == version
+
+
+def test_a_number_without_a_readable_tolerance_needs_the_inspectors_mark(production_api):  # noqa: F811
+    client, _ = production_api
+    _task, serial = _start(client, "qc-both-3", [("Длина отрезка", "")])   # одна строка «Размеры» по КД, допуска числом нет
+    card = _card(client, serial)
+    row = _dim_rows(card)[0]
+    assert _record(client, serial, row, card["item"]["version"], result=None, value="500").status_code == 200
+    card = _card(client, serial)
+    assert (_dim_rows(card)[0]["result"], _dim_rows(card)[0]["value"]) == (None, "500")
+    assert _record(client, serial, row, card["item"]["version"], result="ok", value="500").status_code == 200
+    assert (_dim_rows(_card(client, serial))[0]["result"], _dim_rows(_card(client, serial))[0]["instrument_id"]) == ("ok", None)
+
+
+def test_the_passport_prints_the_number_and_never_a_tool_nobody_named():
+    from app.workflows.item_passport import review_rows
+
+    def rows(**extra):
+        check = ReviewCheck(position=1, kind="dimensions", title="Размер: длина", criterion="500 ± 5 мм", source="КД", tools="Рулетка",
+                            required=True, result="ok", **extra)
+        return [(row["result"], row["value"], row["tool"]) for row in review_rows(SimpleNamespace(checks=(check,)), {TOOL: SimpleNamespace(
+            name="Рулетка Р5", serial_number="17")})]
+
+    TOOL = UUID(int=7)
+    assert rows(value="500,4") == [("pass", "500,4", "—")]
+    assert rows(instrument_id=TOOL) == [("pass", "", "Рулетка Р5, зав. № 17")]
+    assert rows(value="500,4", instrument_id=TOOL) == [("pass", "500,4", "Рулетка Р5, зав. № 17")]
 
 
 def test_a_legacy_single_row_open_attempt_is_still_decidable_and_keeps_its_results(production_api):  # noqa: F811

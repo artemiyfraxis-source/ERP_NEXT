@@ -15,6 +15,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from types import MappingProxyType
 from typing import Any
 from uuid import UUID
 
@@ -129,6 +130,7 @@ class KbFacts:
     handed_at: datetime | None = None
     last_accepted_at: datetime | None = None
     shop: int = 0   # брак цеха, ждущий решения, штук — отдельно от счётчиков КБ (Q11)
+    to_measure: int = 0   # из ждущих ОТК — без годного замера КСВН, которого требует ЭТК («Ждёт замера»)
 
 
 def kb_label(item: str) -> str:
@@ -142,7 +144,7 @@ def kb_row(facts: KbFacts) -> dict[str, Any]:
             "name": task.name, "quantity": task.quantity, "handed_at": _iso(facts.handed_at), "control": facts.control,
             "escalated": facts.escalated, "vswr_mode": facts.vswr_mode,
             "vswr_norm": facts.vswr_norm if facts.vswr_mode != "none" else None, "batch": facts.batch,
-            "counts": dict(facts.counts), "shop": facts.shop, "last_accepted_at": _iso(facts.last_accepted_at),
+            "counts": dict(facts.counts), "shop": facts.shop, "to_measure": facts.to_measure, "last_accepted_at": _iso(facts.last_accepted_at),
             "done": is_done(facts.counts)}
 
 
@@ -168,7 +170,7 @@ def project_row(project: str, customer: str, deadline, kbs: list[dict[str, Any]]
     shop = sum(row.get("shop", 0) for row in kbs)
     return {"project": project, "key": normalize_project_number(project), "customer": customer, "deadline": deadline.isoformat() if deadline else None,
             "last_handed_at": _iso(handed), "active": has_work(counts) or shop > 0, "counts": counts,
-            "shop": shop, "kbs": sort_kbs(kbs)}
+            "shop": shop, "to_measure": sum(row.get("to_measure", 0) for row in kbs), "kbs": sort_kbs(kbs)}
 
 
 def sort_projects(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -250,7 +252,8 @@ class BoardRules:
 
 def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UUID, Any],
                    per_task: Mapping[UUID, tuple], boxes: Sequence[Any], shipped: set[UUID], coverage: dict,
-                   board_reviews: Sequence[QcReview], rules: BoardRules) -> dict[str, Any]:
+                   board_reviews: Sequence[QcReview], rules: BoardRules,
+                   to_measure: Mapping[UUID, int] = MappingProxyType({})) -> dict[str, Any]:
     """`projects`, `today`, `batch_history` доски. `tasks`/`per_task`/`shipped` — уже прочитанное доской (без повторных
     запросов); недостающее дочитывается одним проходом: приёмки коробок (2 запроса), остальные задания проектов
     (1 запрос на проект), изделия и попытки только заданий, которых не было на доске, заказчик и срок плана (1 запрос),
@@ -347,7 +350,7 @@ def board_projects(factory, now: datetime, since: datetime, *, tasks: Mapping[UU
                 task=task, counts=counts, control=" · ".join(p for p in (rules.control_text(document), otk.board_text) if p),
                 escalated=otk.escalated, vswr_mode=(progress or {}).get("mode") or "none",
                 vswr_norm=(progress or {}).get("norm_vswr_max"), batch=batch, handed_at=handed, last_accepted_at=last,
-                shop=shop)))
+                shop=shop, to_measure=to_measure.get(task_id, 0))))
         first = loaded.tasks[ids[0]] if ids else None
         if first is None:
             continue

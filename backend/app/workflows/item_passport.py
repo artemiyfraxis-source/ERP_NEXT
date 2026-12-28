@@ -94,9 +94,11 @@ def review_rows(review: QcReview, instruments: Mapping[UUID, Any]) -> list[dict[
         if not check.required or check.kind in SKIPPED_KINDS:
             continue
         tool = instrument_tool(instruments.get(check.instrument_id)) if check.instrument_id else ""
+        # Размер записан числом без прибора (владелец 28.12.2026): средство из ЭТК за использованное не выдаём.
+        planned = "" if check.kind == "dimensions" and check.result == "ok" else _text(check.tools)
         rows.append({"kind": check.kind, "title": check.title, "criterion": check.criterion,
                      "result": RESULTS.get(check.result or ""), "value": check.value,
-                     "tool": tool or _text(check.tools) or "—"})
+                     "tool": tool or planned or "—"})
     return rows
 
 
