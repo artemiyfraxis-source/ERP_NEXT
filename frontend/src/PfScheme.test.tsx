@@ -122,17 +122,11 @@ describe("PfScheme — reading the scheme", () => {
     const stored = window.localStorage.getItem(pfZoomStorageKey("card"));
     expect(stored).not.toBeNull();
     const again = render(scheme(PF_FIXTURE_6, { zoomKey: "card" }));
-    // Крупнее окна — открыта вписанной (края не обрезаны), сам масштаб в браузере не забыт; мельче окна — как оставили.
-    expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(fit);
-    expect(window.localStorage.getItem(pfZoomStorageKey("card"))).toBe(stored);
-    again.unmount();
-    window.localStorage.setItem(pfZoomStorageKey("card"), "0.8");
-    const small = render(scheme(PF_FIXTURE_6, { zoomKey: "card" }));
-    expect(small.container.querySelector(".pfs-zoom-now")!.textContent).toBe("80 %");
+    expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(`${Math.round(Number(stored) * 100)} %`);
     fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
-    expect(small.container.querySelector(".pfs-zoom-now")!.textContent).toBe(fit);
+    expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(fit);
     expect(window.localStorage.getItem(pfZoomStorageKey("card"))).toBeNull();
-    expect(world(small.container).style.transform).toBe(fitted);
+    expect(world(again.container).style.transform).toBe(fitted);
   });
 
   it("leaves the wheel to the page in a task unless Ctrl is held", () => {

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode, type SyntheticEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode, type SyntheticEvent } from "react";
 
 /* Свёрнутые блоки ЭТК (владелец 13.10: «по дефолту всё свёрнуто и по необходимости открывалось»). Каждый блок —
    схема жгута, требование безопасности, разделы операции, журнал ревизий — закрыт, пока сотрудник его не откроет;
@@ -45,6 +45,9 @@ export function useEtkFold(block: string): { open: boolean; onToggle: (event: Sy
   return { open, onToggle };
 }
 
+/** Выбор сделан: тот же переключатель в другом месте страницы (вкладка под окном листа) показывает его сразу. */
+const choiceListeners = new Set<(key: string, value: boolean) => void>();
+
 /** Выбор сотрудника «да / нет», пока не сделан — null (решает экран); помнится так же, как раскрытые блоки. */
 export function useEtkChoice(name: string): [boolean | null, (value: boolean) => void] {
   const key = foldKey(useContext(FoldUser), name);
@@ -56,8 +59,14 @@ export function useEtkChoice(name: string): [boolean | null, (value: boolean) =>
   };
   const [state, setState] = useState(() => ({ key, value: read() }));
   const value = state.key === key ? state.value : read();
+  useEffect(() => {
+    const hear = (changed: string, next: boolean) => { if (changed === key) setState({ key, value: next }); };
+    choiceListeners.add(hear);
+    return () => { choiceListeners.delete(hear); };
+  }, [key]);
   const choose = useCallback((next: boolean) => {
     setState({ key, value: next });
+    choiceListeners.forEach((hear) => hear(key, next));
     try { window.localStorage.setItem(key, next ? "1" : "0"); } catch { /* приватное окно: до закрытия листа */ }
   }, [key]);
   return [value, choose];

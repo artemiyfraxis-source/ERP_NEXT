@@ -1005,7 +1005,7 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
   headMenu?: { host: HTMLElement | null; phone: boolean; info: string; items: Array<{ label: string; run: () => void }>; extra?: ReactNode };
 }) {
   const archivedCodes = useContext(ArchivedOpsContext);
-  const list = operations(card.document);
+  const list = useMemo(() => operations(card.document), [card.document]);
   // «У станка» — и на листе с вкладками, и в задании монтажника, и у стола; «Полный по СТО» — прежняя карточка операции.
   const { mode } = useEtkSheetMode();
   const serial = useContext(MarkSerialContext);
@@ -1031,17 +1031,24 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
   const reportPosition = shell?.onPosition;
   const positionNow = list.length ? (list[Math.min(selected, list.length - 1)].position || Math.min(selected, list.length - 1) + 1) : 0;
   useEffect(() => { if (positionNow) reportPosition?.(positionNow); }, [positionNow, reportPosition]);
+  const route = useMemo(() => etkRouteOf(card.document), [card.document]);
+  const batch = String(record(card.document?.kit).part_quantity ?? "");
+  const parts = Number(batch.replace(",", ".")) || 1;
+  const pins = useMemo(() => (route ? harnessPins(list) : {}), [route, list]);
+  const sketchOf = useCallback((item: EtkOperation) => {
+    const found = sketches.find((sketch) => sketch.operation_key === etkOperationKey(item));
+    return found ? sketchUrl(etkOperationKey(item), found.uploaded_at) : "";
+  }, [sketches, sketchUrl]);
+  // Эскизы ПФ рисуются для всех блоков схемы: та же функция, пока ЭТК и картинки те же, — схема их не пересчитывает.
+  const art = useCallback((group: EtkPfGroup, inputs: string[]) => etkPfArt({
+    group, inputs, document: card.document, pins, batch: parts, image: (item) => sketchOf(item as EtkOperation),
+    operations: group.ops.map((position) => list[position - 1]).filter(Boolean) as Array<Record<string, unknown>>,
+  }), [card.document, pins, parts, sketchOf, list]);
   if (!list.length) return null;
   const index = Math.min(selected, list.length - 1);
   const operation = list[index];
   const next = list[index + 1];
-  const route = etkRouteOf(card.document);
   const uploaded = sketches.find((item) => item.operation_key === etkOperationKey(operation));
-  const batch = String(record(card.document?.kit).part_quantity ?? "");
-  const sketchOf = (item: EtkOperation) => {
-    const found = sketches.find((sketch) => sketch.operation_key === etkOperationKey(item));
-    return found ? sketchUrl(etkOperationKey(item), found.uploaded_at) : "";
-  };
   const several = task ? focusOperations(list, focus) : [];
 
   /** Операция из схемы ПФ (1-based позиция в ЭТК): открыть её; панель операции за краем экрана — подвести к ней. */
@@ -1077,12 +1084,6 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], progr
   // дважды); нет строки генератора — название карты (владелец 17.10).
   const configOp = etkConfigOp(card.document as Record<string, unknown> | null);
   const pfTitle = (item: EtkOperation) => String(configOp(item as unknown as Record<string, unknown>).label ?? "").trim() || etkTitle(item);
-  const parts = Number(batch.replace(",", ".")) || 1;
-  const pins = route ? harnessPins(list) : {};
-  const art = (group: EtkPfGroup, inputs: string[]) => etkPfArt({
-    group, inputs, document: card.document, pins, batch: parts, image: (item) => sketchOf(item as EtkOperation),
-    operations: group.ops.map((position) => list[position - 1]).filter(Boolean) as Array<Record<string, unknown>>,
-  });
   // Задание монтажника: схема ПФ под схемой Э4, сразу видна (владелец 20.10: «ему нужна схема ПФ и подсвечивание на том
   // этапе, где он»): его ПФ раскрыт и в рамке, его операции подсвечены; операции из схемы не открываются — только свои.
   const ownBlock = task && route ? route.blocks.find((block) => block.ops.includes(several[0] ?? index + 1))?.key : undefined;
@@ -1301,10 +1302,10 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
 }) {
   const stdFigures = useStdFigures();
   const onDirty = useDirtySources(onDirtyChange);
-  const source: EtkSketchSource = sketchSource ?? {
+  const source: EtkSketchSource = useMemo(() => sketchSource ?? {
     list: () => techcardsApi.sketches(card.id),
     url: (operationKey, at) => techcardsApi.sketchUrl(card.id, operationKey, at),
-  };
+  }, [sketchSource, card.id]);
   const [revisions, setRevisions] = useState<TechcardRevision[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

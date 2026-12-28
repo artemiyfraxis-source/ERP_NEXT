@@ -121,6 +121,8 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-art svg.etk-pf-compact { height: auto; }
 .pfs-art small { color: var(--muted-foreground); font-size: 11px; }
 .pfs-switch { display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: 30px; color: var(--foreground); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.pfs-tiny { flex: none; min-height: 30px; padding: 4px 0; border: 0; background: none; color: var(--bg-teal-17); font-size: 13px; font-weight: 600; text-decoration: underline; cursor: pointer; }
+.pfs-tiny:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
 /* Эскиз в блоке («Эскизы»): по ширине блока, не выше PF_ART_MAX (PfScheme.tsx) — высота блока известна без загрузки картинок. */
 .pfs-bart { margin: 0 10px 6px; padding: 3px; border: 1px solid var(--sheet-line); border-radius: 6px; background: #fff; }
 .pfs-bart > div { max-height: 110px; overflow: hidden; }
@@ -162,7 +164,7 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 @media (pointer: coarse) {
   .pfs-zoom button { min-width: 44px; min-height: 40px; }
   .pfs-op { min-height: 36px; align-items: center; }
-  .pfs-switch { min-height: 40px; }
+  .pfs-switch, .pfs-tiny { min-height: 40px; }
   .pfs-pop-x { width: 40px; height: 40px; }
 }
 

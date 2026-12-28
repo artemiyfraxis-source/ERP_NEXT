@@ -4,7 +4,7 @@ import type { PfArt } from "./etkPfArt";
 import { etkPfComponentInputs, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, formatDuration, formatTimeTotal, opNumber, timeNotSet,
   type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
 import { CableArt } from "./RouteCanvas";
-import { PF_BLOCK, PF_FIT_PADS, pfBlockSize, pfSchemeChoose, pfSchemeGraph, PF_READABLE_SCALE, type PfFitOptions, type PfLayout, type PfOrientation, type PfSchemeNode } from "./pfSchemeLayout";
+import { PF_BLOCK, PF_FIT_PADS, pfBlockSize, pfSchemeChoose, pfSchemeGraph, PF_MODE_HYSTERESIS, PF_READABLE_SCALE, type PfFitOptions, type PfLayout, type PfOrientation, type PfSchemeNode } from "./pfSchemeLayout";
 import { pluralRu } from "./tcGenLogic";
 import "./PfScheme.css";
 
@@ -318,6 +318,10 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     return () => watcher.disconnect();
   }, []);
 
+  // Строка легенды: у полных блоков она длиннее, чем у свёрнутых, на узком окне — на строку-две выше. Вид схемы выбирается
+  // по высоте над легендой, поэтому отнимается самая высокая легенда при этой ширине окна: иначе полные ↔ свёрнутые
+  // меняли бы высоту друг другу без конца (React #185). Ширина — вместе с полосой прокрутки: она вид не сбрасывает.
+  const footSeen = useRef({ width: 0, height: 0 });
   // Видимая высота: панель вкладки листа в окне — прокручиваемая рамка своей высоты; верх окна схемы считается внутри неё
   // (не зависит от прокрутки).
   const measureAvail = useCallback(() => {
@@ -336,7 +340,9 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (!node || !section || !panel || !panel.classList.contains("etk-scheme-panel") || !panel.closest(".page-window") || panel.clientHeight <= 0) return 0;
     const top = node.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
     const foot = section.querySelector<HTMLElement>(".pfs-foot")?.offsetHeight ?? 0;
-    return Math.max(PF_AVAIL_MIN, Math.floor(panel.clientHeight - top - foot - 2));
+    const width = panel.offsetWidth;
+    footSeen.current = { width, height: footSeen.current.width === width ? Math.max(footSeen.current.height, foot) : foot };
+    return Math.max(PF_AVAIL_MIN, Math.floor(panel.clientHeight - top - footSeen.current.height - 2));
   }, [fitVisible]);
   useLayoutEffect(() => {
     const panel = canvas.current?.parentElement?.parentElement;
@@ -513,6 +519,10 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   };
   const base = baseAt(scale);
   const x = base.x + zoom.dx, y = base.y + zoom.dy;
+  // Мельче руками — до того же масштаба, что даёт «Вписать»: с эскизами он бывает меньше PF_ZOOM_MIN.
+  const lowest = Math.min(PF_ZOOM_MIN, fit.scale);
+  const lowestRef = useRef(lowest);
+  lowestRef.current = lowest;
   const baseRef = useRef(baseAt);
   baseRef.current = baseAt;
   const transform = useRef({ x, y, scale });
@@ -521,7 +531,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   const setScale = useCallback((next: number | null, at?: { x: number; y: number }) => {
     setZoomState((previous) => {
       if (next == null) return { scale: null, dx: 0, dy: 0 };
-      const value = clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX);
+      const value = clamp(next, lowestRef.current, PF_ZOOM_MAX);
       const now = transform.current;
       // Точка под курсором (или центр окна) остаётся на месте.
       const point = at ?? { x: room.width / 2, y: room.height / 2 };
@@ -536,7 +546,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (!zoomKey) return;
     if (saving.current) window.clearTimeout(saving.current.timer);
     if (next == null) { saving.current = null; writePfZoom(zoomKey, null); return; }
-    const value = clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX), key = zoomKey;
+    const value = clamp(next, lowestRef.current, PF_ZOOM_MAX), key = zoomKey;
     saving.current = { key, value, timer: window.setTimeout(() => { writePfZoom(key, value); saving.current = null; }, PF_ZOOM_SAVE_DELAY) };
   }
   // Закрыли схему посреди жеста — масштаб всё равно запомнится.
@@ -578,13 +588,15 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     if (Math.abs(next - autoHeight) > 2) setAutoHeight(next);
   });
 
-  // Сохранённый масштаб, при котором схема не влезает целиком, при открытии не берётся (края были бы обрезаны) — схема
+  // Лист ТК: сохранённый масштаб, при котором схема не влезает целиком, при открытии не берётся (края были бы обрезаны) — схема
   // вписана; в браузере он остаётся: на экране шире он ещё пригодится. Решается один раз, когда у окна схемы есть размер.
   const openedAt = useRef(zoom.scale);
   useLayoutEffect(() => {
     if (openedAt.current == null || view.width <= 0) return;
     const saved = openedAt.current;
     openedAt.current = null;
+    // Задание монтажника, правка, планирование: масштаб — как оставили (на телефоне схема и так больше окна).
+    if (!canvas.current?.parentElement?.parentElement?.classList.contains("etk-scheme-panel") || fitVisible) return;
     const high = onPage ? layout.height * fit.scale + padsHigh : measureAvail() || view.height;
     if (saved > fit.scale && (layout.width * saved > view.width || layout.height * saved > high)) {
       setZoomState((now) => (now.scale === saved ? { scale: null, dx: 0, dy: 0 } : now));
@@ -651,7 +663,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       const start = pinch.current;
       if (start && fingers.current.size >= 2) {
         const now = pinchState();
-        const value = clamp(start.scale * (now.dist / start.dist), PF_ZOOM_MIN, PF_ZOOM_MAX);
+        const value = clamp(start.scale * (now.dist / start.dist), lowestRef.current, PF_ZOOM_MAX);
         // Точка схемы под серединой пальцев в начале жеста остаётся под серединой пальцев — масштаб и сдвиг разом.
         const wx = (start.cx - start.x) / start.scale, wy = (start.cy - start.y) / start.scale;
         const place = baseRef.current(value);
@@ -910,13 +922,15 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       {headNote && <span className="pfs-note">{headNote}</span>}
       <span className="pfs-sp" />
       <span className="pfs-zoom" role="group" aria-label="Масштаб схемы">
-        <button type="button" aria-label="Схема мельче" title="Мельче" disabled={scale <= PF_ZOOM_MIN + 0.001} onClick={() => zoomBy(-1)}>−</button>
+        <button type="button" aria-label="Схема мельче" title="Мельче" disabled={scale <= lowest + 0.001} onClick={() => zoomBy(-1)}>−</button>
         <span className="pfs-zoom-now" aria-live="polite">{Math.round(scale * 100)} %</span>
         <button type="button" aria-label="Схема крупнее" title="Крупнее" disabled={scale >= PF_ZOOM_MAX - 0.001} onClick={() => zoomBy(1)}>+</button>
         <button type="button" className="pfs-fit" aria-pressed={zoom.scale == null && !zoom.dx && !zoom.dy} title="Вся схема в окне" onClick={() => setScale(null)}>Вписать</button>
       </span>
       {sketches && pictures.size > 0 && <label className="pfs-switch" title="Рисунок полуфабриката в каждом блоке">
         <input type="checkbox" role="switch" checked={sketchesOn} onChange={(event) => { sketches.choose(event.target.checked); setScale(null); }} />Эскизы</label>}
+      {sketches?.choice && sketchesOn && fit.scale < PF_READABLE_SCALE - PF_MODE_HYSTERESIS && <button type="button" className="pfs-tiny" onClick={() => { sketches.choose(false); setScale(null); }}>
+        Эскизы мелкие — выключить</button>}
       {actions && <span className="pfs-actions">{actions}</span>}
     </div>
     <div className="pfs-canvas" ref={canvas} tabIndex={0} role="group"
