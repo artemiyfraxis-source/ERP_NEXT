@@ -16,6 +16,7 @@ from sqlalchemy import select, update
 from app.main import app
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.plan import PLAN_KINDS, PlanEvent
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitsetValidationError
@@ -29,7 +30,7 @@ from app.workflows.project_kitset import delete_kitset
 from tests.workflows.test_partner_kb_history import (  # noqa: F401
     BY, CHANGED, OURS, PROJECT, THEIRS, _case, _case_feed, _good, _reserve, _sb, _stage, postgres,
 )
-from tests.workflows.test_partner_projects import NOW, _events, _issue, _kb, _project, _reconcile, _row, _state, sessions  # noqa: F401
+from tests.workflows.test_partner_projects import NOW, _events, _issue, _kb, _kitset, _project, _reconcile, _row, _state, sessions  # noqa: F401
 
 D = Decimal
 WHEN = datetime(2026, 12, 28, 15, 0)
@@ -46,8 +47,13 @@ def _rows(sessions):
             select(PartnerQuestionRow).order_by(PartnerQuestionRow.asked_at, PartnerQuestionRow.item_index, PartnerQuestionRow.id))]
 
 
-def _open(sessions):
-    found = flow.open_questions(PROJECT, lambda: SqlAlchemyTechcardsUnitOfWork(sessions), None)
+def _open_rows(sessions, key):
+    with sessions() as session:
+        return len(session.scalars(select(PartnerQuestionRow.id).where(PartnerQuestionRow.project_key == key)).all())
+
+
+def _open(sessions, project=PROJECT):
+    found = flow.open_questions(project, lambda: SqlAlchemyTechcardsUnitOfWork(sessions), None)
     return found["version"], {(item["kind"], item["index"]): item for item in found["questions"]}
 
 
@@ -149,7 +155,8 @@ def test_the_card_shows_both_variants_and_accepting_writes_his(sessions):
     assert [ours.assembly(index) for index in ("КБ1", "КБ3", "КБ4", "КБ5")] == [
         before.assembly(index) for index in ("КБ1", "КБ3", "КБ4", "КБ5")]
     [event] = _events(sessions, "techcards.partner_change_accepted")
-    assert event["item_index"] == "КБ2" and event["rows"] == ["B1: 1 → 0", "B2: 1 → 0", "Z1: нет → 1"]
+    assert event["item_index"] == "КБ2" and event["rows"] == [
+        "B1: на 1 шт 1 → 0", "B2: на 1 шт 1 → 0", "Z1: на 1 шт нет → 1; % брака нет → 0; тип нет → Соед; давальческий нет → нет"]
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         assert [item.text for item in uow.plan_events.of_project(PROJECT)] == ["КБ2: принят вариант ERP партнёра"]
     _poll(sessions, _case_feed("v2", CHANGED), 5)
@@ -174,6 +181,11 @@ def test_accepting_takes_his_numbers_over_ours_and_leaves_what_people_added(sess
         ("C1", 1), ("РУЧН", 2), ("C9", 1)]
 
 
+def _versioned(feed, version):
+    feed["projects"][0]["version"] = version
+    return feed
+
+
 def _feed_with(index, **changes):
     feed = _case_feed(theirs=OURS)
     kb = next(item for item in feed["projects"][0]["assemblies"] if item["index"] == index)
@@ -181,8 +193,8 @@ def _feed_with(index, **changes):
     return feed
 
 
-@pytest.mark.parametrize("accepted, run, note", [(0, 40, ""), (40, 40, ""), (50, 60, "тираж остаётся 60: столько уже сделано")])
-def test_his_run_is_taken_but_never_below_what_is_made(sessions, accepted, run, note):
+@pytest.mark.parametrize("accepted, run, note", [(0, 40, ""), (40, 40, ""), ])
+def test_his_run_is_taken(sessions, accepted, run, note):
     _case(sessions)
     _issue(sessions, PROJECT, "КБ2")
     _good(sessions, kb="КБ2", accepted=D(accepted))
@@ -195,9 +207,24 @@ def test_his_run_is_taken_but_never_below_what_is_made(sessions, accepted, run, 
         assert next(item.ordered for item in uow.goods.for_project(PROJECT) if item.item_index == "КБ2") == run
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         runs = [item.text for item in uow.plan_events.of_project(PROJECT) if item.field == "run"]
-    assert runs == ([] if run == 60 else ["Тираж КБ2: 60 → 40 · причина: принят вариант ERP партнёра"])
+    assert runs == ["Тираж КБ2: 60 → 40 · причина: принят вариант ERP партнёра"]
     _poll(sessions, _feed_with("КБ2", run=40), 5)
-    assert [row for row in _rows(sessions) if row[2] is None] == []  # decided: the run that stayed ours asks nothing again
+    assert [row for row in _rows(sessions) if row[2] is None] == []
+
+
+def test_a_run_below_what_is_made_stays_ours_and_alone_asks_nothing(sessions):
+    _case(sessions)
+    _issue(sessions, PROJECT, "КБ2")
+    _good(sessions, kb="КБ2", accepted=D(50))
+    _poll(sessions, _feed_with("КБ2", run=40))
+    assert _rows(sessions) == []
+    _poll(sessions, _feed_with("КБ2", run=40, name=_sb("205")) | {"generated_at": None}, 5)
+    _poll(sessions, _versioned(_feed_with("КБ2", run=40, name=_sb("205")), "v2"), 10)
+    version, items = _open(sessions)
+    assert items["changed", "КБ2"]["run"] == {"before": "60", "after": "60", "note": "тираж остаётся 60: столько уже сделано"}
+    _decide(sessions, items["changed", "КБ2"], True, version)
+    kb = _state(sessions)[0][PROJECT].assembly("КБ2")
+    assert (kb.run, kb.name) == (60, _sb("205"))
 
 
 def test_a_dropped_kb_and_a_new_one(sessions):
@@ -205,6 +232,7 @@ def test_a_dropped_kb_and_a_new_one(sessions):
     _poll(sessions, _case_feed(), 5)
     assert _rows(sessions) == [("new", "КБ2", None), ("dropped", "КБ4", None), ("dropped", "КБ5", None)]
     version, items = _open(sessions)
+    assert list(items) == [("dropped", "КБ4"), ("dropped", "КБ5"), ("new", "КБ6")]  # by the КБ, his new ones last
     _decide(sessions, items["dropped", "КБ4"], True, version)
     named = []
     result = _decide(sessions, items["new", "КБ6"], True, version + 1, enqueue_names=named.append)
@@ -227,9 +255,9 @@ def test_a_new_kb_that_could_not_be_told_from_another_is_not_added(sessions):
     _poll(sessions, feed)
     version, items = _open(sessions)
     with pytest.raises(KitsetValidationError, match="нет своего обозначения"):
-        _decide(sessions, items["new", "КБ7"], True, version)
+        _decide(sessions, items["new", "КБ8"], True, version)
     assert _open(sessions)[0] == version and "КБ7" not in [kb.index for kb in _state(sessions)[0][PROJECT].assemblies]
-    _decide(sessions, items["new", "КБ7"], False, version)  # keeping ours always goes
+    _decide(sessions, items["new", "КБ8"], False, version)  # keeping ours always goes
 
 
 def test_a_stale_card_or_a_closed_question_is_refused_and_writes_nothing(sessions):
@@ -260,14 +288,193 @@ def test_the_reserves_follow_an_accepted_change(sessions):
 
 
 def test_deleting_the_card_takes_its_questions_and_a_rename_moves_them(sessions):
-    from app.workflows.rename_project import POLICIES
+    from app.workflows.rename_project import rename_project
 
     _case(sessions)
     _stage(sessions, "В работе", kb="КБ2")
     _poll(sessions, _case_feed(theirs=CHANGED))
-    assert POLICIES["techcard_partner_questions"] == {"project": "p", "project_key": "k"}
-    delete_kitset(PROJECT, BY, WHEN, lambda: SqlAlchemyTechcardsUnitOfWork(sessions), None, None)
+    rename_project(sessions.kw["bind"], PROJECT, "778К.2", apply=True, now=WHEN)
+    assert _open(sessions, "778К.2")[1].keys() == {("changed", "КБ2")} and _open_rows(sessions, "778К.2") == 1
+    _poll(sessions, _case_feed(theirs=CHANGED), 5)  # the link followed too: the same question stands, no second one
+    assert _rows(sessions) == [("changed", "КБ2", None)]
+    delete_kitset("778К.2", BY, WHEN, lambda: SqlAlchemyTechcardsUnitOfWork(sessions), None, None)
     assert _rows(sessions) == []
+
+
+# ── one rule: a question is a difference a person sees ──
+
+
+def _his_row(art, per, **changes):
+    return {**_row(art, per, type_="Соед"), **changes}
+
+
+def _one_kb(sessions, ours, theirs, **history):
+    """КБ1 of a calc-era card (no partner value stored) with an issued ЭТК against his rows."""
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.kitsets.save(_kitset(PROJECT, "АО", KitAssembly("КБ1", "Жгут", D(10), ours)))
+        uow.commit()
+    _issue(sessions, PROJECT, "КБ1")
+    _poll(sessions, {"generated_at": None, "projects": [_project(PROJECT, "v1", [{**_kb("КБ1", *theirs), "name": "Жгут"}])]})
+    return _open(sessions)
+
+
+def test_another_quantity_is_asked_about_though_no_partner_value_is_stored(sessions):
+    version, items = _one_kb(sessions, (KitComponent("A", "Соед", per_unit=D(1)),), [_his_row("A", 2)])
+    [row] = items["changed", "КБ1"]["rows"]
+    assert (row["before"], row["after"], row["change"]) == ("1", "2", "changed")
+    _decide(sessions, items["changed", "КБ1"], True, version)
+    [row] = _state(sessions)[0][PROJECT].assembly("КБ1").components
+    assert (row.per_unit, row.src_per) == (2, 2)
+
+
+def test_scrap_and_type_alone_are_a_question_and_are_shown_as_they_would_be_written(sessions):
+    version, items = _one_kb(sessions, (
+        KitComponent("A", "Соед", per_unit=D(1), scrap_pct=D(0)), KitComponent("B", "Соед", per_unit=D(1), scrap_pct=D(3)),
+        KitComponent("C", "Соед", per_unit=D(0), scrap_pct=D(0)),
+    ), [_his_row("A", 1, scrap=3), _his_row("B", 1, scrap=3, type="Провод"), _his_row("C", 0, scrap=9)])
+    item = items["changed", "КБ1"]
+    assert [(row["art"], row["scrap"], row["type"]) for row in item["rows"]] == [
+        ("A", {"before": "0", "after": "3"}, {"before": "Соед", "after": "Соед"}),
+        ("B", {"before": "3", "after": "3"}, {"before": "Соед", "after": "Провод"})]  # C is in no kit on either side
+    assert item["same"] == 0
+    [event] = _events(sessions, pp.SKIPPED_EVENT)
+    assert event["summary"] == "КБ1 A % брака: 0 → 3; КБ1 B тип: Соед → Провод"
+    _decide(sessions, item, True, version)
+    assert [(row.article, row.scrap_pct, row.type) for row in _state(sessions)[0][PROJECT].assembly("КБ1").components] == [
+        ("A", 3, "Соед"), ("B", 3, "Провод"), ("C", 0, "Соед")]
+
+
+def test_nothing_visible_is_no_question_and_accepting_writes_nothing_unseen(sessions):
+    ours = KitComponent("A", "Соед", name="Имя из ERP", per_unit=D(1), scrap_pct=D(0), supplier="Наш", in_kp="да")
+    _version, items = _one_kb(sessions, (ours,), [_his_row("A", 1, scrap=0, supplier="Его", in_kp="нет", link="https://x.example")])
+    assert items == {} and _rows(sessions) == []
+    _poll(sessions, {"generated_at": None, "projects": [_project(PROJECT, "v2", [
+        {**_kb("КБ1", _his_row("A", 2, scrap=0, supplier="Его", in_kp="нет", link="https://x.example")), "name": "Жгут"}])]}, 5)
+    version, items = _open(sessions)
+    _decide(sessions, items["changed", "КБ1"], True, version)
+    [row] = _state(sessions)[0][PROJECT].assembly("КБ1").components
+    assert row == replace(ours, per_unit=D(2), src_per=D(2), src_scrap=D(0))
+
+
+def test_the_calc_lines_a_kb_never_read_stay_unread_after_accepting(sessions):
+    _asked(sessions)
+    assert _state(sessions)[0][PROJECT].assembly("КБ2").calc_ops is None
+    version, items = _open(sessions)
+    _decide(sessions, items["changed", "КБ2"], True, version)
+    card = _state(sessions)[0][PROJECT]
+    assert card.assembly("КБ2").calc_ops is None and card.calc_source.startswith("https://")  # still read from the calculation
+
+
+# ── the decision outlives the history ──
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_a_kb_with_a_question_or_a_kept_answer_is_not_rewritten_when_its_history_is_gone(sessions, keep):
+    _case(sessions)
+    _stage(sessions, "В работе", kb="КБ2")
+    _poll(sessions, _case_feed(theirs=CHANGED))
+    version, items = _open(sessions)
+    if keep:
+        _decide(sessions, items["changed", "КБ2"], False, version)
+    _stage(sessions, "авто", kb="КБ2")
+    before = _state(sessions)[0][PROJECT].assembly("КБ2")
+    _poll(sessions, _case_feed("v2", {**CHANGED, "КБ2": ("205", "Z1", "Z2")}), 5)
+    assert _state(sessions)[0][PROJECT].assembly("КБ2") == before
+    assert _rows(sessions) == [("changed", "КБ2", "kept" if keep else "withdrawn"), ("changed", "КБ2", None)]
+    version, items = _open(sessions)
+    assert items["changed", "КБ2"]["why"] == flow.DECIDED if keep else True
+    _decide(sessions, items["changed", "КБ2"], True, version)  # his variant taken: from now on the feed leads this КБ again
+    _poll(sessions, _case_feed("v3", {**CHANGED, "КБ2": ("205", "Z1", "Z3")}), 10)
+    assert [row.article for row in _state(sessions)[0][PROJECT].assembly("КБ2").components if row.per_unit] == ["Z1", "Z3"]
+
+
+def test_a_new_kb_never_gets_an_index_with_somebody_elses_work(sessions):
+    _case(sessions)
+    _good(sessions, kb="КБ6", accepted=D(5))  # a КБ the card has lost
+    _issue(sessions, PROJECT, "КБ8")
+    _poll(sessions, _case_feed(theirs={**OURS, "КБ6": ("601", "F1")}))
+    version, items = _open(sessions)
+    item = items["new", "КБ9"]
+    assert item["partner_index"] == "КБ6" and item["why"] == "есть движение готовой продукции"
+    assert _decide(sessions, item, True, version).index == "КБ9"
+    assert [kb.index for kb in _state(sessions)[0][PROJECT].assemblies] == [*OURS, "КБ9"]
+
+
+# ── a project he no longer sends, a КБ or a project out of the order ──
+
+
+def _others(*numbers):
+    return [_project(number, "o1", [_kb("КБ1", _row("A", 1))]) for number in numbers]
+
+
+def test_questions_close_when_the_project_leaves_the_feed_and_his_old_variant_is_not_accepted(sessions):
+    others = _others("101К.1", "102К.1", "103К.1", "104К.1")
+    _case(sessions)
+    _issue(sessions, PROJECT, "КБ2")
+    feed = _case_feed(theirs=CHANGED)
+    _poll(sessions, {**feed, "projects": [*feed["projects"], *others]})
+    gone = {"generated_at": None, "projects": others}
+    _poll(sessions, gone, 5)
+    version, items = _open(sessions)
+    with pytest.raises(KitsetValidationError, match="больше не присылает"):
+        _decide(sessions, items["changed", "КБ2"], True, version)
+    assert _open(sessions)[0] == version and _rows(sessions) == [("changed", "КБ2", None)]
+    _poll(sessions, gone, 10)
+    text = _poll(sessions, gone, 15)
+    assert _rows(sessions) == [("changed", "КБ2", "withdrawn")] and f"вопросы закрыты — проекта нет в ленте: {PROJECT}" in text
+    _poll(sessions, {**feed, "projects": [*feed["projects"], *others]}, 20)  # it is back, the difference too
+    assert _rows(sessions) == [("changed", "КБ2", "withdrawn"), ("changed", "КБ2", None)]
+
+
+def test_an_excluded_projects_questions_close_and_keeping_ours_always_goes(sessions, monkeypatch):
+    _asked(sessions)
+    version, items = _open(sessions)
+    monkeypatch.setenv(pp.EXCLUDE_ENV, PROJECT)
+    with pytest.raises(KitsetValidationError, match="больше не присылает"):
+        _decide(sessions, items["changed", "КБ2"], True, version)
+    pp.reconcile(_case_feed(theirs=CHANGED), pp.Mode.FULL, NOW + timedelta(minutes=5), sessions, False, pp.load_exclude())
+    assert _rows(sessions) == [("changed", "КБ2", "withdrawn")]
+
+
+def test_a_kb_off_the_order_and_a_cancelled_project_are_not_asked_about(sessions):
+    _asked(sessions, issue=("КБ2", "КБ3"))
+    assert _rows(sessions) == [("changed", "КБ2", None), ("changed", "КБ3", None)]
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.kitsets.save(uow.kitsets.get(PROJECT).excluded("КБ2", reason="не нужна", who="Технолог", now=NOW))
+        uow.commit()
+    assert _open(sessions)[1].keys() == {("changed", "КБ3")}  # gone from the card at once
+    _poll(sessions, _case_feed(theirs=CHANGED), 5)
+    assert _rows(sessions) == [("changed", "КБ2", "withdrawn"), ("changed", "КБ3", None)]
+    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+        uow.plan_events.add(PlanEvent(project=PROJECT, occurred_at=NOW, who="М", kind=PLAN_KINDS["status"], value="Отменён", text="отмена"))
+        uow.commit()
+    before = _state(sessions)[0][PROJECT]
+    _poll(sessions, _case_feed("v2", {**CHANGED, "КБ3": ("207", "C8")}), 10)
+    assert [row[2] for row in _rows(sessions)] == ["withdrawn", "withdrawn"]
+    assert _state(sessions)[0][PROJECT].assembly("КБ3") == before.assembly("КБ3")  # not asked, not rewritten either
+
+
+# ── the check before a release ──
+
+
+def test_the_dry_run_counts_the_questions_the_poll_would_open_and_writes_nothing(sessions):
+    _case(sessions)
+    for index in ("КБ2", "КБ4"):
+        _issue(sessions, PROJECT, index)
+    feed = _case_feed(theirs={key: CHANGED[key] for key in ("КБ1", "КБ2", "КБ3")})
+    state = _state(sessions)
+    text = _reconcile(sessions, feed, pp.Mode.REPORT, dry_run=True)
+    assert "Вопросов встанет: 2 по 1 проектам" in text and _state(sessions) == state and _rows(sessions) == []
+    _poll(sessions, feed), _poll(sessions, feed, 5)  # the КБ only ours is asked about by the second poll
+    assert len(_rows(sessions)) == 2
+    assert "Вопросов встанет: 0 по 0 проектам" in _reconcile(sessions, feed, pp.Mode.REPORT, dry_run=True)
+
+
+def test_the_dry_run_works_on_a_base_without_the_table_yet(sessions):
+    _case(sessions)
+    _issue(sessions, PROJECT, "КБ2")
+    PartnerQuestionRow.__table__.drop(sessions.kw["bind"])
+    assert "Вопросов встанет: 1 по 1 проектам" in _reconcile(sessions, _case_feed(theirs=CHANGED), pp.Mode.REPORT, dry_run=True)
 
 
 # ── HTTP ──

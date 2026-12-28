@@ -37,13 +37,13 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.plan import normalize_project_number
 from app.workflows.kb_history import KbHistory, kb_history
-from app.workflows.partner_questions import QuestionMark, compare_questions, sync_questions, why_held
+from app.workflows.partner_questions import Guard, QuestionMark, asked_about, close_left, compare_questions, sync_questions
 from app.workflows.run_journal import record_run_changes
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
@@ -80,7 +80,6 @@ from app.modules.techcards.partner_feed import (
     HeldKb,
     empty_articles,
     held_new,
-    kb_index,
     match_report,
     missing_per,
     missing_poll,
@@ -88,6 +87,7 @@ from app.modules.techcards.partner_feed import (
     unknown_types,
     write_from_partner,
 )
+from app.modules.techcards.partner_question_infrastructure import PartnerQuestionRow
 from app.modules.techcards.partner_types import map_partner_type
 from app.modules.techcards.partner_link_infrastructure import PartnerFeedState, PartnerProjectLink
 from app.shared.advisory_lock import lock_project_run
@@ -457,9 +457,8 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact
     current = uow.kitsets.get(ours)
     if current is None:
         return None
-    history = kb_history(uow.session, current.project, current)
-    merge = write_from_partner(project, current, who=PARTNER_WHO, now=now, first_contact=first_contact,
-                               protected=history.has)
+    guard = _guard(uow, current)
+    merge = _merged(project, current, guard, now, first_contact)
     saved = not _same_kitset(merge.kitset, current)
     if saved:
         # Only over the version the merge was computed from: a ГРН a person bound meanwhile is never overwritten
@@ -474,55 +473,64 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact
             "changes": str(_count(merge)),
             "summary": _summary(change for change in merge.changes if change.kind in COMPOSITION_CHANGES),
         })
-    return _Applied(merge, saved, _ask(uow, project, current, now, merge.held, history))
+    return _Applied(merge, saved, _ask(uow, project, current, now, merge.held, guard))
 
 
-def _ask(uow, project: PartnerProject, kitset: Kitset, now: datetime, held: tuple[HeldKb, ...], history: KbHistory,
+def _guard(uow, kitset: Kitset, marks: Iterable[QuestionMark] | None = None) -> Guard:
+    if marks is None:
+        marks = uow.partner_questions.marks([kitset.project]).get(project_key(kitset.project), ())
+    return Guard(kb_history(uow.session, kitset.project, kitset), tuple(marks))
+
+
+def _merged(project: PartnerProject, kitset: Kitset, guard: Guard, now: datetime, first_contact: bool = False) -> PartnerMerge:
+    return write_from_partner(project, kitset, who=PARTNER_WHO, now=now, first_contact=first_contact, protected=guard.protects,
+                              taken=guard.takes, floor=guard.history.made)
+
+
+def _ask(uow, project: PartnerProject, kitset: Kitset, now: datetime, held: tuple[HeldKb, ...], guard: Guard,
          ) -> tuple[HeldKb, ...]:
-    asked = sync_questions(uow, project, kitset, held, history, now)
+    asked = sync_questions(uow, project, kitset, held, guard, now)
     if asked:
-        _audit_held(uow, project, kitset.project, now, asked, history, kitset)
+        _audit_held(uow, project, kitset.project, now, asked, guard, kitset)
     return asked
 
 
-def _held_now(uow, project: PartnerProject, kitset: Kitset, marks: Iterable[QuestionMark],
-              ) -> tuple[tuple[HeldKb, ...], KbHistory] | None:
+def _held_now(uow, project: PartnerProject, kitset: Kitset, marks: Iterable[QuestionMark], now: datetime,
+              ) -> tuple[tuple[HeldKb, ...], Guard] | None:
     """The difference of a partner version that has already gone over the card: a КБ worked on since, a card edited since.
-    None — nothing to ask or to close. The КБ of a card without a difference are not read further: that is most of them."""
-    held = write_from_partner(project, kitset, who=PARTNER_WHO, now=kitset.updated_at, protected=lambda index: True).held
-    if not any(compare_questions(held, marks)):
+    None — nothing to ask or to close. A card without a difference is not read further: that is most of them."""
+    marks = tuple(marks)
+    everything = write_from_partner(project, kitset, who=PARTNER_WHO, now=now, protected=lambda index: True,
+                                    taken=lambda index: True).held
+    # An open question is looked at every time: its КБ may have left the order, the project may have been cancelled.
+    if not any(compare_questions(everything, marks)) and all(mark.decision is not None for mark in marks):
         return None
-    history = kb_history(uow.session, kitset.project, kitset)
-    taken = {kb_index(item.index) for item in kitset.assemblies}
-    standing = {(mark.kind, mark.index) for mark in marks if mark.decision is None}
-    # A question already open stands while the difference does, also when the КБ has lost its history: the partner's next
-    # version decides then. A new one is asked only over a history or a taken index.
-    held = tuple(item for item in held if history.has(item.index) or (item.kind, item.index) in standing
-                 or (item.kind == HELD_NEW and item.index in taken))
-    gone, ask = compare_questions(held, marks)
-    return (held, history) if gone or ask else None
+    guard = _guard(uow, kitset, marks)
+    held = _merged(project, kitset, guard, now).held
+    return (held, guard) if any(compare_questions(asked_about(uow, kitset, held), marks)) else None
 
 
 def _ask_again(uow, project: PartnerProject, kitset: Kitset, marks: Iterable[QuestionMark], now: datetime,
                ) -> tuple[HeldKb, ...]:
     """Every poll, whatever version is applied. The card and the questions read before the poll tell whether there is
     anything to do; the project lock is taken only then, and everything is read again under it."""
-    if _held_now(uow, project, kitset, marks) is None:
+    if _held_now(uow, project, kitset, marks, now) is None:
         return ()
     lock_project_run(uow.session, kitset.project)
     current = uow.kitsets.get(kitset.project)
     if current is None:
         return ()
-    found = _held_now(uow, project, current, uow.partner_questions.marks([current.project]).get(project_key(current.project), ()))
+    found = _held_now(uow, project, current,
+                      uow.partner_questions.marks([current.project]).get(project_key(current.project), ()), now)
     return () if found is None else _ask(uow, project, current, now, *found)
 
 
 def _audit_held(uow, project: PartnerProject, ours: str, now: datetime, held: tuple[HeldKb, ...],
-                history: KbHistory, kitset: Kitset | None = None) -> None:
+                guard: Guard, kitset: Kitset | None = None) -> None:
     _audit(uow, SKIPPED_EVENT, ours, now, {
         "partner": project.number, "version": project.version, "flag": NOT_APPLIED,
         "kbs": _held_text(held), "changes": str(sum(len(item.changes) for item in held)),
-        "why": "; ".join(f"{item.index}: {why_held(item, history, kitset)}" for item in held)[:2000],
+        "why": "; ".join(f"{item.index}: {guard.why(item, kitset)}" for item in held)[:2000],
         "summary": _summary(change for item in held for change in item.changes),
     })
 
@@ -548,7 +556,7 @@ def _creation_held(project: PartnerProject, now: datetime, sessions: sessionmake
             return ()
         told = uow.session.scalars(select(AuditEventRow.details).where(AuditEventRow.event_type == SKIPPED_EVENT))
         if not any(details.get("project") == project.number and details.get("version") == project.version for details in told):
-            _audit_held(uow, project, project.number, now, held, history)
+            _audit_held(uow, project, project.number, now, held, Guard(history))
             uow.commit()
             _log_held(project.number, held)
     return held
@@ -575,7 +583,8 @@ def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Ki
     for project, kitset in todo:
         history = histories.get(kitset.project)
         merge = write_from_partner(project, kitset, who=PARTNER_WHO, now=now, first_contact=True,
-                                   protected=history.has if history is not None else None)
+                                   protected=history.has if history is not None else None,
+                                   taken=history.has if history is not None else None)
         for change in merge.changes:
             if change.kind in (DROPPED, REPLACED):
                 zeroed.append(f"{kitset.project} {change.index} {change.article}")
@@ -583,34 +592,35 @@ def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Ki
         f": {_list(zeroed, 50)}" if zeroed else "")]
 
 
-def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kitset], links: list[PartnerProjectLink],
+def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kitset],
                          sessions: sessionmaker[Session] | None, now: datetime) -> list[str]:
-    """Every project whose partner composition differs from a КБ of ours that is not rewritten — asked about already or not
-    yet, whatever version the link says is applied; what a person has decided is left out. Nothing is written."""
+    """What the poll would ask about and nobody has decided yet, open questions included — and in one line how many new
+    questions would open. As after the first contact: a КБ only ours is asked about by the poll after it. Nothing is
+    written; a database without the table yet (the image is newer than the base) has no questions."""
     if sessions is None:
         return []
-    contacted = {link.project_key for link in links if link.last_applied_version is not None}
     kitsets = {kitset.project: kitset for kitset in ours}
-    found = []
+    found, new, projects = [], 0, 0
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
-        marks = uow.partner_questions.marks()
+        marks = uow.partner_questions.marks() if inspect(uow.session.connection()).has_table(PartnerQuestionRow.__tablename__) else {}
         for entry in report.entries:
             project, kitset = feed.project(entry.key), kitsets.get(entry.ours)
             if project is None or entry.flags:
                 continue
             if kitset is not None:
-                held = write_from_partner(
-                    project, kitset, who=PARTNER_WHO, now=now, first_contact=entry.key not in contacted,
-                    protected=kb_history(uow.session, kitset.project, kitset).has).held
-                decided = [mark for mark in marks.get(project_key(kitset.project), ()) if mark.decision is not None]
-                held = compare_questions(held, decided)[1]
+                mine = marks.get(project_key(kitset.project), ())
+                held = asked_about(uow, kitset, _merged(project, kitset, _guard(uow, kitset, mine), now).held)
+                fresh = compare_questions(held, mine)[1]
+                new, projects = new + len(fresh), projects + bool(fresh)
+                held = compare_questions(held, [mark for mark in mine if mark.decision is not None])[1]
             elif entry.status == PARTNER_ONLY and project.invoiced_at is not None:
                 held = _held_by_history(uow, project)[0]
             else:
                 continue
             if held:
                 found.append(f"{entry.ours or entry.partner} — {_held_text(held)}")
-    return [f"{NOT_APPLIED}, проектов {len(found)}:", *(f"  {text}" for text in found)] if found else []
+    return [f"Вопросов встанет: {new} по {projects} проектам",
+            *([f"{NOT_APPLIED}, проектов {len(found)}:", *(f"  {text}" for text in found)] if found else [])]
 
 
 CREATED, CREATED_PARTLY, NOT_CREATED = "created", "created_partly", "not_created"
@@ -797,7 +807,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         lines = _report_lines(feed, report, _missing(full_feed, links, state, now, exclude), mode, True, excluded, listed)
         lines += _first_contact_preview(report, feed, ours, links, sessions, now)
         if dry_run:  # a person asked: the worker would compare every project every poll and drop the answer
-            lines += _not_applied_preview(report, feed, ours, links, sessions, now)
+            lines += _not_applied_preview(report, feed, ours, sessions, now)
         return tuple(lines)
 
     entries = {entry.key: entry for entry in report.entries}
@@ -933,6 +943,11 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             if feed.project(key) is None:
                 uow.partner_projects.put(link)
         uow.partner_feed_state.put(missing.state)
+        if mode is Mode.FULL:
+            uow.partner_projects.flush()
+            closed = close_left(uow, standing, exclude, now)
+            if closed:
+                outcome.append(f"  вопросы закрыты — проекта нет в ленте: {_list(closed)}")
         uow.commit()
     for name, kbs in asked:
         _log_held(name, kbs)

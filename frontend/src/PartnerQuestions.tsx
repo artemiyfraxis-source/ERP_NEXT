@@ -12,6 +12,15 @@ const ROWS = ["строка", "строки", "строк"] as const;
 const rowsText = (count: number) => `${count} ${plural(count, ROWS)}`;
 const pieces = (value: string | null) => `${formatNumber(value ?? "0")} шт`;
 
+const differs = (pair?: { before: unknown; after: unknown }) => pair !== undefined && pair.before !== pair.after;
+
+/** Что меняется в строках, которые есть у обоих: «количество, % брака». */
+function changedFields(question: PartnerQuestion): string {
+  const rows = question.rows.filter((row) => row.change === "changed");
+  return [rows.some((row) => row.before !== row.after) && "количество", rows.some((row) => differs(row.scrap)) && "% брака",
+    rows.some((row) => differs(row.type)) && "тип", rows.some((row) => differs(row.tolling)) && "давальческий"].filter(Boolean).join(", ");
+}
+
 /** Что сделал партнёр — одной строкой. */
 export function changeText(question: PartnerQuestion): string {
   if (question.kind === "dropped") return "партнёр убрал эту КБ из своего списка";
@@ -23,7 +32,7 @@ export function changeText(question: PartnerQuestion): string {
     question.name.before !== question.name.after && "другое название",
     count("removed") > 0 && `убрано: ${rowsText(count("removed"))}`,
     count("added") > 0 && `добавлено: ${rowsText(count("added"))}`,
-    count("changed") > 0 && `изменено: ${rowsText(count("changed"))}`,
+    count("changed") > 0 && `изменено: ${rowsText(count("changed"))} (${changedFields(question)})`,
     question.run.before !== question.run.after && `тираж ${formatNumber(question.run.before ?? "0")} → ${formatNumber(question.run.after)}`,
   ].filter(Boolean).join(", ");
   return said || "вариант партнёра уже совпадает с нашим";
@@ -55,19 +64,29 @@ function Names({ question }: { question: PartnerQuestion }) {
   </>;
 }
 
+/** «0 → 3», когда меняется; у новой строки — только её значение; без перемены — пусто. */
+function change(pair: { before: string | null; after: string }, words: (value: string) => string = (value) => value || "—") {
+  if (pair.before === null) return words(pair.after);
+  return pair.before === pair.after ? "" : <>{words(pair.before)} → <strong>{words(pair.after)}</strong></>;
+}
+
 const RESULT = { removed: "убрана", added: "", changed: "" } as const;
 
 function Rows({ question }: { question: PartnerQuestion }) {
   if (!question.rows.length) return <p className="pq-same">Строки состава не меняются.</p>;
-  const tolling = question.rows.some((row) => row.tolling.before !== row.tolling.after);
+  // Каждое поле, которое запишет «Принять»: столбец есть, когда в нём хоть что-то меняется (новая строка меняет всё).
+  const kept = question.rows.filter((row) => row.change !== "removed");
+  const [scrap, type, tolling] = [kept.some((row) => differs(row.scrap)), kept.some((row) => differs(row.type)), kept.some((row) => differs(row.tolling))];
   return <table className="pw-table pq-rows">
-    <thead><tr><th>Комплектующее</th><th>Ед.</th><th className="num">Сейчас на 1 шт</th><th className="num">Станет на 1 шт</th>{tolling && <th>Давальческий</th>}</tr></thead>
+    <thead><tr><th>Комплектующее</th><th>Ед.</th><th className="num">Сейчас на 1 шт</th><th className="num">Станет на 1 шт</th>{scrap && <th className="num">% брака</th>}{type && <th>Тип</th>}{tolling && <th>Давальческий</th>}</tr></thead>
     <tbody>{question.rows.map((row, place) => <tr key={place}>
       <td title={row.name && row.name !== row.art ? row.name : undefined}>{row.art}</td>
-      <td>{row.unit}</td>
-      <td className="num">{row.change === "added" ? "—" : formatNumber(row.before)}</td>
-      <td className={`num pq-${row.change}`}>{RESULT[row.change] || formatNumber(row.after)}</td>
-      {tolling && <td>{row.tolling.before === row.tolling.after ? "" : row.tolling.after ? "станет: материал заказчика" : "станет: наш материал"}</td>}
+      <td data-label="Ед.">{row.unit}</td>
+      <td className="num" data-label="Сейчас">{row.change === "added" ? "—" : formatNumber(row.before)}</td>
+      <td className={`num pq-${row.change === "changed" && row.before === row.after ? "same-value" : row.change}`} data-label="Станет">{RESULT[row.change] || formatNumber(row.after)}</td>
+      {scrap && <td className="num" data-label="% брака">{row.change !== "removed" && row.scrap && change(row.scrap, (value) => formatNumber(value))}</td>}
+      {type && <td data-label="Тип">{row.change !== "removed" && row.type && change(row.type)}</td>}
+      {tolling && <td data-label="Давальческий">{row.tolling.before === row.tolling.after ? "" : row.tolling.after ? "станет: материал заказчика" : "станет: наш материал"}</td>}
     </tr>)}</tbody>
   </table>;
 }

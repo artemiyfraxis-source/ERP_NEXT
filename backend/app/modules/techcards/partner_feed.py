@@ -656,12 +656,12 @@ class HeldKb:
 
 
 def partner_digest(partner: PartnerAssembly | None) -> str:
-    """What makes two versions of a partner's КБ the same question: its name, run and the rows that count. Not its index —
-    a reordered list asks nothing new — and not links, suppliers or «% брака», which no question is about."""
+    """What makes two versions of a partner's КБ the same question: its name, run and of every row what accepting writes. Not
+    its index — a reordered list asks nothing new — and not links or suppliers, which no question is about."""
     content = None if partner is None else [
         partner.name, format(partner.run.normalize(), "f"), sorted(
             [_art_key(row.art), map_partner_type(row.type).kind, "" if row.per is None else format(row.per.normalize(), "f"),
-             _drawing_key(row.drawing_name), row.tolling] for row in partner.components),
+             "" if row.scrap is None else format(row.scrap.normalize(), "f"), _drawing_key(row.drawing_name), row.tolling] for row in partner.components),
     ]
     return hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -766,9 +766,8 @@ def _match_rows(ours: tuple[KitComponent, ...], theirs: tuple[PartnerComponent, 
 
 
 class _Merge:
-    def __init__(self, *, take: bool = False) -> None:
+    def __init__(self) -> None:
         self.changes: list[RowChange] = []
-        self.take = take  # a person accepted the partner's КБ: his numbers, also over ours
 
     def note(self, kind: str, index: str, article: str = "", detail: str = "") -> None:
         self.changes.append(RowChange(kind, index, article, detail))
@@ -800,10 +799,6 @@ class _Merge:
         is stored, and from then on a partner change applies only while ours still equals it. A row a technologist
         added (`manual`) keeps its numbers."""
         label = "на 1 шт" if field == "per" else "% брака"
-        if self.take:
-            if ours != theirs:
-                self.note(UPDATED, index, row.article, f"{label}: {_shown(ours)} → {_shown(theirs)}")
-            return theirs
         if stored is None:
             if ours == theirs:
                 return ours
@@ -937,24 +932,6 @@ def pair_assemblies(ours: Sequence[KitAssembly], theirs: Sequence[PartnerAssembl
     return pairs
 
 
-def _held(previous: KitAssembly, partner: PartnerAssembly | None, first_contact: bool) -> HeldKb | None:
-    """What the merge would do to a КБ nobody may rewrite; None — nothing: its name, rows and run stay as they are
-    either way. Words of a merge that keeps our value (a diverged norm, a loose spelling) are no change."""
-    trial = _Merge()
-    renamed: list[RowChange] = []
-    if partner is not None:
-        after = trial.assembly(previous, partner)
-        if after.name != previous.name:
-            renamed.append(RowChange(RENAMED, previous.index, detail=f"название: «{previous.name}» → «{after.name}»"))
-    elif not first_contact:
-        for row in previous.components:
-            trial.dropped_row(previous.index, row)
-        if trial.changes:
-            renamed.append(RowChange(ASSEMBLY_DROPPED, previous.index, detail="партнёр убрал КБ"))
-    changes = (*renamed, *(change for change in trial.changes if change.kind in COMPOSITION_CHANGES))
-    return HeldKb(previous.index, HELD_CHANGED if partner is not None else HELD_DROPPED, partner, changes) if changes else None
-
-
 def held_new(partner: PartnerAssembly) -> HeldKb:
     return HeldKb(partner.index, HELD_NEW, partner, (
         RowChange(ASSEMBLY_ADDED, partner.index, detail=f"новая КБ партнёра «{partner.name}»"),))
@@ -965,27 +942,81 @@ def _built(merge: _Merge, partner: PartnerAssembly, index: str) -> KitAssembly:
                        components=tuple(merge.new_row(index, component) for component in partner.components))
 
 
+# What accepting the partner's КБ writes into a row we both have, and so what a question compares and the screen shows. The
+# rest of the row stays ours: ГРН, name, link, supplier. `src_per` / `src_scrap` follow silently: his last values.
+ROW_FIELDS = {"per_unit": "на 1 шт", "scrap_pct": "% брака", "type": "тип", "tolling": "давальческий"}
+
+
+def _accepted_row(row: KitComponent, partner: PartnerComponent) -> KitComponent:
+    per = row.per_unit if partner.per is None else partner.per
+    if per == 0 and row.per_unit == 0:
+        return row  # it is in no kit on either side
+    kind = map_partner_type(partner.type)
+    return replace(
+        row, per_unit=per, scrap_pct=row.scrap_pct if partner.scrap is None else partner.scrap,
+        type=kind.kind if kind.known or not row.type else row.type, tolling=partner.tolling,
+        src_per=row.src_per if partner.per is None else partner.per,
+        src_scrap=row.src_scrap if partner.scrap is None else partner.scrap)
+
+
 def accepted_assembly(previous: KitAssembly | None, partner: PartnerAssembly | None, *, index: str,
-                      floor: Decimal = Decimal("0")) -> tuple[KitAssembly, tuple[RowChange, ...]]:
-    """The КБ after a person takes the partner's one: his name, rows and numbers, also over ours; rows a technologist added
-    and a run typed in ERP stay, a row he does not list goes to 0. A run below `floor` (accepted or shipped already) stays
-    ours: that much is made. `previous` None — a КБ our card does not have; `partner` None — he dropped it."""
-    merge = _Merge(take=True)
+                      floor: Decimal = Decimal("0")) -> KitAssembly:
+    """The КБ after a person takes the partner's one: his name, run and rows (`ROW_FIELDS`), also over numbers of ours; a row
+    he does not list goes to 0. Rows a technologist added, a run typed in ERP and the calc sheet lines stay. A run below
+    `floor` (accepted or shipped already) stays ours: that much is made. `previous` None — a КБ our card does not have;
+    `partner` None — he dropped it."""
+    merge = _Merge()
     if previous is None:
-        return _built(merge, partner, index), tuple(merge.changes)
+        return _built(merge, partner, index)
     if partner is None:
-        after = replace(previous, components=tuple(merge.dropped_row(previous.index, row) for row in previous.components))
-        return after, tuple(merge.changes)
-    after = merge.assembly(previous, partner)
-    if after.run != previous.run and after.run < floor:
-        after = replace(after, run=previous.run)
-        merge.changes = [change for change in merge.changes if change.kind != RUN]
-        merge.note(RUN_KEPT, previous.index, detail=f"тираж остаётся {_shown(previous.run)}: столько уже сделано")
-    return after, tuple(merge.changes)
+        return replace(previous, components=tuple(merge.dropped_row(previous.index, row) for row in previous.components))
+    matched, _loose_ones, _ambiguous = _match_rows(previous.components, partner.components)
+    rows = [_accepted_row(row, partner.components[matched[place]]) if place in matched else merge.dropped_row(previous.index, row)
+            for place, row in enumerate(previous.components)]
+    taken = set(matched.values())
+    rows += [merge.new_row(previous.index, row) for place, row in enumerate(partner.components) if place not in taken]
+    run = previous.run if previous.run_manual or partner.run < min(floor, previous.run) else partner.run
+    return replace(previous, name=partner.name or previous.name, run=run, components=tuple(rows))
+
+
+def _field(value: object) -> str:
+    return ("да" if value else "нет") if isinstance(value, bool) else _shown(value) if isinstance(value, Decimal) else str(value or "—")
+
+
+def differing_rows(before: KitAssembly | None, after: KitAssembly) -> list[tuple[KitComponent | None, KitComponent]]:
+    """(the row now, the row accepting leaves) wherever they differ in `ROW_FIELDS`: what a person sees and decides about.
+    Accepting keeps our rows in their places and puts new ones after them; a row at 0 on both sides is in no kit."""
+    ours = before.components if before is not None else ()
+    pairs = [*zip(ours, after.components), *((None, row) for row in after.components[len(ours):])]
+    return [(old, new) for old, new in pairs
+            if (new.per_unit != 0 if old is None else (old.per_unit != 0 or new.per_unit != 0)
+                and any(getattr(old, name) != getattr(new, name) for name in ROW_FIELDS))]
+
+
+def _held(previous: KitAssembly, partner: PartnerAssembly | None, floor: Decimal) -> HeldKb | None:
+    """The question about a КБ nobody may rewrite: there is one exactly when accepting would leave the КБ visibly different
+    from what it is now — compared as two states, whatever a merge would make of the same numbers. None — nothing to ask."""
+    after = accepted_assembly(previous, partner, index=previous.index, floor=floor)
+    changes: list[RowChange] = []
+    if after.name != previous.name:
+        changes.append(RowChange(RENAMED, previous.index, detail=f"название: «{previous.name}» → «{after.name}»"))
+    if after.run != previous.run:
+        changes.append(RowChange(RUN, previous.index, detail=f"тираж {_shown(previous.run)} → {_shown(after.run)}"))
+    for old, new in differing_rows(previous, after):
+        kind = ADDED if old is None else DROPPED if new.per_unit == 0 else UPDATED
+        fields = {"per_unit": "на 1 шт"} if kind == DROPPED else ROW_FIELDS
+        changes.append(RowChange(kind, previous.index, new.article, "; ".join(
+            f"{label}: {_field(getattr(old, name)) if old is not None else '—'} → {_field(getattr(new, name))}"
+            for name, label in fields.items() if old is None or getattr(old, name) != getattr(new, name))))
+    if partner is None and changes:
+        changes.insert(0, RowChange(ASSEMBLY_DROPPED, previous.index, detail="партнёр убрал КБ"))
+    return HeldKb(previous.index, HELD_CHANGED if partner is not None else HELD_DROPPED, partner, tuple(changes)) if changes else None
 
 
 def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: str, now: datetime,
-                       first_contact: bool = False, protected: Callable[[str], bool] | None = None) -> PartnerMerge:
+                       first_contact: bool = False, protected: Callable[[str], bool] | None = None,
+                       taken: Callable[[str], bool] | None = None,
+                       floor: Callable[[str], Decimal] = lambda index: Decimal("0")) -> PartnerMerge:
     """The partner project merged into our kitset (not `write_from_calc`: the partner, not a Google calc).
 
     КБ are paired by `pair_assemblies`, rows on the article. «На 1 шт» and «% брака»: the partner's value, unless the ERP
@@ -998,9 +1029,10 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     `first_contact` — the partner composition has never been applied to this kitset: a КБ only ours is reported and
     left as it is (`ASSEMBLY_KEPT`).
 
-    `protected(КБ)` — the КБ has a history (`workflows.kb_history`): it stays exactly as it is, name, rows and run, and what
-    the partner would have changed comes back in `held` for a person to decide. So does a new КБ of his whose index is
-    taken: by another КБ of ours, or by work whose КБ the card has lost. A project with a protected КБ keeps its
+    `protected(КБ)` — the КБ has a history (`workflows.kb_history`) or a person's decision: it stays exactly as it is, name,
+    rows and run, and the partner's variant comes back in `held` for a person to decide, when accepting it would change
+    anything (`floor(КБ)` — how much of it is made: its run never goes below). So does a new КБ of his whose index is taken:
+    by another КБ of ours, or — `taken(index)` — by work whose КБ the card has lost. A project with a protected КБ keeps its
     calculation link: the cut lengths of a КБ that never read them are still behind it."""
     merge = _Merge()
     ours = current.assemblies if current is not None else ()
@@ -1012,7 +1044,8 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
         partner = project.assemblies[pairs[place]] if place in pairs else None
         if previous.index in kept:
             assemblies.append(previous)
-            change = _held(previous, partner, first_contact)
+            # First contact: the partner says nothing yet of a КБ only ours; the next poll asks.
+            change = _held(previous, partner, floor(previous.index)) if partner is not None or not first_contact else None
             if change is not None:
                 held.append(change)
             continue
@@ -1035,7 +1068,7 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     for place, partner in enumerate(project.assemblies):
         if place in paired:
             continue
-        if partner.index in have or (protected is not None and protected(partner.index)):
+        if partner.index in have or (taken is not None and taken(partner.index)):
             held.append(held_new(partner))
             continue
         merge.note(ASSEMBLY_ADDED, partner.index, detail=partner.name)

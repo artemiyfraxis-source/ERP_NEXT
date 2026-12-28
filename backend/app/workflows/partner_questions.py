@@ -1,9 +1,13 @@
 """«Партнёр изменил КБ, по которой уже работали»: the change waits in the project card for a person (28.12.2026).
 
 The poll (`partner_projects`) compares the partner's list with our card and hands over what it did not apply — the КБ with a
-history (`kb_history`) and the new КБ whose index is taken. `sync_questions` keeps one open question per КБ: the same
-version of his КБ asks once, another one closes the old question and asks anew, a difference that is gone closes it by
-itself. What a person has decided about a version of his КБ holds until he sends something else.
+history (`kb_history`) or a person's decision, and the new КБ whose index is taken. There is a question exactly when accepting
+would leave the КБ visibly different (`partner_feed._held`). `sync_questions` keeps one open question per КБ: the same version
+of his КБ asks once, another one closes the old question and asks anew, a difference that is gone closes it by itself. A КБ
+taken off the order and a cancelled project are not asked about; a project he no longer sends has nothing to ask.
+
+A КБ with an open question, or whose last decision is «оставить наш», is not rewritten even when its history is gone: a
+person has the word (`Guard`).
 
 `decide_question` — «Принять вариант партнёра» or «Оставить наш»: one write transaction under the project lock, over the
 card version the person saw, on a question still open. Accepting writes his КБ over ours (`accepted_assembly`), the run
@@ -13,7 +17,7 @@ a name to the names queue. The ЭТК, the drawings and the kit requests of the 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
@@ -22,15 +26,16 @@ import re
 from typing import Any
 from uuid import UUID, uuid4
 
-from app.modules.fulfillment.domain import item_index_key
-from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository
-from app.modules.production.plan import PLAN_KINDS, PlanEvent, normalize_project_number
-from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
+from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository, SqlAlchemyPlanProjectRepository
+from app.modules.production.plan import (
+    PLAN_KINDS, PlanEvent, normalize_project_number, project_terminal, summarize_journal,
+)
 from app.modules.techcards.kitsets import (
-    KitAssembly, KitComponent, Kitset, KitsetNotFound, KitsetValidationError, component_unit, project_key,
+    KitAssembly, Kitset, KitsetNotFound, KitsetValidationError, component_unit, project_key,
 )
 from app.modules.techcards.partner_feed import (
-    HELD_NEW, RUN_KEPT, HeldKb, PartnerAssembly, PartnerProject, RowChange, accepted_assembly, kb_index, pair_assemblies,
+    HELD_NEW, MISSING_POLLS, ROW_FIELDS, HeldKb, PartnerAssembly, PartnerProject, accepted_assembly, differing_rows, kb_index,
+    pair_assemblies,
 )
 from app.modules.techcards.partner_question_infrastructure import ACCEPTED, KEPT, WITHDRAWN, PartnerQuestion, QuestionMark
 from app.shared.clock import SHOP_TZ
@@ -38,11 +43,14 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.workflows import kitset_reserve as reserve_flow
 from app.workflows.kb_exclusion import _begin, _fresh
-from app.workflows.kb_history import KbHistory
+from app.workflows.kb_history import KbHistory, kb_history
 from app.workflows.kitset_reserve import ConcurrentKitsetUpdate
 from app.workflows.run_journal import record_run_changes
 
 INDEX_TAKEN = "под этим индексом у нас другая КБ"
+DECIDED = "раньше решили оставить наш вариант"
+NOT_IN_FEED = ("Партнёр этот проект больше не присылает — его вариант устарел, принять его нельзя. «Оставить наш» можно; "
+               "вопрос закроется и сам.")
 PARTNER = "ERP партнёра"
 JOURNAL_FIELD = "partner_question"
 _log = logging.getLogger(__name__)
@@ -55,45 +63,80 @@ def _key(kind: str, index: str) -> tuple[bool, str]:
     return kind == HELD_NEW, index.strip().upper()
 
 
+def _last(marks: Iterable[QuestionMark]) -> dict[tuple[bool, str], QuestionMark]:
+    """Question kind and КБ → the last thing said about it: the open question, else the last decision."""
+    found: dict[tuple[bool, str], QuestionMark] = {}
+    for mark in sorted(marks, key=lambda item: item.decision is None):  # oldest decision first, the open ones after them
+        found[_key(mark.kind, mark.index)] = mark
+    return found
+
+
+@dataclass(frozen=True)
+class Guard:
+    """Which КБ the partner's feed does not rewrite, and why."""
+
+    history: KbHistory
+    marks: tuple[QuestionMark, ...] = ()
+
+    def _said(self, new: bool, index: str) -> bool:
+        mark = _last(self.marks).get((new, kb_index(index)))
+        return mark is not None and mark.decision != ACCEPTED
+
+    def protects(self, index: str) -> bool:
+        return self.history.has(index) or self._said(False, index)
+
+    def takes(self, index: str) -> bool:
+        """The index of a new КБ of his: work of a КБ the card has lost lies on it, or a person has not taken it."""
+        return self.history.has(index) or self._said(True, index)
+
+    def why(self, change: HeldKb, kitset: Kitset | None) -> str:
+        if change.kind == HELD_NEW and kitset is not None and any(kb_index(item.index) == change.index for item in kitset.assemblies):
+            return INDEX_TAKEN  # the work under that index is of our КБ, not of his
+        return self.history.why(change.index) or (DECIDED if self._said(change.kind == HELD_NEW, change.index) else "")
+
+
 def compare_questions(held: Iterable[HeldKb], marks: Iterable[QuestionMark]) -> tuple[list[UUID], list[HeldKb]]:
     """→ (open questions whose difference is gone or another one now, changes nobody was asked about yet)."""
-    open_, last, new_decided = {}, {}, set()
-    for mark in marks:  # oldest first
-        if mark.decision is None:
-            open_[_key(mark.kind, mark.index)] = mark
-        elif mark.kind == HELD_NEW:
-            new_decided.add(mark.digest)  # a new КБ has no index of ours: his list may move it
-        else:
-            last[_key(mark.kind, mark.index)] = mark.digest
+    marks = tuple(marks)
+    open_ = {_key(mark.kind, mark.index): mark for mark in marks if mark.decision is None}
+    decided = {_key(mark.kind, mark.index): mark.digest for mark in marks if mark.decision is not None}
+    # A new КБ of his has no index of ours, and his list may move it.
+    new_decided = {mark.digest for mark in marks if mark.kind == HELD_NEW and mark.decision is not None}
     ask = []
     for change in held:
         key = _key(change.kind, change.index)
         standing = open_.get(key)
         if standing is not None and standing.digest == change.digest:
             del open_[key]
-        elif change.digest not in new_decided if change.kind == HELD_NEW else last.get(key) != change.digest:
+        elif change.digest not in new_decided if change.kind == HELD_NEW else decided.get(key) != change.digest:
             ask.append(change)
     return [mark.id for mark in open_.values()], ask
 
 
-def why_held(change: HeldKb, history: KbHistory, kitset: Kitset | None) -> str:
-    """A new КБ of his on the index of another КБ of ours: the work under that index is of ours, not of his."""
-    if change.kind == HELD_NEW and kitset is not None and any(kb_index(item.index) == change.index for item in kitset.assemblies):
-        return INDEX_TAKEN
-    return history.why(change.index)
+def asked_about(uow, kitset: Kitset, held: Iterable[HeldKb]) -> tuple[HeldKb, ...]:
+    """Without the КБ nobody is asked about: taken off the order, or of a cancelled project."""
+    held = tuple(item for item in held if item.kind == HELD_NEW or kitset.exclusion(item.index) is None)
+    return () if held and _cancelled(uow.session, kitset.project) else held
 
 
-def sync_questions(uow, partner: PartnerProject, kitset: Kitset, held: Iterable[HeldKb], history: KbHistory,
+def _cancelled(session, project: str) -> bool:
+    key = normalize_project_number(project)
+    snapshot = next((item for item in SqlAlchemyPlanProjectRepository(session).list()
+                     if normalize_project_number(item.project) == key), None)
+    return bool(project_terminal(snapshot, summarize_journal(SqlAlchemyPlanEventRepository(session).of_project(project)).get(key)))
+
+
+def sync_questions(uow, partner: PartnerProject, kitset: Kitset, held: Iterable[HeldKb], guard: Guard,
                    now: datetime) -> tuple[HeldKb, ...]:
     """In the poll's write transaction, under the project lock. → the changes asked about now."""
-    gone, ask = compare_questions(held, uow.partner_questions.marks([kitset.project]).get(project_key(kitset.project), ()))
+    gone, ask = compare_questions(asked_about(uow, kitset, held), guard.marks)
     for question_id in gone:
         uow.partner_questions.decide(question_id, WITHDRAWN, PARTNER, now)
     for change in ask:
         uow.partner_questions.ask(
             project=kitset.project, index=change.index, kind=change.kind, partner_number=partner.number,
             partner=change.partner, ours=kitset.assembly(change.index), digest=change.digest,
-            why=why_held(change, history, kitset), now=now)
+            why=guard.why(change, kitset), now=now)
     return tuple(ask)
 
 
@@ -105,50 +148,33 @@ class Outcome:
     index: str
     before: KitAssembly | None
     after: KitAssembly
-    changes: tuple[RowChange, ...]
-
-    @property
-    def run_note(self) -> str:
-        return next((change.detail for change in self.changes if change.kind == RUN_KEPT), "")
+    run_note: str = ""
 
 
-def _free_index(kitset: Kitset, wanted: str) -> str:
-    """The partner's index when our card has no such КБ, else the next number after the last one."""
-    taken = {kb_index(item.index) for item in kitset.assemblies}
+def _free_index(kitset: Kitset, wanted: str, history: KbHistory) -> str:
+    """The partner's index when neither our card nor any work has it, else the next number after the last one: a КБ the card
+    has lost still owns its index — its ЭТК, goods and requests are found by it."""
+    taken = {kb_index(item.index) for item in kitset.assemblies} | history.indexes
     if wanted not in taken:
         return wanted
     numbers = [int(found[1]) for index in taken if (found := re.fullmatch(r"КБ(\d+)", index))]
     return f"КБ{max(numbers, default=0) + 1}"
 
 
-def made(session, project: str) -> dict[str, Decimal]:
-    """КБ → how much of it is accepted or shipped: its run never goes below."""
-    found: dict[str, Decimal] = {}
-    for good in SqlAlchemyFinishedGoodsRepository(session).for_project(project):
-        key = item_index_key(good.item_index)
-        found[key] = max(found.get(key, Decimal("0")), good.accepted, good.sent)
-    return found
-
-
-def outcome_of(question: PartnerQuestion, kitset: Kitset, floors: dict[str, Decimal]) -> Outcome | None:
-    """The card as it is now with the partner's variant of this КБ; None — our КБ is not in the card any more."""
+def outcome_of(question: PartnerQuestion, kitset: Kitset, history: KbHistory) -> Outcome | None:
+    """The card as it is now with the partner's variant of this КБ; None — our КБ is not in the card any more, or is taken off
+    the order."""
     if question.kind == HELD_NEW:
-        index, before = _free_index(kitset, question.index), None
-    else:
-        before = kitset.assembly(question.index)
-        if before is None:
-            return None
-        index = before.index
-    after, changes = accepted_assembly(before, question.partner, index=index,
-                                       floor=floors.get(item_index_key(index), Decimal("0")))
-    return Outcome(index, before, after, changes)
-
-
-def _pairs(outcome: Outcome) -> list[tuple[KitComponent | None, KitComponent | None]]:
-    """Row now, row after. The merge keeps our rows in their places and puts new ones after them."""
-    before = outcome.before.components if outcome.before is not None else ()
-    after = outcome.after.components
-    return [(old, after[place]) for place, old in enumerate(before)] + [(None, row) for row in after[len(before):]]
+        index = _free_index(kitset, question.index, history)
+        return Outcome(index, None, accepted_assembly(None, question.partner, index=index))
+    before = kitset.assembly(question.index)
+    if before is None or kitset.exclusion(question.index) is not None:
+        return None
+    floor = history.made(before.index)
+    after = accepted_assembly(before, question.partner, index=before.index, floor=floor)
+    kept = question.partner is not None and not before.run_manual and after.run != question.partner.run
+    return Outcome(before.index, before, after,
+                   f"тираж остаётся {_number(before.run)}: столько уже сделано" if kept else "")
 
 
 def _number(value: Decimal) -> str:
@@ -157,18 +183,20 @@ def _number(value: Decimal) -> str:
 
 
 def question_payload(question: PartnerQuestion, outcome: Outcome, units: dict[str, str] | None) -> dict[str, Any]:
-    rows, same = [], 0
-    for old, new in _pairs(outcome):
-        had, has = (Decimal("0") if row is None else row.per_unit for row in (old, new))
-        if (had, old is not None and old.tolling) == (has, new.tolling) or not (had or has):
-            same += bool(had)
-            continue
+    before, after = outcome.before, outcome.after
+    rows = []
+    for old, new in differing_rows(before, after):
+        def both(name: str, words: Callable[[Any], str] = str) -> dict[str, str | None]:
+            return {"before": None if old is None else words(getattr(old, name)), "after": words(getattr(new, name))}
+
+        had, has = Decimal("0") if old is None else old.per_unit, new.per_unit
         rows.append({
             "art": new.article, "name": new.name, "unit": component_unit(new, units), "before": _number(had), "after": _number(has),
             "change": "added" if not had else "removed" if not has else "changed",
+            "scrap": both("scrap_pct", _number), "type": both("type"),
             "tolling": {"before": old is not None and old.tolling, "after": new.tolling},
         })
-    before, after = outcome.before, outcome.after
+    live = sum(row.per_unit > 0 for row in before.components) if before is not None else 0
     asked = question.asked_at if question.asked_at.tzinfo is not None else question.asked_at.replace(tzinfo=SHOP_TZ)
     return {
         "id": str(question.id), "kind": question.kind, "index": outcome.index, "why": question.why, "asked_at": asked.isoformat(),
@@ -176,7 +204,7 @@ def question_payload(question: PartnerQuestion, outcome: Outcome, units: dict[st
         "partner_index": question.partner.index if question.partner is not None else None,
         "name": {"before": before.name if before is not None else None, "after": after.name},
         "run": {"before": _number(before.run) if before is not None else None, "after": _number(after.run), "note": outcome.run_note},
-        "rows": rows, "same": same,
+        "rows": rows, "same": live - sum(row["change"] != "added" for row in rows),
     }
 
 
@@ -187,10 +215,42 @@ def open_questions(project: str, techcards_uow: Callable[[], Any], units: dict[s
         if kitset is None:
             raise KitsetNotFound(f"Карточка набора «{project}» не найдена")
         questions = uow.partner_questions.open_of(kitset.project)
-        floors = made(uow.session, kitset.project) if questions else {}
-    found = [(question, outcome_of(question, kitset, floors)) for question in questions]
+        history = kb_history(uow.session, kitset.project, kitset) if questions else KbHistory({})
+    found = [(question, outcome_of(question, kitset, history)) for question in questions]
+    shown = sorted(((question, outcome) for question, outcome in found if outcome is not None),
+                   key=lambda item: (item[0].kind == HELD_NEW, _natural(item[1].index)))
     return {"project": kitset.project, "version": kitset.version, "questions": [
-        question_payload(question, outcome, units) for question, outcome in found if outcome is not None]}
+        question_payload(question, outcome, units) for question, outcome in shown]}
+
+
+def _natural(index: str) -> tuple[int, str]:
+    number = re.search(r"\d+", index)
+    return int(number[0]) if number else 0, index
+
+
+def still_sent(uow, project: str) -> bool:
+    """The partner lists the project: its link was in the last counted poll and is not on the exclusion list."""
+    from app.workflows.partner_projects import load_exclude
+
+    link = uow.partner_projects.by_our_key(project_key(project))
+    return link is not None and link.missing_polls == 0 and link.project_key not in load_exclude()
+
+
+def close_left(uow, marks: dict[str, list[QuestionMark]], exclude: Collection[str], now: datetime) -> list[str]:
+    """Open questions of projects he does not send any more — missing from the feed (`MISSING_POLLS` in a row), excluded or no
+    longer linked — are closed: his variant is old. → the project keys. A project that comes back is asked about anew."""
+    links = {link.our_project_key: link for link in uow.partner_projects.list() if link.our_project_key}
+    closed = []
+    for key, mine in marks.items():
+        link = links.get(key)
+        if link is not None and link.project_key not in exclude and link.missing_polls < MISSING_POLLS:
+            continue
+        ids = [mark.id for mark in mine if mark.decision is None]
+        for question_id in ids:
+            uow.partner_questions.decide(question_id, WITHDRAWN, PARTNER, now)
+        if ids:
+            closed.append(key)
+    return closed
 
 
 # ── The decision ─────────────────────────────────────────────────────────
@@ -235,9 +295,11 @@ def decide_question(
         question = uow.partner_questions.get(current.project, command.question_id)
         if question is None or question.decision is not None:
             raise ConcurrentKitsetUpdate(ALREADY)
-        outcome = outcome_of(question, current, made(uow.session, current.project))
+        outcome = outcome_of(question, current, kb_history(uow.session, current.project, current))
         if outcome is None:
             raise ConcurrentKitsetUpdate(ALREADY)
+        if command.accept and not still_sent(uow, current.project):
+            raise KitsetValidationError(NOT_IN_FEED)
         updated = current
         if command.accept and outcome.before != outcome.after:
             updated = _with(current, outcome, actor, now)
@@ -270,9 +332,11 @@ def _with(current: Kitset, outcome: Outcome, actor: Actor, now: datetime) -> Kit
 
 
 def _audit(uow, current: Kitset, question: PartnerQuestion, outcome: Outcome, accept: bool, actor: Actor, now: datetime) -> None:
-    rows = [f"{(new or old).article}: {_number(old.per_unit) if old is not None else 'нет'} → {_number(new.per_unit)}"
-            for old, new in _pairs(outcome) if old is None or old.per_unit != new.per_unit]
     before = outcome.before
+    rows = [f"{new.article}: " + "; ".join(
+        f"{label} {_words(getattr(old, name)) if old is not None else 'нет'} → {_words(getattr(new, name))}"
+        for name, label in ROW_FIELDS.items() if old is None or getattr(old, name) != getattr(new, name))
+        for old, new in differing_rows(before, outcome.after)]
     uow.audit.add(AuditEvent(
         id=uuid4(), aggregate_id=actor.id,
         event_type="techcards.partner_change_accepted" if accept else "techcards.partner_change_kept", actor=actor, occurred_at=now,
@@ -281,8 +345,13 @@ def _audit(uow, current: Kitset, question: PartnerQuestion, outcome: Outcome, ac
             "question": str(question.id), "why": question.why,
             "name": outcome.after.name if before is None or before.name == outcome.after.name
             else f"{before.name} → {outcome.after.name}",
+            **({"run": f"{_number(before.run)} → {_number(outcome.after.run)}"} if before is not None and before.run != outcome.after.run else {}),
             "rows": rows,
         }))
+
+
+def _words(value: object) -> str:
+    return ("да" if value else "нет") if isinstance(value, bool) else _number(value) if isinstance(value, Decimal) else str(value or "—")
 
 
 def _follow(result: DecideResult, outcome: Outcome, actor: Actor, now: datetime, techcards_uow, fulfillment_uow, shipping_uow,

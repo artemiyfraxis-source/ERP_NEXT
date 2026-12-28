@@ -18,6 +18,8 @@ committed."""
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 from sqlalchemy.orm import Session
 
 from app.modules.fulfillment.domain import FulfillmentStatus, item_index_key, kb_of
@@ -61,14 +63,23 @@ def _key(index: str | None) -> str:
 class KbHistory:
     """`item_index_key` of a КБ → why it is not rewritten, in words."""
 
-    def __init__(self, reasons: dict[str, tuple[str, ...]]) -> None:
+    def __init__(self, reasons: dict[str, tuple[str, ...]], made: dict[str, Decimal] | None = None) -> None:
         self._reasons = reasons
+        self._made = made or {}
 
     def has(self, index: str) -> bool:
         return _key(index) in self._reasons
 
     def reasons(self, index: str) -> tuple[str, ...]:
-        return self._reasons.get(item_index_key(index), ())
+        return self._reasons.get(_key(index), ())
+
+    @property
+    def indexes(self) -> frozenset[str]:
+        return frozenset(self._reasons)
+
+    def made(self, index: str) -> Decimal:
+        """How much of the КБ is accepted or shipped: its run never goes below."""
+        return self._made.get(_key(index), Decimal("0"))
 
     def why(self, index: str) -> str:
         return ", ".join(self.reasons(index))
@@ -117,11 +128,13 @@ def kb_history(session: Session, project: str, kitset: Kitset | None = None) -> 
     goods = shipping.for_project(project)
     ids = [good.id for good in goods]
     named = shipping.in_shipments(ids) | shipping.in_journal(ids)
+    made: dict[str, Decimal] = {}
     for good in goods:
+        made[_key(good.item_index)] = max(made.get(_key(good.item_index), Decimal("0")), good.accepted, good.sent)
         if good.accepted > 0 or good.shipped > 0 or good.sent > 0 or good.id in named:
             add(good.item_index, GOODS)
     for key, mark in summarize_kit_marks(SqlAlchemyPlanEventRepository(session).of_project(project)).items():
         index = key.partition("|")[2]
         if index and _stage_by_hand(mark):  # a mark without a КБ is ignored by the stage ladder as well
             add(index, STAGE)
-    return KbHistory({key: tuple(reasons) for key, reasons in found.items()})
+    return KbHistory({key: tuple(reasons) for key, reasons in found.items()}, made)

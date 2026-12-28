@@ -64,7 +64,7 @@ def on_disk(tmp_path):
     engine.dispose()
 
 
-def _by_index(project, current, *, who, now, first_contact=False, protected=None):
+def _by_index(project, current, *, who, now, first_contact=False, **_rules):
     """The merge of that day: the partner's list over ours by the КБ index."""
     merge = as_main.write_from_partner(project, current, who=who, now=now, first_contact=first_contact)
     return PartnerMerge(merge.kitset, merge.changes)

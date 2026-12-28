@@ -532,17 +532,17 @@ def test_a_kb_with_an_issued_tk_or_a_launched_task_is_left_as_it_is_and_the_rest
     [changed] = _events(sessions)
     assert changed["kbs"] == "КБ3"
     [event] = _events(sessions, pp.SKIPPED_EVENT)  # КБ2: only ours — the first contact asks nothing of it
-    assert event["flag"] == pp.NOT_APPLIED and event["kbs"] == "КБ1 (3)" and event["changes"] == "3"
+    assert event["flag"] == pp.NOT_APPLIED and event["kbs"] == "КБ1 (4)" and event["changes"] == "4"
     assert event["why"] == "КБ1: ЭТК выдана" and "C на 1 шт: 1 → 0" in event["summary"]
-    assert "Не применено: КБ с историей: 591К.3 — КБ1 (3)" in text
+    assert "Не применено: КБ с историей: 591К.3 — КБ1 (4)" in text
     assert links["591К.3"].last_applied_version == "v1" and links["708К.1"].last_applied_version == "w1"
 
     # The same version again: nothing is merged. КБ2 is only ours, the partner's next version would empty it: asked now.
     for minute in (5, 10):
         _reconcile(sessions, _feed(), pp.Mode.FULL, now=datetime(2026, 12, 4, 12, minute))
         assert _state(sessions)[0]["591К.3"] == ours
-        assert [event["kbs"] for event in _events(sessions, pp.SKIPPED_EVENT)] == ["КБ1 (3)", "КБ2 (2)"]  # each asked once
-    assert "Не применено: КБ с историей, проектов 1:\n  591К.3 — КБ1 (3), КБ2 (2)" in _reconcile(
+        assert [event["kbs"] for event in _events(sessions, pp.SKIPPED_EVENT)] == ["КБ1 (4)", "КБ2 (2)"]  # each asked once
+    assert "Не применено: КБ с историей, проектов 1:\n  591К.3 — КБ1 (4), КБ2 (2)" in _reconcile(
         sessions, _feed(), pp.Mode.FULL, dry_run=True)
 
     # Not the first contact now: the partner without КБ2 empties it — not a КБ with a launched task.
@@ -995,7 +995,7 @@ def test_report_and_dry_run_name_the_kb_with_a_picked_grn_full_would_leave_alone
     text = _reconcile(sessions, _feed(), mode, dry_run=True)
     assert _state(sessions) == before and _events(sessions) == []
     assert "Первый контакт (так сделает full): обнулится строк — 0\n" in text
-    assert "Не применено: КБ с историей, проектов 1:\n  591К.3 — КБ1 (4)" in text  # C and G dropped, E and T added
+    assert "Не применено: КБ с историей, проектов 1:\n  591К.3 — КБ1 (5)" in text  # C and G dropped, B 3 → 5, E and T added
 
 
 def test_link_mode_shows_the_first_contact_preview_and_merges_nothing(sessions):

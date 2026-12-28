@@ -35,7 +35,7 @@ from app.modules.shipping.domain import FinishedGood
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot
-from app.modules.techcards.partner_feed import MOVED, pair_assemblies, parse_feed, write_from_partner
+from app.modules.techcards.partner_feed import MOVED, accepted_assembly, pair_assemblies, parse_feed, write_from_partner
 from app.modules.warehouse.domain import StockLot
 from app.shared.events import AuditEvent
 from app.shared.persistence import create_schema
@@ -150,6 +150,14 @@ def test_whatever_the_partner_sends_a_kb_with_a_history_stays_as_it_is_and_the_o
             if _identity(unguarded) != _identity(before):
                 assert before.index in held, seed
         assert not {change.index for change in merge.changes} & worked  # and is not told as applied
+        # There is a question exactly while accepting would change something: accepted, he has nothing left to ask.
+        accepted = replace(ours, assemblies=tuple(
+            accepted_assembly(item, next(held.partner for held in merge.held if held.index == item.index and held.kind != "new"),
+                              index=item.index) if item.index in held else item for item in ours.assemblies))
+        again = write_from_partner(partner, accepted, who="П", now=NOW, first_contact=first_contact, protected=worked.__contains__)
+        renamed = {item.index for item in accepted.assemblies} if pair_assemblies(accepted.assemblies, partner.assemblies) != (
+            pair_assemblies(ours.assemblies, partner.assemblies)) else set()  # his name may make it another КБ of the list
+        assert renamed or not [item for item in again.held if item.kind != "new"], seed
         held_seen, homeless_seen = held_seen + len(held), homeless_seen + len(homeless)
         moved += sum(item.kind == MOVED for item in same.changes)
     assert held_seen > 200 and homeless_seen > 50 and moved > 200

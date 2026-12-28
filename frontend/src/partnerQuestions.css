@@ -23,6 +23,8 @@
 .pq-names mark { padding: 0 2px; border-radius: 3px; background: color-mix(in srgb, var(--tone-warn) 22%, transparent); color: inherit; }
 .pw-table.pq-rows td { white-space: normal; overflow-wrap: anywhere; }
 .pw-table.pq-rows th { white-space: normal; }
+.pw-table.pq-rows td.num { white-space: nowrap; }
+.pw-table.pq-rows td strong { display: inline; }
 .pq-rows .num { width: 128px; }
 .pq-rows .pq-removed { color: var(--tone-danger); font-weight: 600; }
 .pq-rows .pq-added { color: var(--tone-ok); font-weight: 600; }
@@ -31,5 +33,12 @@
 @media (max-width: 640px) {
   .pq-names { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .pq-names dd { margin-bottom: 8px; }
-  .pq-rows .num { width: 72px; }
+  /* Телефон: строка состава карточкой — артикул, под ним подписанные значения; пустых подписей нет. */
+  .pq-rows, .pq-rows tbody { display: block; }
+  .pq-rows thead { display: none; }
+  .pq-rows tr { display: flex; flex-wrap: wrap; gap: 2px 16px; padding: 8px; border-bottom: 1px solid var(--border); }
+  .pw-table.pq-rows td, .pw-table.pq-rows .num { width: auto; padding: 0; border: 0; text-align: left; }
+  .pq-rows td:first-child { flex: 1 1 100%; font-weight: 600; }
+  .pq-rows td:empty { display: none; }
+  .pq-rows td[data-label]::before { content: attr(data-label) " "; color: var(--muted-foreground); font-weight: 400; }
 }

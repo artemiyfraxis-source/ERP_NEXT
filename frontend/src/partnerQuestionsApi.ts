@@ -5,6 +5,9 @@ export interface PartnerQuestionRow {
   art: string; name: string; unit: string; before: string; after: string;
   change: "added" | "removed" | "changed";
   tolling: { before: boolean; after: boolean };
+  /** «% брака» и тип — тоже то, что запишет согласие; null — строки у нас нет. Прежний сервер их не присылает. */
+  scrap?: { before: string | null; after: string };
+  type?: { before: string | null; after: string };
 }
 
 /** «Партнёр изменил КБ, по которой уже работали»: наша КБ сейчас и какой её сделает согласие (`partner_questions.question_payload`). */

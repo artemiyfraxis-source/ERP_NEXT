@@ -38,7 +38,8 @@ function show(props: Partial<Parameters<typeof PartnerQuestions>[0]> = {}) {
 const openWindow = async () => { fireEvent.click(await screen.findByRole("button", { name: "Сравнить и решить: КБ5" })); return screen.getByRole("dialog"); };
 
 it("says in one line what the partner did", () => {
-  expect(changeText(question())).toBe("другое название, убрано: 1 строка, добавлено: 1 строка, изменено: 1 строка");
+  expect(changeText(question())).toBe("другое название, убрано: 1 строка, добавлено: 1 строка, изменено: 1 строка (количество)");
+  expect(changeText(question({ name: { before: "А", after: "А" }, rows: [{ ...row("X", "1", "1", "changed"), scrap: { before: "0", after: "3" } }] }))).toBe("изменено: 1 строка (% брака)");
   expect(changeText(question({ name: { before: "А", after: "А" }, rows: [], run: { before: "60", after: "0", note: "" } }))).toBe("тираж 60 → 0");
   expect(changeText(question({ kind: "dropped", partner_index: null }))).toBe("партнёр убрал эту КБ из своего списка");
   expect(changeText(question({ kind: "new", index: "КБ19", partner_index: "КБ5" }))).toBe("КБ5 партнёра «Сборка АБВГ.001.02.00000.205.00» — у нас встанет как КБ19");
@@ -150,4 +151,21 @@ it("marks a run that differs", async () => {
   show();
   const window_ = await openWindow();
   expect([...window_.querySelectorAll("mark")].map((item) => item.textContent)).toEqual(["60 шт", "50 шт"]);
+});
+
+it("shows every field accepting would write: % брака and the type next to the quantity, only when they change", async () => {
+  list = [question({ rows: [
+    { ...row("A", "1", "1", "changed"), scrap: { before: "0", after: "3" }, type: { before: "Соед", after: "Соед" } },
+    { ...row("B", "0", "2", "added"), scrap: { before: null, after: "5" }, type: { before: null, after: "Провод" } },
+    { ...row("C", "1", "0", "removed"), scrap: { before: "3", after: "3" }, type: { before: "Соед", after: "Соед" } },
+  ] })];
+  const { unmount } = show();
+  const window_ = await openWindow();
+  expect(within(window_).getAllByRole("columnheader").map((item) => item.textContent)).toEqual(["Комплектующее", "Ед.", "Сейчас на 1 шт", "Станет на 1 шт", "% брака", "Тип"]);
+  expect(within(window_).getAllByRole("row").slice(1).map((item) => [...item.children].map((cell) => cell.textContent))).toEqual([
+    ["A", "шт", "1", "1", "0 → 3", ""], ["B", "шт", "—", "2", "5", "Провод"], ["C", "шт", "1", "убрана", "", ""]]);
+  unmount();
+  list = [question()];  // the answer of the server before these fields
+  show();
+  expect(within(await openWindow()).getAllByRole("columnheader")).toHaveLength(4);
 });
