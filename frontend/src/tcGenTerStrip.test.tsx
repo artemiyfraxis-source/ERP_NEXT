@@ -5,6 +5,7 @@ import type { KitsetBom, ProjectTechcard } from "./api";
 import { formConfig, stateFromConfig } from "./genConfigRestore";
 import { addEndpoint, cableRecFromFields, CRIMP_BOTH_, cutterStrip_, GEN_RULES_, initState, makeGen, terFromFields, updateEndpoint, withEndNames_, type Comp, type Endpoint, type GenData, type GenState, type TerRec } from "./tcGenLogic";
 import { checkList, toCheck } from "./test/pressBuild";
+import { stripNorm, stripTolerance, withStripFacts } from "./etkStripTolerance";
 import cutFixture from "./__fixtures__/terStripCut.json";
 
 /*
@@ -50,8 +51,10 @@ describe("one number for the cutting machine", () => {
   it.each(PATHS)("%s: the larger end of each range", (_name, D, make, numbers) => {
     const S = make(D), check = makeGen(D, S).validate();
     expect([check.error, cutOf(check.cfg)]).toEqual(["", numbers]);
-    // Ни одного диапазона базы во всей сборке: ни в разделке, ни в названиях.
-    expect(BASE.map((rec) => rec.strip).filter((strip) => /[-–]/.test(strip) && JSON.stringify(check.cfg).includes(strip))).toEqual([]);
+    // Ни одного диапазона базы в том, что берёт станок: ни в разделке, ни в названиях. Общую разделку, когда у резки своя, станок не берёт — в ней запись базы, как на main.
+    const own = (check.cfg.ops as Row[]).every((op) => op.type !== "cutWire"), { strip: common, ...rest } = check.cfg;
+    expect(BASE.map((rec) => rec.strip).filter((strip) => /[-–]/.test(strip) && JSON.stringify(own ? rest : check.cfg).includes(strip))).toEqual([]);
+    if (_name === "otp") expect(common).toEqual({ a: true, b: true, lenA: "5–6", lenB: "3,0 - 3,5" });
   });
 
   it("a number typed at the connector goes as typed; a plain number of the base goes as the base writes it", () => {
@@ -142,7 +145,10 @@ describe("several rows of one article for different sections", () => {
   const kit = (rows: TerRec[], ...wires: string[]) => data(wires.map((art, i) => wire(`w${i}`, art)), "X", "КТ-20", [...rows, ...BASE]);
   const LISTED = "в БД.ТЕР несколько строк «X» (30–26 AWG — 2,0–2,5 мм; 24–22 AWG — 3,0–3,5 мм)";
   const FIX = "Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.";
-  const stop = (why: string) => ["Зачистка А1", `Поле «Зачистка А1»: ${LISTED}, и ${why}. ${FIX}`];
+  /** Проводов у разъёма несколько: число поля — им всем. */
+  const EACH = "Длина из этого поля пойдёт всем проводам разъёма: вводите её, только если она подходит каждому. Иначе ", APART = `${EACH}соберите карту на вкладке «Ручная сборка».`;
+  const SHARED = `${EACH}поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.`;
+  const stop = (why: string, fix = FIX) => ["Зачистка А1", `Поле «Зачистка А1»: ${LISTED}, и ${why}. ${fix}`];
   /** Кабель, чьё сечение стоит только в базе кабелей (`mm2`; пусто — и там его нет); `own` — чем ещё он там записан. */
   const cable = (mm2: string, own: Record<string, string> = {}): GenData => ({ ...data([CABLE], "X", "КТ-20", [THIN, THICK, ...BASE]), wireDia: { marks: [], byAwg: {}, byGost: {}, gostAwg: { "0.12": 26, "0.35": 22 } },
     cableRecords: [cableRecFromFields({ "Марка": "LiYY 2x0,25", "Число жил": "2", ...(mm2 ? { "Сечение, мм2": mm2 } : {}), ...own }, "multi")!] });
@@ -159,8 +165,8 @@ describe("several rows of one article for different sections", () => {
   it("wires of both sections at one connector: a batch of the cut for each, the length of each its own", () => {
     const D = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG"), S = form(D, { otp: true });
     expect([makeGen(D, S).validate().error, batches(D, S)]).toEqual(["", [["w0", "3,5", "3,5"], ["w1", "2,5", "3,5"]]]);
-    // Общую разделку в такой карте печатает только лист сростков: длина первой строки, как и раньше, — не пустая: вместо неё он взял бы длину другого конца.
-    expect((makeGen(D, S).validate().cfg.strip as Row).lenA).toBe("2,5");
+    // Общую разделку в такой карте печатает только лист сростков: запись первой строки, как и раньше, — не пустая: вместо неё он взял бы длину другого конца.
+    expect((makeGen(D, S).validate().cfg.strip as Row).lenA).toBe("2,0-2,5");
     // Станку «3,0–3,5» и «3,5» — одно число: партия одна, и на форме оно одно.
     const equal = kit([x(["30", "26"], "3,5"), THICK], "UL1007 22 AWG", "UL1007 28 AWG"), E = form(equal, { otp: true }), gen = makeGen(equal, E);
     expect([batches(equal, E), gen.terStrips_(E.endpoints[0]), makeGen(D, S).terStrips_(S.endpoints[0])]).toEqual([[["w0+w1", "3,5", "3,5"]], ["3,0-3,5"], ["3,0-3,5", "2,0-2,5"]]);
@@ -177,7 +183,7 @@ describe("several rows of one article for different sections", () => {
     S = updateEndpoint(D, S, S.endpoints.at(-1)!.id, { method: "crimp", connId: "hub", termId: "tb", wireIdxs: [2] });
     const cut = batches(D, S), check = makeGen(D, S).validate();
     expect([S.endpoints.map((ep) => [ep.side, ep.otp, ep.wireIdxs]), cut]).toEqual([[["A", true, [0, 1]], ["B", false, []], ["A", false, [2]]], [["w0", "3,5", ""], ["w1", "2,5", ""], ["w2", undefined, undefined]]]);
-    expect([check.field, check.error]).toEqual(stop("проводам «UL1007 22 AWG», «UL1007 28 AWG» нужны разные, а общая разделка сборки одна — она на листе каждой резки без своей зачистки"));
+    expect([check.field, check.error]).toEqual(stop("проводам «UL1007 22 AWG», «UL1007 28 AWG» нужны разные, а общая разделка сборки одна — она на листе каждой резки без своей зачистки", APART));
     expect(makeGen(D, S).terStrips_(S.endpoints[0])).toBeNull(); // поле «Зачистка» тоже говорит, что длина не взята
     // Длину ввели — она и в общей разделке; один провод на разъёме — у него своя строка.
     const strip = (state: GenState) => { const { error, cfg } = makeGen(D, state).validate(); return [error, (cfg.strip as Row).lenA]; };
@@ -185,7 +191,23 @@ describe("several rows of one article for different sections", () => {
     // Разъём без проводов длину общей разделке тоже не даёт — и не отдаёт длину первой строки.
     expect(makeGen(D, updateEndpoint(D, S, "a1", { wireIdxs: [9] })).validate().error).toBe(stop("какая из них нужна, не определить: проводов у разъёма нет")[1]);
     // Соседний провод тоже приходит зачищенным — резки без зачистки нет, останавливать нечего: общую разделку прочтёт только лист сростков.
-    expect(strip(updateEndpoint(D, S, S.endpoints.at(-1)!.id, { otp: true }))).toEqual(["", "2,5"]);
+    expect(strip(updateEndpoint(D, S, S.endpoints.at(-1)!.id, { otp: true }))).toEqual(["", "2,0-2,5"]);
+  });
+
+  it("the advice says that a typed length goes to every wire of the connector: rows that differ — «Ручная сборка», a wire of an unknown section — the base", () => {
+    // У одного провода сечение названо, у другого нет: число поля достанется обоим.
+    const D = kit([THIN, THICK], "UL1007 22 AWG", "Провод красный"), S = form(D, { otp: true }), check = makeGen(D, S).validate();
+    expect([check.field, check.error]).toEqual(stop("какая из них для провода «Провод красный» (сечение не известно), по сечению не определить", SHARED));
+    expect(batches(D, updateEndpoint(D, S, "a1", { stripLen: "3" })).map(([, a]) => a)).toEqual(["3"]);
+  });
+
+  it("«Доработка» and КОАКС cut by their own lines: the ends left from another tab do not stop them", () => {
+    const D = kit([THIN, THICK], "UL1007 20 AWG"), S = form(D, { otp: true });
+    expect(makeGen(D, S).openStrip_(S.endpoints[0])).not.toBe("");
+    for (const tab of ["rework", "coax"] as const) {
+      const gen = makeGen(D, { ...S, tab });
+      expect([tab, S.endpoints.map((ep) => [gen.openStrip_(ep), gen.stripTaker_(ep)]), gen.validate().error]).toEqual([tab, [["", ""], ["", ""]], expect.not.stringContaining("Зачистка")]);
+    }
   });
 
   it("one row taken both by the machine and by hand is one length in the field, as the machine is set to it", () => {
@@ -229,7 +251,7 @@ describe("several rows of one article for different sections", () => {
     const own = cable("0,35"), other: Comp = { ...CABLE, id: "cab2", name: "LiYCY 2x0,14", art: "LiYCY 2x0,14" };
     const D: GenData = { ...own, components: [...own.components, other], cableRecords: [...own.cableRecords!, cableRecFromFields({ "Марка": "LiYCY 2x0,14", "Число жил": "2", "Сечение, мм2": "0,12" }, "multi")!] };
     const S = form(D, {}, { rotor: true, wires: ["cab", "cab2"].map((compId, idx) => ({ idx, compId, length: 180, qty: 1 })) }), check = makeGen(D, S).validate();
-    expect([check.field, check.error]).toEqual(stop("проводам «LiYY 2x0,25», «LiYCY 2x0,14» нужны разные, а операция у них одна"));
+    expect([check.field, check.error]).toEqual(stop("проводам «LiYY 2x0,25», «LiYCY 2x0,14» нужны разные, а операция у них одна", APART));
     expect(makeGen(D, updateEndpoint(D, S, "a1", { stripLen: "3" })).validate().error).toBe("");
   });
 
@@ -275,12 +297,35 @@ describe("several rows of one article for different sections", () => {
     expect([kept.S.endpoints.map((ep) => ep.stripLen || ""), kept.lost.filter((line) => line.startsWith("зачистка у конца А1"))]).toEqual([["2,5", ""], ["зачистка у конца А1 — 2,5 мм по карте, в БД.ТЕР у «X» — 3,0-3,5 мм; в форме оставлено по карте"]]);
     // Проводам обоих сечений он дал одну длину — эту же первую строку: карта её держит, а база одной длины на оба не даёт.
     const both = kit([THIN], "UL1007 22 AWG", "UL1007 28 AWG"), issued = formConfig(both, form(both, { otp: true }))!, now = kit([THIN, THICK], "UL1007 22 AWG", "UL1007 28 AWG"), mixed = stateFromConfig(now, issued, { ms: Infinity })!;
-    expect([mixed.S.endpoints.map((ep) => ep.stripLen || ""), batches(now, mixed.S), mixed.lost]).toEqual([["2,5", ""], [["w0+w1", "2,5", "3,5"]], ["зачистка у конца А1 — 2,5 мм по карте; в БД.ТЕР у «X» несколько строк, и длину из них не взять; в форме оставлено по карте"]]);
+    expect([mixed.S.endpoints.map((ep) => ep.stripLen || ""), batches(now, mixed.S), mixed.lost]).toEqual([["2,5", ""], [["w0+w1", "2,5", "3,5"]], ["зачистка у конца А1 — 2,5 мм по карте; в БД.ТЕР у «X» несколько строк, и длину из них не взять; в форме оставлено по карте",
+      "разделка концов: зачистка А 2,0-2,5 → 2,5 мм"]]);
   });
 
   it("the common strip of a card without a rotary machine: for the cable of that very cut, and it stops the card the same way", () => {
     const common = (mm2: string) => { const D = cable(mm2), check = makeGen(D, form(D, { otp: true }, { rotor: false })).validate(); return check.error ? [check.field] : cutOf(check.cfg); };
     expect([common("0,35"), common("0,12"), common("")]).toEqual([["3,5", "3,5"], ["2,5", "3,5"], ["Зачистка А1"]]);
+  });
+});
+
+describe("the operation sheet reads the maker's range as the norm of the stripped end (допуск зачистки по умолчанию, владелец 28.12.2026)", () => {
+  /** Карта, какой её печатает сервер из сборки генератора: числа резки, провода и строка терминала с записью базы (`terminalNorm`). */
+  const sheet = (D: GenData, S: GenState) => {
+    const cfg = makeGen(D, S).validate().cfg, ops = (cfg.ops as Row[]).filter((op) => /^(cutWire|prsTerm)/.test(String(op.type)));
+    const norm = (side: unknown): Row => ({ bySection: [{ section: "0,2 мм²", strip: BASE.find((rec) => rec.article === D.components.find((c) => c.id === (side === "A" ? "ta" : "tb"))!.art)!.strip,
+      wires: WIRES.map((item) => item.name) }] });
+    const operations = ops.map((op, at): Row => ({ position: at + 1, type: op.type, code: op.type === "prsTerm" ? "PRS_TERMINAL_auto" : "CUT_WIRE+2strip", side: op.side, card: { steps: [{ kind: "Контроль", text: "Проверить длину зачистки сторон А и В.", tolerance: "по КД" }] },
+      fields: { wires: op.wires, strip: op.strip, ...(op.type === "prsTerm" ? { crimpEnds: [{ ends: [op.side], art: "T", strip: "" }] } : {}) } }));
+    const document = { operations, build_config: { tab: "inter", ops: ops.map((op) => ({ type: op.type, side: op.side, ...(op.type === "prsTerm" ? { terminalNorm: norm(op.side) } : {}) })) } };
+    const cut = withStripFacts(operations[0], document), value = (end: "A" | "B") => String((ops[0].strip as Row)[`len${end}`]);
+    return (["A", "B"] as const).map((end) => [stripNorm(cut, end, `${value(end)} мм`), stripTolerance(cut, end, `${value(end)} мм`)]);
+  };
+  it("the cut gets one number, «Проверить» holds it to the range of the crimp sheet, and no default tolerance is added", () => {
+    const D = data(WIRES, "НВИ 2.5-4", "КТ-20");
+    expect(sheet(D, form(D, { otp: true }))).toEqual([["5–6 мм", "6 мм"], ["3,0–3,5 мм", "3,5 мм"]]);
+  });
+  it("one number in the base says nothing of a tolerance: the default ±0,2 мм stays, as on main", () => {
+    const D = data(WIRES, "КТ-40", "КТ-20");
+    expect(sheet(D, form(D, { otp: true }))).toEqual([["2,8 ±0,2 мм", "2,8 ±0,2 мм"], ["3,0–3,5 мм", "3,5 мм"]]);
   });
 });
 

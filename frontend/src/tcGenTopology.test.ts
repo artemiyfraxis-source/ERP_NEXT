@@ -84,6 +84,14 @@ describe("physical topology", () => {
     expect(makeGen(D663, at("")).validate().error).toBe(`Конец ${W.mgtf}.0.A: укажите способ обжима и длину зачистки наконечника.`);
   });
 
+  it("a hand card chosen for the strip of a physical end keeps the base's range: a person works inside it", () => {
+    const key = `end.${W.mgtf}.0.A.strip`, data = { ...D663, templates: [...D663.templates, { id: "t-hand", title: "STRIP_CABLE | Разделка", category: "Разделка" }] };
+    const S: GenState = { ...withTopology({ version: 1, ends: [{ end: end(W.mgtf, 0, "A"), at: { kind: "lug", material: { art: "L-A", name: "Lug A" }, crimp: "lug", strip: "5–6" } }] }), measureMode: "cut" };
+    const by = (state: GenState) => { const gen = makeGen(data, state), spec = gen.getActiveOps().find((o) => o.opKey === key)!; return [spec.label, spec.strip!.lenA, gen.endStripByHand_(end(W.mgtf, 0, "A"))]; };
+    expect(by(S)).toEqual(["Зачистка под наконечник L-A — конец А, 6 мм", "6", false]);
+    expect(by({ ...S, selectedTemplates: { ...S.selectedTemplates, [key]: "t-hand" }, manualTemplates: [...S.manualTemplates, key] })).toEqual(["Зачистка под наконечник L-A — конец А, 5–6 мм", "5–6", true]);
+  });
+
   it("the cores on a physical end are stripped by STRIP_WIRE: the base's range is one number there too", () => {
     const base = harness663();
     const S: GenState = { ...base, endpoints: base.endpoints.filter((e) => e.id === "a1"), wires: [{ idx: 0, compId: "kit-8", qty: 1, cores: 2, length: 80 }], splices: [], tails: [], measureMode: "cut",

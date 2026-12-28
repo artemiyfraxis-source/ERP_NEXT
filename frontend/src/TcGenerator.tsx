@@ -78,6 +78,7 @@ import {
   syncCoverRow_,
   syncHsWithBraid_,
   cutterStrip_,
+  numberRange_,
   terFromFields,
   twistPitchForZ0_,
   twistZ0_,
@@ -2098,7 +2099,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
                   {row.others.map((lug) => <option key={lug.id || lugArt(lug)} value={lugArt(lug)}>{label(lug)}</option>)}</optgroup>}
               </select>
                 {!row.lug && <div className="tone-danger lug-problem">{row.problem}</div>}</td>
-              <td className="num">{row.lug ? (row.open ? <span className="tone-danger" title={`Длина зачистки не взята: ${row.open}.`}>не взята</span> : row.stripFromDb ? <>{row.strip} мм{row.strip === row.stripBase ? null
+              <td className="num">{row.lug ? (row.open ? <span className="tone-danger" title={`Длина зачистки не взята: ${row.open}.`}>не взята</span> : row.stripFromDb ? <>{row.byHand ? row.stripBase.replace(/\s*[-–—]\s*/, "–") : row.strip} мм{row.byHand || row.strip === row.stripBase ? null
                 : <small title={`В БД — ${row.stripBase} мм. Полуавтомат ставит одно число: большее.`}>из БД {row.stripBase.replace(/\s*[-–—]\s*/, "–")}</small>}</> : <span className="tone-warn" title="В БД нет длины зачистки — из поля «Зачистка, если нет в БД»">{row.strip} мм<small>нет в БД</small></span>) : "—"}</td>
               <td className="num">{row.lug ? `${row.lug.lPlus || "—"} / ${row.lug.lMinus || "—"}` : "—"}</td>
             </tr>;
@@ -2464,19 +2465,21 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             const rec = (D.lugRecords || []).find((r) => lugArt(r) === art), w = gen.activeWires_().find((x) => x.idx === row.idx);
             return { art, rec, ...(rec && w ? gen.lugStrip_(D.lugRecords || [], rec, w) : { row: rec ?? null, open: "" }) };
           };
+          // Полуавтомату — одно число; ручная карта — человеку: диапазон, как его пишет справочник.
+          const lugByHand = gen.endStripByHand_(end), lugLen = (lugByHand && numberRange_(own.strip.replace(/\s*\([^()]*\)\s*$/, ""))) || cutterStrip_(own.strip);
           const lugOpen = own.strip ? "" : lugOf(own.material).open;
           return <div className="form-grid" style={{ padding: "8px 0" }} role="group" aria-label={label}>
             <b className="wide">{label}</b>
             <TopologyMaterialSelect label={`Материал: ${label}`} value={own.material} options={lugMaterials} onChange={(material) => {
               const { art, rec, row: stripRow, open } = lugOf(material);
               // Длину не взять — поле пустое: число прежнего наконечника этому не достаётся, его вводят.
-              setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: open ? "" : cutterStrip_(stripRow?.strip) || own.strip, lPlus: rec?.lPlus ?? own.lPlus, lMinus: rec?.lMinus ?? own.lMinus });
+              setAttachment(end, { ...own, material, crimp: lugCrimpOf(rec?.type || art) || own.crimp, strip: open ? "" : (stripRow?.strip || "").trim() || own.strip, lPlus: rec?.lPlus ?? own.lPlus, lMinus: rec?.lMinus ?? own.lMinus });
             }} />
             {lugOpen && <small className="wide tone-danger" style={{ whiteSpace: "normal" }}>Длина зачистки не взята: {lugOpen}.</small>}
             <label className="gfield"><span>Обжим</span><select style={{ minHeight: 40 }} aria-label={`Обжим: ${label}`} value={own.crimp} onChange={(e) => setAttachment(end, { ...own, crimp: e.target.value as typeof own.crimp })}>
               <option value="ferrule">Обжим втулочного наконечника</option><option value="lug">Обжим наконечника</option><option value="tube">Обжим трубчатого наконечника</option>
             </select></label>
-            <label className="gfield"><span>Зачистка, мм</span><NumInput style={{ minHeight: 40 }} aria-label={`Зачистка: ${label}`} value={cutterStrip_(own.strip)} aria-invalid={!cutterStrip_(own.strip) || undefined} onChange={(e) => setAttachment(end, { ...own, strip: e.target.value })} /></label>
+            <label className="gfield"><span>Зачистка, мм</span><NumInput style={{ minHeight: 40 }} range={lugByHand} aria-label={`Зачистка: ${label}`} value={lugLen} aria-invalid={!lugLen || undefined} onChange={(e) => setAttachment(end, { ...own, strip: e.target.value })} /></label>
             {([["lPlus", "L+"], ["lMinus", "L−"]] as const).map(([key, name]) => <label className="gfield" key={key}><span>{name}, мм</span><input style={{ minHeight: 40 }} inputMode="decimal" aria-label={`${name}: ${label}`} value={own[key] ?? ""} onChange={(e) => setAttachment(end, { ...own, [key]: e.target.value })} /></label>)}
           </div>;
         }}

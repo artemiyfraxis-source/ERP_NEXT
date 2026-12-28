@@ -171,6 +171,23 @@ it("a lug whose base states a range: the field shows the larger number and the c
   expect(taken()).toBe("4");
 });
 
+it("a hand card chosen for the strip of a lug: its field takes the range of the base, and the card gets it", async () => {
+  const plain = vi.mocked(globalThis.fetch).getMockImplementation()!, key = "end.8.0.B.strip";
+  const cards = [["STRIP_WIRE", "Разделка"], ["STRIP_CABLE", "Разделка"]].map(([code, category]) => ({ id: code, code, side: "", name: category, title: `${code} | ${category}`, category, steps: 1, tooling: 1 }));
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => (String(input).includes("tab=ter")
+    ? json({ metadata: null, columns: [], records: [{ id: "a", tab: "lug", ter_kind: "lug", fields: { terArticle: "НВИ 2.5-4", terComponent: "НВИ", terStrip: "3,0 - 3,5", terLPlus: "0", terLMinus: "0" } }] })
+    : String(input).split("?")[0] === "/api/techcards/templates" ? json({ metadata: null, items: cards }) : plain(input, init)));
+  const { config } = await mount({ ...harness663(), selectedTemplates: { [key]: "STRIP_CABLE" }, manualTemplates: [key],
+    topology: { version: 1, ends: [{ end: { idx: 8, unit: 0, side: "B" }, at: { kind: "lug", material: { art: "НКИ", name: "Кольцевой" }, crimp: "lug", strip: "5–6", lPlus: "0", lMinus: "0" } }] } });
+  const label = "Наконечник № 9.1, конец В", editor = within(screen.getByRole("group", { name: label })), field = () => editor.getByLabelText(`Зачистка: ${label}`);
+  const taken = () => (config().ops as Array<{ opKey: string; strip?: { lenB: string } }>).find((op) => op.opKey === key)!.strip!.lenB;
+  expect([field().getAttribute("value"), taken()]).toEqual(["5–6", "5–6"]);
+  fireEvent.change(editor.getByLabelText(`Материал: ${label}: артикул`), { target: { value: "НВИ 2.5-4" } });
+  expect(field()).toHaveValue("3,0–3,5");
+  expect(field()).not.toBeInvalid();
+  expect(taken()).toBe("3,0 - 3,5");
+});
+
 it("a lug the base has in several rows for different sections: the end takes the row of its wire, or says why none", async () => {
   const lug = (id: string, terArticle: string, mm2From: string, mm2To: string, terStrip: string) => ({ id, tab: "lug", ter_kind: "lug", fields: { terArticle, terComponent: "НВИ", mm2From, mm2To, terStrip, terLPlus: "0", terLMinus: "0" } });
   const plain = vi.mocked(globalThis.fetch).getMockImplementation()!;

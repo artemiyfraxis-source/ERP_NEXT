@@ -8,7 +8,7 @@ import { toCheck } from "./test/pressBuild";
 import { formConfig } from "./genConfigRestore";
 import { genSnapshot } from "./genBuildState";
 import { generatorData, refsFromRecords } from "./tcGenBatch";
-import { opWithoutCardWarning } from "./tcGenCheck";
+import { acceptedEntries, collectChecks, openDocumentWarnings, opWithoutCardWarning, splitFormWarnings, wiringWarnings } from "./tcGenCheck";
 import { addEndpoint, complexByHand, GEN_RULES_LETTERS_, initState, makeGen, switchGenTab, toggleLengthMode, updateEndpoint, withEndNames_, type GenData, type GenState } from "./tcGenLogic";
 import { assignPinJoined } from "./tcGenSplices";
 import { rebuildRefs, runRebuild, timeFingerprint, type RebuildItem, type RebuildRefs, type RebuildResult } from "./tcGenRebuild";
@@ -265,6 +265,35 @@ describe("введённое время у конца «Б» (правила 7) 
     const result = replay(issued, kit());
     expect([result.error, result.dropped, prepOf(result.config)]).toEqual(["", [], "77"]);
     expect(await formSends(issued, kit())).toEqual(result.config);
+  });
+});
+
+describe("провод без контакта и двойной обжим с одним проводом (#1812)", () => {
+  /** «Межплатная», два провода одной строкой, контакт — у первого, на А1 — двойной обжим. */
+  const issuedWith = (pins: string) => {
+    const D = data();
+    let S: GenState = { ...switchGenTab(initState(D), "inter"), wires: [{ idx: 0, compId: "kit-0", length: 180, qty: 2 }], nextWireIdx: 1, mark: false, markRows: [] };
+    for (const ep of S.endpoints) S = updateEndpoint(D, S, ep.id, { connId: "kit-2", termId: "kit-1", termAuto: false, method: "crimp", pins: { 0: pins }, ...(ep.side === "A" && pins === "1" ? { double: true } : {}) });
+    const items = collectChecks({ wiring: wiringWarnings(makeGen(D, S).wiringGaps_()) }), accepted = Object.fromEntries(items.map((item) => [item.id, "опытный образец"]));
+    // Так карту выпускает форма: строки — в `formWarnings` и предупреждениях ЭТК, принятое — рядом.
+    const sent = splitFormWarnings({ ...formConfig(D, S)!, gen_state: genSnapshot(D.components, S, {}, {}) }, acceptedEntries(accepted, items));
+    const { formWarnings = [], ...recipe } = sent.config as Row & { formWarnings?: string[] };
+    return { issued: card(recipe), formWarnings, accepted: sent.accepted };
+  };
+
+  it("пересборка называет те же строки, что записала форма, — слово в слово: они остаются в карте, и принятие при них", () => {
+    const { issued, formWarnings, accepted } = issuedWith("1"), result = replay(issued, kit());
+    expect(formWarnings).toEqual(["Провод не подключён: № 1.2 МГТФ 0,12 — на схеме нет контакта ни на одном разъёме",
+      expect.stringMatching(/^Двойной обжим с одним проводом: А1 \(XHP-2\), контакт 1 — /)]);
+    expect([result.error, result.lost, result.warnings.filter((text) => formWarnings.includes(text))]).toEqual(["", [], formWarnings]);
+    expect(openDocumentWarnings({ warnings: result.warnings.filter((text) => formWarnings.includes(text)), accepted_warnings: accepted })).toEqual([]);
+    // В самой сборке их нет — она та же, что у формы.
+    expect(JSON.stringify(result.config)).not.toMatch(/не подключён|с одним проводом/);
+  });
+
+  it("разводка полная — пересборка ничего не добавляет", () => {
+    const { issued, formWarnings } = issuedWith("1, 2"), result = replay(issued, kit());
+    expect([formWarnings, result.error, result.warnings.filter((text) => /не подключ|с одним проводом/.test(text))]).toEqual([[], "", []]);
   });
 });
 

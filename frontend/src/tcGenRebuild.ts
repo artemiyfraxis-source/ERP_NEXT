@@ -16,7 +16,7 @@ import { FIT_BUILDS, formConfig, restorable, restoreCheck, restoreDistance, rule
 import { documentMinutes, parseRoute, routePayload, routeProblem, type RouteOp } from "./routeLogic";
 import { pinoutRecord, restorePinout } from "./pinoutCheck";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
-import { opWithoutCardWarning } from "./tcGenCheck";
+import { opWithoutCardWarning, wiringWarnings } from "./tcGenCheck";
 import {
   endLettersAB_, ensureSeparateLengths, initState, KIT_NOT_IN_OPERATIONS_KEY_, makeGen, opOrderFromConfig, restoreCoaxState, savedComplex, splMethodFromConfig, switchGenTab,
   withCoaxVswrFromConfig, withOtkFromConfig, type Comp, type Endpoint, type Gen, type GenData, type GenState, type OpSpec, type OpTimes,
@@ -180,7 +180,7 @@ export function replayCard(refs: ReturnType<typeof rebuildRefs>, item: RebuildIt
     [GEN_STATE_KEY]: genSnapshot(D.components, S, opened.terEdits, opened.coaxAdd), ...(route ? { route } : {}),
   };
   const bare = gen.getActiveOps().filter((spec) => !gen.opRow(spec).templateId).map((spec) => opWithoutCardWarning(spec.label || ""));
-  return { ...head, config, error: "", lost: [...opened.lost, ...lost], warnings: [...check.warnings, ...bare], outside };
+  return { ...head, config, error: "", lost: [...opened.lost, ...lost], warnings: [...check.warnings, ...wiringWarnings(gen.wiringGaps_()).map((row) => row.text), ...bare], outside };
 }
 
 export function runRebuild(input: RebuildInput): { items: RebuildResult[] } {

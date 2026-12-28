@@ -135,6 +135,19 @@ it("the range of the reference reaches the stripper as its larger number, and eq
   expect(JSON.stringify(makeGen(lengths("5–6", "7–8"), S).buildConfig())).not.toMatch(/5–6|7–8/);
 });
 
+it("a hand card chosen for the strip: a person works by the range of the reference — one operation with every length as the reference writes it; STRIP_WIRE — a number each", () => {
+  const S = lugs(harness(DL)), data: GenData = { ...lengths("5–6", "7–8"), templates: [...DL.templates, { id: "t-hand", title: "STRIP_CABLE | Разделка", category: "Разделка" }] };
+  const picked = (key: string, id: string): GenState => ({ ...S, selectedTemplates: { ...S.selectedTemplates, [key]: id }, manualTemplates: [...S.manualTemplates, key] });
+  const both = [["stripLugF", "Зачистка под наконечники НШВИ (6 мм) — 2 конц.", "6"], ["stripLugF2", "Зачистка под наконечники НШВИ (8 мм) — 2 конц.", "8"]];
+  const short = (form: GenState) => strips(form, data).map(([key, label, , len]) => [key, String(label).replace(/НШВИ [\d.-]+/, "НШВИ"), len]);
+  expect([short(S), short(picked("stripLugF", stripCard))]).toEqual([both, both]);
+  const hand = picked("stripLugF", "t-hand");
+  expect(strips(hand, data)).toEqual([["stripLugF", "Зачистка под наконечники НШВИ (5–6 / 7–8 мм) — 4 конц.", "", "5–6 / 7–8", 4]]);
+  expect([makeGen(data, hand).getActiveOps().find((o) => o.opKey === "stripLugF")!.lugArts, makeGen(data, hand).validate().error, makeGen(data, hand).tailLugPlan_().map((r) => [r.byHand, r.stripBase])[0]]).toEqual([undefined, "", [true, "5–6"]]);
+  // Ручная карта только у второй длины: диапазон — у неё.
+  expect(short(picked("stripLugF2", "t-hand"))).toEqual([both[0], ["stripLugF2", "Зачистка под наконечники НШВИ (7–8 мм) — 2 конц.", "7–8"]]);
+});
+
 it("each length is stripped on the sides that have it; three lengths — three operations by growing length", () => {
   const S0 = lugs(harness(DL)), more = [lug("nshv", { terComponent: "НШВИ", terArticle: "НШВИ 0.2-12", mm2From: "0,2", mm2To: "0,2", terStrip: "12" })];
   const S: GenState = { ...S0, tails: [...S0.tails!, end(R.y2, 0, "A")], tailLug: { ...S0.tailLug!, arts: { [R.r2t]: "НШВИ 0.25-8", [R.y2]: "НШВИ 0.25-8", [R.k2t]: "НШВИ 0.2-12" } } };

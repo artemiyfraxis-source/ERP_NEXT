@@ -1771,8 +1771,10 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
    *  остальные зачистки делает человек. */
   const stripsByMachine_ = (spec: Omit<OpSpec, "label">) => /^cutWire/.test(spec.type)
     || (templateCode_(templateIdFor({ ...spec, label: "" })) || spec.tmplHint || "") === STRIP_WIRE_CODE_;
+  /** Вкладки, чьи операции идут от концов формы; у остальных («Доработка», КОАКС) резка — не по ним, а концы остались от прежней вкладки. */
+  const endsTab_ = () => S.tab === "inter" || S.tab === "complex";
   /** Концы, чья длина идёт в общую разделку сборки (`config.strip`): первый обжимной конец стороны, «Без зачистки (ОТП)», с терминалом. */
-  const commonStripEps_ = () => (["A", "B"] as Side[]).flatMap((side) => {
+  const commonStripEps_ = () => (!endsTab_() ? [] : ["A", "B"] as Side[]).flatMap((side) => {
     const ep = firstCrimpEndpoint_(side);
     return ep?.otp && getCompById(ep.termId) ? [ep] : [];
   });
@@ -1785,7 +1787,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   function takes_() {
     if (stripTakes_) return stripTakes_;
     let ops: OpSpec[] = [];
-    try { ops = getActiveOps(); } catch { /* схема соединений с ошибками: операций ещё нет, о ней скажет «Проверка» */ }
+    try { if (endsTab_()) ops = getActiveOps(); } catch { /* схема соединений с ошибками: операций ещё нет, о ней скажет «Проверка» */ }
     stripTakes_ = ops.flatMap((spec) => (stripEps_.get(spec.opKey) || []).map((take) => ({ ...take, by: stripsByMachine_(spec) ? "machine" as const : "hand" as const })));
     // Общую разделку сборки берут лист и очередь любой резки без своей зачистки, чьи бы провода она ни резала; нет таких резок — её печатает только лист сростков.
     if (ops.some((spec) => spec.type === "cutWire" || spec.type === "splice")) for (const ep of commonStripEps_()) {
@@ -2758,9 +2760,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   const lugComp_ = (lug: LugRec) => comps().find((c) => !!lugByArt([lug], c.art || c.name || "")) || null;
   /** Наконечники хвостов по проводам: провод, его концы-хвосты, сечение, наконечник (выбранный или по сечению), длина
    *  зачистки (из записи наконечника, иначе «Зачистка хвоста») и припуски. `problem` — почему наконечника нет. `strip` — число полуавтомату (cutterStrip_),
-   *  `stripBase` — как длину пишет база, `stripRow` — чья она (lugStrip_); `open` — почему её не взять: сборки нет, пока не поправят строки. */
+   *  `stripBase` — как длину пишет база (`byHand` — её и печатает операция: выбрана ручная карта), `stripRow` — чья она (lugStrip_); `open` — почему её не взять: сборки нет, пока не поправят строки. */
   function tailLugPlan_(): Array<{ idx: number; comp: Comp | null; ends: WireEnd[]; section: string; lug: LugRec | null; auto: boolean;
-    options: LugRec[]; others: LugRec[]; strip: string; stripBase: string; stripRow: LugRec | null; stripFromDb: boolean; open: string; problem: string }> {
+    options: LugRec[]; others: LugRec[]; strip: string; stripBase: string; byHand: boolean; stripRow: LugRec | null; stripFromDb: boolean; open: string; problem: string }> {
     if (!tailLugOn_()) return [];
     const type = tailLugType_();
     const byWire = new Map<number, WireEnd[]>();
@@ -2777,7 +2779,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const others = lugRecs_().filter((r) => !!lugCrimpOf(r.type) && !options.includes(r));
       const { row: stripRow, open } = lugStrip_(lugRecs_(), lug, w), stripBase = (stripRow?.strip || "").trim(), own = cutterStrip_(stripBase);
       const problem = lug ? "" : art ? `нет в справочнике: ${art}` : !section ? "сечение провода не определено" : "нет наконечника под сечение";
-      return { idx: w.idx, comp, ends: byWire.get(w.idx)!, section, lug, auto: !art, options, others, strip: open ? "" : own || tailStripMm(S), stripBase, stripRow,
+      return { idx: w.idx, comp, ends: byWire.get(w.idx)!, section, lug, auto: !art, options, others, strip: open ? "" : own || tailStripMm(S), stripBase, byHand: !!lug && !stripsByMachine_(lugStripCard_(lugCrimpOf(lug.type) || "lug")), stripRow,
         stripFromDb: !!own, open, problem };
     });
   }
@@ -2797,10 +2799,16 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   const lugStrips_ = new Map<string, readonly string[]>();
   /** Порядок операций, в котором наконечник обжимали бы до зачистки на его длину, — генератор его не примет. */
   const lugTooEarly_ = (order: readonly string[]) => [...lugStrips_].some(([crimp, strips]) => order.includes(crimp) && strips.some((key) => order.indexOf(key) > order.indexOf(crimp)));
+  /** Зачистка под наконечники вида `kind`: первая (`stripLugF`) или, когда длин несколько, следующая (`stripLugF2`) — карту она берёт у первой, пока своей нет. */
+  const lugStripCard_ = (kind: LugCrimp, i = 0) => {
+    const key = `stripLug${{ ferrule: "F", lug: "L", tube: "T" }[kind]}`;
+    return { type: "stripCable", opKey: i ? `${key}${i + 1}` : key, tmplHint: STRIP_WIRE_CODE_, cat: "Разделка", ...(i ? { tmplFrom: key } : {}) };
+  };
   /** Операции наконечников хвостов (владелец 29.10): по виду — втулочные (НШВ, НШВИ), кабельные (НКИ, НВИ, РПИ…), трубчатые —
    *  своя зачистка (отдельно от резки, длина из справочника) и своя опрессовка на каждый артикул (свои нормы и аппликатор).
    *  У полуавтомата зачистки одна настройка длины: наконечникам с разной длиной — своя операция на каждую, от меньшей к большей. Ключ первой — прежний общий
-   *  (`stripLugF`), дальше `stripLugF2`, `stripLugF3`: карту и введённое время они берут у первой, пока своих нет. */
+   *  (`stripLugF`), дальше `stripLugF2`, `stripLugF3`: карту и введённое время они берут у первой, пока своих нет.
+   *  Выбрана ручная карта — концы зачищает человек: операция одна и печатает длины, как их пишет справочник («5–6 / 7–8»). */
   function tailLugOps_(): OpSpec[] {
     const rows = tailLugPlan_().filter((r) => r.lug);
     const kindOf = (r: (typeof rows)[number]) => lugCrimpOf(r.lug!.type) || "lug";
@@ -2811,21 +2819,23 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const mm = (v: string) => v.replace(".", ",");
     kinds.forEach((kind) => {
       const own = rows.filter((r) => kindOf(r) === kind);
-      const key = "stripLug" + tag[kind], uniq = (list: string[], by: string) => [...new Set(list)].join(by);
+      const uniq = (list: string[], by: string) => [...new Set(list)].join(by);
       const count = (list: typeof own) => list.reduce((sum, r) => sum + r.ends.length, 0), has = (list: typeof own, side: Side) => list.some((r) => r.ends.some((e) => e.side === side));
       const title = (what: string, mms: string, n: number) => `Зачистка под наконечники ${what} (${mms} мм) — ${n} конц.`;
       const was = { label: title(uniq(own.map((r) => r.lug!.type), ", "), uniq(own.map((r) => mm(r.stripBase || r.strip)), " / "), count(own)), tutCount: count(own) };
-      const size = (r: (typeof rows)[number]) => Number(r.strip.replace(",", ".")), sizes = [...new Set(own.map(size))].sort((x, y) => x - y);
-      const stripKey = (i: number) => (i ? `${key}${i + 1}` : key), artOf = (r: (typeof rows)[number]) => lugArt(r.lug!);
+      const byHand = !stripsByMachine_(lugStripCard_(kind)), asBase = (list: typeof own) => uniq(list.map((r) => mm(r.open ? "" : r.stripBase || r.strip)), " / ");
+      const size = (r: (typeof rows)[number]) => (byHand ? 0 : Number(r.strip.replace(",", "."))), sizes = [...new Set(own.map(size))].sort((x, y) => x - y);
+      const stripKey = (i: number) => lugStripCard_(kind, i).opKey, artOf = (r: (typeof rows)[number]) => lugArt(r.lug!);
       // Один наконечник на разных длинах — строки справочника на разные сечения: по артикулу концы не различить, говорит сечение.
       const named = (r: (typeof rows)[number]) => (r.stripRow && own.some((x) => artOf(x) === artOf(r) && size(x) !== size(r)) ? `${artOf(r)} (${rowSizes(r.stripRow)})` : artOf(r));
       sizes.forEach((length, i) => {
-        const mine = own.filter((r) => Object.is(size(r), length)), n = count(mine), len = mm(mine[0].strip), a = has(mine, "A"), b = has(mine, "B");
+        const mine = own.filter((r) => Object.is(size(r), length)), n = count(mine), a = has(mine, "A"), b = has(mine, "B"), card = lugStripCard_(kind, i), hand = !stripsByMachine_(card);
+        const len = hand ? asBase(mine) : mm(mine[0].strip), at = (side: Side) => (hand ? asBase(mine.filter((r) => r.ends.some((e) => e.side === side))) : len);
         // Операций одного вида несколько — у каждой артикулы её наконечников: какие концы на какую длину, одним числом не сказать.
         const arts = sizes.length > 1 ? [...new Set(mine.map(named))] : [];
         const label = title(arts.length ? arts.join(", ") : uniq(mine.map((r) => r.lug!.type), ", "), len || "?", n);
-        ops.push({ type: "stripCable", opKey: stripKey(i), tmplHint: STRIP_WIRE_CODE_, cat: "Разделка", tutCount: n, label,
-          strip: { a, lenA: a ? len : "", b, lenB: b ? len : "" }, ...(arts.length ? { lugArts: arts } : {}), ...(i ? { tmplFrom: key } : {}), ...(!i && was.label !== label ? { was } : {}) });
+        ops.push({ ...card, tutCount: n, label,
+          strip: { a, lenA: a ? at("A") : "", b, lenB: b ? at("B") : "" }, ...(arts.length ? { lugArts: arts } : {}), ...(!i && was.label !== label ? { was } : {}) });
       });
       const lugs: LugRec[] = [];
       own.forEach((r) => { if (!lugs.includes(r.lug!)) lugs.push(r.lug!); });
@@ -3928,6 +3938,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Adds physical stages after the legacy graph has finished rebuilding its tube operations.
    * Legacy operations retain their relative order. User ordering is a preference constrained by dependencies.
    * The opt-in route uses one block per operation so a preload cannot hide behind a closed connector block. */
+  const endStripCard_ = (end: WireEnd) => ({ type: "stripCable", opKey: `end.${wireEndKey(end)}.strip`, tmplHint: STRIP_WIRE_CODE_, cat: "Разделка" });
+  /** Зачистку под наконечник этого конца делает человек (выбрана ручная карта): поле и лист — как длину пишет справочник, хоть диапазоном. */
+  const endStripByHand_ = (end: WireEnd) => !stripsByMachine_(endStripCard_(end));
   function topologyOps_(base: OpSpec[]): OpSpec[] {
     // Cable preparation is keyed by physical side, not by the side of its connector card.
     const kept = base.filter((o) => !/^(stripCable|stripCores|shield|idle)[AB]\d+$/.test(o.opKey));
@@ -3938,10 +3951,9 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const lugOps: OpSpec[] = [];
     for (const { end, at } of S.topology?.ends || []) {
       if (at.kind !== "lug") continue;
-      const key = `end.${wireEndKey(end)}`, mat = topologyMaterial_(at.material), len = cutterStrip_(at.strip);
+      const key = `end.${wireEndKey(end)}`, mat = topologyMaterial_(at.material), card = endStripCard_(end), len = stripsByMachine_(card) ? cutterStrip_(at.strip) : at.strip;
       const label = (mm: string) => `Зачистка под наконечник ${mat.art} — конец ${endRu_(end.side)}, ${mm} мм`;
-      const strip: OpSpec = { type: "stripCable", opKey: `${key}.strip`, tmplHint: STRIP_WIRE_CODE_, cat: "Разделка",
-        label: label(len), physicalEnds: [end],
+      const strip: OpSpec = { ...card, label: label(len), physicalEnds: [end],
         wireIdxs: [end.idx], wireUnits: { [end.idx]: 1 },
         tutCount: 1, strip: { a: end.side === "A", b: end.side === "B", lenA: end.side === "A" ? len : "", lenB: end.side === "B" ? len : "" }, dependsOn: cuts(end),
         ...(len === at.strip ? {} : { was: { label: label(at.strip) } }) };
@@ -6757,11 +6769,11 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     const stripSides = { a: !!(termA && otpA), b: !!(termB && otpB) || tinOn };
     const tinStripLen = (S.tin.stripLen || "").trim();
     const dashless = (v: string) => (v === "—" ? "" : v);
-    // Общая разделка. Есть в сборке резка без своей зачистки — станок ставят по ней: строки базы длину не называют — сборка остановлена (openStrip_). Нет такой
-    // резки — разделку печатает один лист сростков, и там первая строка базы, как раньше: с пустой он взял бы длину другого конца.
+    // Общая разделка. Есть в сборке резка без своей зачистки — станок ставят по ней: одно число; строки базы его не называют — сборка остановлена (openStrip_). Нет
+    // такой резки — разделку печатает один лист сростков, его читает человек: длина первой строки базы, как она записана.
     const common = (ep: Endpoint) => {
-      const { wires, cut } = commonWires_(ep, specs), len = dashless(epStripFor_(ep, true, wires));
-      return len || (cut || stripRowsAt_(ep, wires).length < 2 ? "" : cutterStrip_(findTerRecord_(getCompById(ep.termId)?.art)?.strip));
+      const { wires, cut } = commonWires_(ep, specs);
+      return cut && endsTab_() ? dashless(epStripFor_(ep, true, wires)) : (ep.stripLen || "").trim() || (findTerRecord_(getCompById(ep.termId)?.art)?.strip || "").trim();
     };
     const strip = {
       a: stripSides.a, b: stripSides.b,
@@ -6940,8 +6952,10 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       if (error) return { field: label, error: `Поле «${fieldText_(label)}»: ${error}.`, ...(key ? { fieldKey: key } : {}) };
     }
     for (const ep of S.endpoints) {
-      const open = openStrip_(ep), field = `Зачистка ${endKey_(ep)}`;
-      if (open) return { field, error: `Поле «${fieldText_(field)}»: ${open}. Введите длину в это поле — или поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу.` };
+      const open = openStrip_(ep), field = `Зачистка ${endKey_(ep)}`, base = "поправьте сечения строк в базе, лишнюю уберите в архив и обновите страницу";
+      // Число поля — на весь разъём: проводам разного сечения оно досталось бы одно на всех, поэтому советовать его без оговорки нельзя.
+      if (open) return { field, error: `Поле «${fieldText_(field)}»: ${open}. ${wiresAt_(ep).length < 2 ? `Введите длину в это поле — или ${base}.`
+        : `Длина из этого поля пойдёт всем проводам разъёма: вводите её, только если она подходит каждому. Иначе ${openTake_(ep)?.apart ? "соберите карту на вкладке «Ручная сборка»" : base}.`}` };
     }
     // Длину наконечника свободного конца даёт справочник, своего поля у неё нет: поправить её можно только там (или взять другой наконечник).
     const row = tailLugPlan_().find((r) => r.open || (r.stripFromDb && numberInputProblem_(r.strip)));
@@ -6960,10 +6974,15 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
   /** Длина зачистки, которую конец отдаёт сборке, а база её не называет: строки терминала на разные сечения дают этим проводам разную. "" — длина есть (своя или из базы)
    *  либо её никто не берёт. */
   function openStrip_(ep: Endpoint): string {
-    if (ep.method !== "crimp" || (ep.stripLen || "").trim()) return "";
+    const take = openTake_(ep), art = getCompById(ep.termId)?.art || "";
+    return take ? rowsApart_(art, terRowsOf_(art), take.wires, () => take.apart, take.common ? "общая разделка сборки одна — она на листе каждой резки без своей зачистки" : undefined) : "";
+  }
+  /** Кто берёт у конца длину, которой база не называет; `apart` — каждому проводу в отдельности она известна, но у них она разная. */
+  function openTake_(ep: Endpoint): { wires: readonly WireEntry[]; common?: boolean; apart: boolean } | null {
+    if (ep.method !== "crimp" || (ep.stripLen || "").trim()) return null;
     const open = (take: { by: string; wires: readonly WireEntry[] }) => baseStrip_(ep, take.by !== "hand", take.wires) === null;
-    const take = takes_().find((item) => item.ep.id === ep.id && item.by !== "shown" && open(item)), art = getCompById(ep.termId)?.art || "";
-    return take ? rowsApart_(art, terRowsOf_(art), take.wires, (w) => !open({ ...take, wires: [w] }), take.common ? "общая разделка сборки одна — она на листе каждой резки без своей зачистки" : undefined) : "";
+    const take = takes_().find((item) => item.ep.id === ep.id && item.by !== "shown" && open(item));
+    return take ? { wires: take.wires, common: take.common, apart: take.wires.length > 1 && take.wires.every((w) => !open({ ...take, wires: [w] })) } : null;
   }
   /** Обжимные контакты и провода состава, которых нет ни в одной операции сборки: «SXH-001T-P0.6 × 8 — контакт»,
    *  «НВ4 0,5 × 1,2 — провод» (обход 08.12: ЭТК 713К.4 выдавалась без опрессовки, а на «Сложной сборке» без выбранного кабеля —
@@ -7160,7 +7179,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_, sharedContacts_, wiringGaps_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
-    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, stripTaker_, findTerRecord_, terRowsOf_, terStrips_, openStrip_, lugStrip_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
+    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, stripTaker_, findTerRecord_, terRowsOf_, terStrips_, openStrip_, lugStrip_, endStripByHand_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
