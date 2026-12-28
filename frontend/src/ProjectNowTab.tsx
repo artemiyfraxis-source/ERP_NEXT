@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { failureText, kitsetsApi, shippingApi, type KitsetCard } from "./api";
 import { formatDay, formatNumber, toNumber } from "./format";
 import { buildBoard, type BoardCard } from "./intakeBoard";
-import { FOCUS_OF } from "./IntakeCardWindow";
+import { FOCUS_OF } from "./intakeFocus";
 import { intakeApi, type DispatchShipment, type IntakeRow } from "./productionIntakeApi";
 import { normalizeProjectNumber } from "./projectNumber";
 import type { ProjectNow } from "./projectsApi";

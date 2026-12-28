@@ -1,3 +1,4 @@
+import { ownSite } from "./ownSite";
 import { useEffect, useState } from "react";
 import { ProductionMachinePicker, type MachineSelection } from "./ProductionMachinePicker";
 import { StageAssignWindow } from "./StageAssignWindow";
@@ -16,14 +17,6 @@ import { ReworkList, ShortCloseWindow } from "./TaskShortfall";
 import { taskShortfall, type ShortTask } from "./productionShortApi";
 import { cancelConsequences, staleWarning, type DatedVariant } from "./taskCardApi";
 import { ConfirmWindow } from "./TaskCardWindows";
-
-// Мастер площадки ставит только своих (назначенных раньше оставляем, чтобы были видны); без площадки — всех.
-export function ownSite(operators: ProductionOperator[], site: string, task: ProductionTask | null) {
-  if (!site) return operators;
-  const assigned = new Set(task?.operations.flatMap((operation) => operation.operator_ids) ?? []);
-  return operators.filter((operator) => operator.site === site || assigned.has(operator.id));
-}
-
 
 function factText(task: ProductionTask, operation: ProductionOperation) {
   const fact = operation.fact;
@@ -217,3 +210,5 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
     </div>
   </div>;
 }
+
+export { ownSite };

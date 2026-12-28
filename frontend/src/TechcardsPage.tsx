@@ -1,11 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import { DataTable, type DataCellEdit, type DataCellOption, type DataColumn } from "./DataTable";
 import { formatDay, formatDayMonth } from "./format";
-import { EtkSheet, GeneratorPane, useCardSetupUnits } from "./ProjectEtk";
-import { EtkWindowHead } from "./EtkSheetShell";
-import { usePendingGeneratorDraft } from "./useGeneratorDraft";
 import { formatServerMoment } from "./serverTime";
-import { OperationCard } from "./OperationCard";
 import { NewOperationDialog, type NewOperationResult } from "./NewOperationDialog";
 import { OperationArchiveDialog } from "./OperationArchiveDialog";
 import { WindowHead } from "./WindowHead";
@@ -25,13 +21,18 @@ import {
   type TechOperationRecord,
 } from "./api";
 import { PageWindow } from "./PageWindow";
+import { LazyPart, lazyPart } from "./lazySection";
 import { hasUnsaved } from "./EditSection";
 import { deadlineText, NOT_BUILT, statusOf, techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
 import "./techcards.css";
-import { TcTemplateSheets } from "./TcTemplateSheets";
 import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
 import { baseLabel, groupModels, operationField } from "./equipmentModel";
 import { CYCLE_COLUMNS, changedFields, cycleTimes, OP_TYPES, opFieldKey, timeByLength, withCycleTimes } from "./opFields";
+
+// Окно ЭТК (лист и генератор), карточка операции и листы операций — по щелчку: список их не ждёт.
+const TechcardWindow = lazyPart(() => import("./TechcardWindow"), (module) => module.TechcardWindow);
+const OperationCard = lazyPart(() => import("./OperationCard"), (module) => module.OperationCard);
+const TcTemplateSheets = lazyPart(() => import("./TcTemplateSheets"), (module) => module.TcTemplateSheets);
 
 /** Раздел строки операций: «Раздел» её шаблона, без него — по префиксу кода. */
 const entryCategory = (entry: { code: string; template?: { category?: string } }) => recordCategory(entry.code, entry.template?.category ?? "");
@@ -249,7 +250,7 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
 }
 
 /** «Карточка проекта»: в карточку проекта, откуда открывают ЭТК. */
-function backToProject(project: string) {
+export function backToProject(project: string) {
   const url = new URL(window.location.href);
   url.searchParams.set("section", "projects");
   url.searchParams.delete("card");
@@ -291,7 +292,7 @@ const reportsDirty = (target: EventTarget | null) => target instanceof Element &
     - `dirty()` — что сообщили формы окна сами (источник правды для них); ввод в окне (`input` / `change`) с открытия или
       с последнего сохранения — только в формах, которые не сообщают; открытая строка «Сохранить» (`.tc-bar`) или блок
       с несохранённым — и ×, Esc, «Карточка проекта» сначала спрашивают окном ERP. */
-function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean = () => false, { barIsDirty = true }: {
+export function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean = () => false, { barIsDirty = true }: {
   /** Открытая строка «Сохранить» (`.tc-bar`) считается несохранённым; карточка операции сообщает о правке сама — false. */
   barIsDirty?: boolean } = {}) {
   const touched = useRef(false);
@@ -320,88 +321,7 @@ function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean
   return { guard, dialog, fieldProps, saved: () => { touched.current = false; } };
 }
 
-type Opened = { id: string; card: ProjectTechcard | null; error: string };
-
-/** ЭТК изделия окном поверх списка (владелец: записи открываются окнами; аудит 09.12 «одно окно ЭТК по клику на
-    строку»): список остаётся на месте и с той же прокруткой, у окна своя прокрутка, адрес помнит `?card=`. */
-function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }: {
-  row: TechcardRow | undefined; opened: Opened; principal: Principal; canGenerate: boolean;
-  onChange: (card: ProjectTechcard) => void; close: () => void;
-}) {
-  const box = useRef<HTMLDivElement>(null);
-  // Лист ЭТК сообщает о несохранённом сам (onDirtyChange); правка операции открыта на его месте — шапка окна и
-  // генератор скрыты, × и Esc у правки свои (назад к листу).
-  const etkDirty = useRef(false);
-  const genDirty = useRef(false);
-  const [editing, setEditing] = useState(false);
-  const { guard, dialog: ask, fieldProps, saved } = useWindowGuard(box, () => etkDirty.current || genDirty.current);
-  const guardedClose = () => guard(close);
-  // Сохранение в окне вернуло карточку — набранное записано, флаг ввода сбрасывается.
-  const changed = (updated: ProjectTechcard) => { saved(); onChange(updated); };
-  const card = opened.card;
-  const issued = card?.status === "Выдана";
-  // Тело окна — лист ЭТК или генератор (RD9: генератор живёт в теле окна, не под листом). Не собранная ЭТК открывается
-  // генератором, собранная (черновик или выданная) — листом. Генератор, раз открытый, остаётся в памяти.
-  const [view, setView] = useState<"sheet" | "generator">("sheet");
-  const [genOpened, setGenOpened] = useState(false);
-  const [seenId, setSeenId] = useState("");
-  if (card && card.id !== seenId) {
-    setSeenId(card.id);
-    // Нечего показать листом (ЭТК ещё не собрана) — сразу генератор; собранный черновик и выданная — листом.
-    const toGenerator = canGenerate && card.status !== "Выдана" && !card.document;
-    setView(toGenerator ? "generator" : "sheet");
-    setGenOpened(toGenerator);
-  }
-  const openGenerator = () => { setView("generator"); setGenOpened(true); box.current?.closest(".page-window")?.scrollTo?.({ top: 0 }); };
-  const pending = usePendingGeneratorDraft({ user: canGenerate ? principal.user.id : undefined, project: card?.project ?? "", index: card?.item_index ?? "", document: card?.document });
-  const [notice, setNotice] = useState("");
-  const setupUnits = useCardSetupUnits(card?.id ?? "");
-  const head = card ?? row;
-  const label = head ? `ЭТК ${head.project} · ${head.item_index}` : "ЭТК";
-  const genTab = issued ? "Пересборка" : "Генератор";
-  // Окно ЭТК и генератор — окно-таблица (провода, разъёмы, операции): по ширине таблицы, до 96 % экрана (PRINCIPLES «Ширина»).
-  return <PageWindow label={label} size="table" close={guardedClose}>
-    <div ref={box} className="panel tc-window" {...fieldProps}>
-      {!editing && (card
-        ? <EtkWindowHead card={card} close={guardedClose}>
-          <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => guard(() => backToProject(card.project))}>Карточка проекта {card.project}</button>
-        </EtkWindowHead>
-        : <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
-          {head && <StatusChip status={head.status} />}
-          {head && <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => guard(() => backToProject(head.project))}>Карточка проекта {head.project}</button>}
-        </WindowHead>)}
-      {opened.error && <div className="error-banner" role="alert">{opened.error}</div>}
-      {!card && !opened.error && <p className="empty">Загрузка…</p>}
-      {notice && !editing && <div className="success-banner" role="status">{notice}</div>}
-      {/* Лист выданной ЭТК — без второй полосы вкладок: «Пересобрать» стоит в нижней полосе листа; полоса остаётся у черновика и в генераторе (назад к листу). */}
-      {card && canGenerate && !editing && (view === "generator" || !issued || pending) && <div className="tc-window-views">
-        {(view === "generator" || !issued) && <div className="seg-tabs sub" role="tablist" aria-label="ЭТК или генератор">
-          <button type="button" role="tab" aria-selected={view === "sheet"} className={view === "sheet" ? "on" : ""} onClick={() => setView("sheet")}>
-            {issued ? `Лист ЭТК · ревизия ${card.revision}` : "Лист ЭТК"}</button>
-          <button type="button" role="tab" aria-selected={view === "generator"} className={view === "generator" ? "on" : ""} onClick={openGenerator}>{genTab}</button>
-        </div>}
-        {issued && pending && view === "sheet" && <span className="tc-window-pending" role="status">
-          Черновик пересборки от {formatServerMoment(pending)}, не выпущен · <button type="button" className="link-button" onClick={openGenerator}>Открыть</button></span>}
-      </div>}
-      {card && <article className="project-etk tc-etk">
-        <div className="etk-part" hidden={view !== "sheet" && canGenerate}>
-          <EtkSheet card={card} principal={principal} compactHead title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued && canGenerate ? openGenerator : undefined}
-            onDirtyChange={(dirty) => { etkDirty.current = dirty; }}
-            onEditingChange={(value) => { setEditing(value); if (value) box.current?.closest(".page-window")?.scrollTo?.({ top: 0 }); }} />
-        </div>
-        {canGenerate && genOpened && <div className="etk-part" hidden={editing || view !== "generator"}>
-          <GeneratorPane key={card.id} card={card} principal={principal} onChange={changed} onDirtyChange={(dirty) => { genDirty.current = dirty; }} onDone={(updated, message) => {
-            // Выпущенная ЭТК открывается листом; итог — строкой наверху окна. Черновик остаётся в генераторе.
-            if (updated.status === "Выдана") setView("sheet");
-            setNotice(message);
-            box.current?.closest(".page-window")?.scrollTo({ top: 0 });
-          }} />
-        </div>}
-      </article>}
-    </div>
-    {ask}
-  </PageWindow>;
-}
+export type Opened = { id: string; card: ProjectTechcard | null; error: string };
 
 /** Карточка операции окном поверх таблицы (таблица с поиском остаётся под ним, `?op=` помнит код). Несохранённое
     карточка сообщает сама (`dirty`: правка шаблона или параметров) — открытая без правки закрывается без вопроса. */
@@ -753,8 +673,12 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
         {!(removePreview && removePreview.holds.length > 0) && <button type="button" className="primary danger" disabled={removeBusy || removePreview === null} onClick={() => void removeCard()}>Удалить карточку ТК</button>}
       </div>
     </div></PageWindow>}
-    {openId && <TechcardWindow key={openId} row={openRow} opened={opened.id === openId ? opened : { id: openId, card: null, error: "" }} principal={principal}
-      canGenerate={canGenerate} onChange={replaceCard} close={closeCard} />}
+    {openId && <LazyPart key={openId} frame={(content) => <PageWindow label={openRow ? `ЭТК ${openRow.project} · ${openRow.item_index}` : "ЭТК"} size="table" close={closeCard}>
+      <div className="panel tc-window"><WindowHead close={closeCard} title={openRow ? `${openRow.project} · ${openRow.item_index}` : "Техкарта"} sub={openRow?.product_name} />{content}</div>
+    </PageWindow>}>
+      <TechcardWindow row={openRow} opened={opened.id === openId ? opened : { id: openId, card: null, error: "" }} principal={principal}
+        canGenerate={canGenerate} onChange={replaceCard} close={closeCard} />
+    </LazyPart>}
     </> : <>
     {!embedded && <header className="page-head"><h1>Шаблоны техкарт</h1></header>}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -762,9 +686,9 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
     </>}
     {showLibrary && <>
     {!embedded && <header className="page-head library-head"><h2>Библиотека операций</h2><span className="page-count">{records.length}</span></header>}
-    {sheetsOpen ? <TcTemplateSheets canEdit={canEditTemplates} onBack={() => { setSheetsOpen(false); setNotice(""); }} onChanged={() => {
+    {sheetsOpen ? <LazyPart><TcTemplateSheets canEdit={canEditTemplates} onBack={() => { setSheetsOpen(false); setNotice(""); }} onChanged={() => {
       void readLibrary().then((library) => setTemplates(library.items)).catch(() => undefined);
-    }} /> : <>
+    }} /></LazyPart> : <>
     {loadError && <div className="error-banner tc-retry" role="alert"><span>{loadError}</span>
       <button type="button" className="secondary small" onClick={() => { if (libraryError) void loadLibrary(); if (opsError) void loadOps(); }}>Повторить</button></div>}
     <OperationsTable entries={loadError ? [] : operationEntries} loading={!libraryReady || !opsReady} loadError={Boolean(loadError)} showArchive={showArchive}
@@ -774,17 +698,17 @@ export function TechcardsPage({ principal, view, embedded = false, onCount }: { 
       toolbar={<>{canCreateOp && <button type="button" className="primary small" onClick={() => setNewOpOpen(true)}>Новая операция</button>}<button type="button" className="secondary small" title="Каталог листов БД.ТК, из которого собирает генератор" onClick={() => { setNotice(""); setError(""); setSheetsOpen(true); }}>Шаблоны-листы</button>
         {canEditOps && <label className="oa-switch"><input type="checkbox" checked={showArchive} onChange={(event) => toggleArchive(event.target.checked)} />Показать архив</label>}
         {canEditOps && opRows.length > 0 && <AddColumnButton tab="op" onAdded={async (name) => { await loadOps().catch(() => undefined); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}</>} onOpen={(entry) => openOperation(entry, canEditTemplates && !entryArchived(entry))} />
-    {selectedOp ? <OperationWindow code={opCode(selectedOp.fields)} close={closeOperation} dirty={() => opDirty.current}><OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
+    {selectedOp ? <OperationWindow code={opCode(selectedOp.fields)} close={closeOperation} dirty={() => opDirty.current}><LazyPart key={selectedOpCode}><OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
       canEditTemplate={false} canEditOp={canEditOps} initialEdit={freshCode === selectedOpCode} onBack={closeOperation} onSaveTemplate={async () => undefined} onOpSaved={replaceOp}
       onSaved={cardSaved} equipment={equipment} onDirtyChange={(dirty) => { opDirty.current = dirty; }}
       archive={{ archived: Boolean(selectedOp.archived), reason: selectedOp.archive_reason ?? "", by: selectedOp.archive_by, at: selectedOp.archive_at, canEdit: canArchive,
         onOpen: () => setArchiveFor({ code: opCode(selectedOp.fields), name: selectedOp.fields.opName || selectedOp.fields["Название"] || "", archived: Boolean(selectedOp.archived) }) }}
-    /></OperationWindow> : templateDetail && selectedTemplateId ? <OperationWindow code={templateDetail.code} close={closeOperation} dirty={() => opDirty.current}><OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
+    /></LazyPart></OperationWindow> : templateDetail && selectedTemplateId ? <OperationWindow code={templateDetail.code} close={closeOperation} dirty={() => opDirty.current}><LazyPart key={templateDetail.code}><OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
       canEditTemplate={canEditTemplates} canEditOp={canEditOps} initialEdit={editOnOpen || freshCode === templateDetail.code} onBack={closeOperation} onSaveTemplate={saveTemplate} onOpSaved={replaceOp}
       onSaved={cardSaved} equipment={equipment} onDirtyChange={(dirty) => { opDirty.current = dirty; }}
       archive={{ archived: Boolean(templateDetail.archived), reason: templateDetail.archive_reason ?? "", by: templateDetail.archive_by, at: templateDetail.archive_at, canEdit: canArchive,
         onOpen: () => setArchiveFor({ code: templateDetail.code, name: templateDetail.name, archived: Boolean(templateDetail.archived) }) }}
-    /></OperationWindow> : null}
+    /></LazyPart></OperationWindow> : null}
     {archiveFor && <OperationArchiveDialog {...archiveFor} onClose={() => setArchiveFor(null)} onDone={(result) => void archiveDone(result)} />}
     </>}
     {opRemoval.dialog}

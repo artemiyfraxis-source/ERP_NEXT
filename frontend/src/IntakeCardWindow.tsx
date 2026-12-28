@@ -1,3 +1,4 @@
+import { FOCUS_OF, type FocusField } from "./intakeFocus";
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { shippingApi, type ShipmentLine } from "./api";
 import { ActState, OtkFactsText } from "./IntakeOtk";
@@ -39,9 +40,6 @@ import { useConfirm } from "./useConfirm";
 
 const dash = <span className="muted">—</span>;
 const UPD_WORDS = ["тип УПД", "№ УПД", "файл УПД", "разрешение на отгрузку без УПД"];
-/** Что в окне открыть сразу: подпись поля, у которого стоит карандаш, или «file» — выбор файла УПД. */
-export type FocusField = string;
-export const FOCUS_OF: Partial<Record<ActionId, FocusField>> = { "enter-upd": "УПД", "enter-upd-number": "№ УПД", "enter-upd-file": "file", "enter-track": "Трек" };
 /** Куда ведёт главная кнопка карточки в окне: «Заполнить данные…» — на первое пустое поле. */
 export function focusOf(action: CardAction, shipment: DispatchShipment | undefined): FocusField | null {
   return FOCUS_OF[action.id] ?? (action.id === "fill" && shipment ? firstGapField(shipment) : null);
@@ -533,3 +531,5 @@ export function IntakeCardWindow({ card, rights: given, focus, busy, docLink, sh
     {foot}
   </section></div></PageWindow></FieldScope.Provider>;
 }
+
+export { FOCUS_OF, type FocusField };

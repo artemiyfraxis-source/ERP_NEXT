@@ -38,7 +38,7 @@ from app.shared.doc_reader.quantities import window_answer
 from app.shared.stored_files import file_response
 from app.workflows.receipt_upd_registry import push_after_accept
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
-from app.workflows.wire_names import Offer, name_problem, worth_reading
+from app.workflows.wire_names import Offer, is_wire_line, name_problem, worth_reading
 from .grn import GrnConflict, GrnCapacityExceeded
 from app.workflows.stock_receipt import awaited_by_article, expected_in_receiving
 
@@ -322,10 +322,10 @@ def accept_line(
         article = split_article_cell(payload.article).article or payload.article
         rows = wire_book(request).wire_rows(article)
 
-        def wire_check(lot, lots) -> str:
-            question = name_problem(lot.article, lot.upd_name, lot.name, lot.item_type, rows,
-                                    [Offer(item.name, "", item.item_type) for item in lots])
-            return f"{question}. {RELOAD}" if question and payload.confirm_color is None else question
+        def wire_check(lot, lots) -> tuple[str, bool]:
+            asked = (lot.article, lot.upd_name, lot.name, lot.item_type, rows, [Offer(item.name, "", item.item_type) for item in lots])
+            question = name_problem(*asked)
+            return f"{question}. {RELOAD}" if question and payload.confirm_color is None else question, is_wire_line(*asked)
 
     accepted = _checked(lambda: accept_receipt_line(
         AcceptLineCommand(

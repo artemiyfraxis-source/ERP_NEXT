@@ -1,3 +1,4 @@
+import { drivesBench } from "./analyserBench";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, vnaCaptureApi, type VnaAgent, type VnaCaptureFile } from "./api";
 import { EMPTY, formatMoment, formatNumber } from "./format";
@@ -18,13 +19,6 @@ const loadClassic = () => import("./vnaClassic/VnaClassic");
    сообщает агент: Planar (S2VNA) — рабочее место ВАЦ целиком (`VnaBench`: калибровка АКМ, сеанс, проверки, экраны);
    Arinst — отдельный диагностический протокол; ArinstVL сохраняет Touchstone на резервной вкладке.
    «Подключение» — в строке состояния, подробности свёрнуты. */
-
-const sameNumber = (a: string, b: string) => a.replace(/\s+/g, "").toUpperCase() === b.replace(/\s+/g, "").toUpperCase();
-
-/** Этим прибором управляет рабочее место ВАЦ: Planar, номер СИ которого назвал сервер рабочего места. */
-export function drivesBench(row: MachineRow, benchNumber: string | null): boolean {
-  return row.kind === "device" && row.vna === "s2vna" && Boolean(benchNumber) && sameNumber(row.inventory, benchNumber!);
-}
 
 const toneClass = (tone: Tone | undefined) => (tone && tone !== "neutral" ? `tone-${tone}` : "");
 
@@ -271,3 +265,5 @@ export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }:
     </section>
   </PageWindow>;
 }
+
+export { drivesBench };

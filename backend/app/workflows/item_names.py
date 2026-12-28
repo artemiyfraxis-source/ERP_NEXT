@@ -40,9 +40,10 @@ from app.modules.references.domain import CABLE_TABS, TERMINAL_TABS, MATERIAL_TA
 from app.modules.techcards.connector_housings import housing_of
 from app.modules.techcards.etk_parts import kit_article
 from app.modules.techcards.kitset_names import clean_site_title
+from app.modules.warehouse.upd_lines import contradicted_by_fraction
 from app.shared.article_match import compact
 from app.workflows.warehouse_article import LUG_ITEM_TYPE, infer_article_identity
-from app.workflows.wire_names import DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose, is_wire, said_colours
+from app.workflows.wire_names import DOCUMENT, REF, STOCK, Offer, WireChoice, WireRow, WireRows, choose, is_wire, of_its_colour, other_colour, said_colours
 
 SPEC, SITE = "spec", "site"
 
@@ -269,19 +270,21 @@ class StockNames:
 
     def __init__(self, lots: Iterable[Any] = ()):
         self._by_key: dict[str, StockName] = {}
-        self._offers: dict[str, list[Offer]] = {}
+        self._offers: dict[str, list[tuple[str, Offer]]] = {}
         for lot in lots:
             key = compact(getattr(lot, "article", ""))
             name = " ".join(str(getattr(lot, "name", "") or "").split())
             if key and name and compact(name) != key:
                 found = StockName(article=str(lot.article), name=name, grn=str(getattr(lot, "grn", "") or ""))
                 self._by_key.setdefault(key, found)
-                self._offers.setdefault(key, []).append(Offer(name, _stock_hint(found), str(getattr(lot, "item_type", "") or "")))
+                self._offers.setdefault(key, []).append(
+                    (str(lot.article), Offer(name, _stock_hint(found), str(getattr(lot, "item_type", "") or ""))))
 
     def offers(self, article: object) -> tuple[Offer, ...]:
-        """Every lot name of the article, in the order of the lots: which of them is the wire's colour, `wire_names` says."""
-        key = compact(article)
-        return tuple(self._offers.get(key, ())) if key else ()
+        """The lot names of the article, in the order of the lots: which of them is of the colour, `wire_names` says. The key
+        drops «.» and «/»: a lot whose size the sign of a fraction tells from it («ТУТ 30/15» for «ТУТ 3.0/1.5») is left out."""
+        key, text = compact(article), str(article or "")
+        return tuple(offer for own, offer in self._offers.get(key, ()) if not contradicted_by_fraction(own, text, symmetric=True)) if key else ()
 
     def get(self, article: object) -> StockName | None:
         key = compact(article)
@@ -336,6 +339,11 @@ def resolve_name(
     if wire is not None and wire.source == STOCK:
         return ItemName(wire.name, STOCK, wire.label)
     lot = stock.get(key) if stock is not None and wire is None else None
+    if lot is not None and other_colour(lot.name, key, "" if replaced else stored):  # any item: not the lot of another colour
+        own = of_its_colour(key, "" if replaced else stored, lot.name, stock.offers(key))
+        if own is not None and own.source == STOCK:
+            return ItemName(own.name, STOCK, own.label)
+        lot = None
     if lot is not None:
         return ItemName(lot.name, STOCK, _stock_hint(lot))
     domain = site_domain(link)
