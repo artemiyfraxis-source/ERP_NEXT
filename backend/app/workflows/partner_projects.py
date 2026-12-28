@@ -784,9 +784,11 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     feed, report, excluded = _split(feed, report, exclude)
     writes = sessions is not None and not dry_run and mode in (Mode.LINK, Mode.FULL)
     if not writes:
-        return tuple(_report_lines(feed, report, _missing(full_feed, links, state, now, exclude), mode, True,
-                                   excluded, listed) + _first_contact_preview(report, feed, ours, links, sessions, now)
-                     + _not_applied_preview(report, feed, ours, links, sessions, now))
+        lines = _report_lines(feed, report, _missing(full_feed, links, state, now, exclude), mode, True, excluded, listed)
+        lines += _first_contact_preview(report, feed, ours, links, sessions, now)
+        if dry_run:  # a person asked: the worker would compare every project every poll and drop the answer
+            lines += _not_applied_preview(report, feed, ours, links, sessions, now)
+        return tuple(lines)
 
     entries = {entry.key: entry for entry in report.entries}
     known = {link.project_key: link for link in links}
@@ -924,7 +926,6 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     lines = _report_lines(feed, report, missing, mode, False, excluded, listed)
     if mode is Mode.LINK:
         lines += _first_contact_preview(report, feed, ours, links, sessions, now)
-        lines += _not_applied_preview(report, feed, ours, links, sessions, now)
     lines.append(f"Связей с проектами партнёра: {len(feed.projects)}; взято на ведение сейчас: {len(adopted)}" + (
         f" ({_list(adopted)})" if adopted else ""))
     if mode is Mode.FULL:
@@ -971,7 +972,7 @@ def poll(now: datetime, sessions: sessionmaker[Session] | None, *, config: Partn
         except FeedDisabled as warning:
             return PollResult(mode=config.mode, warning=str(warning))
     mode = Mode.REPORT if dry_run else config.mode
-    lines = reconcile(feed, mode, now, sessions, dry_run or mode is Mode.REPORT, config.exclude)
+    lines = reconcile(feed, mode, now, sessions, dry_run, config.exclude)
     return PollResult(mode=mode, projects=len(feed["projects"]), report=tuple(lines))
 
 
