@@ -105,6 +105,7 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
             connection.execute(table.insert(), values)
             inserted[table.name] = len(values)
         _seed_terminal_keys(connection, metadata, inserted)
+        _seed_wire_keys(connection, metadata, inserted)
     return inserted
 
 
@@ -143,6 +144,20 @@ def _seed_terminal_keys(connection, metadata, inserted) -> None:
     if values:
         connection.execute(keys.insert(), values)
         inserted[_TERMINAL_KEYS] = len(values)
+
+
+def _seed_wire_keys(connection, metadata, inserted) -> None:
+    """0284+: the keys of «Монтажные провода» are derived from their cells; every integrity snapshot compares them
+    (`wire_keys_mismatch`). The seeded wires get the keys the application writes for them."""
+    table = metadata.tables.get("wire_records")
+    if table is None or "mark_twin_key" not in table.c or table.name not in inserted:
+        return
+    from app.modules.references.domain import wire_row_keys
+
+    for row in connection.execute(select(table.c.id, table.c.fields, table.c.display_text)).all():
+        fields = row.fields if isinstance(row.fields, dict) else {}
+        mark, color = wire_row_keys(fields, str(fields.get("Марка") or row.display_text))
+        connection.execute(table.update().where(table.c.id == row.id).values(mark_twin_key=mark, color_key=color))
 
 
 def _registered_base(table: Table) -> bool:

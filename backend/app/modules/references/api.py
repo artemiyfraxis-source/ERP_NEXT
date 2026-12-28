@@ -38,7 +38,7 @@ from .application import connectors_of_mark, existing_record, part_switch, shown
 from .application import RecordArchiveCommand, RecordArchiveConflict, archived_record_facts, set_record_archived
 from .application import archived_record_reasons, bring_up_to_date_plan, open_tables, resolvable_records
 from .domain import ARCHIVABLE_TABS
-from .infrastructure import BUSY_REASON, MapsChangedError, lock_busy
+from .infrastructure import BUSY_REASON, MapsChangedError, WireTwinError, lock_busy
 from .domain import archive_key, cable_key, map_changes_answer
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
@@ -203,6 +203,7 @@ def _run(operation):
     try: return operation()
     except ReferenceValidationError as error: raise Refusal(422, str(error), error.answer) from error
     except MapsChangedError as error: raise Refusal(409, str(error), map_changes_answer(error.changes)) from error
+    except WireTwinError as error: raise HTTPException(status_code=409, detail=str(error)) from error
     except IntegrityError as error: raise HTTPException(status_code=409, detail="Справочник изменён конкурентно") from error
     except DBAPIError as error:  # another command holds the record (`hold`): said at once, not a hang nor a 500
         if lock_busy(error): raise HTTPException(status_code=409, detail=BUSY_REASON) from error
@@ -469,6 +470,7 @@ def import_supplymap_technology_snapshot(
             source_sheet=item.source_sheet,
             sort_key=item.sort_key,
             fields=item.fields,
+            sheet_row=item.sheet_row,
         ) for item in snapshot.records),
         actor=principal.actor,
         now=now,

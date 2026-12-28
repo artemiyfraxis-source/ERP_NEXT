@@ -247,6 +247,7 @@ jobs:
             tests/warehouse/test_scan_agent_install_postgres.py tests/workflows/test_goods_qc_postgres.py \
             tests/shipping/test_customers_postgres.py \
             tests/warehouse/test_scan_reread.py tests/migrations/test_0281_scan_job_reread.py \
+            tests/migrations/test_0284_wire_mark_colour_unique.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |

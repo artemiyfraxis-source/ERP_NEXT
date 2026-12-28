@@ -7,6 +7,7 @@ from dataclasses import dataclass, field as dc_field
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
+from hashlib import sha256
 from typing import Iterable, Mapping
 from uuid import UUID, uuid4, uuid5
 
@@ -958,6 +959,31 @@ def wire_identity(fields: Mapping[str, str], mark: str | None = None) -> tuple[s
 def wire_twin_key(fields: Mapping[str, str], mark: str | None = None) -> tuple[str, str]:
     """`wire_identity` with the size of the mark folded (`cable_twin_key`): a second «АУД 0.5» blue beside «АУД 0,5»."""
     return cable_twin_key(fields.get("Марка") if mark is None else mark), color_key(fields.get(WIRE_COLOR_FIELD))
+
+
+NO_MARK_REASON = "Марка: заполните — кабель без марки не найти и не заказать"
+WIRE_KEY_MAX = 200
+
+
+def _wire_key(key: str) -> str:
+    """A key as its column holds it: a longer one ends in its fingerprint (as `technology.part_keys` does)."""
+    return key if len(key) <= WIRE_KEY_MAX else f"{key[:135]}#{sha256(key.encode('utf-8')).hexdigest()}"
+
+
+def wire_row_keys(fields: Mapping[str, str], mark: str) -> tuple[str, str]:
+    """`wire_twin_key` as «Монтажные провода» store it: `wire_records.mark_twin_key` and `color_key`, UNIQUE together («no
+    colour» is a value too). Changed — a new migration fills both columns anew: 0284 holds a frozen copy, its test compares."""
+    mark_key, color = wire_twin_key(fields, mark)
+    return _wire_key(mark_key), _wire_key(color)
+
+
+def wire_color_words(fields: Mapping[str, str]) -> str:
+    color = str(fields.get(WIRE_COLOR_FIELD) or "").strip()
+    return f"цвета «{color}»" if color else "без цвета"
+
+
+def wire_taken_words(mark: str, fields: Mapping[str, str]) -> str:
+    return f"Провод «{mark}» {wire_color_words(fields)} уже есть — у каждого цвета марки одна строка"
 
 
 def wire_color_rows(fields: Mapping[str, str]) -> list[dict[str, str]]:

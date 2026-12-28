@@ -73,6 +73,7 @@ def test_a_base_seeded_at_the_head_is_clean_too(tmp_path, monkeypatch):
     assert {key: value for key, value in snapshot["counts"].items() if value} == {}
     assert inserted.get("terminal_article_keys"), "the keys of the seeded terminals and lugs are there"
     assert snapshot["counts"]["terminal_keys_mismatch"] == 0
+    assert inserted.get("wire_records") and snapshot["counts"]["wire_keys_mismatch"] == 0
 
 
 @pytest.fixture

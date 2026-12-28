@@ -7,6 +7,7 @@ from datetime import datetime
 import logging
 from decimal import Decimal
 import re
+from types import MappingProxyType
 from typing import Sequence
 from uuid import UUID, uuid4
 
@@ -27,10 +28,12 @@ from .cable_structure import (
     ALIAS_KINDS, LAYERS, PARAMS, CoaxAlias, CoaxAttenuation, CoaxCard, CoaxConnector, CoaxDocument, CoaxLayer, CoaxMarker, CoaxNames,
     HookupWire, WireGauge, same_card,
 )
+from .cables import cable_mark
 from .search_text import search_rows, search_words
 from .domain import (
     EDITABLE_TABS, EQUIPMENT_TABS, MAP_KINDS, MATERIAL_TABS, SCREEN_GROUPS, TERMINAL_TABS, TERMINAL_TITLES, ReferenceEntry, ReferenceKind, StockArticle, StockLinkChange, StockLinkEntry,
     MapChange, SnapshotSkips, StockLinkEvent, maps_changed_words, TechOperationRecord, TechOperationTab, ReferenceValidationError, TerminalTwin, TerminalTwinError, family_root,
+    NO_MARK_REASON, WIRE_KEY_MAX, wire_color_words, wire_row_keys, wire_taken_words,
 )
 from .equipment_catalogs import CATALOG_TABLES, equipment_tab
 from .equipment import INV_KEY, field as equipment_field
@@ -343,10 +346,24 @@ class CoaxConnectorRecordRow(_ReferenceRecordRow):
 # Wires and cables (migration 0255): one table per cable base; no card CHECKs of their own (the shared table held none
 # for them — the stored `cable_kind` went in 0165, the kind follows the base). Unrelated to the structured
 # `hookup_wires` / `coax_cables` / `wire_gauges` (0089).
+_LINES_NAMED = 10  # lines of the wires sheet a refused reload names
+WIRE_UNIQUE = "uq_wire_records_mark_color"
+WIRE_KEY_LENGTH = WIRE_KEY_MAX + 40  # a preview's key carries the id of its row (`_wire_keys`)
+
+
 class WireRecordRow(_ReferenceRecordRow):
-    """«Монтажные провода» — one row per colour."""
+    """«Монтажные провода» — one row per colour: the database itself refuses a second row of one mark × colour (migration
+    0284), an archived one counts too (the archive is an entry of `reference_entries`, no index sees it). The two keys
+    are filled by `_wire_keys` alone, for every ORM writer; SQL past the ERP that changes «Марка» or «Цвет» fills them itself."""
     __tablename__ = "wire_records"
     RECORD_TAB = "prov"
+    mark_twin_key: Mapped[str] = mapped_column(String(WIRE_KEY_LENGTH), nullable=False)
+    color_key: Mapped[str] = mapped_column(String(WIRE_KEY_LENGTH), nullable=False, default="", server_default="")
+
+    @classmethod
+    def extra_table_args(cls) -> tuple:
+        return (CheckConstraint("mark_twin_key <> ''", name="ck_wire_records_mark_twin_key"),
+                UniqueConstraint("mark_twin_key", "color_key", name=WIRE_UNIQUE))
 
 
 class CoaxCableRecordRow(_ReferenceRecordRow):
@@ -540,6 +557,35 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
 
 DRY_RUN = "references_dry_run"  # in `session.info`: what the session writes is rolled back (`SqlAlchemyTechOperationRepository.locking`)
 _KEYS = TerminalArticleKeyRow.__table__
+
+
+@event.listens_for(WireRecordRow, "before_insert")
+@event.listens_for(WireRecordRow, "before_update")
+def _wire_keys(_mapper, _connection, row: WireRecordRow) -> None:
+    """The keys of the UNIQUE of «Монтажные провода» go with every write of a row, whoever writes it (the repository, a mirror
+    reload, a script). A dry run stands in nobody's way (`locking`): a key it changes carries the row's id, so it is outside
+    the UNIQUE and no real writer of the same wire waits for the preview to end."""
+    mark, color = wire_row_keys(row.fields or {}, cable_mark(row))
+    if not mark:
+        raise ReferenceValidationError(NO_MARK_REASON)
+    if (row.mark_twin_key, row.color_key) == (mark, color):
+        return
+    session = sa_inspect(row).session
+    row.mark_twin_key, row.color_key = mark, f"{color}#{row.id}" if session is not None and session.info.get(DRY_RUN) else color
+
+
+def wire_key_drift(session: Session) -> list[tuple[str, tuple[str, str], tuple[str, str]]]:
+    """(the wire's mark, its stored keys, the ones it should have) where they differ: SQL past the ORM has changed «Марка» or
+    «Цвет», and the UNIQUE lets a second row of that wire in — or `domain.wire_row_keys` has changed without a migration that
+    fills the columns anew. Counted in every snapshot of `app.db_integrity`."""
+    found = []
+    for row in session.execute(select(WireRecordRow.fields, WireRecordRow.display_text, WireRecordRow.mark_twin_key, WireRecordRow.color_key)
+                               .order_by(WireRecordRow.id)):
+        fields = row.fields if isinstance(row.fields, dict) else {}
+        mark = str(fields.get("Марка") or row.display_text or "").strip()  # `cables.cable_mark`
+        if (stored := (row.mark_twin_key, row.color_key)) != (wanted := wire_row_keys(fields, mark)):
+            found.append((mark, stored, wanted))
+    return found
 
 
 @event.listens_for(Session, "after_flush")
@@ -765,6 +811,23 @@ class MapsChangedError(IntegrityError):
         if all(change.kind in _SHOWN_MAPS for change in self.changes):
             return maps_changed_words(self.changes)
         return "Эту же настройку справочника только что изменили — ничего не записано, обновите страницу и повторите"
+
+
+class WireTwinError(IntegrityError):
+    """The UNIQUE of «Монтажные провода» refused a second row of one mark × colour that the lock of the mark let through: the
+    words of the usual refusal. An `IntegrityError`, so whoever answers 409 to a lost race does to this."""
+
+    def __init__(self, record: TechOperationRecord, error: IntegrityError) -> None:
+        self.words = f"{wire_taken_words(cable_mark(record), record.fields)}. Ничего не записано — обновите список и повторите"
+        super().__init__(error.statement, error.params, error.orig)
+
+    def __str__(self) -> str:
+        return self.words
+
+
+def _is_wire_twin(error: IntegrityError) -> bool:
+    said = str(error.orig)
+    return WIRE_UNIQUE in said or "wire_records.mark_twin_key, wire_records.color_key" in said
 
 
 class SqlAlchemyReferenceRepository:
@@ -1298,15 +1361,30 @@ class SqlAlchemyTechOperationRepository:
             identity.check_operation_cells(self.session, record.fields, before[0] if before else None)
         if record.tab in TERMINAL_TABS:
             self._refuse_twin(record, before[0] if before else None)
+        if record.tab == TechOperationTab.WIRE:
+            return self._save_wire(record, row)
         row = self._put(record, row=row)
         if record.tab in TERMINAL_TABS:
             self.session.flush()  # the keys go with their row: a part another writer has just taken refuses this row, not the commit
         if row.tab in _STABLE_TABS:
             identity.after_save(self.session, row, before[0] if before else None, before[1] if before else "")
 
+    def _save_wire(self, record, row) -> None:
+        """Written at once, one row after another: a wire that leaves a colour and one that takes it may be of one load, and of
+        two writers of one mark × colour the later is told here, with its row, not at the commit."""
+        self.session.flush()
+        try:
+            self._put(record, row=row)
+            self.session.flush()
+        except IntegrityError as error:
+            if not _is_wire_twin(error):
+                raise
+            raise WireTwinError(record, error) from error
+
     def replace(self, records, *, schema_version, source_updated_at, imported_at, keep_tabs=(), preserve_erp_edits=False,
-                keep_mirror_keys=frozenset(), deleted=()) -> SnapshotSkips:
-        """`deleted` — the rows of the mirror whose record was deleted in ERP (`deleted_mirror_records`), not among `records`; `keep_mirror_keys` — their keys."""
+                keep_mirror_keys=frozenset(), deleted=(), sheet_rows=MappingProxyType({})) -> SnapshotSkips:
+        """`deleted` — the rows of the mirror whose record was deleted in ERP (`deleted_mirror_records`), not among `records`; `keep_mirror_keys` — their keys;
+        `sheet_rows` — a wire's id → its row of the sheet, to name it."""
         from . import equipment_identity as identity
         # Frozen pre-cutover snapshots must neither be overwritten nor deleted by any mirror.
         records = tuple(record for record in records if record.tab != TechOperationTab.MEASURING
@@ -1357,6 +1435,7 @@ class SqlAlchemyTechOperationRepository:
                 continue
             wanted.append((record, row))
         wanted, stay = self._without_kept_parts(wanted, (*passed, *deleted), rows, protected, of_erp)
+        wanted = self._without_kept_wires(wanted, [row for row in rows if row.id in protected], skipped, sheet_rows)
         unrefreshed = tuple(sorted({row_article(row.fields or {}) or row.display_text for row in stay}))
         retained = protected | {row.id for _, row in wanted if row is not None}
         gone = {row.id for row in rows if row.id not in retained}
@@ -1409,6 +1488,37 @@ class SqlAlchemyTechOperationRepository:
             elif line.id in left and not stay & ({row for text, row in found if text == article} or {row for _text, row in found}):
                 edited += 1
         return edited, dict(sorted(absent.items()))
+
+    @staticmethod
+    def _without_kept_wires(wanted, kept, skipped, sheet_rows):
+        """One row per mark × colour, by the key of the UNIQUE. A монтажный wire of the mirror whose mark × colour a row that stays
+        has (edited in ERP, archived) is left out and counted with the lines passed over for the ERP's own record. A line whose
+        mark is no mark («-»), or two lines of one mark × colour, stop the reload before anything is deleted, each named by its row."""
+        def named(record) -> str:
+            place = f"строка {sheet_rows[record.id]}: " if record.id in sheet_rows else ""
+            return place + (f"«{cable_mark(record)}»" if str(record.fields.get("Марка") or "").strip() else f"марка пустая, «{record.display_text}»")
+
+        taken = {(row.mark_twin_key, row.color_key) for row in kept if isinstance(row, WireRecordRow)}
+        left, seen, nameless, twins = [], {}, {}, []
+        for record, row in wanted:
+            if record.tab == TechOperationTab.WIRE:
+                keys = wire_row_keys(record.fields, cable_mark(record))
+                if keys in taken:
+                    family = family_root(record.tab).value
+                    skipped[family] = skipped.get(family, 0) + 1
+                    continue
+                if not keys[0]:
+                    nameless[sheet_rows.get(record.id, record.id)] = named(record)  # a line of several colours is named once
+                elif keys in seen:
+                    twins.append(f"{named(seen[keys])} и {named(record)} {wire_color_words(record.fields)}")
+                else:
+                    seen[keys] = record
+            left.append((record, row))
+        problems = [f"{words} — {'; '.join(found[:_LINES_NAMED])}" + (f" и ещё {len(found) - _LINES_NAMED}" if len(found) > _LINES_NAMED else "")
+                    for words, found in (("нет марки", list(nameless.values())), ("две строки одной марки и цвета", twins)) if found]
+        if problems:
+            raise ReferenceValidationError(f"В таблице проводов {'; '.join(problems)}. Исправьте таблицу — ничего не загружено")
+        return left
 
     @staticmethod
     def _without_kept_parts(wanted, passed, rows, protected, of_erp):
