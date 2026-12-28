@@ -150,6 +150,13 @@ it("shortens a background job error to one Russian line", () => {
   expect(errorSummary(null)).toBe("");
 });
 
+it("says which КБ kept its composition against the partner's change, and why", () => {
+  expect(auditEventName("techcards.partner_change_skipped")).toBe("Изменение партнёра не применено: КБ с историей");
+  expect(auditDetails({ project: "777К.2", partner: "777К.2", version: "ab", flag: "x", kbs: "КБ2 (4)", changes: "4",
+    why: "КБ2: ЭТК выдана", summary: "КБ2 B1 на 1 шт: 1 → 0" }, "techcards.partner_change_skipped"))
+    .toBe("проект: 777К.2 · КБ и число изменений: КБ2 (4) · почему: КБ2: ЭТК выдана · партнёр хотел: КБ2 B1 на 1 шт: 1 → 0");
+});
+
 it("never prints a value stored under pin, password, token, secret or hash", () => {
   expect(auditDetails({ pin: "123456", password: "Hunter2!", api_token: "abc.def", client_secret: "s3", key_hash: "ff00" }))
     .toBe("PIN: задан · пароль: изменён");

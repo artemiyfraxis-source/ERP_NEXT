@@ -14,13 +14,15 @@ This module is the edge: configuration, the HTTP client, one poll (`partner_proj
 `partner_projects`), the CLI (`python -m app.workflows.partner_projects --dry-run [--from-file feed.json]`) and
 `reconcile` — the feed against our kitsets and the link rows. The rules are the techcards module's (T2
 `partner_feed`: parsing, matching, missing polls, the merge; T1 `partner_link_infrastructure`: link rows and the feed
-state). Never deleted, never moved to another status, ETK never regenerated, launched tasks untouched.
+state). Never deleted, never moved to another status, ETK never regenerated, launched tasks untouched. A КБ with a history
+(`kb_history`: an issued ЭТК, a task, a kit request, a reserve, moved goods) is never rewritten: the partner's change of it
+is skipped, reported and journaled, whatever the feed says.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
@@ -35,11 +37,12 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.production.domain import ProductionStatus
 from app.modules.production.plan import normalize_project_number
+from app.workflows.kb_history import KbHistory, kb_history
 from app.workflows.run_journal import record_run_changes
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
@@ -72,6 +75,8 @@ from app.modules.techcards.partner_feed import (
     PartnerFeedError,
     PartnerMerge,
     PartnerProject,
+    RowChange,
+    SkippedKb,
     empty_articles,
     match_report,
     missing_per,
@@ -82,9 +87,10 @@ from app.modules.techcards.partner_feed import (
 )
 from app.modules.techcards.partner_types import map_partner_type
 from app.modules.techcards.partner_link_infrastructure import PartnerFeedState, PartnerProjectLink
-from app.modules.techcards.project_cards import TechcardStatus
+from app.shared.advisory_lock import lock_project_run
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
+from app.shared.persistence import AuditEventRow
 
 _log = logging.getLogger(__name__)
 
@@ -237,7 +243,8 @@ Reconcile = Callable[[dict[str, Any], Mode, datetime, "sessionmaker[Session] | N
 PARTNER_WHO = "ERP партнёра"
 PARTNER_ACTOR = Actor(uuid5(NAMESPACE_URL, "erp-next:partner-projects"), PARTNER_WHO, "ERP")
 CHANGED_EVENT = "techcards.kitset_partner_changed"
-AFTER_TK_FLAG = "Состав изменён партнёром после выдачи ТК"
+SKIPPED_EVENT = "techcards.partner_change_skipped"
+NOT_APPLIED = "Не применено: КБ с историей"
 # Every `match_report` flag stops adoption and creation; its notes (another КБ set, a customer written otherwise) do
 # not. A repeated article in a КБ is neither: the live feed has them, the merge keeps every copy.
 _MATCHED = (MATCHED, MATCHED_SHORT, LINKED)
@@ -402,9 +409,9 @@ def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mod
     return lines
 
 
-def _audit(uow, project: str, now: datetime, details: dict[str, str]) -> None:
+def _audit(uow, event_type: str, project: str, now: datetime, details: dict[str, str]) -> None:
     uow.audit.add(AuditEvent(
-        id=uuid4(), aggregate_id=PARTNER_ACTOR.id, event_type=CHANGED_EVENT, actor=PARTNER_ACTOR, occurred_at=now,
+        id=uuid4(), aggregate_id=PARTNER_ACTOR.id, event_type=event_type, actor=PARTNER_ACTOR, occurred_at=now,
         details={"project": project, **details},
     ))
 
@@ -421,17 +428,35 @@ def _count(merge: PartnerMerge) -> int:
     return sum(change.kind in COMPOSITION_CHANGES for change in merge.changes)
 
 
-def _apply(uow, project: PartnerProject, ours: str, now: datetime, launched: set[str],
-           first_contact: bool, reserved: set[tuple[str, str]] | None = None,
-           ) -> tuple[PartnerMerge, list[str], bool] | None:
-    """The partner composition over our kitset, saved like a calc refresh (only when it differs; the bool — saved). A
-    composition change is audited; the changed КБ with an issued ТК or a launched task carry «Состав изменён партнёром
-    после выдачи ТК» in that event. ETK and tasks are not touched. None — our kitset is gone."""
+def _summary(changes) -> str:
+    return "; ".join(f"{change.index} {change.article} {change.detail}".replace("  ", " ").strip() for change in changes)[:2000]
+
+
+def _skipped_text(skipped: Iterable[SkippedKb]) -> str:
+    return ", ".join(f"{item.index} ({len(item.changes)})" for item in skipped)
+
+
+@dataclass(frozen=True)
+class _Applied:
+    merge: PartnerMerge
+    saved: bool
+
+
+def _apply(uow, project: PartnerProject, ours: str, now: datetime, first_contact: bool,
+           reserved: set[tuple[str, str]] | None = None) -> _Applied | None:
+    """The partner composition over our kitset, saved like a calc refresh (only when it differs). A composition change is
+    audited; what the partner wanted of a КБ with a history is audited as not applied. ETK and tasks are not touched.
+    None — our kitset is gone.
+
+    The project lock first, then the card and the history of its КБ: an ЭТК issued or a task launched meanwhile either is
+    seen here or waits until this transaction is over."""
+    lock_project_run(uow.session, ours)
     current = uow.kitsets.get(ours)
     if current is None:
         return None
+    history = kb_history(uow.session, current.project, current)
     merge = write_from_partner(project, current, who=PARTNER_WHO, now=now, first_contact=first_contact,
-                               reserved=_holds(reserved or set()))
+                               reserved=_holds(reserved or set()), protected=history.has)
     saved = not _same_kitset(merge.kitset, current)
     if saved:
         # Only over the version the merge was computed from: a ГРН a person bound meanwhile is never overwritten
@@ -440,31 +465,59 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, launched: set
         # Тираж из ленты партнёра — запись «было → стало» в журнале проекта, в этой же транзакции (ревью #1343, B2).
         record_run_changes(uow, current, merge.kitset, reason=f"из ERP партнёра, проект {project.number}",
                            who=PARTNER_WHO, now=now)
-    if not merge.changed:
-        return merge, [], saved
-    kbs = _changed_kbs(merge)
-    issued = {
-        card.item_index.strip().upper() for card in uow.techcards.for_project(current.project)
-        if card.status is TechcardStatus.ISSUED
-    }
-    hit = [kb for kb in kbs if kb.upper() in issued | launched]
-    details = {
-        "partner": project.number, "version": project.version, "kbs": ", ".join(kbs), "changes": str(_count(merge)),
-        "summary": "; ".join(
-            f"{change.index} {change.article} {change.detail}".strip()
-            for change in merge.changes if change.kind in COMPOSITION_CHANGES
-        )[:2000],
-    }
-    if hit:
-        details.update(after_tk=", ".join(hit), flag=AFTER_TK_FLAG)
-    _audit(uow, current.project, now, details)
-    return merge, hit, saved
+    if merge.changed:
+        _audit(uow, CHANGED_EVENT, current.project, now, {
+            "partner": project.number, "version": project.version, "kbs": ", ".join(_changed_kbs(merge)),
+            "changes": str(_count(merge)),
+            "summary": _summary(change for change in merge.changes if change.kind in COMPOSITION_CHANGES),
+        })
+    if merge.skipped:
+        _audit_skipped(uow, project, current.project, now, merge.skipped, history)
+    return _Applied(merge, saved)
+
+
+def _audit_skipped(uow, project: PartnerProject, ours: str, now: datetime, skipped: tuple[SkippedKb, ...],
+                   history: KbHistory) -> None:
+    _audit(uow, SKIPPED_EVENT, ours, now, {
+        "partner": project.number, "version": project.version, "flag": NOT_APPLIED,
+        "kbs": _skipped_text(skipped), "changes": str(sum(len(item.changes) for item in skipped)),
+        "why": "; ".join(f"{item.index}: {history.why(item.index)}" for item in skipped)[:2000],
+        "summary": _summary(change for item in skipped for change in item.changes),
+    })
+
+
+def _log_skipped(project: str, skipped: tuple[SkippedKb, ...]) -> None:
+    """The worker keeps no poll report: this line is what the server says about a change that was not applied."""
+    _log.warning("%s: %s — КБ %d: %s", NOT_APPLIED, project, len(skipped), _skipped_text(skipped))
+
+
+def _held_by_history(uow, project: PartnerProject) -> tuple[tuple[SkippedKb, ...], KbHistory]:
+    """The КБ of a partner-only project that already have work here: its card was deleted, the work was not."""
+    history = kb_history(uow.session, project.number)
+    return tuple(SkippedKb(item.index, (RowChange(ASSEMBLY_ADDED, item.index, detail=f"новая КБ партнёра «{item.name}»"),))
+                 for item in project.assemblies if history.has(item.index)), history
+
+
+def _creation_held(project: PartnerProject, now: datetime, sessions: sessionmaker[Session]) -> tuple[SkippedKb, ...]:
+    """Not created over work of the same number and КБ. Told once per partner version: the project stays partner-only, so
+    every poll comes here again."""
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        lock_project_run(uow.session, project.number)
+        skipped, history = _held_by_history(uow, project)
+        if not skipped:
+            return ()
+        told = uow.session.scalars(select(AuditEventRow.details).where(AuditEventRow.event_type == SKIPPED_EVENT))
+        if not any(details.get("project") == project.number and details.get("version") == project.version for details in told):
+            _audit_skipped(uow, project, project.number, now, skipped, history)
+            uow.commit()
+            _log_skipped(project.number, skipped)
+    return skipped
 
 
 def _reserved_rows(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[tuple[str, str]]]:
     """Our project → the rows (`kitset_reserve.row_key`: КБ, article) holding an active techcard reserve in
     fulfillment — the same source `_resync_reserves` (`kitset_reserve.sync_rows`) releases from. Read before the
-    write transaction, as `_launched_kbs`."""
+    write transaction; a КБ that holds a reserve is not rewritten at all (`kb_history`, read inside it)."""
     if not projects:
         return {}
     from app.modules.fulfillment.application import active_kit_reserves
@@ -489,7 +542,8 @@ def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Ki
                            links: list[PartnerProjectLink], sessions: sessionmaker[Session] | None,
                            now: datetime) -> list[str]:
     """What full mode would do on first contact (nothing written): the rows of ours it would zero, the ones it keeps
-    for their ГРН or reserve. Only matched projects without a flag whose partner composition was never applied."""
+    for their ГРН or reserve, the КБ with a history it leaves alone. Only matched projects without a flag whose partner
+    composition was never applied."""
     applied = {link.project_key for link in links if link.last_applied_version is not None}
     kitsets = {kitset.project: kitset for kitset in ours}
     todo = [
@@ -498,11 +552,18 @@ def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Ki
     ]
     if not todo:
         return []
-    reserved = _reserved_rows([kitset.project for _, kitset in todo], sessions) if sessions is not None else {}
+    reserved: dict[str, set[tuple[str, str]]] = {}
+    histories: dict[str, KbHistory] = {}
+    if sessions is not None:
+        reserved = _reserved_rows([kitset.project for _, kitset in todo], sessions)
+        with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+            histories = {kitset.project: kb_history(uow.session, kitset.project, kitset) for _, kitset in todo}
     zeroed, kept = [], []
     for project, kitset in todo:
+        history = histories.get(kitset.project)
         merge = write_from_partner(project, kitset, who=PARTNER_WHO, now=now, first_contact=True,
-                                   reserved=_holds(reserved.get(kitset.project, set())))
+                                   reserved=_holds(reserved.get(kitset.project, set())),
+                                   protected=history.has if history is not None else None)
         for change in merge.changes:
             if change.kind in (DROPPED, REPLACED):
                 zeroed.append(f"{kitset.project} {change.index} {change.article}")
@@ -515,22 +576,31 @@ def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Ki
     return lines
 
 
-def _launched_kbs(projects: list[str], sessions: sessionmaker[Session]) -> dict[str, set[str]]:
-    """Our project → КБ with a launched (not cancelled) production task. Read before the write transaction (another
-    session on SQLite would share its connection).
-
-    Known gap (review N6): a task launched between this read and the write transaction misses the «изменён после
-    выдачи ТК» flag on this poll; the composition still changes and is audited, only the flag is lost."""
-    if not projects:
-        return {}
-    with SqlAlchemyProductionUnitOfWork(sessions) as uow:
-        return {
-            project: {
-                task.item.strip().upper() for task in uow.production.for_project(project)
-                if task.status is not ProductionStatus.CANCELLED
-            }
-            for project in projects
-        }
+def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kitset], links: list[PartnerProjectLink],
+                         sessions: sessionmaker[Session] | None, now: datetime) -> list[str]:
+    """Every project whose partner composition differs from a КБ of ours with a history — the ones skipped before and the
+    ones full mode would skip now: compared afresh, whatever version the link says is applied. Nothing is written."""
+    if sessions is None:
+        return []
+    contacted = {link.project_key for link in links if link.last_applied_version is not None}
+    kitsets = {kitset.project: kitset for kitset in ours}
+    found = []
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        for entry in report.entries:
+            project, kitset = feed.project(entry.key), kitsets.get(entry.ours)
+            if project is None or entry.flags:
+                continue
+            if kitset is not None:
+                skipped = write_from_partner(
+                    project, kitset, who=PARTNER_WHO, now=now, first_contact=entry.key not in contacted,
+                    protected=kb_history(uow.session, kitset.project, kitset).has).skipped
+            elif entry.status == PARTNER_ONLY and project.invoiced_at is not None:
+                skipped = _held_by_history(uow, project)[0]
+            else:
+                continue
+            if skipped:
+                found.append(f"{entry.ours or entry.partner} — {_skipped_text(skipped)}")
+    return [f"{NOT_APPLIED}, проектов {len(found)}:", *(f"  {text}" for text in found)] if found else []
 
 
 CREATED, CREATED_PARTLY, NOT_CREATED = "created", "created_partly", "not_created"
@@ -692,8 +762,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     report / dry run — nothing written. link — link rows for every parsed project, the missing counters and the feed
     state, matched projects without a blocking flag adopted. full — also: an adopted project whose partner version
     moved gets the partner composition (`write_from_partner`, a person's values kept, saved like a calc refresh; an
-    audit event when the composition changed, with «Состав изменён партнёром после выдачи ТК» when a changed КБ has an
-    issued ТК or a launched task); a partner-only project without a flag and with the partner's invoice (`invoiced_at`;
+    audit event when the composition changed; a КБ with a history is left as it is, with an audit event of its own); a
+    partner-only project without a flag and with the partner's invoice (`invoiced_at`;
     owner 08.12.2026 — no invoice, not ours yet) is created through `load_kitset`. The link rows, the feed state and
     the merges are one techcards transaction; a creation commits through `load_kitset` before it (its project is adopted in that transaction, a failure there is healed by the next poll).
 
@@ -714,15 +784,17 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     feed, report, excluded = _split(feed, report, exclude)
     writes = sessions is not None and not dry_run and mode in (Mode.LINK, Mode.FULL)
     if not writes:
-        return tuple(_report_lines(feed, report, _missing(full_feed, links, state, now, exclude), mode, True,
-                                   excluded, listed) + _first_contact_preview(report, feed, ours, links, sessions, now))
+        lines = _report_lines(feed, report, _missing(full_feed, links, state, now, exclude), mode, True, excluded, listed)
+        lines += _first_contact_preview(report, feed, ours, links, sessions, now)
+        if dry_run:  # a person asked: the worker would compare every project every poll and drop the answer
+            lines += _not_applied_preview(report, feed, ours, links, sessions, now)
+        return tuple(lines)
 
     entries = {entry.key: entry for entry in report.entries}
     known = {link.project_key: link for link in links}
     outcome: list[str] = []
     created: set[str] = set()
     unfinished: set[str] = set()  # created, the registry / deadline left for the next poll's merge
-    launched: dict[str, set[str]] = {}
     reserved: dict[str, set[tuple[str, str]]] = {}
     # Projects in lock order (`_lock_order` of our project, else the partner's number): the write transaction below
     # takes a project lock per saved card and holds them all to its commit.
@@ -737,6 +809,15 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             if customer_is_placeholder(project.customer):
                 outcome.append(f"  {project.number}: не заведён — у партнёра не указан заказчик")
                 continue
+            try:
+                held = _creation_held(project, now, sessions)
+            except Exception as error:  # noqa: BLE001 — one project never stops the poll; not known to be free — not created
+                _log.exception("partner project %s: work history failed", project.number)
+                outcome.append(f"  проект {project.number}: не заведён — {type(error).__name__}")
+                continue
+            if held:
+                outcome.append(f"  {project.number}: не заведён — по этим КБ у нас уже есть работа: {_skipped_text(held)}")
+                continue
             status, notes = _create(project, now, sessions)
             outcome += notes
             if status != NOT_CREATED:
@@ -748,10 +829,9 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             if entries[project.key].ours and not _blockers(entries[project.key])
             and (known.get(project.key) is None or known[project.key].last_applied_version != project.version)
         ]
-        launched = _launched_kbs(pending, sessions)
         reserved = _reserved_rows(pending, sessions)
 
-    adopted, applied, after_tk, ship, names = [], [], [], [], []
+    adopted, applied, skipped, ship, names = [], [], [], [], []
     merge_notes: dict[str, list[str]] = {kind: [] for kind, _ in _MERGE_NOTES}
     deadlines: list[tuple[str, date]] = []
     register: list[Kitset] = []
@@ -783,7 +863,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                     try:
                         # One project's failure rolls back only its own savepoint; the poll and the links go on.
                         with uow.session.begin_nested():
-                            applied_now = _apply(uow, project, entry.ours, now, launched.get(entry.ours, set()),
+                            applied_now = _apply(uow, project, entry.ours, now,
                                                  first_contact=link.last_applied_version is None,
                                                  reserved=reserved.get(entry.ours, set()))
                     except (KitsetVersionConflict, StaleDataError):
@@ -800,7 +880,7 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                     else:
                         failed = False
                     if applied_now is not None:
-                        merge, hit, saved = applied_now
+                        merge, saved = applied_now.merge, applied_now.saved
                         for change in merge.changes:
                             if change.kind in merge_notes:
                                 merge_notes[change.kind].append(
@@ -808,10 +888,10 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                                              if part) + f": {change.detail}")
                         if saved:
                             resync.append(merge.kitset.project)
+                        if merge.skipped:
+                            skipped.append((merge.kitset.project, merge.skipped))
                         if merge.changed:
                             applied.append(f"{merge.kitset.project} ({_count(merge)})")
-                            if hit:
-                                after_tk.append(f"{merge.kitset.project} — {', '.join(hit)}")
                             if any(change.kind in (ASSEMBLY_ADDED, RUN) for change in merge.changes):
                                 ship.append(merge.kitset)
                             if _unnamed_rows_added(merge):
@@ -821,16 +901,18 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                             # The first merge finishes what `load_kitset` does after its commit (a creation the busy
                             # production lock stopped there): the plan registry, the shipping queue and the names
                             # queue — each idempotent, a project that already has them is left as it is.
-                            first = applied_now[0].kitset
+                            first = applied_now.merge.kitset
                             register.append(first)
                             if all(item.project != first.project for item in ship):
                                 ship.append(first)
                             if first.project not in names and any(
                                     not row.name.strip() for assembly in first.assemblies for row in assembly.components):
                                 names.append(first.project)
+                        # The partner's version as it is, also when КБ with a history were left out of it: the release
+                        # before this rule compares by it, and after a rollback nothing skipped is applied by itself.
                         link = replace(link, last_applied_version=project.version)
                         if project.deadline is not None and applied_now is not None:
-                            deadlines.append((applied_now[0].kitset.project, project.deadline))
+                            deadlines.append((applied_now.merge.kitset.project, project.deadline))
             uow.partner_projects.put(link)
         # Rejected projects carry no version: only a link they already have is refreshed (seen, not missing).
         for key, link in missing.links.items():
@@ -838,6 +920,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
                 uow.partner_projects.put(link)
         uow.partner_feed_state.put(missing.state)
         uow.commit()
+    for name, kbs in skipped:
+        _log_skipped(name, kbs)
 
     lines = _report_lines(feed, report, missing, mode, False, excluded, listed)
     if mode is Mode.LINK:
@@ -848,8 +932,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
         lines.append(f"Заведены из ленты: {len(created)}" + (
             f" ({_list(feed.project(key).number for key in sorted(created))})" if created else ""))
         lines.append(f"Состав обновлён партнёром: {len(applied)}" + (f" — {_list(applied)}" if applied else ""))
-        if after_tk:
-            lines.append(f"{AFTER_TK_FLAG}: {_list(after_tk)}")
+        if skipped:
+            lines.append(f"{NOT_APPLIED}: " + _list(f"{name} — {_skipped_text(kbs)}" for name, kbs in skipped))
         for kind, title in _MERGE_NOTES:
             if merge_notes[kind]:
                 lines.append(f"{title}: {len(merge_notes[kind])}")
@@ -888,7 +972,7 @@ def poll(now: datetime, sessions: sessionmaker[Session] | None, *, config: Partn
         except FeedDisabled as warning:
             return PollResult(mode=config.mode, warning=str(warning))
     mode = Mode.REPORT if dry_run else config.mode
-    lines = reconcile(feed, mode, now, sessions, dry_run or mode is Mode.REPORT, config.exclude)
+    lines = reconcile(feed, mode, now, sessions, dry_run, config.exclude)
     return PollResult(mode=mode, projects=len(feed["projects"]), report=tuple(lines))
 
 
