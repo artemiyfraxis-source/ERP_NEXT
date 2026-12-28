@@ -22,6 +22,8 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
+import hashlib
+import json
 import logging
 import re
 from typing import Any
@@ -36,9 +38,11 @@ from app.modules.techcards.kitsets import (
 )
 from app.modules.techcards.partner_feed import (
     HELD_DROPPED, HELD_NEW, MISSING_POLLS, ROW_FIELDS, HeldKb, PartnerAssembly, PartnerProject, accepted_assembly, differing_rows, kb_index,
-    pair_assemblies,
+    pair_assemblies, typed_over,
 )
-from app.modules.techcards.partner_question_infrastructure import ACCEPTED, KEPT, WITHDRAWN, PartnerQuestion, QuestionMark
+from app.modules.techcards.partner_question_infrastructure import (
+    ACCEPTED, KEPT, WITHDRAWN, PartnerQuestion, QuestionMark, assembly_json,
+)
 from app.shared.clock import SHOP_TZ
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
@@ -61,7 +65,7 @@ _log = logging.getLogger(__name__)
 
 
 def _key(kind: str, index: str) -> tuple[bool, str]:
-    return kind == HELD_NEW, index.strip().upper()
+    return kind == HELD_NEW, kb_index(index)  # «KБ5» of an old card and «КБ5» are one КБ
 
 
 def _last(marks: Iterable[QuestionMark]) -> dict[tuple[bool, str], QuestionMark]:
@@ -80,7 +84,7 @@ class Guard:
     marks: tuple[QuestionMark, ...] = ()
 
     def _said(self, new: bool, index: str) -> bool:
-        mark = _last(self.marks).get((new, kb_index(index)))
+        mark = _last(self.marks).get(_key(HELD_NEW if new else "", index))
         return mark is not None and mark.decision != ACCEPTED
 
     def protects(self, index: str) -> bool:
@@ -168,6 +172,12 @@ class Outcome:
     after: KitAssembly
     run_note: str = ""
 
+    @property
+    def variant(self) -> str:
+        """The КБ accepting would leave, every field of it, as one mark. The window shows it and sends it back: his «% брака» or a
+        supplier may move inside an open question, and nobody accepts what he has not seen."""
+        return hashlib.sha256(json.dumps(assembly_json(self.after), ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
 
 def _free_index(kitset: Kitset, wanted: str, history: KbHistory) -> str:
     """The partner's index when neither our card nor any work has it, else the next number after the last one: a КБ the card
@@ -213,11 +223,12 @@ def question_payload(question: PartnerQuestion, outcome: Outcome, units: dict[st
             "change": "added" if not had else "removed" if not has else "changed",
             "scrap": both("scrap_pct", _number), "type": both("type"),
             "tolling": {"before": old is not None and old.tolling, "after": new.tolling},
+            "typed": old is not None and typed_over(old),
         })
     live = sum(row.per_unit > 0 for row in before.components) if before is not None else 0
     asked = question.asked_at if question.asked_at.tzinfo is not None else question.asked_at.replace(tzinfo=SHOP_TZ)
     return {
-        "id": str(question.id), "kind": question.kind, "index": outcome.index, "why": question.why, "asked_at": asked.isoformat(),
+        "id": str(question.id), "variant": outcome.variant, "kind": question.kind, "index": outcome.index, "why": question.why, "asked_at": asked.isoformat(),
         "partner_number": question.partner_number,
         "partner_index": question.partner.index if question.partner is not None else None,
         "name": {"before": before.name if before is not None else None, "after": after.name},
@@ -280,6 +291,7 @@ class DecideCommand:
     question_id: UUID
     accept: bool
     expected_version: int
+    variant: str  # `Outcome.variant` of what the person was shown; accepting anything else is refused
     actor: Actor
     now: datetime
 
@@ -296,6 +308,7 @@ class DecideResult:
                 "accepted": self.accepted, "errors": self.errors}
 
 
+CHANGED = "Вариант партнёра изменился, пока окно было открыто, — посмотрите ещё раз."
 ALREADY = "Этот вопрос уже закрыт: его решил другой человек или партнёр прислал новое. Обновите карточку."
 
 
@@ -304,8 +317,8 @@ def decide_question(
     shipping_uow: Callable[[], Any] | None, *, enqueue_names: Callable[[str], None] | None = None,
     reference_units: dict[str, str] | None = None,
 ) -> DecideResult:
-    """See the module doc. Refusals: unknown card (404), a card or a question changed since (409), a new КБ the next poll
-    could not tell from another one (422)."""
+    """See the module doc. Refusals: unknown card (404), a card, a question or his variant changed since (409), a new КБ the
+    next poll could not tell from another one, a project he no longer sends (422)."""
     actor, now = command.actor, command.now
     with techcards_uow() as uow:
         _begin(uow, command.project)
@@ -318,6 +331,8 @@ def decide_question(
             raise ConcurrentKitsetUpdate(ALREADY)
         if command.accept and not still_sent(uow, current.project):
             raise KitsetValidationError(NOT_IN_FEED)
+        if command.accept and command.variant != outcome.variant:
+            raise ConcurrentKitsetUpdate(CHANGED)
         updated = current
         if command.accept and outcome.before != outcome.after:
             updated = _with(current, outcome, actor, now)

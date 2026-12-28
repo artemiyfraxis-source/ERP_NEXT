@@ -1000,16 +1000,20 @@ def differing_rows(before: KitAssembly | None, after: KitAssembly) -> list[tuple
 SCRAP_ASKS = False
 
 
+def typed_over(row: KitComponent) -> bool:
+    """Our quantity is not the partner's one stored with the row: a person has typed it (or kept a norm of ours that
+    differed when the feed first came — the card does not tell the two apart)."""
+    return row.src_per is not None and row.per_unit != row.src_per
+
+
 def _asks(old: KitComponent | None, new: KitComponent) -> bool:
     """Is this difference of a row (`differing_rows`) worth asking a person. Not one of «% брака» alone — and not a number a
     person has typed over the partner's while he still sends the one it was typed over: that is an answer already. The card
     keeps his last value with the row, not the one of that day (`src_per`); it does not move while the КБ is held."""
     if old is None or old.type != new.type or old.tolling != new.tolling:
         return True
-    if old.per_unit != new.per_unit:
-        typed = old.src_per is not None and old.per_unit != old.src_per
-        if not typed or new.src_per != old.src_per:
-            return True
+    if old.per_unit != new.per_unit and not (typed_over(old) and new.src_per == old.src_per):
+        return True
     return SCRAP_ASKS and old.scrap_pct != new.scrap_pct
 
 
@@ -1041,15 +1045,10 @@ def _held(previous: KitAssembly, partner: PartnerAssembly | None, floor: Decimal
     return HeldKb(previous.index, HELD_CHANGED, partner, tuple(changes), frozenset(about))
 
 
-def _with_his_scrap(previous: KitAssembly, partner: PartnerAssembly | None) -> KitAssembly:
-    """A held КБ with the partner's «% брака» noted next to ours: nobody is asked about it, and it is not lost."""
-    if partner is None:
-        return previous
-    matched, _loose_ones, _ambiguous = _match_rows(previous.components, partner.components)
-    rows = tuple(row if place not in matched or partner.components[matched[place]].scrap is None
-                 else replace(row, src_scrap=partner.components[matched[place]].scrap)
-                 for place, row in enumerate(previous.components))
-    return previous if rows == previous.components else replace(previous, components=rows)
+def answered_rows(previous: KitAssembly, partner: PartnerAssembly | None, floor: Decimal) -> int:
+    """Rows of a КБ nobody is asked about because our number differs from the partner's one stored with it (`typed_over`)."""
+    after = accepted_assembly(previous, partner, index=previous.index, floor=floor)
+    return sum(old is not None and old.per_unit != new.per_unit and not _asks(old, new) for old, new in differing_rows(previous, after))
 
 
 def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: str, now: datetime,
@@ -1070,7 +1069,7 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
 
     `protected(КБ)` — the КБ has a history (`workflows.kb_history`) or a person's decision: it stays exactly as it is, name,
     rows and run, and the partner's variant comes back in `held` for a person to decide, when there is something to ask
-    (`_held`); only his «% брака» is noted next to ours (`src_scrap`). `floor(КБ)` — how much of it is made: its run never goes below. So does a new КБ of his whose index is taken:
+    (`_held`). `floor(КБ)` — how much of it is made: its run never goes below. So does a new КБ of his whose index is taken:
     by another КБ of ours, or — `taken(index)` — by work whose КБ the card has lost. A project with a protected КБ keeps its
     calculation link: the cut lengths of a КБ that never read them are still behind it."""
     merge = _Merge()
@@ -1082,7 +1081,7 @@ def write_from_partner(project: PartnerProject, current: Kitset | None, *, who: 
     for place, previous in enumerate(ours):
         partner = project.assemblies[pairs[place]] if place in pairs else None
         if previous.index in kept:
-            assemblies.append(_with_his_scrap(previous, partner))
+            assemblies.append(previous)
             # First contact: the partner says nothing yet of a КБ only ours; the next poll asks.
             change = _held(previous, partner, floor(previous.index)) if partner is not None or not first_contact else None
             if change is not None:

@@ -29,6 +29,8 @@
 .pq-rows .pq-removed { color: var(--tone-danger); font-weight: 600; }
 .pq-rows .pq-added { color: var(--tone-ok); font-weight: 600; }
 .pq-rows .pq-changed { font-weight: 600; }
+.pq-typed { margin-left: 8px; color: var(--muted-foreground); font-size: 12px; font-weight: 400; white-space: nowrap; }
+.pq-fold > summary { width: fit-content; padding: 6px 0; color: var(--muted-foreground); font-size: 13px; cursor: pointer; }
 .pq-same { margin: 0; color: var(--muted-foreground); font-size: 13px; }
 @media (max-width: 640px) {
   .pq-names { grid-template-columns: minmax(0, 1fr); gap: 0; }

@@ -9,7 +9,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, StrictBool, StrictInt
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -47,6 +47,8 @@ def questions(
 class DecidePayload(BaseModel):
     accept: StrictBool
     version: StrictInt
+    # `variant` вопроса, который видел человек; без него или с другим «Принять» отвечает 409.
+    variant: str = Field(default="", max_length=64)
 
 
 @router.post("/{project}/partner-questions/{question_id}")
@@ -59,6 +61,6 @@ def decide(
     queue = getattr(request.app.state, "kitset_name_queue", None)
     return _run(lambda: flow.decide_question(
         flow.DecideCommand(project=project, question_id=question_id, accept=payload.accept, expected_version=payload.version,
-                           actor=principal.actor, now=now),
+                           variant=payload.variant, actor=principal.actor, now=now),
         _techcards(request), _factory(request, "fulfillment_uow_factory"), _factory(request, "shipping_uow_factory"),
         enqueue_names=queue.enqueue if queue is not None else None, reference_units=_units(request)).payload())

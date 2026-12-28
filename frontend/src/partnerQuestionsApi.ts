@@ -8,6 +8,8 @@ export interface PartnerQuestionRow {
   /** «% брака» и тип — тоже то, что запишет согласие; null — строки у нас нет. Прежний сервер их не присылает. */
   scrap?: { before: string | null; after: string };
   type?: { before: string | null; after: string };
+  /** Наше количество отличается от записанного у строки партнёрского: его вписал человек. */
+  typed?: boolean;
 }
 
 /** «Партнёр изменил КБ, по которой уже работали»: наша КБ сейчас и какой её сделает согласие (`partner_questions.question_payload`). */
@@ -22,6 +24,8 @@ export interface PartnerQuestion {
   rows: PartnerQuestionRow[];
   /** Строк состава без изменений. */
   same: number;
+  /** Отпечаток показанного варианта: «Принять» с другим сервер не проводит. Прежний сервер его не присылает. */
+  variant?: string;
 }
 
 export interface PartnerQuestions { project: string; version: number; questions: PartnerQuestion[] }
@@ -31,6 +35,6 @@ const path = (project: string) => `/api/techcards/kitsets/${encodeURIComponent(p
 
 export const partnerQuestionsApi = {
   list: (project: string) => api<PartnerQuestions>(path(project)),
-  decide: (project: string, id: string, accept: boolean, version: number) =>
-    api<PartnerDecision>(`${path(project)}/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ accept, version }) }),
+  decide: (project: string, id: string, accept: boolean, version: number, variant?: string) =>
+    api<PartnerDecision>(`${path(project)}/${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ accept, version, variant }) }),
 };

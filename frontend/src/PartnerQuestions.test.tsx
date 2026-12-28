@@ -8,7 +8,7 @@ const row = (art: string, before: string, after: string, change: "added" | "remo
 const question = (patch: Partial<PartnerQuestion> = {}): PartnerQuestion => ({
   id: "q1", kind: "changed", index: "КБ5", why: "ЭТК выдана", asked_at: "2026-12-28T12:00:00+01:00", partner_number: "777К.2", partner_index: "КБ6",
   name: { before: "Сборка АБВГ.001.02.00000.206.00", after: "Сборка АБВГ.001.02.00000.205.00" }, run: { before: "60", after: "60", note: "" },
-  rows: [row("XT60H-M", "1", "0", "removed"), row("SMR-02V-B", "0", "1", "added"), row("ТУТ 8/4", "0.1", "0.2", "changed")], same: 2, ...patch,
+  rows: [row("XT60H-M", "1", "0", "removed"), row("SMR-02V-B", "0", "1", "added"), row("ТУТ 8/4", "0.1", "0.2", "changed")], same: 2, variant: "v-one", ...patch,
 });
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -39,7 +39,7 @@ const openWindow = async () => { fireEvent.click(await screen.findByRole("button
 
 it("says in one line what the partner did", () => {
   expect(changeText(question())).toBe("другое название, убрано: 1 строка, добавлено: 1 строка, изменено: 1 строка (количество)");
-  expect(changeText(question({ name: { before: "А", after: "А" }, rows: [{ ...row("X", "1", "1", "changed"), scrap: { before: "0", after: "3" } }] }))).toBe("изменено: 1 строка (% брака)");
+  expect(changeText(question({ name: { before: "А", after: "А" }, rows: [{ ...row("X", "1", "1", "changed"), scrap: { before: "0", after: "3" } }] }))).toBe("только % брака: 1 строка");
   expect(changeText(question({ name: { before: "А", after: "А" }, rows: [], run: { before: "60", after: "0", note: "" } }))).toBe("тираж 60 → 0");
   expect(changeText(question({ kind: "dropped", partner_index: null }))).toBe("партнёр убрал эту КБ из своего списка");
   expect(changeText(question({ kind: "new", index: "КБ19", partner_index: "КБ5" }))).toBe("КБ5 партнёра «Сборка АБВГ.001.02.00000.205.00» — у нас встанет как КБ19");
@@ -62,7 +62,7 @@ it("shows both variants and keeps ours with one press, over the card version it 
   answers.get = () => json({ project: "777К.2", version: 8, questions: [] });
   fireEvent.click(within(window_).getByRole("button", { name: "Оставить наш вариант" }));
   await waitFor(() => expect(calls.setNote).toHaveBeenCalledWith("КБ5: оставлен наш вариант."));
-  expect(posts).toEqual([{ url: "/api/techcards/kitsets/777К.2/partner-questions/q1", body: { accept: false, version: 8 } }]);
+  expect(posts).toEqual([{ url: "/api/techcards/kitsets/777К.2/partner-questions/q1", body: { accept: false, version: 8, variant: "v-one" } }]);
   await waitFor(() => expect(screen.queryByText(/Партнёр изменил КБ/)).toBeNull());
   expect(calls.reload).toHaveBeenCalledTimes(1);
 });
@@ -76,19 +76,88 @@ it("accepts only after a confirmation that says what stays as it is, and tells w
   expect(within(window_).getByRole("alert")).toHaveTextContent("Название, состав и тираж КБ5 станут как у партнёра. ЭТК, КД и заявки на комплектацию останутся прежними.");
   fireEvent.click(within(window_).getByRole("button", { name: "Принять вариант партнёра" }));
   await waitFor(() => expect(calls.setWarning).toHaveBeenCalledWith("КБ5: решение записано, но не всё пошло следом — резервы: партия занята."));
-  expect(posts[0]!.body).toEqual({ accept: true, version: 8 });
+  expect(posts[0]!.body).toEqual({ accept: true, version: 8, variant: "v-one" });
 });
 
-it("keeps the window on a refusal and offers to read the card again when it has changed", async () => {
-  answers.post = () => json({ detail: "Этот вопрос уже закрыт: его решил другой человек или партнёр прислал новое. Обновите карточку." }, 409);
+it("shows the partner's new variant in the same window when it has changed meanwhile, and accepts only that one", async () => {
+  answers.post = () => json({ detail: "Вариант партнёра изменился, пока окно было открыто, — посмотрите ещё раз." }, 409);
   const calls = show();
   const window_ = await openWindow();
-  fireEvent.click(within(window_).getByRole("button", { name: "Оставить наш вариант" }));
-  expect(await within(window_).findByText(/уже закрыт/)).toBeInTheDocument();
+  list = [question({ variant: "v-two", rows: [row("SMR-02V-B", "0", "7", "added")] })];
+  fireEvent.click(within(window_).getByRole("button", { name: "Принять вариант партнёра…" }));
+  fireEvent.click(within(window_).getByRole("button", { name: "Принять вариант партнёра" }));
+  expect(await screen.findByText(/посмотрите ещё раз/)).toBeInTheDocument();
+  // The confirmation is gone: the variant has to be looked at first.
+  await waitFor(() => expect(screen.getByRole("button", { name: "Принять вариант партнёра…" })).toBeEnabled());
+  expect(within(screen.getByRole("dialog")).getAllByRole("row").slice(1).map((item) => item.textContent)).toEqual(["SMR-02V-Bшт—7"]);
+  expect(calls.reload).toHaveBeenCalledTimes(1);
   expect(calls.setNote).not.toHaveBeenCalled();
-  fireEvent.click(within(window_).getByRole("button", { name: "Обновить карточку" }));
-  await waitFor(() => expect(calls.reload).toHaveBeenCalled());
+  delete answers.post;
+  fireEvent.click(screen.getByRole("button", { name: "Принять вариант партнёра…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять вариант партнёра" }));
+  await waitFor(() => expect(calls.setNote).toHaveBeenCalledWith("КБ5: принят вариант партнёра."));
+  expect(posts.map((post) => (post.body as { variant: string }).variant)).toEqual(["v-one", "v-two"]);
+});
+
+it("moves to the question that replaced a closed one, and closes with the reason when there is none", async () => {
+  answers.post = () => json({ detail: "Этот вопрос уже закрыт." }, 409);
+  const calls = show();
+  const window_ = await openWindow();
+  list = [question({ id: "other", index: "КБ1" }), question({ id: "q2", kind: "dropped", partner_index: null, rows: [row("Z", "4", "0", "removed")] })];
+  fireEvent.click(within(window_).getByRole("button", { name: "Оставить наш вариант" }));
+  expect(await screen.findByText("этой КБ в списке больше нет")).toBeInTheDocument();
+  expect(screen.getByText(/уже закрыт/)).toBeInTheDocument();
+  list = [];
+  fireEvent.click(screen.getByRole("button", { name: "Оставить наш вариант" }));
+  await waitFor(() => expect(calls.setWarning).toHaveBeenCalledWith("Этот вопрос уже закрыт."));
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("stays busy until it has read again: neither a second press nor the cross does anything", async () => {
+  answers.post = () => json({ detail: "Вариант партнёра изменился" }, 409);
+  show();
+  const window_ = await openWindow();
+  let later: (value: Response) => void = () => {};
+  answers.get = () => new Promise<Response>((resolve) => { later = resolve; });
+  fireEvent.click(within(window_).getByRole("button", { name: "Оставить наш вариант" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Закрыть окно" })).toBeDisabled());
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+  await act(async () => { later(json({ project: "777К.2", version: 9, questions: list })); });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Закрыть окно" })).toBeEnabled());
+  expect(posts).toHaveLength(1);
+});
+
+it("a variant that changed under an open confirmation drops the confirmation and says so", async () => {
+  const calls = { reload: vi.fn(async () => {}), setNote: vi.fn(), setWarning: vi.fn() };
+  const view = render(<PartnerQuestions project="777К.2" version={8} canEdit refreshKey={0} {...calls} />);
+  const window_ = await openWindow();
+  expect(within(window_).queryByText(/посмотрите ещё раз/)).toBeNull();
+  fireEvent.click(within(window_).getByRole("button", { name: "Принять вариант партнёра…" }));
+  list = [question({ variant: "v-two" })];
+  view.rerender(<PartnerQuestions project="777К.2" version={8} canEdit refreshKey={1} {...calls} />);
+  expect(await within(window_).findByText(/посмотрите ещё раз/)).toBeInTheDocument();
+  expect(within(window_).getByRole("button", { name: "Принять вариант партнёра…" })).toBeInTheDocument();
+  expect(posts).toEqual([]);
+});
+
+it("folds the rows that differ only in % брака under one line and marks a number typed by a person", async () => {
+  const scrap = (before: string, after: string) => ({ scrap: { before, after }, type: { before: "Соед", after: "Соед" } });
+  list = [question({ rows: [
+    { ...row("A", "1", "1", "changed"), ...scrap("0", "3") }, { ...row("B", "2", "4", "changed"), ...scrap("0", "3"), typed: true },
+    { ...row("C", "1", "1", "changed"), ...scrap("0", "3") },
+  ] })];
+  const { unmount } = show();
+  expect(await screen.findByText(/изменено: 1 строка \(количество, % брака\), только % брака: 2 строки/)).toBeInTheDocument();
+  const window_ = await openWindow();
+  const fold = within(window_).getByText("ещё 2 строки: только % брака 0 → 3").closest("details")!;
+  expect(fold.open).toBe(false);
+  expect(within(fold).getAllByRole("row", { hidden: true })).toHaveLength(3);
+  const [main] = within(window_).getAllByRole("table");
+  expect(within(main!).getAllByRole("row").slice(1).map((item) => item.textContent)).toEqual(["Bвписано у насшт240 → 3"]);
+  unmount();
+  list = [question({ rows: [{ ...row("A", "1", "1", "changed"), ...scrap("0", "3") }, { ...row("C", "1", "1", "changed"), ...scrap("1", "3") }] })];
+  show();
+  expect(within(await openWindow()).getByText("2 строки: только % брака")).toBeInTheDocument();
 });
 
 it("a reader compares and does not decide", async () => {
@@ -155,15 +224,16 @@ it("marks a run that differs", async () => {
 
 it("shows every field accepting would write: % брака and the type next to the quantity, only when they change", async () => {
   list = [question({ rows: [
-    { ...row("A", "1", "1", "changed"), scrap: { before: "0", after: "3" }, type: { before: "Соед", after: "Соед" } },
+    { ...row("A", "1", "2", "changed"), scrap: { before: "0", after: "3" }, type: { before: "Соед", after: "Соед" } },
     { ...row("B", "0", "2", "added"), scrap: { before: null, after: "5" }, type: { before: null, after: "Провод" } },
     { ...row("C", "1", "0", "removed"), scrap: { before: "3", after: "3" }, type: { before: "Соед", after: "Соед" } },
   ] })];
   const { unmount } = show();
   const window_ = await openWindow();
-  expect(within(window_).getAllByRole("columnheader").map((item) => item.textContent)).toEqual(["Комплектующее", "Ед.", "Сейчас на 1 шт", "Станет на 1 шт", "% брака", "Тип"]);
-  expect(within(window_).getAllByRole("row").slice(1).map((item) => [...item.children].map((cell) => cell.textContent))).toEqual([
-    ["A", "шт", "1", "1", "0 → 3", ""], ["B", "шт", "—", "2", "5", "Провод"], ["C", "шт", "1", "убрана", "", ""]]);
+  const [main] = within(window_).getAllByRole("table");
+  expect(within(main!).getAllByRole("columnheader").map((item) => item.textContent)).toEqual(["Комплектующее", "Ед.", "Сейчас на 1 шт", "Станет на 1 шт", "% брака", "Тип"]);
+  expect(within(main!).getAllByRole("row").slice(1).map((item) => [...item.children].map((cell) => cell.textContent))).toEqual([
+    ["A", "шт", "1", "2", "0 → 3", ""], ["B", "шт", "—", "2", "5", "Провод"], ["C", "шт", "1", "убрана", "", ""]]);
   unmount();
   list = [question()];  // the answer of the server before these fields
   show();

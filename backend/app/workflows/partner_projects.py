@@ -79,12 +79,15 @@ from app.modules.techcards.partner_feed import (
     PartnerFeedError,
     PartnerMerge,
     PartnerProject,
+    HELD_CHANGED,
     HeldKb,
+    answered_rows,
     empty_articles,
     held_new,
     match_report,
     missing_per,
     missing_poll,
+    pair_assemblies,
     parse_feed,
     unknown_types,
     write_from_partner,
@@ -594,6 +597,17 @@ def _first_contact_preview(report: MatchReport, feed: PartnerFeed, ours: list[Ki
         f": {_list(zeroed, 50)}" if zeroed else "")]
 
 
+def _answered(uow, project: PartnerProject, kitset: Kitset, guard: Guard, held: Iterable[HeldKb]) -> list[int]:
+    """Per КБ nobody is asked about: rows whose number of ours stands against his one stored with the row."""
+    asked = {item.index for item in held}
+    pairs = pair_assemblies(kitset.assemblies, project.assemblies)
+    counts = {item.index: answered_rows(item, project.assemblies[pairs[place]], guard.history.made(item.index))
+              for place, item in enumerate(kitset.assemblies)
+              if place in pairs and item.index not in asked and guard.protects(item.index)}
+    quiet = [HeldKb(index, HELD_CHANGED, None, ()) for index, count in counts.items() if count]
+    return [counts[item.index] for item in asked_about(uow, kitset, quiet)]  # not of a cancelled project or a КБ off the order
+
+
 def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kitset],
                          sessions: sessionmaker[Session] | None, now: datetime) -> list[str]:
     """What the poll would ask about and nobody has decided yet, open questions included — and in one line how many new
@@ -602,7 +616,7 @@ def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kits
     if sessions is None:
         return []
     kitsets = {kitset.project: kitset for kitset in ours}
-    found, asked, projects = [], [], 0
+    found, asked, projects, answered = [], [], 0, []
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         marks = uow.partner_questions.marks() if inspect(uow.session.connection()).has_table(PartnerQuestionRow.__tablename__) else {}
         for entry in report.entries:
@@ -611,7 +625,10 @@ def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kits
                 continue
             if kitset is not None:
                 mine = marks.get(project_key(kitset.project), ())
-                held = asked_about(uow, kitset, _merged(project, kitset, _guard(uow, kitset, mine), now).held)
+                guard = _guard(uow, kitset, mine)
+                merged = _merged(project, kitset, guard, now)
+                answered += _answered(uow, project, kitset, guard, merged.held)
+                held = asked_about(uow, kitset, merged.held)
                 fresh = compare_questions(held, mine)[1]
                 asked += fresh
                 projects += bool(fresh)
@@ -623,6 +640,7 @@ def _not_applied_preview(report: MatchReport, feed: PartnerFeed, ours: list[Kits
             if held:
                 found.append(f"{entry.ours or entry.partner} — {_held_text(held)}")
     return [f"Вопросов встанет: {len(asked)} по {projects} проектам", f"  {breakdown(asked)}",
+            f"Не спросим: наше число отличается от партнёрского у строки — строк {sum(answered)}, КБ {len(answered)}",
             *([f"{NOT_APPLIED}, проектов {len(found)}:", *(f"  {text}" for text in found)] if found else [])]
 
 

@@ -360,7 +360,7 @@ def test_every_written_field_is_shown_and_a_persons_number_is_marked(sessions, m
     _with_card(sessions, edited)
     result = _restore(sessions, before, ["КБ2"], apply=True, expected_version=4, reason="сверка")
     text = restore.format_result(result)
-    assert ("B1: тип Провод → Соед; на 1 шт 2 → 1 (ВПИСАНО ЧЕЛОВЕКОМ); % брака 7 → 0; на 1 шт у партнёра 0 → —; "
+    assert ("B1: тип Провод → Соед; на 1 шт 2 → 1 (ВПИСАНО ЧЕЛОВЕКОМ); % брака 7 → 0 (ВПИСАНО ЧЕЛОВЕКОМ); на 1 шт у партнёра 0 → —; "
             "% брака у партнёра 3 → —") in text
     assert "B2: на 1 шт 0 → 1 (ВПИСАНО ЧЕЛОВЕКОМ)" in text  # a zero is typed as well as any number
     assert "НОМЕРА СТРОК СДВИНУТСЯ" in text and "РУЧН: kit-3 → kit-2" in text

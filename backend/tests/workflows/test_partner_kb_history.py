@@ -59,11 +59,6 @@ def _live(assembly):
     return {(row.article, row.per_unit, row.tolling) for row in assembly.components if row.per_unit > 0}
 
 
-def _noted(assembly):
-    """Without the partner's «% брака» noted next to ours: the one thing a held КБ takes from the feed."""
-    return replace(assembly, components=tuple(replace(row, src_scrap=None) for row in assembly.components))
-
-
 def _identity(assembly):
     return assembly.name, assembly.run, _live(assembly)
 
@@ -153,7 +148,7 @@ def test_whatever_the_partner_sends_a_kb_with_a_history_stays_as_it_is_and_the_o
             if before.index not in worked:
                 assert after == unguarded, seed
                 continue
-            assert _noted(after) == _noted(before), seed  # the name, every row, quantity, scrap, flag and the run
+            assert after == before, seed  # the whole КБ: nothing of the feed is noted in it
             # Nothing is dropped in silence: what the merge would have changed is held.
             if _identity(unguarded) != _identity(before):
                 assert before.index in held, seed
@@ -473,7 +468,7 @@ def test_poll_after_poll_no_kb_with_any_kind_of_history_changes(sessions):
         after = _state(sessions)[0]
         for project, assemblies in worked.items():
             for index, assembly in assemblies.items():
-                assert _noted(after[project].assembly(index)) == _noted(assembly), (poll, project, index, kinds[project, index])
+                assert after[project].assembly(index) == assembly, (poll, project, index, kinds[project, index])
             changed += after[project].assemblies != before[project].assemblies
     assert changed > 40 and len(_events(sessions, pp.SKIPPED_EVENT)) > 40
 

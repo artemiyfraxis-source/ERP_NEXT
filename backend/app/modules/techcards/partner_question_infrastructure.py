@@ -119,7 +119,8 @@ def partner_from_json(value: dict[str, Any]) -> PartnerAssembly:
                          for row in value["components"]))
 
 
-def _ours_json(item: KitAssembly) -> dict[str, Any]:
+def assembly_json(item: KitAssembly) -> dict[str, Any]:
+    """A КБ as the card stores it, without the calc sheet lines: no question is about them."""
     return {"index": item.index, "name": item.name, "run": str(item.run),
             "components": [_component_json(row) for row in item.components]}
 
@@ -169,7 +170,7 @@ class SqlAlchemyPartnerQuestionRepository:
         self.session.add(PartnerQuestionRow(
             id=uuid4(), project_key=project_key(project), project=project, item_index=index.strip().upper(), kind=kind,
             partner_number=partner_number, partner=partner_json(partner) if partner is not None else None,
-            ours=_ours_json(ours) if ours is not None and kind != HELD_NEW else None, digest=digest, why=why, asked_at=now))
+            ours=assembly_json(ours) if ours is not None and kind != HELD_NEW else None, digest=digest, why=why, asked_at=now))
         self.session.flush()
 
     def refresh(self, question_id: UUID, partner: PartnerAssembly) -> None:

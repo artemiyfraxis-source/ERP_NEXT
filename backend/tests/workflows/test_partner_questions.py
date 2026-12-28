@@ -59,7 +59,7 @@ def _open(sessions, project=PROJECT):
 
 def _decide(sessions, item, accept, version, **ports):
     return flow.decide_question(
-        flow.DecideCommand(PROJECT, UUID(item["id"]), accept, version, BY, WHEN), lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
+        flow.DecideCommand(PROJECT, UUID(item["id"]), accept, version, item.get("variant", ""), BY, WHEN), lambda: SqlAlchemyTechcardsUnitOfWork(sessions),
         lambda: SqlAlchemyFulfillmentUnitOfWork(sessions), lambda: SqlAlchemyShippingUnitOfWork(sessions), **ports)
 
 
@@ -311,7 +311,7 @@ def _his_row(art, per, **changes):
 def _one_kb(sessions, ours, theirs, **history):
     """КБ1 of a calc-era card (no partner value stored) with an issued ЭТК against his rows."""
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
-        uow.kitsets.save(_kitset(PROJECT, "АО", KitAssembly("КБ1", "Жгут", D(10), ours)))
+        uow.kitsets.save(_kitset(PROJECT, "АО «Заказчик»", KitAssembly("КБ1", "Жгут", D(10), ours)))
         uow.commit()
     _issue(sessions, PROJECT, "КБ1")
     _poll(sessions, {"generated_at": None, "projects": [_project(PROJECT, "v1", [{**_kb("КБ1", *theirs), "name": "Жгут"}])]})
@@ -332,25 +332,57 @@ def _again(sessions, theirs, version, minute):
     return _open(sessions)
 
 
-def test_scrap_alone_asks_nobody_keeps_ours_and_notes_his(sessions):
+def test_scrap_alone_asks_nobody_and_writes_nothing(sessions):
     """23.12.2026: the partner set 3 % on every КБ of a calc-era project that is made and shipped."""
     ours = tuple(KitComponent(art, "Соед", per_unit=D(1), scrap_pct=D(0)) for art in ("A", "B"))
     _version, items = _one_kb(sessions, ours, [_his_row("A", 1, scrap=3), _his_row("B", 1, scrap=3)])
     assert items == {} and _rows(sessions) == [] and _events(sessions, pp.SKIPPED_EVENT) == [] and _events(sessions) == []
     card = _state(sessions)[0][PROJECT]
-    assert [(row.per_unit, row.scrap_pct, row.src_scrap, row.src_per) for row in card.assembly("КБ1").components] == [(1, 0, 3, None)] * 2
-    _again(sessions, [_his_row("A", 1, scrap=3), _his_row("B", 1, scrap=3)], "v1", 5)
-    assert _state(sessions)[0][PROJECT] == card  # noted once
+    # Not a version, not an editor: «Изменить тираж» or this window open on somebody's screen meets no 409.
+    assert (card.version, card.updated_by, card.assembly("КБ1").components) == (1, "Технолог", ours)
+    _again(sessions, [_his_row("A", 1, scrap=4), _his_row("B", 1, scrap=4)], "v2", 5)
+    assert _state(sessions)[0][PROJECT] == card
 
     # Another reason to ask: the window shows his «% брака» too, and accepting writes it with the rest.
-    version, items = _again(sessions, [_his_row("A", 1, scrap=3), _his_row("B", 2, scrap=3)], "v2", 10)
+    version, items = _again(sessions, [_his_row("A", 1, scrap=3), _his_row("B", 2, scrap=3)], "v3", 10)
     assert [(row["art"], row["after"], row["scrap"]) for row in items["changed", "КБ1"]["rows"]] == [
         ("A", "1", {"before": "0", "after": "3"}), ("B", "2", {"before": "0", "after": "3"})]
-    # It moves while the question is open: the same question, and accepting writes what he sends now.
-    version, again = _again(sessions, [_his_row("A", 1, scrap=4), _his_row("B", 2, scrap=3)], "v3", 15)
-    assert again["changed", "КБ1"]["id"] == items["changed", "КБ1"]["id"] and len(_rows(sessions)) == 1
+    # It moves while the window is open: the same question, the same card version — and what was not shown is not accepted.
+    now_, again = _again(sessions, [_his_row("A", 1, scrap=4), _his_row("B", 2, scrap=3)], "v4", 15)
+    assert again["changed", "КБ1"]["id"] == items["changed", "КБ1"]["id"] and len(_rows(sessions)) == 1 and now_ == version == 1
+    with pytest.raises(ConcurrentKitsetUpdate, match="посмотрите ещё раз"):
+        _decide(sessions, items["changed", "КБ1"], True, version)
+    assert _state(sessions)[0][PROJECT] == card
     _decide(sessions, again["changed", "КБ1"], True, version)
     assert [(row.per_unit, row.scrap_pct) for row in _state(sessions)[0][PROJECT].assembly("КБ1").components] == [(1, 4), (2, 3)]
+
+
+def test_no_field_of_his_variant_is_accepted_unseen(sessions):
+    """A new row brings its name, link and supplier: they move inside the question as well."""
+    ours = (KitComponent("A", "Соед", per_unit=D(1)),)
+    seen = [_his_row("A", 1), _his_row("N", 2)]
+    version, items = _one_kb(sessions, ours, seen)
+    for minute, change in enumerate(({"supplier": "Другой"}, {"link": "https://x.example/2"}, {"name": "Имя"}, {"in_kp": "нет"}), start=1):
+        _again(sessions, [_his_row("A", 1), _his_row("N", 2, **change)], f"v{minute + 1}", 5 * minute)
+        with pytest.raises(ConcurrentKitsetUpdate, match="посмотрите ещё раз"):
+            _decide(sessions, items["changed", "КБ1"], True, version)
+    version, now_ = _again(sessions, seen, "v9", 60)
+    assert now_["changed", "КБ1"]["variant"] == items["changed", "КБ1"]["variant"]
+    _decide(sessions, items["changed", "КБ1"], True, version)
+    assert _rows(sessions) == [("changed", "КБ1", "accepted")]
+
+
+def test_a_decision_holds_a_kb_whose_index_is_typed_with_a_latin_letter(sessions):
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.kitsets.save(_kitset(PROJECT, "АО «Заказчик»", KitAssembly("KБ1", "Жгут", D(10), (KitComponent("A", "Соед", per_unit=D(1)),))))
+        uow.commit()
+    _stage(sessions, "В работе", kb="КБ1")
+    version, items = _again(sessions, [_his_row("A", 2)], "v1", 0)
+    _decide(sessions, items["changed", "KБ1"], False, version)
+    _stage(sessions, "авто", kb="КБ1")
+    before = _state(sessions)[0][PROJECT]
+    _again(sessions, [_his_row("A", 2)], "v2", 5)
+    assert _state(sessions)[0][PROJECT] == before and _rows(sessions) == [("changed", "KБ1", "kept")]
 
 
 def test_scrap_asks_only_when_it_counts():
@@ -368,8 +400,12 @@ def test_a_number_a_person_typed_is_an_answer_until_he_sends_another(sessions, t
     assert items == {} and _rows(sessions) == []
     _version, items = _again(sessions, [_his_row("A", 2), _his_row("B", 1)], "v2", 5)
     assert items == {}
+    check = {"generated_at": None, "projects": [_project(PROJECT, "v2", [{**_kb("КБ1", _his_row("A", 2), _his_row("B", 1)), "name": "Жгут"}])]}
+    assert "Не спросим: наше число отличается от партнёрского у строки — строк 1, КБ 1" in _reconcile(
+        sessions, check, pp.Mode.REPORT, dry_run=True)
     version, items = _again(sessions, [_his_row("A", 3), _his_row("B", 1)], "v3", 10)
-    assert [(row["art"], row["before"], row["after"]) for row in items["changed", "КБ1"]["rows"]] == [("A", str(typed), "3")]
+    assert [(row["art"], row["before"], row["after"], row["typed"]) for row in items["changed", "КБ1"]["rows"]] == [
+        ("A", str(typed), "3", True)]
     _decide(sessions, items["changed", "КБ1"], False, version)
     _version, items = _again(sessions, [_his_row("A", 3), _his_row("B", 1)], "v4", 15)
     assert items == {} and _state(sessions)[0][PROJECT].assembly("КБ1").components[0] == ours
@@ -555,14 +591,16 @@ def test_the_routes_read_and_decide_with_the_rights_of_the_card(sessions, http):
     [item] = body["questions"]
     assert body["version"] == 2 and item["index"] == "КБ2" and item["asked_at"].startswith("2026-12-04T12:00")
     _as("view")
-    assert http.get(URL).status_code == 200 and http.post(f"{URL}/{item['id']}", json={"accept": True, "version": 2}).status_code == 403
+    assert http.get(URL).status_code == 200 and http.post(f"{URL}/{item['id']}", json={"accept": True, "version": 2, "variant": item["variant"]}).status_code == 403
     _as(None)
     assert http.get(URL).status_code == 403
     _as("edit")
     assert http.post(f"{URL}/{item['id']}", json={"accept": "yes", "version": 2}).status_code == 422
     stale = http.post(f"{URL}/{item['id']}", json={"accept": True, "version": 1})
     assert stale.status_code == 409 and "обновите" in stale.json()["detail"]
-    done = http.post(f"{URL}/{item['id']}", json={"accept": True, "version": 2})
+    unseen = http.post(f"{URL}/{item['id']}", json={"accept": True, "version": 2})  # a page loaded before this field
+    assert unseen.status_code == 409 and "посмотрите ещё раз" in unseen.json()["detail"]
+    done = http.post(f"{URL}/{item['id']}", json={"accept": True, "version": 2, "variant": item["variant"]})
     assert done.status_code == 200 and done.json() == {"project": PROJECT, "version": 3, "index": "КБ2", "accepted": True, "errors": []}
     assert http.get(URL).json() == {"project": PROJECT, "version": 3, "questions": []}
     assert http.get(URL.replace(PROJECT, "999К.1")).status_code == 404

@@ -14,9 +14,13 @@ const pieces = (value: string | null) => `${formatNumber(value ?? "0")} шт`;
 
 const differs = (pair?: { before: unknown; after: unknown }) => pair !== undefined && pair.before !== pair.after;
 
+/** У строки другой только «% брака»: в окне такие свёрнуты, чтобы не заслонять главное. */
+const scrapOnly = (row: PartnerQuestionRow) => row.change === "changed" && row.before === row.after && differs(row.scrap)
+  && !differs(row.type) && !differs(row.tolling);
+
 /** Что меняется в строках, которые есть у обоих: «количество, % брака». */
 function changedFields(question: PartnerQuestion): string {
-  const rows = question.rows.filter((row) => row.change === "changed");
+  const rows = question.rows.filter((row) => row.change === "changed" && !scrapOnly(row));
   return [rows.some((row) => row.before !== row.after) && "количество", rows.some((row) => differs(row.scrap)) && "% брака",
     rows.some((row) => differs(row.type)) && "тип", rows.some((row) => differs(row.tolling)) && "давальческий"].filter(Boolean).join(", ");
 }
@@ -27,12 +31,14 @@ export function changeText(question: PartnerQuestion): string {
   if (question.kind === "new") {
     return `${question.partner_index ?? "КБ"} партнёра${question.name.after ? ` «${question.name.after}»` : ""} — у нас встанет как ${question.index}`;
   }
-  const count = (change: PartnerQuestionRow["change"]) => question.rows.filter((row) => row.change === change).length;
+  const count = (change: PartnerQuestionRow["change"]) => question.rows.filter((row) => row.change === change && !scrapOnly(row)).length;
+  const scrap = question.rows.filter(scrapOnly).length;
   const said = [
     question.name.before !== question.name.after && "другое название",
     count("removed") > 0 && `убрано: ${rowsText(count("removed"))}`,
     count("added") > 0 && `добавлено: ${rowsText(count("added"))}`,
     count("changed") > 0 && `изменено: ${rowsText(count("changed"))} (${changedFields(question)})`,
+    scrap > 0 && `только % брака: ${rowsText(scrap)}`,
     question.run.before !== question.run.after && `тираж ${formatNumber(question.run.before ?? "0")} → ${formatNumber(question.run.after)}`,
   ].filter(Boolean).join(", ");
   return said || "вариант партнёра уже совпадает с нашим";
@@ -70,17 +76,36 @@ function change(pair: { before: string | null; after: string }, words: (value: s
   return pair.before === pair.after ? "" : <>{words(pair.before)} → <strong>{words(pair.after)}</strong></>;
 }
 
+const CHANGED = "Вариант партнёра изменился, пока окно было открыто, — посмотрите ещё раз.";
 const RESULT = { removed: "убрана", added: "", changed: "" } as const;
+
+/** «0 → 3», если у всех свёрнутых строк перемена одна. */
+function sameScrap(rows: PartnerQuestionRow[]): string {
+  const said = new Set(rows.map((row) => `${formatNumber(row.scrap!.before ?? "0")} → ${formatNumber(row.scrap!.after)}`));
+  return said.size === 1 ? ` ${[...said][0]}` : "";
+}
 
 function Rows({ question }: { question: PartnerQuestion }) {
   if (!question.rows.length) return <p className="pq-same">Строки состава не меняются.</p>;
+  const folded = question.rows.filter(scrapOnly);
+  const shown = question.rows.filter((row) => !scrapOnly(row));
+  return <>
+    {shown.length > 0 && <RowsTable rows={shown} />}
+    {folded.length > 0 && <details className="pq-fold">
+      <summary>{shown.length > 0 ? "ещё " : ""}{rowsText(folded.length)}: только % брака{sameScrap(folded)}</summary>
+      <RowsTable rows={folded} />
+    </details>}
+  </>;
+}
+
+function RowsTable({ rows }: { rows: PartnerQuestionRow[] }) {
   // Каждое поле, которое запишет «Принять»: столбец есть, когда в нём хоть что-то меняется (новая строка меняет всё).
-  const kept = question.rows.filter((row) => row.change !== "removed");
+  const kept = rows.filter((row) => row.change !== "removed");
   const [scrap, type, tolling] = [kept.some((row) => differs(row.scrap)), kept.some((row) => differs(row.type)), kept.some((row) => differs(row.tolling))];
   return <table className="pw-table pq-rows">
     <thead><tr><th>Комплектующее</th><th>Ед.</th><th className="num">Сейчас на 1 шт</th><th className="num">Станет на 1 шт</th>{scrap && <th className="num">% брака</th>}{type && <th>Тип</th>}{tolling && <th>Давальческий</th>}</tr></thead>
-    <tbody>{question.rows.map((row, place) => <tr key={place}>
-      <td title={row.name && row.name !== row.art ? row.name : undefined}>{row.art}</td>
+    <tbody>{rows.map((row, place) => <tr key={place}>
+      <td title={row.name && row.name !== row.art ? row.name : undefined}>{row.art}{row.typed && <span className="pq-typed" title="Наше количество отличается от партнёрского, записанного у строки">вписано у нас</span>}</td>
       <td data-label="Ед.">{row.unit}</td>
       <td className="num" data-label="Сейчас">{row.change === "added" ? "—" : formatNumber(row.before)}</td>
       <td className={`num pq-${row.change === "changed" && row.before === row.after ? "same-value" : row.change}`} data-label="Станет">{RESULT[row.change] || formatNumber(row.after)}</td>
@@ -92,28 +117,35 @@ function Rows({ question }: { question: PartnerQuestion }) {
 }
 
 /** Окно сравнения. Главная кнопка ничего не меняет в карточке; принять чужой состав — слева, красным, с подтверждением. */
-export function PartnerQuestionWindow({ project, version, question, canEdit, close, refresh, done }: {
+export function PartnerQuestionWindow({ project, version, question, canEdit, notice = "", close, stale, done }: {
   project: string; version: number; question: PartnerQuestion; canEdit: boolean; close: () => void;
-  refresh: () => Promise<void>; done: (text: string, warning: string) => void;
+  /** Почему окно перечитано: вариант партнёра или карточка изменились, пока оно было открыто. */
+  notice?: string;
+  /** Отказ 409: показанное устарело, вопрос и карточка читаются заново. */
+  stale: (text: string) => Promise<void>; done: (text: string, warning: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [asking, setAsking] = useState(false);
+  // Подтверждение — о показанном варианте: карточка перечиталась под открытым окном и он другой — подтверждать нечего.
+  const [asked, setAsked] = useState<{ variant?: string } | null>(null);
+  const asking = asked !== null && asked.variant === question.variant;
   const [error, setError] = useState("");
-  const [stale, setStale] = useState(false);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   async function decide(accept: boolean) {
     if (busy) return;
-    setBusy(true); setError(""); setStale(false);
+    setBusy(true); setError("");
     try {
-      const result = await partnerQuestionsApi.decide(project, question.id, accept, version);
+      const result = await partnerQuestionsApi.decide(project, question.id, accept, version, question.variant);
       const warning = result.errors.length ? `${result.index}: решение записано, но не всё пошло следом — ${result.errors.join("; ")}.` : "";
       done(accept ? `${result.index}: принят вариант партнёра.` : `${result.index}: оставлен наш вариант.`, warning);
     } catch (failure) {
       if (!live.current) return;
-      setStale(failure instanceof ApiError && failure.status === 409);
-      setError(failureText(failure, "Решение не записано"));
-      setAsking(false); setBusy(false);
+      const text = failureText(failure, "Решение не записано");
+      // Подтверждение снято: после перечитывания человек снова видит вариант, а не вопрос о прежнем.
+      setAsked(null);
+      if (failure instanceof ApiError && failure.status === 409) await stale(text);
+      else setError(text);
+      if (live.current) setBusy(false);
     }
   }
   const title = question.kind === "new" ? `${project}: новая КБ партнёра` : `${question.index} · ${project}: наш вариант и вариант партнёра`;
@@ -122,14 +154,13 @@ export function PartnerQuestionWindow({ project, version, question, canEdit, clo
     : `Название, состав и тираж ${question.index} станут как у партнёра.`;
   return <ProjectWindow title={title} label={title} size="l" busy={busy} close={close} onSubmit={() => void decide(false)}
     primary={canEdit ? { label: busy && !asking ? "Записываю…" : question.kind === "new" ? "Не добавлять" : "Оставить наш вариант" } : undefined}
-    danger={canEdit ? <button type="button" className="danger" disabled={busy} onClick={() => setAsking(true)}>{question.kind === "new" ? "Добавить КБ партнёра…" : "Принять вариант партнёра…"}</button> : undefined}
+    danger={canEdit ? <button type="button" className="danger" disabled={busy} onClick={() => setAsked({ variant: question.variant })}>{question.kind === "new" ? "Добавить КБ партнёра…" : "Принять вариант партнёра…"}</button> : undefined}
     confirming={asking ? { text: `${effect} ЭТК, КД и заявки на комплектацию останутся прежними.`, verb: busy ? "Записываю…" : question.kind === "new" ? `Добавить ${question.index}` : "Принять вариант партнёра",
-      run: () => void decide(true), back: () => setAsking(false) } : null}>
+      run: () => void decide(true), back: () => setAsked(null) } : null}>
+    {(error || notice) && <div className="error-banner" role="alert">{error || notice}</div>}
     <dl className="pq-names"><Names question={question} /><dt>Не применено</dt><dd>{question.why || "по КБ уже работали"}</dd></dl>
     <Rows question={question} />
     <p className="pq-same">{question.same > 0 && `Без изменений: ${rowsText(question.same)}. `}Решение действует, пока партнёр не пришлёт по этой КБ другое.{!canEdit && " Решает технолог или менеджер проекта."}</p>
-    {error && <div className="error-banner" role="alert">{error}
-      {stale && <> <button type="button" className="secondary small" onClick={() => void refresh()}>Обновить карточку</button></>}</div>}
   </ProjectWindow>;
 }
 
@@ -142,24 +173,41 @@ export function PartnerQuestions({ project, version, canEdit, refreshKey, reload
 }) {
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [failed, setFailed] = useState("");
-  const [open, setOpen] = useState<string | null>(null);
+  /** Открытый вопрос и вариант, на который человек смотрел при открытии. */
+  const [open, setOpen] = useState<{ id: string; variant?: string } | null>(null);
+  const [notice, setNotice] = useState("");
   const reads = useRef(0);
-  const read = async () => {
+  const read = async (): Promise<Answer | null> => {
     const turn = ++reads.current;
     try {
       const next = await partnerQuestionsApi.list(project);
-      if (turn === reads.current) { setAnswer(next); setFailed(""); }
+      if (turn !== reads.current) return null;
+      setAnswer(next); setFailed("");
+      return next;
     } catch (failure) {
-      if (turn !== reads.current) return;
+      if (turn !== reads.current) return null;
       setAnswer(null);
       setFailed(failure instanceof ApiError && failure.status === 404 ? "" : failureText(failure, "Вопросы по КБ партнёра не загружены"));
+      return null;
     }
+  };
+  /* Показанное устарело: окно остаётся и показывает то, что есть сейчас, — тот же вопрос или вставший вместо него по той же
+     КБ. Вопроса больше нет — окно закрыто, причина над карточкой. */
+  const reread = async (asked: PartnerQuestion, text: string) => {
+    const next = await read();
+    const now = next?.questions.find((item) => item.id === asked.id)
+      ?? next?.questions.find((item) => item.index === asked.index && (item.kind === "new") === (asked.kind === "new"));
+    // Чтение не удалось или его опередило другое: карточку читает оно же, причина отказа остаётся в окне.
+    if (!next) { setNotice(text); return; }
+    if (now) { setOpen({ id: now.id, variant: now.variant }); setNotice(text); }
+    else { setOpen(null); setWarning(text); }
+    void reload();
   };
   useEffect(() => { void read(); return () => { reads.current += 1; }; }, [project, version, refreshKey]);
   // Другой проект — прежний ответ не его: ни блока, ни окна до нового чтения.
   const mine = answer?.project === project ? answer : null;
   const questions = mine?.questions ?? [];
-  const chosen = questions.find((item) => item.id === open);
+  const chosen = questions.find((item) => item.id === open?.id);
   if (failed) return <div className="error-banner" role="alert">{failed} <button type="button" className="secondary small" onClick={() => void read()}>Повторить</button></div>;
   if (!mine || !questions.length) return null;
   return <section className="pq" aria-label="Изменения партнёра">
@@ -172,10 +220,10 @@ export function PartnerQuestions({ project, version, canEdit, refreshKey, reload
       <td>{changeText(item)}</td>
       <td className="pq-why">{item.why}</td>
       <td><button type="button" className="secondary small" aria-haspopup="dialog" aria-label={`${canEdit ? "Сравнить и решить" : "Сравнить"}: ${item.kind === "new" ? "новая КБ партнёра" : item.index}`}
-        onClick={() => setOpen(item.id)}>{canEdit ? "Сравнить и решить…" : "Сравнить…"}</button></td>
+        onClick={() => { setNotice(""); setOpen({ id: item.id, variant: item.variant }); }}>{canEdit ? "Сравнить и решить…" : "Сравнить…"}</button></td>
     </tr>)}</tbody></table>
     {chosen && <PartnerQuestionWindow key={chosen.id} project={project} version={mine.version} question={chosen} canEdit={canEdit}
-      close={() => setOpen(null)} refresh={async () => { setOpen(null); await reload(); await read(); }}
+      notice={notice || (chosen.variant !== open?.variant ? CHANGED : "")} close={() => setOpen(null)} stale={(text) => reread(chosen, text)}
       done={(text, warning) => { setOpen(null); setNote(text); setWarning(warning); void reload(); void read(); }} />}
   </section>;
 }
