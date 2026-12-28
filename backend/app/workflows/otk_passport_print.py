@@ -270,7 +270,7 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     except (ProductionValidationError, ConcurrentProductionUpdate, QcRefused) as error:
         log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
         return "not_accepted"
-    from .batch_passport import is_batch_task, print_batch_when_complete
+    from .batch_passport import is_batch_task, print_after_waiting, print_batch_when_complete
 
     if is_batch_task(techcards, task):
         # Образец выборки «Годен» по замеру — сданные изделия его группы принимаются по выборке; паспорт — на партию.
@@ -281,8 +281,9 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
         except (ProductionValidationError, ConcurrentProductionUpdate, KeyError) as error:
             log.info("ОТК %s: приёмка по выборке не выполнена — %s", task.number, error)
         return "accepted:" + print_batch_when_complete(task, actor, now, factory, techcards, refs, warehouse)
-    return "accepted:" + print_after_accept(task, serial.position, f"auto:{measurement_id}", actor, now, factory,
-                                            techcards, refs, warehouse)
+    printed = print_after_accept(task, serial.position, f"auto:{measurement_id}", actor, now, factory, techcards, refs, warehouse)
+    print_after_waiting(task, actor, now, factory, techcards, refs, warehouse)
+    return "accepted:" + printed
 
 
 def print_after_accept(task, position: int, key: str, actor: Actor, now: datetime, factory, techcards, refs,

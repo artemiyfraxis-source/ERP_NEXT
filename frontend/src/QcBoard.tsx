@@ -32,6 +32,7 @@ export function vswrProgressText(progress: QcVswrProgress): string {
 export const projectLabel = (code: string) => code || "Без проекта";
 /** Что значит «без ОТК» — подсказка колонки и счётчиков. */
 export const WITHOUT_QC = "Отгружено без решения ОТК";
+const TO_MEASURE = "Из ждущих ОТК: нет годного замера КСВН, которого требует ЭТК";
 /** «КБ4» — последний отрезок номера задания «831К..КБ4». */
 export const kbName = (item: string) => item.split(".").pop() || item;
 
@@ -182,6 +183,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
     ...project.kbs.map((kb) => `${kb.kb} ${kb.item} ${kb.name}`)].join(" ").toLocaleLowerCase("ru").includes(needle));
   // «Без ОТК» — колонка только когда такие изделия есть: у остальных таблица прежняя.
   const shownWithoutQc = shown.some((project) => project.counts.without_qc);
+  const shownToMeasure = shown.some((project) => project.to_measure);
 
   const clearScan = () => { setScanError(""); setMatches([]); setBoxes([]); };
   const openProject = (...target: Parameters<typeof onOpenProject>) => { dropScan(); onOpenProject(...target); };
@@ -280,7 +282,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
     {coaxError && showVswr && <p className="warning-inline" role="status">{coaxError}</p>}
 
     {tab === "projects" && <div className="qcb-table qcb-projects"><table aria-label="Проекты в ОТК">
-      <thead><tr><th>Проект</th><th>Заказчик</th><th>Срок отгрузки</th><th className="num">КБ</th><th className="num">Изделий</th><th className="num">Ждут ОТК</th>
+      <thead><tr><th>Проект</th><th>Заказчик</th><th>Срок отгрузки</th><th className="num">КБ</th><th className="num">Изделий</th><th className="num">Ждут ОТК</th>{shownToMeasure && <th className="num" title={TO_MEASURE}>Ждут замера</th>}
         <th className="num">На доработке</th><th className="num">Брак</th><th className="num" title="Брак цеха, ждущий решения: в штуки КБ не входит">Брак цеха</th><th className="num">Годны</th>{shownWithoutQc && <th className="num" title={WITHOUT_QC}>Без ОТК</th>}<th>Последняя сдача</th><th /></tr></thead>
       <tbody>{shown.length ? shown.map((project) => {
         const open = () => openProject(project);
@@ -291,6 +293,7 @@ export function QcBoardView({ board, canQuality, canDecide, canHandIn = false, o
           <td className="num tabular">{project.kbs.length}</td>
           <td className="num tabular">{project.counts.items}</td>
           <td className="num tabular"><Count value={project.counts.waiting} /></td>
+          {shownToMeasure && <td className="num tabular"><Count value={project.to_measure ?? 0} /></td>}
           <td className="num tabular"><Count value={project.counts.rework} tone="tone-warn" /></td>
           <td className="num tabular"><Count value={project.counts.rejected} tone="tone-danger" /></td>
           <td className="num tabular" title={project.shop ? `брак цеха ждёт решения: ${project.shop} шт` : undefined}><Count value={project.shop ?? 0} tone="tone-danger" /></td>
