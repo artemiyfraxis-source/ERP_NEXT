@@ -140,10 +140,11 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 /* Лист ТК в окне: окно схемы занимает вкладку «Схема ПФ» от своего верха до подвала окна — ровно видимая часть
    (--pf-avail-h меряет PfScheme: низ рамки вкладки минус верх окна минус легенда), поэтому плашка предупреждений и строка
    «Схема связей» над схемой не уводят её за экран: схема вписана в то, что видно. Выше видимой части окно только когда
-   схема не сжимается ниже читаемого масштаба (--pf-need-h) — тогда листается вкладка. */
+   схема не сжимается ниже читаемого масштаба (--pf-need-h) — тогда листается вкладка. Лист на странице (вкладка карточки
+   проекта) своей высоты не имеет: окно схемы там — по самой схеме (--pf-auto-h). */
 .etk-scheme-panel:not([hidden]):has(> .pfs-scheme) { display: flex; flex-direction: column; overflow: auto; }
 .etk-scheme-panel > .pfs-scheme { flex: 1 0 auto; margin: 0; }
-.etk-scheme-panel > .pfs-scheme > .pfs-canvas { flex: 1 1 auto; height: auto; min-height: max(var(--pf-avail-h, 430px), var(--pf-need-h, 0px)); }
+.page-window .etk-scheme-panel > .pfs-scheme > .pfs-canvas { flex: 1 1 auto; height: auto; min-height: max(var(--pf-avail-h, 430px), var(--pf-need-h, 0px)); }
 
 @media (max-width: 640px) {
   .pfs-scheme.worker .pfs-hint-line { display: none; }
