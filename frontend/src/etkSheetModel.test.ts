@@ -268,7 +268,7 @@ describe("etkCheckRows", () => {
     expect(rows).toHaveLength(7);
     expect(rows.find((row) => row.number === "9")).toMatchObject({ what: "Высота обжима", norm: "0,68–0,73 мм", measured: true, tool: expect.stringContaining("микрометр") });
     expect(rows.find((row) => row.number === "10")).toMatchObject({ what: "Отрыв", norm: "29,4 Н", tool: expect.stringContaining("разрывная") });
-    expect(rows.find((row) => row.number === "8")).toMatchObject({ what: "Длина реза, зачистка, лужение", norm: "170 ±3 мм; А 3,2 мм, В 3 мм" });
+    expect(rows.find((row) => row.number === "8")).toMatchObject({ what: "Длина реза, зачистка, лужение", norm: "170 ±3 мм; А 3,2 ±1 мм, В 3 ±1 мм" });
     expect(etkCheckRows(wireOps[1]).map((row) => [row.kind, row.tool, row.measured]))
       .toEqual([["Контроль фиксации (защёлкнул — потяни)", "", false], ["Визуальный контроль", "", false]]);
     // Что проверить — само указание шага, а не его заголовок.
@@ -368,7 +368,7 @@ describe("ревью #1391: числа листа не теряются и не 
     const steps = texts(op);
     expect(steps).toContain("Зачистить конец А на 3 мм под контакт");
     expect(steps).toContain("Зачистить конец В на 4 мм под контакт");
-    expect(etkCheckRows(op)[2].norm).toBe("А 3 мм, В 4 мм");
+    expect(etkCheckRows(op)[2].norm).toBe("А 3 ±1 мм, В 4 ±1 мм");
     const same = prs([{ ends: ["A"], art: "T-1", crimpHeight: "0,9", strip: "3" }, { ends: ["B"], art: "T-2", crimpHeight: "1,0", strip: "3" }]);
     expect(texts(same)).toContain("Зачистить концы А и В на 3 мм под контакт");
     const cut = cutOp({ code: "CUT_WIRE+2crimp", fields: { strip: {}, crimpEnds: [
@@ -510,7 +510,7 @@ describe("ревью #1391: числа листа не теряются и не 
     ]);
     const steps = texts(op).filter((text) => text.startsWith("Зачистить"));
     expect(steps).toEqual(["Зачистить конец А (0,35 мм²) на 3 мм под контакт", "Зачистить конец В (0,5 мм²) на 3 мм под контакт"]);
-    expect(etkCheckRows(op)[2].norm).toBe("А (0,35 мм²) 3 мм, В (0,5 мм²) 3 мм");
+    expect(etkCheckRows(op)[2].norm).toBe("А (0,35 мм²) 3 ±1 мм, В (0,5 мм²) 3 ±1 мм");
   });
 
   it("9. метка: qty — на изделие (и у коаксиальных: на сборку или по кабелю сборки)", () => {

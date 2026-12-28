@@ -956,6 +956,8 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
   const strip = byName("Зачистка"), tin = byName("Лужение"), height = byName("Высота обжима"), length = QUANTITIES[0];
   const composed = etkShortSteps(operation, gen).composed;
   const cutNorm = isCutting(operation) ? cutLengthText(obj(operation.fields)) : "", tinned = tinItems(operation);
+  // Резка коаксиала (`coaxCut`): ступени L1–L3 — в эскизе и программе, поля зачистки у неё нет; «нет в карте» про зачистку было бы неправдой.
+  const coaxial = /^coax/i.test(str(operation.type));
   const normOf = (quantity: Quantity): EtkNorm => {
     const norm = quantity === tin ? plain(tinned.map((item) => itemText(operation, item)).join(", ")) : quantity.norm(operation, gen);
     return !norm.text && (quantity === length || quantity.what === "Длина отрезка") ? plain(cutNorm) : norm;
@@ -971,10 +973,10 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
       || (quantity === tin && TIN_TOO.test(text) && !TIN_LOOK.test(text) && isCutting(operation))
       || (quantity === height && CRIMP_TOO.test(text) && !/гильз|HEX/i.test(text) && Boolean(normOf(height).text) && !crimpGaps(operation, "высота обжима").missing.length));
     // Пробелом — то, что назвал сам шаг; «длину» у трубок и меток, чисел реза не несущих, пробелом реза не считаем.
-    const wireCut = etkOpKind(operation) === "cut" || str(operation.type) === "coaxCut";
+    const wireCut = etkOpKind(operation) === "cut";
     const layered = etkStripKind(operation) !== "wire", layers = named.includes(strip) ? stripLayers(operation) : [];
     const values = named.map((quantity) => ({ label: quantity.what.toLocaleLowerCase("ru-RU"), layered: quantity === strip && layered, tool: quantity.tool, ...normOf(quantity) }))
-      .filter((value, at) => value.text || found.includes(named[at]) || wireCut);
+      .filter((value, at) => value.text || (!(coaxial && named[at] === strip) && (found.includes(named[at]) || wireCut)));
     if (!values.length) return base;
     // Число есть не у всех проводов: подпись — у каждого своя, остальные — пробелом.
     const partial = values.flatMap((value) => {
@@ -1001,7 +1003,7 @@ export function etkSheetCheckRows(operation: Row, card: Row = obj(operation.card
     const norms = found.map(normOf);
     if (!found.includes(strip) && !found.includes(tin) && found.length < 2) return [row];
     // Допуск шага — на одну величину; у нескольких развести его нечем. Чисел нет ни у одной — ссылка или пробел, как у `etkCheckRows`.
-    if ((found.length > 1 && own) || norms.every((norm) => !norm.text)) return [row];
+    if ((found.length > 1 && own) || norms.every((norm) => !norm.text) || (coaxial && found.includes(strip) && !normOf(strip).text)) return [row];
     return found.flatMap((quantity, at): EtkCheckRow[] => {
       const base = { ...row, tool: found.length > 1 ? toolOf(quantity.tool, row.tool) : row.tool, note: found.length > 1 ? norms[at].note : row.note, rest: at ? "" : row.rest };
       const parts: SheetPart[] = quantity === strip ? stripRows(operation, text, own)
