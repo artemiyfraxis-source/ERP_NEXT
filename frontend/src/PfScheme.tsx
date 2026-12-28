@@ -840,6 +840,11 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     </section>;
   };
 
+  // Эскиз выбранного блока для его карточки — один раз на блок: пока схему двигают и масштабируют, он тот же.
+  const pickedArt = useMemo(() => {
+    const group = picked && props.card !== false ? groups.get(picked) : undefined;
+    return group && art ? art(group, (inputsOf.get(group.key) ?? []).map((input) => input.text)) : null;
+  }, [picked, props.card, groups, art, inputsOf]);
   // Карточка выбранного блока — рядом с ним, в координатах окна (не масштабируется).
   const card = props.card === false ? null : (() => {
     const node = picked ? nodeOf.get(picked) : undefined;
@@ -854,7 +859,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       ...(inputsOf.get(node.key) ?? []).map((input) => ({ key: `pf:${input.label}:${input.text}`, text: <><b>ПФ {input.label}</b> {input.text}{input.times && <i> {input.times}</i>}</>, title: `ПФ ${input.label}: ${input.text}` })),
     ];
     const shown = ins.slice(0, INPUTS_SHOWN);
-    const sketch = group && art ? art(group, (inputsOf.get(node.key) ?? []).map((input) => input.text)) : null;
+    const sketch = pickedArt;
     const output = group && group.output.length ? etkPfOutput(group, need.get(node.key) ?? 0) : null;
     const next = layout.edges.filter((edge) => edge.from === node.key).map((edge) => nodeOf.get(edge.to)).filter(Boolean) as PfSchemeNode[];
     const operations = contextOf(node).operations;
