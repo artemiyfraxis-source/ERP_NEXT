@@ -1,5 +1,5 @@
 import { NOTHING, ServerSaid, type Result } from "./ServerSaid";
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, shippingApi, shippingFailureText } from "./api";
 import { CARRIERS, isPickupShipment, needsTrack, shipmentCarrierText, termsText } from "./carriers";
 import { formatDay } from "./format";
@@ -9,11 +9,12 @@ import type { DispatchShipment } from "./productionIntakeApi";
 import { useFieldGuard, useFocusAfterRefusal } from "./InlineField";
 import { compareShipments } from "./shipmentOrder";
 import { editableKeys, PartialSaveError, saveShipment, type DraftKey } from "./shipmentSaves";
-import { DASH, DashButton, attachUpdFile, UPD_TYPES, filledText, updLabel } from "./ShipmentData";
+import { DASH, DashButton, UPD_TYPES, filledText, updLabel } from "./ShipmentData";
 import { shipmentGapCells, trackWait } from "./intakeBoard";
 import { matchesShipment } from "./shipmentSearch";
 import { ShipmentStageChip } from "./ShipmentStageChip";
 import { shipmentTitle } from "./shipmentTitle";
+import { useUpdReadings } from "./updReadings";
 import { useConfirm } from "./useConfirm";
 import "./intakeCardWindow.css";
 
@@ -30,7 +31,7 @@ const UPD_OPTIONS: Array<readonly [string, string]> = [["", "не выбран"]
 export type CellKind = "text" | "tel" | "date" | "select" | "file";
 
 /** Ячейка с пробелом: «внести» (файл — «загрузить»); щелчок открывает поле. `dash` — что ставит кнопка «—». */
-export function GapCell({ label, kind = "text", options = [], value, dash, fileLabel, onSave, onFile, onNext, autoOpen = false, empty, display, hook = false, maxLength, warn }: {
+export function GapCell({ label, kind = "text", options = [], value, dash, fileLabel, onSave, onFile, onNext, autoOpen = false, empty, display, hook = false, maxLength, warn, reading = false }: {
   label: string; kind?: CellKind; options?: ReadonlyArray<readonly [string, string]>; value: string;
   /** Значение кнопки «—»; без него кнопки нет. */
   dash?: string;
@@ -50,6 +51,8 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
   maxLength?: number;
   /** Предупреждение под полем по набранному (не блокирует сохранение). */
   warn?: (draft: string) => string;
+  /** Файл этой ячейки читается с прошлого раза: загрузили и ушли со вкладки. */
+  reading?: boolean;
 }) {
   const [open, setOpen] = useState(autoOpen);
   const [draft, setDraft] = useState(value);
@@ -80,7 +83,7 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
   };
 
   if (kind === "file") return <span className="gap-cell-box">
-    <button type="button" className="gap-cell-btn" disabled={busy} aria-label={fileLabel ?? `${text}: ${label}`} onClick={() => fileInput.current?.click()}>{busy ? "Распознаём…" : text}</button>
+    <button type="button" className="gap-cell-btn" disabled={busy || reading} aria-label={fileLabel ?? `${text}: ${label}`} onClick={() => fileInput.current?.click()}>{busy || reading ? "Распознаём…" : text}</button>
     <input ref={fileInput} type="file" hidden aria-label={`Файл: ${label}`} accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip"
       onChange={(event) => { const chosen = event.target.files?.[0]; event.target.value = ""; void upload(chosen); }} />
     {error && <span className="inline-field-error" role="alert">{error}</span>}
@@ -162,6 +165,10 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   const [kept, setKept] = useState<Record<string, boolean>>({});
   const fresh = (shipment: DispatchShipment) => (local[shipment.id] && local[shipment.id].version > shipment.version ? local[shipment.id] : shipment);
   const [confirm, confirmWindow] = useConfirm();
+  // Читает страница: ушли на «Доску» — чтение идёт дальше, вернулись — ячейка всё ещё «Распознаём…».
+  const readings = useUpdReadings();
+  const onScreen = useRef(true);
+  useEffect(() => { onScreen.current = true; return () => { onScreen.current = false; }; }, []);
   /** Пробелы отправки, которые может закрыть этот человек. */
   const myGaps = (shipment: DispatchShipment) => shipmentGapCells(shipment).filter((gap) => (gap.role === "manager" ? rights.canManage : rights.canWarehouse));
   // Давняя отгрузка без файла или трека тоже ждёт: срока у незакрытой нет.
@@ -234,8 +241,9 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
   const upload = async (shipment: DispatchShipment, file: File) => {
     setError(""); setNote(""); setResult(NOTHING);
     try {
-      const result = await attachUpdFile(fresh(shipment), file, (typed, found) => confirm({
-        title: `Заменить № УПД на «${found}»?`, text: `В отправке записан «${typed}», в документе «${found}». «Отмена» оставит «${typed}».`, action: `Заменить на «${found}»` }));
+      const result = await readings.attach(fresh(shipment), [file], { open: () => onScreen.current, ask: (typed, found) => confirm({
+        title: `Заменить № УПД на «${found}»?`, text: `В отправке записан «${typed}», в документе «${found}». «Отмена» оставит «${typed}».`, action: `Заменить на «${found}»` }) });
+      if (!result) return;
       const saved = result.shipment as DispatchShipment;
       setLocal((current) => ({ ...current, [saved.id]: saved })); setKept((current) => ({ ...current, [saved.id]: true }));
       setFromFile((current) => ({ ...current, [saved.id]: result.fresh }));
@@ -275,7 +283,7 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     return <td key={field.key} data-key={field.key} className={state.gap ? "gap-cell" : undefined}>
       <GapCell key={`${shipment.id}:${field.key}:${open}`} label={name} kind={field.kind} options={options} dash={field.dash} value={value}
         autoOpen={open} maxLength={field.maxLength} warn={field.key === "track_number" ? trackWarning : undefined} empty={state.gap ? undefined : "—"} display={filled ? plain(shipment, field) : undefined}
-        onSave={(next) => save(shipment, field, next)} onFile={(file) => upload(shipment, file)} onNext={() => next(shipment.id, field.key)} />
+        onSave={(next) => save(shipment, field, next)} onFile={(file) => upload(shipment, file)} reading={field.kind === "file" && Boolean(readings.state(shipment.id))} onNext={() => next(shipment.id, field.key)} />
     </td>;
   };
 

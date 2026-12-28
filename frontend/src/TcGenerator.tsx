@@ -162,6 +162,7 @@ import { GeneratorDraftNote, useGeneratorDraft } from "./useGeneratorDraft";
 import { GenChanges, GenCheckList, GenSteps, GenWindowHead, IssueWarningsWindow, type GenStep } from "./GenCheck";
 import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
 import { formatServerMoment } from "./serverTime";
+import { useOwnTimers } from "./ownTimers";
 import { PageWindow } from "./PageWindow";
 import { DataTable, type DataColumn } from "./DataTable";
 import { etkRouteOf } from "./etkRoute";
@@ -412,6 +413,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
 
   useEffect(() => { void loadRefs().then(setRefs); }, []);
 
+  // Прокрутка и фокус после отрисовки, подбор формы по сборке. Черновика здесь нет: его пишет `useGeneratorDraft`, и при уходе тоже.
+  const timers = useOwnTimers();
   // «Исправить…» на «Проверке»: форма снова на экране — поле, о котором строка, в центре и в фокусе.
   useEffect(() => {
     if (!fixTarget || step !== "input") return;
@@ -422,7 +425,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       : target.kind === "card" ? `.tcgen select[aria-label="${CSS.escape(`Карточка: ${target.label}`)}"]`
         : target.kind === "time" ? `.tcgen input[aria-label="${CSS.escape(`Операция, сек/шт: ${target.label}`)}"]`
           : target.kind === "route" ? ".tcgen .route-editor" : ".tcgen .gen-main";
-    requestAnimationFrame(() => {
+    timers.frame(() => {
       const element = document.querySelector<HTMLElement>(selector);
       element?.scrollIntoView?.({ block: "center" });
       if (element && element.matches("input, select, textarea, button")) element.focus({ preventScroll: true });
@@ -665,7 +668,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // отрисовки, под строкой «Восстанавливаю форму…»; ничего не пишется: только форма в браузере. Под черновиком она подбирается тоже: из неё — что
     // проверить перед выпуском и форма, к которой возвращает «Отбросить».
     setRestoring(card.id);
-    window.setTimeout(() => {
+    timers.soon(() => {
       if (job !== restoreJob.current) return;
       const started = performance.now();
       const candidate = stateFromConfig(D, config);
@@ -680,7 +683,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       const again = fromCfg ? draft.open(seedOf(from), seedOf(legacy)) : form;
       const shown = fromCfg ? apply(again) : opened;
       restoredAs(lost, again.S === from ? shown : undefined);
-    }, 0);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refs, card.id, kit]);
   // Без расхождений: после первой правки форма уже не «совпадает» — что изменится в ЭТК, покажет «Проверка».
@@ -1266,7 +1269,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     setNeedField(field || "");
     setStep("input");
     const target = input ?? (field ? document.querySelector<HTMLInputElement>(`.tcgen input[aria-label="${CSS.escape(field)}"]`) : null);
-    if (target) requestAnimationFrame(() => { target.scrollIntoView?.({ block: "center" }); target.focus({ preventScroll: true }); });
+    if (target) timers.frame(() => { target.scrollIntoView?.({ block: "center" }); target.focus({ preventScroll: true }); });
     else if (field) setFixTarget({ kind: "field", label: field });
   }
 
@@ -1402,7 +1405,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     if (status.error) setStatus({ text: "", error: false });
     if (needField) setNeedField("");
     setStep("check");
-    requestAnimationFrame(() => document.querySelector(".tcgen .gen-steps")?.scrollIntoView?.({ block: "start" }));
+    timers.frame(() => document.querySelector(".tcgen .gen-steps")?.scrollIntoView?.({ block: "start" }));
   }
 
   const [discardAsk, setDiscardAsk] = useState(false);
