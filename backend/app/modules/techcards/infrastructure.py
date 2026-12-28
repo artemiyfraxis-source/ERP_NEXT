@@ -393,6 +393,10 @@ class SqlAlchemyTechcardRepository:
         )
         return [tuple(row[1:]) for row in rows if normalize_project_number(row[0]) == key]
 
+    def issued_items(self, project: str) -> set[str]:
+        """КБ of the project with an issued document: an ЭТК issued at least once or a ТД kit past its draft."""
+        return {item for (item,) in self._project_rows(project, ProjectTechcardRow.item_index, where=(_ever_issued(),))}
+
     def project_holds(self, project: str) -> list[Hold]:
         """Why the project is not deleted whole: the issued ETKs of its КБ and its ТД kits past their draft, in one
         statement. A КБ taken off the order or dropped from the calculation counts too: its documents are still there.

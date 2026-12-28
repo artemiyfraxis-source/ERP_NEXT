@@ -306,6 +306,7 @@ from dataclasses import replace  # noqa: E402
 from decimal import Decimal  # noqa: E402
 
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork  # noqa: E402
+from app.modules.techcards.partner_link_infrastructure import skipped_version  # noqa: E402
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset  # noqa: E402
 
 D = Decimal
@@ -510,39 +511,61 @@ def test_full_mode_creates_a_partner_only_project_through_the_calc_path_and_adop
     assert "Заведены из ленты: 1 (800К.1)" in text
 
 
-def test_a_change_after_an_issued_tk_or_a_launched_task_is_flagged_and_the_task_keeps_its_revision(sessions):
+def test_a_kb_with_an_issued_tk_or_a_launched_task_is_left_as_it_is_and_the_rest_of_the_feed_applies(sessions):
     from app.modules.production.application import LaunchProductionCommand, launch_production
     from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
-    from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
     from tests.production.test_network_execution import _op
 
     _seed(sessions)
-    card = replace(ProjectTechcard.create(project="591К.3", item_index="КБ1", product_name="Жгут", source_calculation="",
-                                          deadline=None, now=NOW), status=TechcardStatus.ISSUED, revision=1,
-                   document={"operations": []})
-    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
-        uow.techcards.save(card)
-        uow.commit()
+    card = _issue(sessions, "591К.3", "КБ1")
     task = launch_production(LaunchProductionCommand(
         idempotency_key="partner-1", project="591К.3", item="КБ2", name="Жгут", quantity=5,
         fulfillment_request_id=None, deadline=None, operations=(_op(1, "Резка"),), actor=pp.PARTNER_ACTOR, now=NOW,
         techcard_id=card.id, techcard_revision=1,
     ), SqlAlchemyProductionUnitOfWork(sessions))
+    before = _state(sessions)[0]["591К.3"]
 
     text = _reconcile(sessions, _feed(), pp.Mode.FULL)
-    [event] = _events(sessions)
-    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ1"  # КБ2 kept on first contact
-    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ1" in text
-    # Not the first contact now: КБ2 (the launched task) is dropped.
+    kitsets, links, _ = _state(sessions)
+    ours = kitsets["591К.3"]
+    assert ours.assembly("КБ1") == before.assembly("КБ1") and ours.assembly("КБ2") == before.assembly("КБ2")
+    assert _per(ours, "КБ3", "F") == 1 and ours.calc_source == before.calc_source  # the new КБ is added as before
+    [changed] = _events(sessions)
+    assert changed["kbs"] == "КБ3"
+    [event] = _events(sessions, pp.SKIPPED_EVENT)  # КБ2: only ours — the first contact asks nothing of it
+    assert event["flag"] == pp.NOT_APPLIED and event["kbs"] == "КБ1 (3)" and event["changes"] == "3"
+    assert event["why"] == "КБ1: ЭТК выдана" and "C на 1 шт: 1 → 0" in event["summary"]
+    assert "Не применено: КБ с историей: 591К.3 — КБ1 (3)" in text and "применено не целиком: 1 — 591К.3" in text
+    assert links["591К.3"].last_applied_version == skipped_version("v1") and links["708К.1"].last_applied_version == "w1"
+
+    # The same version again: nothing is merged, written or journaled twice, but the poll still says it.
+    text = _reconcile(sessions, _feed(), pp.Mode.FULL, now=LATER)
+    assert _state(sessions)[0]["591К.3"] == ours and len(_events(sessions, pp.SKIPPED_EVENT)) == 1
+    assert "Не применено: КБ с историей" not in text and "применено не целиком: 1 — 591К.3" in text
+
+    # Not the first contact now: the partner without КБ2 empties it — not a КБ with a launched task.
     text = _reconcile(sessions, _feed(v591="v2"), pp.Mode.FULL, now=LATER)
-    event = _events(sessions)[-1]
-    assert event["flag"] == pp.AFTER_TK_FLAG and event["after_tk"] == "КБ2"
-    assert f"{pp.AFTER_TK_FLAG}: 591К.3 — КБ2" in text
+    assert _state(sessions)[0]["591К.3"].assembly("КБ2") == before.assembly("КБ2")
+    event = _events(sessions, pp.SKIPPED_EVENT)[-1]
+    assert event["kbs"] == "КБ1 (3), КБ2 (2)" and "КБ2: есть задание цеха" in event["why"]
+    assert "КБ2 партнёр убрал КБ; КБ2 D на 1 шт: 4 → 0" in event["summary"]
     with SqlAlchemyProductionUnitOfWork(sessions) as uow:
         stored = uow.production.get(task.id)
     assert (stored.techcard_revision, stored.version) == (1, task.version)
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         assert uow.techcards.get(card.id).revision == 1
+
+
+def _issue(sessions, project, index):
+    from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
+
+    card = replace(ProjectTechcard.create(project=project, item_index=index, product_name="Жгут", source_calculation="",
+                                          deadline=None, now=NOW), status=TechcardStatus.ISSUED, revision=1,
+                   document={"operations": []})
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        uow.techcards.save(card)
+        uow.commit()
+    return card
 
 
 def _small(*numbers):
@@ -667,12 +690,12 @@ def test_an_exception_in_one_merge_leaves_the_others_written(sessions, monkeypat
     _seed(sessions)
     real = pp._apply
 
-    def broken(uow, project, ours, now, launched, first_contact, reserved=None):
+    def broken(uow, project, ours, now, first_contact, reserved=None):
         if project.number == "591К.3":
             uow.kitsets.save(replace(uow.kitsets.get(ours), customer="испорчено"))
             uow.session.flush()
             raise RuntimeError("boom")
-        return real(uow, project, ours, now, launched, first_contact, reserved)
+        return real(uow, project, ours, now, first_contact, reserved)
 
     monkeypatch.setattr(pp, "_apply", broken)
     text = _reconcile(sessions, _feed(), pp.Mode.FULL)
@@ -1012,10 +1035,10 @@ def test_full_first_contact_keeps_a_row_holding_a_reserve_without_a_grn(sessions
             actor=pp.PARTNER_ACTOR, now=NOW,
         ), uow)
         uow.commit()
+    before = _state(sessions)[0]["591К.3"].assembly("КБ1")
     text = _reconcile(sessions, _feed(), pp.Mode.FULL)
-    ours = _state(sessions)[0]["591К.3"]
-    assert _per(ours, "КБ1", "C") == 1  # the reserve keeps it: never zeroed on first contact
-    assert "591К.3 КБ1 C: замена: наша строка с резервом оставлена" in text
+    assert _state(sessions)[0]["591К.3"].assembly("КБ1") == before  # the reserve keeps the whole КБ, not only its row
+    assert "Не применено: КБ с историей: 591К.3 — КБ1 (" in text
 
 
 # ── optimistic check: the bridge writes a card only over the version its merge was computed from ──

@@ -454,7 +454,8 @@ const EVENT_NAMES: Record<string, string> = {
   "techcards.harness_route_saved": "Маршрут жгута сохранён",
   "techcards.kitset_harness_checkpoint": "Контрольная точка чертежа жгута",
   "techcards.kitset_harness_revision_restored": "Ревизия чертежа жгута восстановлена",
-  "techcards.kitset_partner_changed": "Партнёр проекта изменён",
+  "techcards.kitset_partner_changed": "Состав проекта изменён из ERP партнёра",
+  "techcards.partner_change_skipped": "Изменение партнёра не применено: КБ с историей",
   "techcards.kitset_run_changed": "Тираж проекта изменён",
   "techcards.operation_created": "Операция ТК создана",
   "techcards.operation_template_created": "Шаблон ТК создан для операции справочника",
@@ -956,6 +957,10 @@ function eventDetails(eventType: string, details: Record<string, unknown>): stri
       details.because === "calibration" ? "калибровка закончилась: проверка пойдёт с первого подключения"
         : details.new_session_id && details.new_session_id !== details.session_id ? "новая начата в другом сеансе" : "начата новая"].filter(Boolean)
       : [`мера: ${shown(details.piece)}`, out && `вне допуска: ${out}`, `причина: ${shown(details.reason)}`].filter(Boolean);
+  }
+  if (eventType === "techcards.partner_change_skipped") {
+    return [`проект: ${shown(details.project)}`, `КБ и число изменений: ${shown(details.kbs)}`, details.why ? `почему: ${shown(details.why)}` : "",
+      details.summary ? `партнёр хотел: ${shown(details.summary)}` : ""].filter(Boolean);
   }
   if (eventType === "production.vna_check_piece_removed") return [`снято: ${shown(details.piece)}`];
   if (eventType === "warehouse.agent_bench_key_recovered") {
