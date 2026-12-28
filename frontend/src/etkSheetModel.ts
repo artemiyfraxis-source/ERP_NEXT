@@ -874,8 +874,14 @@ export function etkScreenCheckRows(operation: Row, card: Row = obj(operation.car
   const strip = QUANTITIES.find((quantity) => quantity.what === "Зачистка")!, length = QUANTITIES[0];
   const composed = etkShortSteps(operation, gen).composed;
   const cutNorm = isCutting(operation) ? cutLengthText(obj(operation.fields)) : "";
-  const rows = etkCheckRows(operation, card, gen).flatMap((row, index): EtkCheckRow[] => {
-    const text = checkHead(checkText(operation, str(steps[index].text).trim(), composed)).body, own = etkSplitTolerance(steps[index].tolerance).tolerance;
+  const textOf = new Map<EtkCheckRow, string>();
+  const rows = etkCheckRows(operation, card, gen).flatMap((row, index) => {
+    const text = checkHead(checkText(operation, str(steps[index].text).trim(), composed)).body;
+    const split = screenRows(row, text, etkSplitTolerance(steps[index].tolerance).tolerance);
+    split.forEach((item) => textOf.set(item, text.replace(/[.!]$/, "")));
+    return split;
+  });
+  function screenRows(row: EtkCheckRow, text: string, own: string): EtkCheckRow[] {
     const found = QUANTITIES.filter((quantity) => quantity.test(text));
     if (REPEAT.test(text)) {
       const whole = text.replace(/[.!]$/, ""), split = whole.match(REPEAT_SPLIT);
@@ -900,14 +906,16 @@ export function etkScreenCheckRows(operation: Row, card: Row = obj(operation.car
       if (ends.length) return ends.map((end, n) => ({ ...base, ...end, rest: n ? "" : base.rest, measured: true }));
       return [found.length > 1 ? { ...base, what: quantity.what, norm: norms[at].text, measured: true } : base];
     });
-  });
-  const out: EtkCheckRow[] = [];
+  }
+  const out: Array<EtkCheckRow & { said: string }> = [];
   rows.forEach((row) => {
+    const said = textOf.get(row) ?? "";
     const twin = out.find((other) => other.what === row.what && other.norm === row.norm && other.tool === row.tool && other.kind === row.kind && other.measured === row.measured);
-    if (!twin) { out.push({ ...row }); return; }
-    twin.rest = [...new Set([twin.rest, row.rest].filter(Boolean))].join("; ");
+    if (!twin) { out.push({ ...row, said }); return; }
+    // Тот же шаг слово в слово — просто одна строка; другими словами — его текст остаётся под ней (один раз на все концы).
+    if (said !== twin.said && !out.some((other) => other.rest.includes(said))) twin.rest = [twin.rest, said].filter(Boolean).join("; ");
   });
-  return out;
+  return out.map(({ said: _said, ...row }) => row);
 }
 
 /** Строка «Текста карты»: шаг со своим номером карты либо ссылка на шаги, ушедшие в «Проверить» («5–7»). */
