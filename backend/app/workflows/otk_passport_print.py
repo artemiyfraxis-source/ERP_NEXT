@@ -229,6 +229,8 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     → что сделано: 'superseded' | 'already_accepted' | 'not_accepted' | 'etk_unread' | 'accepted:' + printed / print_off /
     no_printer. ЭТК задания не прочитана — автоприёмки нет, на изделии — отметка `AUTO_ACCEPT_SKIPPED` в журнале: окно
     изделия и доска ОТК показывают «автоприёмка не выполнена: ЭТК не прочитана», пока изделие не принято вручную."""
+    from .otk_sample import close_measured_boxes
+
     serial_id, measurement_id, actor = passed_payload(payload)
     with factory() as uow:
         serial = uow.qc_reviews.serial(serial_id)
@@ -239,7 +241,9 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
         return "superseded"
     review = latest_reviews(reviews).get(serial.id)
     # Уже «Годен» (контролёр — его «Годен» уже отправил паспорт; перемер после приёмки) — второй паспорт не печатается.
+    # Замер принятого — недостававший (поздний): коробка, которую он держал, закрывается сейчас.
     if _accepted(serial) or (review is not None and review.state is ReviewState.ACCEPTED):
+        close_measured_boxes(factory, techcards, task.id, now)
         return "already_accepted"
     version = review.version if review is not None and review.state is ReviewState.OPEN else 0
     # Ошибка базы при чтении ЭТК не ловится: воркер повторит сообщение (5 попыток с паузой).
@@ -269,6 +273,7 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
                                       automatic=True, operator=actor, vswr=rule), factory())
     except (ProductionValidationError, ConcurrentProductionUpdate, QcRefused) as error:
         log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
+        close_measured_boxes(factory, techcards, task.id, now)   # замер образца покрывает и принятые изделия его группы
         return "not_accepted"
     from .batch_passport import is_batch_task, print_after_waiting, print_batch_when_complete
 

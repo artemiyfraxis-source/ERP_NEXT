@@ -18,6 +18,7 @@
 | `ERP_PUBLIC_BASE_URL`, `ERP_PASSPORT_SECRET` | QR-ссылки публичных паспортов СИ | [production-notes](architecture/production-notes.md) |
 | `VNA_BAND_CORRECTION` | `1` — КБ за переходом, файл которого короче сетки сеанса (TNC, до 11 ГГц), измеряется с поправкой в своей полосе; не включать до подписания изменения СТО ФРАК-002-2026 (пп. 12.5.2, 12.5.3); пусто — как раньше | `backend/app/workflows/vna_band_correction.py` |
 | `ERP_LAN_BIND`, `ERP_LAN_NAME`, `ERP_LAN_DNS` | HTTPS сервера прямо в сети цеха: его адрес, имя, роутер; пусто — выключено | [deploy](../deploy/README.md#https-в-сети-цеха) |
+| `ERP_QC_BOX_SWEEP` | `0` — воркер не проверяет открытые коробки ОТК (по умолчанию — раз в 5 минут закрывает полные, все изделия которых решены) | `backend/app/workflows/qc_box_sweep.py` |
 | `ERP_NEW_USER_PASSWORD` | пароль `app.identity_admin create-user` без вопроса (демо-стенд) | `scripts/demo/run-demo.ps1` |
 | `ERP_TEST_POSTGRES_URL` | одноразовая база для PostgreSQL-тестов склада | ниже |
 | `ERP_PYTHON` | Python для `npm run check` в CI | ниже |
