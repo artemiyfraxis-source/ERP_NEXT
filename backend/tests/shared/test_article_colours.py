@@ -54,15 +54,64 @@ FORMS = sorted({form for name, stem, aliases in shared_colours._PALETTE for form
                   if left != "тёмно" or sep != "/" and right != "з"})
 
 
-def test_every_form_the_delivery_reads_the_kit_desk_reads_the_same():
-    """Каждое написание, которое понимает «Поставка» (#1784), — тот же цвет для набора: у провода и у другой детали."""
-    read = 0
-    for form in FORMS:
+# Every beginning of a palette name, and every name with one letter typed on the Latin layout.
+CUT = {name[:length] for name, _stem, _aliases in shared_colours._PALETTE for length in range(3, len(name))}
+_LATIN = str.maketrans("аеорсхук", "aeopcxyk")
+LATIN = {name[:at] + name[at].translate(_LATIN) + name[at + 1:] for name, _stem, _aliases in shared_colours._PALETTE
+         if (at := next((index for index, char in enumerate(name) if char in "аеорсхук"), None)) is not None}
+PHRASES = {"чёрный на белом", "чёрным на жёлтом", "black on white", "ярко освещённый"}
+
+# «Поставка» is silent, the kit desk reads a colour: words cut short and a Latin letter inside (the first of each line —
+# «cиний» with a Latin «c»). Nothing else: a form that appears or goes means the two readers drifted apart.
+KIT_ONLY = {
+    "бежевый": "бeжевый беже бежев бежевы",
+    "белый": "бeлый белы",
+    "бирюзовый": "биpюзовый бирю бирюзо бирюзов бирюзовы",
+    "бордовый": "бoрдовый борд бордовы",
+    "голубой": "гoлубой голу голубо",
+    "жёлтый": "жёлты",
+    "зелёный": "зeлёный зелё зелёны",
+    "золотистый": "зoлотистый золо золоти золотис золотист золотисты",
+    "коричневый": "kоричневый кори коричне коричнев коричневы",
+    "красный": "kрасный крас красны",
+    "малиновый": "мaлиновый мали малино малинов малиновы",
+    "натуральный": "нaтуральный нату натура натурал натураль натуральн натуральны",
+    "оливковый": "oливковый олив оливко оливков оливковы",
+    "оранжевый": "oранжевый оран оранже оранжев оранжевы",
+    "прозрачный": "пpозрачный проз прозра прозрач прозрачн прозрачны",
+    "розовый": "pозовый розо розовы",
+    "серебристый": "cеребристый сере сереб серебри серебрис серебрист серебристы",
+    "серый": "cерый серы",
+    "синий": "cиний сини",
+    "сиреневый": "cиреневый сире сирене сиренев сиреневы",
+    "фиолетовый": "фиoлетовый фиоле фиолето фиолетов фиолетовы",
+    "чёрный": "чёpный чёрны",
+}
+# «Поставка» reads something else: a shade cut short or with a Latin letter in it, the print on a label, a lit thing.
+KIT_READS_OTHERWISE = {
+    "cветло-зелёный": "светло-зелёный", "cветло-серый": "светло-серый", "тёмнo-зелёный": "тёмно-зелёный",
+    "тёмнo-серый": "тёмно-серый", "тёмнo-синий": "тёмно-синий", "чёрный на белом": "", "black on white": "",
+    "ярко освещённый": "",
+    **dict.fromkeys(("светло-з", "светло-зе", "светло-зелё", "светло-зелёны", "светло-с", "светло-се", "светло-серы", "тёмно-з",
+                     "тёмно-зе", "тёмно-зелё", "тёмно-зелёны", "тёмно-с", "тёмно-се", "тёмно-серы", "тёмно-си", "тёмно-сини"), ""),
+}
+
+
+def test_the_kit_desk_and_the_delivery_read_every_form_the_same_but_the_listed_ones():
+    """Каждое написание цвета читается «Поставкой» (#1784) и набором одинаково, у провода и у другой детали; где не
+    одинаково — перечислено поимённо, в обе стороны."""
+    kit_only, otherwise, same = {}, {}, 0
+    for form in sorted({*FORMS, *CUT, *LATIN, *PHRASES}):
         for text, theirs in ((f"Провод НВ-4 0,5 {form}", said_colours((), f"Провод НВ-4 0,5 {form}")),
                              (f"Корпус XHP-4 {form}", item_colours(f"Корпус XHP-4 {form}"))):
-            assert not theirs or colours(text) == set(theirs), text
-            read += bool(theirs)
-    assert read > 200
+            ours = colours(text)
+            if ours == set(theirs):
+                same += bool(theirs)
+            else:
+                (otherwise if theirs else kit_only)[form] = colour_text(ours)
+    assert kit_only == {form: colour for colour, forms in KIT_ONLY.items() for form in forms.split()}
+    assert otherwise == KIT_READS_OTHERWISE
+    assert same > 200
 
 
 @pytest.mark.parametrize("token, colour", [

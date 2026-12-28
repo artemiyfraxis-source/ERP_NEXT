@@ -290,6 +290,16 @@ def pick_message(project: str, lot: StockLot, bindings: Sequence[ProjectBinding]
     return text
 
 
+def _spent(lot: StockLot, project: str, requests: Sequence[FulfillmentRequest], uow_factory) -> str:
+    """Кто держит партию, из которой этим заявкам больше ничего не взять, — словами строки окна; «» — взять ещё можно."""
+    from .pick_found import _Holders  # pick_found сам берёт заявки проекта отсюда
+
+    with uow_factory() as uow:
+        if lot.available > 0 or any(kit_held_on_lot(uow, lot, request.purpose) > 0 for request in requests):
+            return ""
+        return _Holders(uow, [lot]).why(lot, project, requests)[1]
+
+
 def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> PickScanResult:
     """Партия `lot_id` → ждущая позиция проекта с тем же артикулом и в той же единице, КБ по порядку; резерв —
     `bind_project_lots` (одна транзакция на все КБ позиции). Нет такой позиции, другая единица, партия не выдаётся —
@@ -318,9 +328,8 @@ def pick_lot(command: PickLotCommand, uow_factory: Callable[[], UnitOfWork]) -> 
         colour = other_colour_refusal(lot, requests)
         # Другой цвет, который человек уже взял сюда через «Выбрать…»: повторный скан той же коробки.
         taken = any(line.lot is not None and line.lot.lot_id == lot.id for request in requests for line in request.lines)
-        if taken and colour is not None and lot.available <= 0:
-            raise PickScanRefused(
-                f"{_label(lot)}: вся партия уже взята в {where or f'проект {project}'}", ScanReason.ALREADY_PICKED)
+        if taken and colour is not None and (spent := _spent(lot, project, requests, uow_factory)):
+            raise PickScanRefused(f"{_label(lot)}: {spent}", ScanReason.ALREADY_PICKED)
         if _has_position(lot, requests) or taken and colour is None:
             raise PickScanRefused(
                 f"{_label(lot)}: в {where or f'проекте {project}'} эта позиция уже набрана — ни одна КБ её не ждёт",

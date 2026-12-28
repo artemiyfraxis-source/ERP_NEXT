@@ -12,6 +12,7 @@ from app.modules.fulfillment.application import picked_differs, picked_text
 from app.modules.fulfillment.issue_sheet import build_issue_print_sheet
 from app.modules.fulfillment.pick_relation import REPLACED, SAME, relation
 from tests.fulfillment.test_pick_api import PROJECT, env, kit, lines_of, lot, reserved_on  # noqa: F401
+from tests.fulfillment.test_pick_regressions import _cover
 from tests.fulfillment.test_take_items import _events, item, take, versions
 
 GRN = "FRX.26.0000001"
@@ -103,7 +104,27 @@ def test_a_second_scan_of_the_box_a_person_took_says_it_is_picked(env):
     assert take(client, choice).status_code == 200
     # Взята вся, КБ2 ждёт остаток: «Выбрать…» уже ничего не даст.
     again = _scan(client, None).json()
-    assert (again["reason"], again["detail"]) == ("already_picked", f"{GRN} ({WIRE}): вся партия уже взята в проект {PROJECT}")
+    assert (again["reason"], again["detail"]) == ("already_picked", f"{GRN} ({WIRE}): вся партия уже взята в этот заказ")
+
+
+@pytest.mark.parametrize("rest, reason, words", [
+    ("5", "already_picked", "часть партии уже в этом заказе, остальное — в резерве у других заявок"),  # пополам с 901К.1
+    ("cover", "lookalike", "партия синяя, в КБ2 красный — возьмите через «Выбрать…»"),  # остаток — «Со склада» этого проекта
+])
+def test_a_second_scan_says_who_holds_the_rest_of_the_box(env, rest, reason, words):
+    client, factory, sessions = env
+    kit(client, "КБ1", (WIRE, "Провод красный", "10"))
+    blue = lot(factory, GRN, "15", article=WIRE, name="Провод синий")
+    assert take(client, item((WIRE, "Провод красный"), lot_id=str(blue.id), only_lot=True)).status_code == 200
+    if rest == "cover":
+        _cover(sessions, factory, blue, "5")
+    else:
+        kit(client, "КБ1", (WIRE, "Провод синий", rest), project="901К.1")
+        assert client.post("/api/issues/projects/901К.1/scan-grn", json={"code": GRN}).status_code == 200
+    kit(client, "КБ2", (WIRE, "Провод красный", "10"))
+    assert reserved_on(factory, blue.id) == Decimal("15")
+    answer = _scan(client, None).json()
+    assert (answer["reason"], answer["detail"]) == (reason, f"{GRN} ({WIRE}): {words}")
 
 
 @pytest.mark.parametrize("article, ordered, own, other, note", [
