@@ -124,6 +124,26 @@ def _side_label(op: Mapping[str, Any]) -> str:
     return _end_b() if op.get("side") == "B" else "А"
 
 
+def _two_sided(config: Mapping[str, Any]) -> bool:
+    """The card has two ends worked on by separate operations (at least one operation of side A and one of side B): then
+    the result of such an operation says which end it worked on (29.12.2026). A big assembly has many ends, each named by
+    its own label (`_location`), not by a letter."""
+    if config.get("bigAssembly"):
+        return False
+    return {"A", "B"} <= {op.get("side") for op in _list(config.get("ops")) if isinstance(op, Mapping)}
+
+
+def _with_side(op: Mapping[str, Any], config: Mapping[str, Any], name: str) -> str:
+    """`name` with the end the operation worked on, «Терминалы обжаты (сторона А)», when the card has two such ends and
+    the name does not tell the end already; a card with one processed end keeps its names."""
+    if not name or op.get("side") not in ("A", "B") or not _two_sided(config):
+        return name
+    letter = _side_label(op)
+    told = re.search(rf"[Сс]торон[а-я]* (?:А и )?{letter}(?!\w)|\((?:А и )?{letter}\)|с двух сторон"
+                     rf"|[Кк]он(?:ец|цы) (?:А и )?{letter}(?!\w)|(?<!\w){letter} — под ", name)
+    return name if told else f"{name} (сторона {letter})"
+
+
 def _wires_text(count: int) -> str:
     """«1 провод», «2 провода», «5 проводов»: the full word, Russian plural."""
     tail = count % 100
@@ -867,14 +887,14 @@ def _result_name(
     (a hand-written one). Without `done` the chain is `previous` plus this operation."""
     operation_type = str(op.get("type") or "")
     if operation_type.startswith("coax"):
-        return _coax_result_name(op, config, done or [op])
+        return _with_side(op, config, _coax_result_name(op, config, done or [op]))
     if _mark_print(op):
         return _printed_marks_noun(op)
     base: str | None = (previous if done is None else seed) or None
     facts: list[tuple[str, Any]] = []
     for step in done if done is not None else [op]:
         base, facts = _harness_step(step, config, base, facts)
-    return _compose_result(base, facts)
+    return _with_side(op, config, _compose_result(base, facts))
 
 
 def _with_fact(facts: list[tuple[str, Any]], key: str, payload: Any) -> list[tuple[str, Any]]:
@@ -1325,6 +1345,12 @@ class _CoaxState:
     quad: set[str]   # HFM ends in the common plastic QUAD housing (opKey coaxBody…)
     metal: set[str]  # HFM ends with only the contacts in their metal bodies (opKey coaxInsert…), no QUAD yet
     stage: dict[str, str]  # per side, the last housing step: "insert" (contact in its body), "body" (outer housing)
+    # A card with two ends worked on separately (`_two_sided`) only; empty otherwise — its names stay as they were:
+    two: bool
+    sided: dict[str, dict[str, bool]]  # sleeve / tube operation of one end → {side: several pieces}
+    unsided: set[str]                  # `sides` keys done by an operation without a side (both caps at once)
+    late: dict[str, str]               # a side stripped («strip») or pinned («pin») after the other one went further
+    pending: set[str]                  # contact in its metal body, the plastic housing is a later operation
 
 
 def _hfm(config: Mapping[str, Any], side: str) -> bool:
@@ -1345,9 +1371,27 @@ def _coax_state(config: Mapping[str, Any], done: Sequence[Mapping[str, Any]]) ->
     metal: set[str] = set()
     stage: dict[str, str] = {}
     grouped = _coax_cables(config) > 1
+    two = _two_sided(config)
+    sided: dict[str, dict[str, bool]] = {}
+    unsided: set[str] = set()
+    late: dict[str, str] = {}
     for step in done:
         kind = str(step.get("type") or "")
         end = "B" if step.get("side") == "B" else "A"
+        if two:
+            level = {"coaxStrip": 1, "coaxPin": 2, "coaxPinCrimp": 2, "coaxHousing": 3}.get(kind, 0)
+            other = "A" if end == "B" else "B"
+            reached = 3 if other in sides["housing"] else 2 if other in sides["pin"] else 0
+            if level:
+                late.pop(end, None)
+                if level < reached:
+                    late[end] = "strip" if level == 1 else "pin"
+            if not step.get("side"):
+                unsided |= {"coaxCapCrimp": {"cap_crimp"}, "coaxCapScrew": {"cap_screw"}, "coaxSolderShield": {"shield_solder"}}.get(kind, set())
+            elif (kind in {"coaxInsTut", "coaxInsSleeve", "coaxShield", "coaxHeat"} and not _printer_mark(step)
+                  and not _list(step.get("clampSides"))):
+                sided.setdefault(kind, {})[end] = _coax_units(step) > 1
+                continue
         if kind == "coaxCut":
             sides["strip"] |= {side for side in ("A", "B") if side in _list(step.get("stripSides"))}
         elif kind == "coaxStrip":
@@ -1385,7 +1429,45 @@ def _coax_state(config: Mapping[str, Any], done: Sequence[Mapping[str, Any]]) ->
     for side in sides["housing"]:
         if named[side] and coax_end_shield(_coax_end({"side": side}, config)) == SHIELD_CLAMP:
             named[side] += " (прижим)"  # «с корпусом N-Male (прижим) на стороне А»
-    return _CoaxState(sides, flags, many, clamp_put_on, named, quad, metal, stage)
+    due = {side for side in ("A", "B") if two and any(
+        str(raw.get("opKey") or "").startswith("coaxBody") and raw.get("side") == side
+        for raw in _list(config.get("ops")) if isinstance(raw, Mapping))}
+    pending = {side for side in due & sides["housing"] if stage.get(side) == "insert"}
+    return _CoaxState(sides, flags, many, clamp_put_on, named, quad, metal, stage, two, sided, unsided, late, pending)
+
+
+def _coax_side_facts(state: _CoaxState, config: Mapping[str, Any]) -> list[str]:
+    """What each end of a two-sided coax card carries beyond the head of its name, always with the end it is on
+    («втулка экрана обжата (А)»): the ends that lag behind, the sleeves and the tubes put on one end at a time."""
+    facts: list[str] = []
+    housed = state.sides["housing"]
+    for side in ("A", "B"):
+        name, letter = state.named[side], _side_label({"side": side})
+        if state.quad and side in housed - state.quad - state.metal - state.pending:
+            facts.append("корпус разъёма" + (f" {name}" if name else "") + f" установлен ({letter})")
+        elif side in state.pending and housed - state.pending and not (state.quad and side in state.metal):
+            facts.append(("контакты в металлических корпусах" if side in state.metal else "контакт в металлическом корпусе")
+                         + (f" {name}" if name else "") + f" ({letter})")
+        elif state.late.get(side) == "pin":
+            facts.append(f"центральный контакт {_coax_contact(config, side)} ({letter})")
+        elif state.late.get(side) == "strip":
+            facts.append(f"конец разделан ({letter})")
+    return facts
+
+
+def _coax_put_on_facts(state: _CoaxState) -> list[tuple[str, str, set[str]]]:
+    """(what, its state, the ends) of the sleeves and tubes put on one end at a time: («втулка экрана», «обжата», {A})."""
+    found = []
+    for put, fixed, one, several, words in (
+            ("coaxInsSleeve", "coaxShield", "втулка экрана", "втулки экрана", ("обжат", "не обжат")),
+            ("coaxInsTut", "coaxHeat", "термоусадка", "термоусадка", ("усажен", "не усажен"))):
+        done = state.sided.get(fixed, {})
+        waiting = {side: many for side, many in state.sided.get(put, {}).items() if side not in done}
+        for ends, form in ((done, words[0] + "{0}"), (waiting, "надет{0}, " + words[1] + "{0}")):
+            if ends:
+                plural = one != several and (len(ends) > 1 or any(ends.values()))
+                found.append((several if plural else one, form.format("ы" if plural else "а"), set(ends)))
+    return found
 
 
 def _coax_result_name(op: Mapping[str, Any], config: Mapping[str, Any], done: Sequence[Mapping[str, Any]]) -> str:
@@ -1423,24 +1505,34 @@ def _coax_result_name(op: Mapping[str, Any], config: Mapping[str, Any], done: Se
         head = f"{_quad_noun(config)}: {where}, кабели {cable or 'коаксиальные'}" + (f" {length} мм" if length != "0" else "")
         for side in sorted(state.metal):
             head += f", на стороне {_side_label({'side': side})} контакты в металлических корпусах"
+    elif state.pending and sides["housing"] == state.pending:
+        first = sorted(state.pending)[0]
+        if state.pending == both:
+            head += " с контактами в металлических корпусах" + (
+                f" {named['A']} (А) и {named['B']} ({_end_b()})" if all(named.values()) else f" ({_letters(both)})")
+        else:
+            many_contacts = first in state.metal
+            head += (" с контактами в металлических корпусах" if many_contacts else " с контактом в металлическом корпусе") + (
+                f" {named[first]}" if named[first] else "") + f" на стороне {_letters({first})}"
     elif state.metal and sides["housing"] == state.metal:
         first = sorted(state.metal)[0]
         head += ((" с контактами в металлических корпусах" if state.metal == both else " с контактом в металлическом корпусе" + (f" {named[first]}" if named[first] else ""))
                  + (" на обоих концах" if state.metal == both else f" на стороне {_side_label({'side': first})}"))
-    elif sides["housing"]:
-        if sides["housing"] == both and all(named.values()):
+    elif housed := sides["housing"] - state.pending:
+        if housed == both and all(named.values()):
             head += f" с корпусами {named['A']} (А) и {named['B']} ({_end_b()})"
-        elif sides["housing"] == both:
-            head += " с корпусами разъёмов на обоих концах"
+        elif housed == both:
+            head += " с корпусами разъёмов " + (f"({_letters(both)})" if state.two else "на обоих концах")
         else:
-            side = next(iter(sides["housing"]))
+            side = next(iter(housed))
             head += " с корпусом" + (f" {named[side]}" if named[side] else "") + f" на стороне {_side_label({'side': side})}"
     elif sides["pin"]:
         contacts = {_coax_contact(config, side) for side in sides["pin"]}
         many_pins, one_pin = {"припаян": ("припаянными", "припаянным"), "обжат": ("обжатыми", "обжатым")}.get(
             next(iter(contacts)) if len(contacts) == 1 else "", ("", ""))
         if sides["pin"] == both:
-            head += " с " + (f"{many_pins} " if many_pins else "") + "центральными контактами"
+            head += " с " + (f"{many_pins} " if many_pins else "") + "центральными контактами" + (
+                f" ({_letters(both)})" if state.two else "")
         else:
             head += " с " + (f"{one_pin} " if one_pin else "") + (
                 f"центральным контактом на стороне {_side_label({'side': next(iter(sides['pin']))})}")
@@ -1453,17 +1545,22 @@ def _coax_result_name(op: Mapping[str, Any], config: Mapping[str, Any], done: Se
         else:
             side = next(iter(sides["strip"]))
             head += f", конец {_side_label({'side': side})} разделан" + (f" под {named[side]}" if named[side] else "")
-    facts: list[str] = []
+    facts: list[str] = _coax_side_facts(state, config)
     if sides["support"]:
         ends = " и ".join(_side_label({"side": side}) for side in ("A", "B") if side in sides["support"])
         facts.append(f"опорные гильзы HFM обжаты ({ends})")
+
+    def ends_of(key: str) -> str:
+        return f" ({_letters(sides[key])})" if state.two and key not in state.unsided else ""
+
     if sides["shield_solder"]:
-        facts.append("экран припаян к корпусам" if sides["shield_solder"] == both else "экран припаян к корпусу")
+        facts.append(("экран припаян к корпусам" if sides["shield_solder"] == both else "экран припаян к корпусу") + ends_of("shield_solder"))
     if clamp_put_on and not sides["housing"]:
         facts.append("гайки, шайбы, уплотнители и зажимные кольца надеты" if clamp_put_on > 1 else "гайка, шайба, уплотнитель и зажимное кольцо надеты")
     for key, word in (("cap_crimp", "обжаты"), ("cap_screw", "завёрнуты")):
         if sides[key]:
-            facts.append(f"крышки разъёмов {word}" if sides[key] == both else f"крышка разъёма {word[:-1]}а")
+            facts.append((f"крышки разъёмов {word}" if sides[key] == both else f"крышка разъёма {word[:-1]}а") + ends_of(key))
+    facts.extend(f"{what} {how} ({_letters(ends)})" for what, how, ends in _coax_put_on_facts(state))
     tube_on, sleeve_on = "coaxInsTut" in flags, "coaxInsSleeve" in flags
     shrunk, crimped = "coaxHeat" in flags, "coaxShield" in flags
     if tube_on and sleeve_on and not shrunk and not crimped:
@@ -1559,6 +1656,8 @@ def _coax_output(op: Mapping[str, Any], config: Mapping[str, Any], done: Sequenc
             attrs.append(_attr(f"{prefix}: крышка", "завёрнута"))
     if state.clamp_put_on and not sides["housing"]:
         attrs.append(_attr("Детали прижима", "надеты"))
+    for what, how, ends in _coax_put_on_facts(state):
+        attrs.extend(_attr(f"Сторона {_letters({side})}: {what}", how) for side in sorted(ends))
     if "coaxInsSleeve" in flags or "coaxShield" in flags:
         attrs.append(_attr("Втулки экрана" if many else "Втулка экрана",
                            ("обжаты" if many else "обжата") if "coaxShield" in flags else
@@ -2406,6 +2505,8 @@ def _coax_components(op: Mapping[str, Any], config: Mapping[str, Any], *, manual
         crimped = units - len(op.get("clampSides") or []) * _coax_cables(config)
         return row("sleeveArt", "sleeveName", crimped * quantity, "Шт.") if crimped > 0 else []
     if operation_type in ("coaxPin", "coaxPinCrimp"):
+        if op.get("parts") == []:
+            return []  # an explicit empty list: the form put the connector set on an earlier operation of this end
         side = coax.get("sideB" if op.get("side") == "B" else "sideA")
         article = str(side.get("article") or "").strip() if isinstance(side, Mapping) else ""
         if not article:
@@ -2508,7 +2609,8 @@ def _result_rows(
         return [_row(single, _format(quantity))]
     if (operation_type in CUT_TYPES or (kind == "prs" and build_side)) and wires:
         terminal = _cut_terminal(op) if kind or operation_type == "cutWireCrimp" else ""
-        return [_row(_wire_result_name(wire, terminal, bool(op.get("tin"))), _per_wire(wire, quantity)) for wire in wires]
+        return [_row(_wire_result_name(wire, _with_side(op, config, terminal), bool(op.get("tin"))), _per_wire(wire, quantity))
+                for wire in wires]
     if _mark_print(op) and _mark_items(op):
         return _printed_mark_rows(op, config)
     if operation_type == "coaxCutTut" and op.get("markMaterial") != "tape" and len(groups := _coax_protective_tubes(op, config)) > 1:
@@ -2554,7 +2656,7 @@ def _semis_rows(
         return [_row(_wire_name(wire), _per_wire(wire, quantity)) for wire in wires]
     if build_side and kind in {"ins", "sdr"} and wires:
         tail = "; трубка надета на провода" if tut_on else ""
-        return [_row(_wire_result_name(wire, _terminal(op)) + tail, _per_wire(wire, quantity)) for wire in wires]
+        return [_row(_wire_result_name(wire, _with_side(op, config, _terminal(op))) + tail, _per_wire(wire, quantity)) for wire in wires]
     norm = previous_norm
     if not norm and operation_type in {"insTut", "endCap", "foldCore", "stripCable"}:
         norm = _format(sum((_number(wire.get("qty"), Decimal(1)) for wire in wires), Decimal(0)) * quantity)
@@ -2656,7 +2758,7 @@ def _time(op: Mapping[str, Any], config: Mapping[str, Any], result_name: str) ->
             linear = None if kind else linear_seconds(op.get("linearTiming"), _decimal(wire.get("length")) / 1000)
             return linear / 60 if linear is not None else operation_minutes
         return [{
-            "name": _wire_result_name(wire, terminal, bool(op.get("tin"))),
+            "name": _wire_result_name(wire, _with_side(op, config, terminal), bool(op.get("tin"))),
             "norm": _norm(None if (piece := piece_minutes(wire)) is None else piece * units(wire) * quantity),
         } for wire in wires]
     if operation_type.startswith("coax"):
@@ -4415,12 +4517,14 @@ def _mark_places(marks: Sequence[Mapping[str, Any]]) -> str:
 
 
 def _middle_mark_tolerance(marks: Sequence[Mapping[str, Any]], config: Mapping[str, Any]) -> str:
-    """Middle mark at L/2 ±50 мм (default 04.12.2026); L — the finished length, else the cut length."""
+    """Middle mark at L/2 ±50 мм (default 04.12.2026); L — the finished length, else the cut length. The card carries no
+    base of L (between which faces the drawing measures it), so the text names the place the fitter measures from — the
+    face of connector A — and never «от конца сборки», which reads as the nose of either connector (29.12.2026)."""
     if not any(mark.get("place") == "middle" for mark in marks):
         return ""
     coax = _coax(config)
     length = _decimal(coax.get("finishedLength") if coax.get("lengthBasis") == "finished" else coax.get("cableLength"))
-    where = (f"L/2 = {_format(length / 2)} ±{MIDDLE_LABEL_TOLERANCE_MM} мм от конца сборки" if length.is_finite() and length > 0
+    where = (f"L/2 = {_format(length / 2)} ±{MIDDLE_LABEL_TOLERANCE_MM} мм от торца разъёма А" if length.is_finite() and length > 0
              else f"середина кабеля ±{MIDDLE_LABEL_TOLERANCE_MM} мм")
     return f"средняя — {where} ({TECHNOLOGIST_DEFAULT})"
 
@@ -5818,7 +5922,11 @@ def _tube_word(op: Mapping[str, Any]) -> str:
 
 
 def _scheme_step(op: Mapping[str, Any], config: Mapping[str, Any]) -> str:
-    """What an inner operation of a ПФ hands on, short: «Контакты установлены в разъём», «Оплётка надета»."""
+    """What an inner operation of a ПФ hands on, short: «Контакты установлены в разъём (сторона А)», «Оплётка надета»."""
+    return _with_side(op, config, _scheme_step_name(op, config))
+
+
+def _scheme_step_name(op: Mapping[str, Any], config: Mapping[str, Any]) -> str:
     operation_type = str(op.get("type") or "")
     if operation_type.startswith("coax"):
         return _coax_result_name(op, config, [op])
