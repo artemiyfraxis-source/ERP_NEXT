@@ -24,6 +24,7 @@ from app.workflows.qc_plan_api import _sto_ref
     ("INS_FAKRA_RA_PREP", "5.6"),
     # Не коаксиал — как было, в СТО-001.
     ("CUT_WIRE", "4.1"), ("PRS_TERMINAL_auto", "4.3"), ("INS_housing_GX", "4.7"), ("SDR_tin", "4.4.1"), ("INS_SLEEVE_x", "4.5"),
+    ("INS_гермоввод", "4.9"),
 ])
 def test_operations_are_routed_to_their_standard_sections(code, sections):
     assert sto_section(code)["section"] == sections

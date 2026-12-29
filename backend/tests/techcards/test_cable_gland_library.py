@@ -5,9 +5,18 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from datetime import datetime
 from pathlib import Path
 
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.modules.techcards.application import create_operation_templates_in, new_operation
+from app.modules.techcards.infrastructure import OperationCardTemplateRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.operation_cards import normalize_record_edit, parse_operation_library
+from app.shared.persistence import AuditEventRow, create_schema
+from app.workflows.new_operation import NewOperationUnitOfWork
 
 ROOT = Path(__file__).resolve().parents[3]
 FOLDER = ROOT / "docs" / "data" / "operation-templates-cable-gland-1229"
@@ -58,3 +67,38 @@ def test_texts_apply_to_the_cards_they_were_taken_from_and_only_once():
         assert script.is_done(item, now)
         assert (now["name"], now["defects"], now["tooling"]) == (was["name"], was["defects"], was["tooling"])
         assert "оаксиальн" in " ".join(step["text"] for step in now["steps"])
+
+
+def test_write_and_rollback_are_signed_by_this_pass():
+    script = _script()
+    assert script.actor().name == script.AUTHOR and "29.12.2026" in script.AUTHOR
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+
+    def uow():
+        return NewOperationUnitOfWork(SqlAlchemyTechcardsUnitOfWork(sessions))
+
+    def signatures():
+        with sessions() as session:
+            events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == script.EVENT)).all()
+            cards = session.scalars(select(OperationCardTemplateRow)).all()
+            return {event.actor_name for event in events}, {card.edited_by for card in cards}
+
+    now = datetime(2026, 12, 29, 12, 0)
+    for item in BEFORE:
+        if item["code"] in {t["code"] for t in TEXTS}:
+            with uow() as work:
+                create_operation_templates_in(new_operation(item["code"], "Карта", "", "Монтаж"), script.actor(), now, work)
+                work.operation_cards.edit(item["code"], normalize_record_edit(item["record"]), changed_at=now,
+                                          changed_by="Технолог")
+                work.commit()
+    with uow() as work:
+        saved = script.apply_texts(TEXTS, work, who=script.actor(), now=now)["rollback"]
+        work.commit()
+    assert signatures() == ({script.AUTHOR}, {script.AUTHOR})
+    with uow() as work:
+        script.rollback(saved, work, who=script.actor(script.ROLLBACK_AUTHOR), now=now)
+        work.commit()
+    assert signatures() == ({script.AUTHOR, script.ROLLBACK_AUTHOR}, {script.ROLLBACK_AUTHOR})
+    engine.dispose()

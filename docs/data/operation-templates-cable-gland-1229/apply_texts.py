@@ -23,6 +23,8 @@ _spec.loader.exec_module(SCRIPT)
 
 SCRIPT.AUTHOR = "Тексты карт для жгута из коаксиальных кабелей — 29.12.2026"
 SCRIPT.ROLLBACK_AUTHOR = "Откат текстов карт для жгута из коаксиальных кабелей — 29.12.2026"
+# Имя по умолчанию у `actor()` связано при импорте чужого скрипта — без этой строки запись подписалась бы проходом 22.12.
+SCRIPT.actor.__defaults__ = (SCRIPT.AUTHOR,)
 SCRIPT.load_payload = lambda: json.loads((HERE / "texts.json").read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
