@@ -6,6 +6,7 @@
  * в партии, его разворачивает задание (markSerial.ts).
  */
 import { hasMarkSerial } from "./markSerial";
+import { oneSpelling } from "./terminalKey";
 import { markerTubeName, markTubeOfSizes, WIRE_MARK_LEN_MM } from "./tcGenWireMarks";
 
 /** Где метка: у разъёма, на обоих концах провода, на расстоянии от конца, от корпуса разъёма (ветвь), по КД, своё место. */
@@ -487,9 +488,18 @@ export function coaxSerialProduct(project: string, item: string, custom?: string
   return own || coaxSerialKb(project, item);
 }
 
+/** The customer's articles in an assembly name — a number and a two-letter drawing revision: «200001/AA», «200001_AB», «200001AC». AA counts after any number, another revision after
+ *  five digits at least: «RG-58/CU» is a cable, «12000мм» a length. A look-alike Cyrillic letter is read as Latin, and `text`, which goes on the label, has it so. */
+function revisedArticles(name: string): Array<{ text: string; end: number }> {
+  return [...String(name || "").matchAll(/(?<![A-Za-z0-9_])(\d+)([/_]?)([A-Za-zА-Яа-я]{2})(?![\p{L}\p{N}_])/gu)].flatMap((found) => {
+    const revision = oneSpelling(`A${found[3]}`).slice(1); // one Latin letter beside them is what makes the look-alikes Latin
+    if (!/^[A-Za-z]{2}$/.test(revision) || (!/^AA$/i.test(revision) && (found[1].length < 5 || (!found[2] && /^[MCKO]M$/i.test(revision))))) return [];
+    return [{ text: found[1] + found[2] + revision, end: found.index! + found[0].length }];
+  });
+}
 /** Customer PN from the assembly name («… 120907/AA …»), the default custom designation; none — "". */
 export function coaxSerialProductFromName(name: string): string {
-  return [...String(name || "").matchAll(/\b\d+(?:[/_])?AA\b/gi)].at(-1)?.[0] ?? "";
+  return revisedArticles(name).at(-1)?.text ?? "";
 }
 
 /** Factory-number template on the item (owner 27.11): `FRX.<project without trailing dots>.<изделие>.{№}`, where
@@ -534,16 +544,19 @@ export function sumCoaxMaterial<T extends { art?: string; name?: string; unit?: 
   return { ...first, qty: Math.round(qty * 1e9) / 1e9 };
 }
 
-/** The last assembly article identifies the cable, the first may identify the drawing. */
-export function coaxMarksFromName(name: string, project = ""): CoaxMark[] {
-  const articles = [...name.matchAll(/\b\d+(?:[/_])?AA\b/gi)];
-  const article = articles.at(-1);
+/** The last assembly article identifies the cable, the first may identify the drawing. The rest names the ends: «Датчик 7 → Узел Б» or, without an arrow, «Датчик 7 - Узел Б» —
+ *  the first dash with spaces around it, never a hyphen inside a name («X1-4»); the cable length at the end («1500мм», «1,5 м») is no part of a name. `bothEnds` — a FAKRA cable with
+ *  two such ends: one name goes on both, and an end without a name gets an empty label, which the form asks to fill in; else one name stays on end A. */
+export function coaxMarksFromName(name: string, project = "", bothEnds = false): CoaxMark[] {
+  const article = revisedArticles(name).at(-1);
   if (!article) return [];
-  const [from, to] = name.slice(article.index! + article[0].length).trim().split(/\s*→\s*/);
+  const rest = name.slice(article.end).trim().replace(/^[-–—]\s*/, "").replace(/(?:^|[\s,;(]+)(?:[-–—]\s+)?(?:[LlДд]\s*=\s*)?\d+(?:[.,]\d+)?\s*(?:[мМ]{2}|[mM]{2}|м|m)\.?\)?$/, "");
+  const dash = /\s+[-–—]\s+/.exec(rest), split = rest.includes("→") ? rest.split(/\s*→\s*/) : dash ? [rest.slice(0, dash.index), rest.slice(dash.index + dash[0].length)] : [rest];
+  const from = split[0], to = split.length > 1 ? split[1] : bothEnds ? from : "";
   return [
-    { text: project.trim() ? `FRX.${project.trim().replace(/\.+$/, "")}.${article[0]}.{№}` : `${article[0]}, дата, № монтажника`, place: "middle", minMm: 100 },
-    ...(from ? [{ text: from, place: "A" as const, minMm: 100 }] : []),
-    ...(to ? [{ text: to, place: "B" as const, minMm: 100 }] : []),
+    { text: project.trim() ? `FRX.${project.trim().replace(/\.+$/, "")}.${article.text}.{№}` : `${article.text}, дата, № монтажника`, place: "middle", minMm: 100 },
+    ...(from || bothEnds ? [{ text: from, place: "A" as const, minMm: 100 }] : []),
+    ...(to || bothEnds ? [{ text: to, place: "B" as const, minMm: 100 }] : []),
   ];
 }
 

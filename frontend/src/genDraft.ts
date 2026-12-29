@@ -20,7 +20,7 @@ const FORM: Record<Optional<GenState>, true> = {
   coaxLenFrom: true, wireMarks: true, markPrint: true, tailTin: true, tailLug: true, lace: true, branchSide: true, pot: true, jacketShrink: true,
 };
 const COAX: Record<Optional<GenState["coax"]>, true> = {
-  fakraCutStrip: true, lengthBasis: true, finishedLength: true, lPlusA: true, lPlusB: true, finishedLengthFrom: true, markMaterial: true, markProtect: true, marks: true, connColor: true,
+  fakraCutStrip: true, fakraTwoEnds: true, lengthBasis: true, finishedLength: true, lPlusA: true, lPlusB: true, finishedLengthFrom: true, markMaterial: true, markProtect: true, marks: true, connColor: true,
   cables: true, shieldB: true, vswrMode: true, vswrEvery: true, vswrReason: true, vswrCust: true, serialMark: true, serialProduct: true, labelProfile: true, markTubeLen: true, vswrPassport: true,
   cableCard: true,
 };
