@@ -7,6 +7,7 @@ from pathlib import Path
 
 DEPLOY = Path(__file__).resolve().parents[2] / "deploy"
 SSH_OPTS = ("ConnectTimeout=20", "ServerAliveInterval=15", "ServerAliveCountMax=4")
+BOUNDED = re.compile(r"(\btimeout -k \d+ \d+|\btimeout_retry \d+) git\b")
 NETWORK = re.compile(r"\bgit\b[^\n]*\b(fetch|clone|ls-remote)\b")
 
 
@@ -31,7 +32,15 @@ def test_every_github_git_call_is_wrapped_in_timeout() -> None:
             code = ln.split("#", 1)[0]
             if not NETWORK.search(code) or code.lstrip().startswith(("echo", "[")):
                 continue
-            assert re.search(r"timeout.*git", code), f"{path.name}: git без timeout: {ln.strip()}"
+            assert BOUNDED.search(code), f"{path.name}: git без timeout: {ln.strip()}"
+
+
+def test_the_retry_helper_bounds_every_attempt() -> None:
+    """`timeout_retry …` counts as bounded above only while its body really runs the command under `timeout`."""
+    text = "\n".join(_lines("auto-update.sh"))
+    body = text[text.index("timeout_retry() {"):].split("\n}\n", 1)[0]
+    runs = [ln.strip() for ln in body.splitlines() if '"$@"' in ln]
+    assert len(runs) == 1 and runs[0].startswith('timeout -k 10 "$left" "$@" '), runs
 
 
 def test_update_request_remembers_request_only_after_fetch() -> None:

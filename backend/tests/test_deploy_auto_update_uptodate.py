@@ -49,7 +49,9 @@ def _server(tmp_path: Path, home: Path, revision: str) -> dict[str, str]:
     shutil.copy(SCRIPT.parents[1] / "test" / "deploy" / "stubs" / "docker", shims / "docker")
     for shim in shims.iterdir():
         shim.chmod(0o755)
-    return {**os.environ, "ERP_HOME": home.as_posix(), "ERP_BASH": str(BASH), "PYTHONUTF8": "1", "ERP_HEALTH_TRIES": "1",
+    no_pauses = tmp_path / "bash_env"  # the pauses between fetch attempts
+    no_pauses.write_text("sleep() { :; }\n", encoding="utf-8", newline="\n")
+    return {**os.environ, "BASH_ENV": no_pauses.as_posix(), "ERP_HOME": home.as_posix(), "ERP_BASH": str(BASH), "PYTHONUTF8": "1", "ERP_HEALTH_TRIES": "1",
             "STUB_STATE": state.as_posix(), "STUB_LOG": (tmp_path / "docker.log").as_posix(),
             "PATH": shims.as_posix() + os.pathsep + os.environ["PATH"]}
 
