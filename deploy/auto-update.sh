@@ -2,7 +2,7 @@
 # Server auto-update (owner 01.10.2026: «обновления давай утром и вечером или вручную»). A systemd timer runs this at
 # 2:00 and 6:00 MSK (owner 01.10: «давай обновы в 6 и в 2 ночи»; nightly backup is 3:00); `erp-update now` runs it at once. Install it once with
 # deploy/install-auto-update.sh. Each run:
-#   1. fetches main from GitHub with the read-only deploy key ($ERP_HOME/config/github-deploy-key);
+#   1. fetches main from GitHub with the read-only deploy key ($ERP_HOME/config/github-deploy-key), up to four attempts;
 #   2. nothing new → clears a stale failure banner and exits;
 #   3. unpacks the commit into app.new and runs update.sh (backup first, build, migrations, restart, health check);
 #   4. failure → the previous code is started again and the ERP shows the red banner «Обновление не установилось» with
@@ -66,12 +66,34 @@ fi
 
 # 1. Fetch.
 fetch_log=$status_dir/fetch.log
+: >"$fetch_log"
 # Bounded in time (19.11.2026: an unbounded fetch hung 33 min). Fails here, before backup/migration, so nothing is half-applied.
+# 29.12.2026: about one connection in ten from the server to GitHub is lost, and one of them stopped the whole update.
+# Four attempts; the bound covers all of them together, pauses included.
+timeout_retry() {  # seconds git clone|fetch … → 0, or the code of the last attempt
+  local deadline=$((SECONDS + $1)) attempt=0 pause rc=1 left what=fetch
+  shift
+  [ "$2" != clone ] || what=clone
+  for pause in 10 30 60 ""; do
+    left=$((deadline - SECONDS)); [ "$left" -gt 0 ] || break   # `timeout 0` is no limit at all
+    attempt=$((attempt + 1))
+    echo "== $(date -Is) $what, попытка $attempt из 4" >>"$fetch_log"
+    timeout -k 10 "$left" "$@" >>"$fetch_log" 2>&1; rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    [ "$2" != clone ] || rm -rf "$src"
+    echo "код $rc" >>"$fetch_log"
+    echo "загрузка с GitHub: попытка $attempt из 4 не удалась (код $rc)"
+    [ -z "$pause" ] || [ $((deadline - SECONDS)) -le "$pause" ] && break
+    sleep "$pause"
+  done
+  return "$rc"
+}
+frc=0
 if [ ! -d "$src/.git" ]; then
   rm -rf "$src"
-  timeout -k 10 900 git clone -q --branch main "$REPO" "$src" >"$fetch_log" 2>&1 || rm -rf "$src"
+  timeout_retry 900 git clone -q --branch main "$REPO" "$src" || frc=1   # a failed clone reads «не достучался», as before
 fi
-timeout -k 10 600 git -C "$src" fetch -q origin main >"$fetch_log" 2>&1; frc=$?
+if [ "$frc" -eq 0 ]; then timeout_retry 600 git -C "$src" fetch -q origin main; frc=$?; fi
 if [ "$frc" -ne 0 ]; then
   if [ "$frc" -eq 124 ] || [ "$frc" -eq 137 ]; then
     echo "загрузка с GitHub не уложилась в 10 минут, обновление прервано до изменений, следующий запуск повторит"
