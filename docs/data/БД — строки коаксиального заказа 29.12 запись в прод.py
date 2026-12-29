@@ -3,15 +3,16 @@
 
   python "<этот файл>"                                                        # пробный прогон, ничего не пишет
   python "<этот файл>" --apply --rollback-out /app/data/import/rb-….json      # запись
-  python "<этот файл>" --rollback /app/data/import/rb-….json [--apply]        # откат: удалить эти строки (без --apply — пробный)
+  python "<этот файл>" --rollback /app/data/import/rb-….json [--apply]        # откат: удалить эти строки, если они никому не нужны (без --apply — пробный)
 
 Только создание, по естественному ключу: БД.КОАКС — артикул × провод, материалы — «Наименование». Строка с этим ключом уже есть: те же
-значения — «уже так», другие — отказ всей записи (код 2), ничего не перезаписывается. Материал с тем же артикулом под другим названием — тоже
-отказ. Пишется загрузкой приложения (`references.importers.import_rows`), три строки одной транзакцией; каждая ячейка — в журнал с документом
+значения — «уже так», другие — отказ всей записи (код 2), ничего не перезаписывается. Та же деталь в другом написании — тоже отказ: материал с
+этим артикулом под другим названием, разъём без последней буквы кода или с другой («AMK12D-1M4Z5», «…-Y»), с другим тире или русской буквой. Пишется загрузкой приложения (`references.importers.import_rows`), три строки одной транзакцией; каждая ячейка — в журнал с документом
 и страницей. Строки CSV «технологу» — пустые ячейки: в базу не пишутся, печатаются списком.
 
-Пробный прогон дополнительно, только чтением: сколько выданных ЭТК получат ревизию из-за новых строк и что не заполнено в имеющихся строках
-этого заказа (лента Temflex 1300, трубка ТУТ(HF) 4/2 прозрачная, кабель RTK 031)."""
+Пробный прогон дополнительно, только чтением: сколько выданных ЭТК меняют сами новые строки (не все ревизии, которые выйдут после записи: её запрос
+проверяет все карты и выпускает и накопленное раньше — см. пояснение рядом) и что не заполнено в имеющихся строках этого заказа (лента Temflex 1300,
+трубка ТУТ(HF) 4/2 прозрачная, кабель RTK 031)."""
 
 from __future__ import annotations
 
@@ -21,12 +22,14 @@ import json
 import os
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID, uuid4
 
 from app.modules.references.application import archived_record_reasons, delete_record
-from app.modules.references.domain import CABLE_TABS, MATERIAL_TABS, TechOperationTab, cable_key
+from app.modules.references.domain import CABLE_TABS, MATERIAL_TABS, ReferenceValidationError, TechOperationTab, cable_key
 from app.modules.references.importers import import_rows
+from app.modules.references.technology import one_spelling
 from app.modules.techcards import etk_derive
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import TechcardStatus
@@ -35,6 +38,7 @@ from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.workflows import etk_refresh
 from app.workflows.instrument_catalog import SqlAlchemyInstrumentReferencesUnitOfWork
+from app.workflows.reference_usage import every_place
 from app.workflows.techcard_build import load_refs
 
 CSV = Path(__file__).with_name("БД — строки коаксиального заказа 29.12.csv")
@@ -43,8 +47,14 @@ AGGREGATE = UUID("00000000-0000-0000-0000-000000000010")  # журнал спр�
 CREATE, OPEN = "создать", "технологу"
 KEYS = {"coax": ("coaxArticle", "coaxWire"), "cov": ("Наименование",), "mat": ("Наименование",)}
 TABS = {"coax": (TechOperationTab.COAX,), "cov": MATERIAL_TABS, "mat": MATERIAL_TABS}
-# The articles by which the same part may already stand under another name (Cyrillic «В» of a shop card included).
-ARTICLES = {"cov": re.compile(r"(?<![0-9A-Za-z])4P913[BВ](?![0-9A-Za-zА-Яа-я])", re.IGNORECASE), "mat": re.compile(r"(?<!\d)60885(?!\d)")}
+DECISION = "решение агента — проверить"  # the «документ» of a cell no document gives: it needs no link
+# The same part under another name or spelling, in the texts of a row as `spelled` reads them: the connector with any code letter or none, the tube with
+# the Cyrillic «Р» / «В» of a shop card (an article wholly in Cyrillic is not made Latin).
+ARTICLES = {"coax": re.compile(r"(?<![0-9a-z])amk12d-?1m4z5(?:-?[a-z])?(?![0-9a-zа-я])"), "cov": re.compile(r"(?<![0-9a-zа-я])4[pр]913[bв](?![0-9a-zа-я])"),
+            "mat": re.compile(r"(?<!\d)60885(?!\d)")}
+TEXTS = ("Наименование", "Серия", "Артикул", "coaxArticle", "Артикул разъёма", "Артикул поставщика")
+# What else the other modules may call a material by: the row itself has no «Артикул», `every_place` is given one.
+CALLED = {"cov": "4P913B; 4P913В; 4Р913В", "mat": "60885; PGM 21 (13-18 мм); PG-M-21"}
 
 
 class Refused(ValueError):
@@ -68,6 +78,11 @@ def folded(text: object) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+def spelled(text: object) -> str:
+    """As the key of a terminal reads an article: any dash is «-», a Cyrillic look-alike beside a Latin letter is Latin; case and spaces dropped."""
+    return re.sub(r"\s+", "", one_spelling(text)).casefold()
+
+
 def read_rows(path: Path = CSV) -> tuple[list[dict], list[dict]]:
     """→ (строки к созданию: {tab, key, fields, sources}, пустые ячейки «технологу»). Значение без документа и ссылки — отказ."""
     rows: dict[tuple[str, str], dict] = {}
@@ -79,13 +94,14 @@ def read_rows(path: Path = CSV) -> tuple[list[dict], list[dict]]:
                     raise Refused(f"{line['ключ']} · {line['поле']}: ячейка «технологу» со значением")
                 left.append(line)
                 continue
-            if line["действие"] != CREATE or not all(line[name].strip() for name in ("значение", "документ", "ссылка")):
-                raise Refused(f"{line['ключ']} · {line['поле']}: нужны действие «{CREATE}», значение, документ и ссылка")
+            if line["действие"] != CREATE or not (line["значение"].strip() and line["документ"].strip()) \
+                    or line["документ"] != DECISION and not line["ссылка"].startswith("https://"):
+                raise Refused(f"{line['ключ']} · {line['поле']}: нужны действие «{CREATE}», значение, документ и ссылка на него")
             row = rows.setdefault((line["таблица"], line["ключ"]), {"tab": line["таблица"], "key": line["ключ"], "fields": {}, "sources": {}})
             if line["поле"] in row["fields"]:
                 raise Refused(f"{line['ключ']} · {line['поле']}: поле названо дважды")
             row["fields"][line["поле"]] = line["значение"]
-            row["sources"][line["поле"]] = f"{line['документ']}, с. {line['страница']}; {line['ссылка']}"
+            row["sources"][line["поле"]] = DECISION if line["документ"] == DECISION else f"{line['документ']}, с. {line['страница']}; {line['ссылка']}"
     return list(rows.values()), left
 
 
@@ -101,11 +117,11 @@ def find(uow, row: dict):
     found = [record for record in records if natural_key(tab, record.fields) == wanted]
     if len(found) > 1:
         raise Refused(f"{row['key']}: таких строк в базе {len(found)}")
-    if tab in ARTICLES:
-        texts = lambda record: " ".join(str(record.fields.get(name) or "") for name in ("Наименование", "Серия", "Артикул"))  # noqa: E731
-        other = next((record for record in records if record not in found and ARTICLES[tab].search(texts(record))), None)
-        if other:
-            raise Refused(f"{row['key']}: деталь уже есть под другим названием — «{other.display_text}»")
+    # each cell on its own: a name is read word by word, for its spaces divide the article from the rest
+    texts = lambda record: [part for name in TEXTS for cell in [str(record.fields.get(name) or "")] for part in (spelled(cell), *map(spelled, re.split(r"[\s;,()/]+", cell)))]  # noqa: E731
+    other = next((record for record in records if record not in found and any(ARTICLES[tab].search(text) for text in texts(record))), None)
+    if other:
+        raise Refused(f"{row['key']}: деталь уже есть под другим названием или написанием — «{other.display_text}»")
     if not found:
         return None
     if found[0].id in archived_record_reasons(uow):
@@ -148,8 +164,14 @@ def create(rows: list[dict], uow, *, who: Actor, now) -> dict:
     return out
 
 
+def places(record, uow) -> list[str]:
+    """Где строку уже назвали («Где используется», до конца): по артикулу и по названию. Материалу подставлен артикул: своей ячейки у него нет."""
+    called = CALLED.get(record.tab.value)
+    return every_place(replace(record, fields={**record.fields, "Артикул": called}) if called else record, uow)
+
+
 def roll_back(data: dict, uow, *, who: Actor, now) -> dict:
-    """Удалить строки этой записи, если их после неё не правили."""
+    """Удалить строки этой записи, если их после неё не правили и никто их не назвал: партия, набор КБ, ЭТК — отказ с местом (`RecordInUseError`)."""
     if data.get("author") != AUTHOR:
         raise Refused("Файл отката не от этой записи")
     out: dict = {"удалено": [], "уже нет": []}
@@ -163,13 +185,14 @@ def roll_back(data: dict, uow, *, who: Actor, now) -> dict:
         else:
             todo.append((item, record))
     for item, record in todo:
-        delete_record(record.id, who, now, uow, "откат строк коаксиального заказа 29.12.2026")
+        delete_record(record.id, who, now, uow, "откат строк коаксиального заказа 29.12.2026", places=places)
         out["удалено"].append(item["key"])
     return out
 
 
 def print_revisions(sessions, refs_after, now) -> None:
-    """Сколько выданных ЭТК пересобрались бы из-за новых строк: та же проверка, что у автоматического обновления, — на справочниках как есть и с ними."""
+    """Сколько выданных ЭТК меняют сами новые строки: разница сборки на справочниках как есть и с ними. Не считается то, что накопилось раньше, — обновление
+    после записи проверяет все карты и выпустит и его, — и не считаются черновики."""
     refs_before = load_refs(lambda: SqlAlchemyInstrumentReferencesUnitOfWork(sessions))
     with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
         metadata = uow.operation_cards.metadata()
@@ -188,7 +211,8 @@ def print_revisions(sessions, refs_after, now) -> None:
         if etk_derive.document_diff(etk_refresh.without_identity((before or card).document), etk_refresh.without_identity((after or card).document),
                                     norm_loss=etk_refresh.norm_loss_db) or was.conflicts != will.conflicts:
             touched.append(will.label)
-    print(f"ЭТК: выданных карт {len(cards)}, меняются из-за новых строк — {len(touched)}" + (f": {', '.join(sorted(touched))}" if touched else ""))
+    print(f"ЭТК: сами новые строки меняют выданных карт — {len(touched)} из {len(cards)}" + (f": {', '.join(sorted(touched))}" if touched else ""))
+    print("    не считано: накопленное раньше и черновики — это покажет etk_refresh --all --dry-run")
 
 
 def print_existing(uow) -> None:
@@ -275,7 +299,7 @@ def main(argv: list[str]) -> int:
         session.rollback()
         if wrote:  # nothing was committed: a rollback file of nothing must not stay
             wrote.unlink(missing_ok=True)
-        print(f"ОТКАЗ: {error if isinstance(error, Refused) else f'{type(error).__name__}: {error}'}\nничего не записано")
+        print(f"ОТКАЗ: {error if isinstance(error, (Refused, ReferenceValidationError)) else f'{type(error).__name__}: {error}'}\nничего не записано")
         return 2
     finally:
         session.close()

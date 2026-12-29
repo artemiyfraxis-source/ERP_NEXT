@@ -23,6 +23,7 @@ from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.load_mirror import ACTOR
 from app.modules.techcards import infrastructure as _techcards  # noqa: F401  (таблица запросов обновления ЭТК)
 from app.shared.persistence import AuditEventRow, create_schema
+from tests.references.test_record_archive import _lot
 from tests.references.test_load_mirror import sessions  # noqa: F401  (fixture)
 from tests.workflows.test_etk_refresh import _derive, _revisions, _set_depth, _settle, _store, base as etk_base  # noqa: F401
 
@@ -82,18 +83,21 @@ def test_every_value_names_its_document_and_the_unknown_stays_empty():
     rows, left = script.read_rows()
     assert [(row["tab"], row["key"]) for row in rows] == [("coax", COAX), ("cov", TUBE), ("mat", GLAND)]
     for row in rows:
-        assert all(re.search(r", с\. .+; https://", source) for source in row["sources"].values()), row["key"]
+        assert {name for name, source in row["sources"].items() if not re.search(r", с\. .+; https://", source)} == ({"Группа"} if row["tab"] != "coax" else set()), row["key"]
+        assert row["sources"].get("Группа", script.DECISION) == script.DECISION  # the agent's choice, said so
         assert not re.search(r"анало|прибли|оценк|расчётно|≈", " ".join(row["fields"].values()).casefold()), row["key"]  # nothing estimated
     coax = rows[0]["fields"]
     assert not {"L+", "L-", "L1", "L2", "L3", "HEX обжима, мм", "Полярность", "Программа", "Поставщик"} & set(coax)
-    assert "AMK11D" not in " ".join(coax.values())  # the maker's papers of AMK12D itself, no number of the other connector
+    said = " ".join(coax.values())
+    assert "AMK11D" not in said  # the maker's papers of AMK12D itself, no number of the other connector
+    assert "AMZ005-000-Z" not in said and "AMZ005-000-Y" in coax["Примечание"] and "без CPA" not in said and "CPA не указан" in coax["Примечание"]  # as the paper has it
     assert {(line["ключ"], line["поле"]) for line in left} >= {(COAX, "L+"), (GLAND, "Момент затяжки"), (COAX, "Полярность")}
     assert not {"Поставщик"} & set(rows[1]["fields"]) and not {"Поставщик", "Момент затяжки"} & set(rows[2]["fields"])
 
 
 def test_a_value_without_a_document_is_not_read(tmp_path):
     lines = list(csv.DictReader(script.CSV.open(encoding="utf-8", newline="")))
-    for change in ({"документ": ""}, {"ссылка": " "}, {"значение": ""}, {"действие": "изменить"}):
+    for change in ({"документ": ""}, {"ссылка": " "}, {"ссылка": "—"}, {"значение": ""}, {"действие": "изменить"}):
         path = tmp_path / "rows.csv"
         with path.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, lines[0].keys())
@@ -148,8 +152,14 @@ def test_the_rows_are_written_as_the_readers_need_them_and_a_repeat_writes_nothi
 @pytest.mark.parametrize(("tab", "title", "fields", "why"), [
     (TechOperationTab.COAX, "amk", {"coaxArticle": "amk12d-1m4z5-z", "coaxWire": "RTK031", "Артикул": "amk12d-1m4z5-z", "Провод": "RTK031", "Производитель": ""}, "строка уже есть с другими данными"),
     (TechOperationTab.COVERING, "гофра", {"Наименование": TUBE, "Группа": "гофра", "Размер до, мм": "13"}, "строка уже есть с другими данными"),
-    (TechOperationTab.COVERING, "гофра", {"Наименование": "Гофра разрезная 4P913В", "Группа": "гофра"}, "деталь уже есть под другим названием — «гофра»"),
-    (TechOperationTab.MATERIAL, "сальник", {"Наименование": "Сальник PG 21", "Серия": "Fortisflex 60885"}, "деталь уже есть под другим названием — «сальник»"),
+    (TechOperationTab.COVERING, "гофра", {"Наименование": "Гофра разрезная 4P913В", "Группа": "гофра"}, "деталь уже есть под другим названием или написанием — «гофра»"),
+    (TechOperationTab.COVERING, "гофра", {"Наименование": "Гофра (4Р913В), 12,7", "Группа": "гофра"}, "деталь уже есть под другим названием или написанием — «гофра»"),
+    (TechOperationTab.MATERIAL, "сальник", {"Наименование": "Сальник PG 21", "Серия": "Fortisflex 60885"}, "деталь уже есть под другим названием или написанием — «сальник»"),
+    *((TechOperationTab.COAX, "двойник", {"coaxArticle": article, "coaxWire": wire, "Артикул": article, "Провод": wire, "Производитель": ""},
+       "AMK12D-1M4Z5-Z × RTK 031: деталь уже есть под другим названием или написанием — «двойник»")
+      for article, wire in (("AMK12D-1M4Z5", "RTK 031"), ("AMK12D-1M4Z5-Y", "RTK 031"), ("AMK12D–1M4Z5–Z", "RTK 032"), ("АМК12D-1М4Z5-Z", ""), ("amk12d 1m4z5 b", "RTK 031"))),
+    (TechOperationTab.COAX, "по названию", {"coaxArticle": "HFM-4", "coaxWire": "", "Артикул": "HFM-4", "Провод": "", "Производитель": "", "Наименование": "Разъём AMK12D-1M4Z5-Y, гнездо"},
+     "деталь уже есть под другим названием или написанием — «по названию»"),
 ])
 def test_a_row_of_the_same_key_or_part_stops_all_three(base, tmp_path, capsys, tab, title, fields, why):
     _plant(base, tab, title, fields)
@@ -159,11 +169,13 @@ def test_a_row_of_the_same_key_or_part_stops_all_three(base, tmp_path, capsys, t
     assert _state(base) == before and not (tmp_path / "rb.json").exists()
 
 
-def test_another_tube_of_the_family_is_no_twin(base, tmp_path):
+def test_another_part_of_the_family_is_no_twin(base, tmp_path):
     _plant(base, TechOperationTab.COVERING, "тип E", {"Наименование": "Трубка гофрированная 4P913", "Группа": "гофра"})
     _plant(base, TechOperationTab.COVERING, "жёсткая", {"Наименование": "Трубка гофрированная 40913BT", "Группа": "гофра"})
     _plant(base, TechOperationTab.MATERIAL, "другой", {"Наименование": "Ввод 160885"})
-    assert _apply(tmp_path) == 0 and len(_rows(base)) == 7
+    for article in ("AMK11D-1M4Z5-Z", "AMK12D-102Z5-Z", "AMK12A-1M4Z5", "AMK12D-1M4Z50"):
+        _plant(base, TechOperationTab.COAX, article, {"coaxArticle": article, "coaxWire": "RTK 031", "Артикул": article, "Провод": "RTK 031", "Производитель": ""})
+    assert _apply(tmp_path) == 0 and len(_rows(base)) == 11
 
 
 def test_an_archived_row_is_not_doubled(base, tmp_path, capsys):
@@ -188,6 +200,25 @@ def test_the_way_back_deletes_the_three_rows_unless_somebody_has_edited_one(base
     assert _apply(tmp_path) == 2 and script.main(["--apply"]) == 2  # never over a rollback file, never without one
 
 
+@pytest.mark.parametrize(("article", "name"), [
+    ("AMK12D-1M4Z5-Z", "Разъём"), ("4P913B", "Гофра"), ("4P913В", "Гофра"), ("", "Гофротруба 4P913B чёрная"), ("60885", "Сальник"), ("", GLAND), ("", "Ввод кабельный латунный PGM 21 (13-18 мм)")])
+def test_the_way_back_refuses_a_row_somebody_already_names(base, tmp_path, capsys, article, name):
+    """A lot in stock names the part — by its article, though a material has no cell for it, or by its name: nothing is deleted, the place is said."""
+    assert _apply(tmp_path) == 0
+    _lot(base, article, name)
+    before = _state(base)
+    for more in ([], ["--apply"]):
+        assert script.main(["--rollback", str(tmp_path / "rb.json"), *more]) == 2
+        assert "ОТКАЗ: Удалить нельзя: запись или её название уже есть здесь — партия FRX.26.0000077" in capsys.readouterr().out
+    assert _state(base) == before
+
+
+def test_a_lot_of_another_part_does_not_hold_the_way_back(base, tmp_path):
+    assert _apply(tmp_path) == 0
+    _lot(base, "AMK11D-1M4Z5-Z", "Гофра 4P910B")
+    assert script.main(["--rollback", str(tmp_path / "rb.json"), "--apply"]) == 0 and len(_rows(base)) == 1
+
+
 def test_the_check_of_the_rows_of_the_order_names_what_is_empty(base, capsys):
     tape = {"Группа": "лента", "Производитель": "3M", "Серия": "Temflex 1300", "Темп. от, °C": "0", "Темп. до, °C": "60"}
     for title in ("Изолента Temflex 1300 15х10м", "Изолента Temflex 1300 (размер не подтверждён)"):
@@ -207,9 +238,9 @@ def test_the_dry_run_counts_the_issued_cards_the_rows_would_revise(etk_base, mon
     _settle(etk_base)
     assert script.main([]) == 0
     said = capsys.readouterr().out
-    assert "новых: 3 — " in said and "ЭТК: выданных карт 1, меняются из-за новых строк — 0\n" in said and len(_revisions(etk_base)) == 1
+    assert "новых: 3 — " in said and "ЭТК: сами новые строки меняют выданных карт — 0 из 1\n    не считано: накопленное раньше и черновики" in said and len(_revisions(etk_base)) == 1
     _set_depth(etk_base, "0,9")
     changed = script.load_refs(lambda: SqlAlchemyReferencesUnitOfWork(etk_base))
     _set_depth(etk_base, "0,5")
     script.print_revisions(etk_base, changed, NOW)
-    assert f"меняются из-за новых строк — 1: {card.project} {card.item_index}" in capsys.readouterr().out
+    assert f"меняют выданных карт — 1 из 1: {card.project} {card.item_index}" in capsys.readouterr().out
