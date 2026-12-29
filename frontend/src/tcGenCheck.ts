@@ -97,12 +97,18 @@ export function wiringWarnings(gaps: WiringGaps, firstEnd?: string): Array<{ tex
 /** Терминала нет в БД.ТЕР, а похожий есть (координатор 29.12.2026): значений от похожего форма не берёт — «НШВ 2.5-16» не «НШВ 25-16», — и говорит, что исправить. */
 const NO_TERMINAL = "Терминала нет в БД.ТЕР";
 const NO_TERMINAL_TEXT = /^«.+» нет в БД\.ТЕР, похож(?:е на «.+»|их строк несколько) — исправьте артикул$/;
-export function terminalWarnings(rows: Array<{ key?: string; asked: string; like: string[] }>): Array<{ text: string; label?: string }> {
-  return rows.map(({ key, asked, like }) => ({ text: checkId(`«${asked}» нет в БД.ТЕР, ${like.length === 1 ? `похоже на «${like[0]}»` : "похожих строк несколько"} — исправьте артикул`),
-    ...(key ? { label: `Терминал ${key}` } : {}) }));
+const SEVERAL_ROWS = "Несколько строк терминала в БД.ТЕР";
+const SEVERAL_ROWS_TEXT = /^«.+»: в БД\.ТЕР под одним ключом несколько строк: «.+» — оставьте одну действующую$/;
+/** Под ключом артикула — действующие строки разных артикулов: одни слова для строки «Проверки» и для «Записать в БД». */
+export const severalRowsText = (asked: string, several: string[]) =>
+  checkId(`«${asked}»: в БД.ТЕР под одним ключом несколько строк: ${several.slice(0, 6).map((own) => `«${own}»`).join(", ")}${several.length > 6 ? ` и ещё ${several.length - 6}, последняя «${several[several.length - 1]}»` : ""} — оставьте одну действующую`);
+export function terminalWarnings(rows: Array<{ key?: string; asked: string; like: string[]; several?: string[] }>): Array<{ text: string; label?: string; art?: string }> {
+  return rows.map(({ key, asked, like, several }) => (several?.length ? { text: severalRowsText(asked, several), art: several[0] }
+    : { text: checkId(`«${asked}» нет в БД.ТЕР, ${like.length === 1 ? `похоже на «${like[0]}»` : "похожих строк несколько"} — исправьте артикул`), ...(key ? { label: `Терминал ${key}` } : {}) }));
 }
-function terminalItem(text: string, label?: string): CheckItem | null {
+function terminalItem(text: string, label?: string, art?: string): CheckItem | null {
   const own = checkId(text);
+  if (SEVERAL_ROWS_TEXT.test(own)) return { id: own, level: "warn", title: SEVERAL_ROWS, text: `${own}.`, stored: own, ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
   return NO_TERMINAL_TEXT.test(own) ? { id: own, level: "warn", title: NO_TERMINAL, text: `${own}.`, stored: own, ...(label ? { target: { kind: "field", label } as CheckTarget, fixLabel: "К форме" } : {}) } : null;
 }
 
@@ -129,8 +135,8 @@ export interface CheckInput {
   pinout?: Array<{ id: string; key: string; conn: string }>;
   /** Провода без контакта и двойной обжим с одним проводом (`wiringWarnings`). */
   wiring?: Array<{ text: string; id?: string }>;
-  /** Терминалы, которых нет в БД.ТЕР, хотя похожие есть (`terminalWarnings`). */
-  terminals?: Array<{ text: string; label?: string }>;
+  /** Терминалы, которых нет в БД.ТЕР, хотя похожие есть, и те, под чьим ключом строк несколько (`terminalWarnings`). */
+  terminals?: Array<{ text: string; label?: string; art?: string }>;
   unusedKit?: string[];
   canRemoveKit?: boolean;
   warnings?: string[];
@@ -261,7 +267,7 @@ export function collectChecks(input: CheckInput): CheckItem[] {
       target: { kind: "pinout", id: pinout[0].id }, fixLabel: "Проверить распиновку" });
   }
   (input.wiring || []).forEach((row) => { const item = wiringItem(row.text, row.id); if (item) items.push(item); });
-  (input.terminals || []).forEach((row) => { const item = terminalItem(row.text, row.label); if (item) items.push(item); });
+  (input.terminals || []).forEach((row) => { const item = terminalItem(row.text, row.label, row.art); if (item) items.push(item); });
   (input.unusedKit || []).forEach((line) => items.push({
     id: checkId(`Состав вне операций: ${line}`), level: "warn", title: "Состав не вошёл в операции",
     text: `${line} — монтажник его не получит.`,

@@ -71,6 +71,9 @@ export type GenData = {
   templates: Tmpl[];
   ops: OpRec[];
   terRecords: TerRec[];
+  /** О строках БД.ТЕР не сказано, какие в архиве (пакетная генерация без отметок): под одним ключом берётся первая по порядку, как до 29.12.2026, — «несколько строк — ни
+   *  одной» решают, только когда архивные известны. */
+  terUnmarked?: true;
   coaxRecords: CoaxRec[];
   wireDia: WireDia;
   coaxCableDia: CoaxCableDia;
@@ -1835,7 +1838,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       const rows = rowsBy((a) => keyOf(a) === key), live = rows.filter((r) => !r.archived);
       const names = (some: TerRec[]) => [...new Map(some.map((r) => [r.article.toLowerCase().trim(), r.article || r.articleBag || ""])).values()];
       const apart = names(live).length > 1 ? names(live) : !live.length && keyOf === decimalKey && names(rows).length > 1 ? names(rows) : [];
-      if (apart.length) { several = apart; return undefined; }
+      if (apart.length && !D.terUnmarked) { several = apart; return undefined; }
       return live[0] ?? rows[0];
     };
     const exact = String(art).toLowerCase().trim(), same = rowsBy((a) => a.toLowerCase().trim() === exact);
@@ -1851,22 +1854,20 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     }
     return { row: found || null, several };
   }
-  /** Терминалы обжимных концов, которых в БД.ТЕР нет, а похожие по прежнему нестрогому сравнению есть (`like` — их артикулы; действующие, а нет таких — архивные): значений
-   *  такая строка не даёт — «Проверка» просит исправить артикул. */
-  function similarTerminals_(): Array<{ epId: string; key: string; asked: string; like: string[] }> {
+  /** Терминалы обжимных концов, от которых сборка ничего не взяла, хотя в БД.ТЕР есть похожее. `like` — похожие по прежнему нестрогому сравнению артикулы (действующие, а нет таких —
+   *  архивные): самого артикула в базе нет, его просят исправить. `several` — строки разных артикулов под его ключом: он в базе есть, но чья строка нужна, не сказать. */
+  function similarTerminals_(): Array<{ epId: string; key: string; asked: string; like: string[]; several?: string[] }> {
     if (S.tab !== "inter" && S.tab !== "complex") return [];
     const seen = new Set<string>();
     return S.endpoints.flatMap((ep) => {
       const term = ep.method === "crimp" && ep.termId ? getCompById(ep.termId) : null, asked = (term?.art || term?.name || "").trim();
       if (!asked || seen.has(asked)) return [];
       seen.add(asked);
-      const like = similarTo_(asked);
-      return like.length ? [{ epId: ep.id, key: endKey_(ep), asked, like }] : [];
+      const { row, several } = terLookup_(asked), like = row || several.length ? [] : similarTo_(asked);
+      return several.length || like.length ? [{ epId: ep.id, key: endKey_(ep), asked, like, ...(several.length ? { several } : {}) }] : [];
     });
   }
   function similarTo_(asked: string): string[] {
-    const { row, several } = terLookup_(asked);
-    if (row || several.length) return several;
     const words = asked.split(/\s+/), looks = [asked, ...(words.length > 1 ? [words.slice(1).join(" ")] : [])].map(looseArt_).filter((key) => key.length >= TERMINAL_KEY_MIN);
     for (const key of looks) {
       const hits = (D.terRecords || []).flatMap((r) => { const own = [r.article, r.articleBag].find((a) => !!a && looseArt_(a) === key); return own ? [{ own, archived: !!r.archived }] : []; });
