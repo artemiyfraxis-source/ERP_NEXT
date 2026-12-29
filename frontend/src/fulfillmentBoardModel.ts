@@ -17,7 +17,7 @@ export interface ColumnInfo { id: ColumnId; title: string; hint: string; empty: 
 export const COLUMNS: ColumnInfo[] = [
   { id: "notStarted", title: "Не начата", hint: "сначала — просроченные и срочные", empty: "Новых заявок, где ничего не набрано, нет." },
   { id: "picking", title: "Набирается", hint: "что-то набрано, что-то ещё нет", empty: "Заявок в наборе нет." },
-  { id: "waiting", title: "Ждёт поставки", hint: "всё оставшееся отмечено «нет на складе»", empty: "Здесь будут заявки, где всё оставшееся отмечено «нет на складе»." },
+  { id: "waiting", title: "Ждёт поставки", hint: "всё оставшееся отмечено «нет на складе»", empty: "Всё, что набирается, есть на складе." },
   { id: "toIssue", title: "К выдаче", hint: "собрано или выдано частично", empty: "Здесь будут укомплектованные комплекты, готовые к выдаче." },
   { id: "closed", title: "Закрыто", hint: "за 30 дней", empty: "За 30 дней закрытых заявок нет.", context: true },
 ];
@@ -317,6 +317,12 @@ export function absentPositions(requests: FulfillmentRequest[]) {
 
 /** «Выдана частично», а часть строк ещё открыта (ждёт ГРН или «нет на складе»): комплект выдан не весь и добирается. */
 export const waitsAfterPortions = (request: FulfillmentRequest) => request.status === PARTLY && openLines(request).length > 0;
+
+/** Заявки, которым есть чего ждать: «Набирается», «Ждёт поставки» и выданные частично с открытыми строками (сервер —
+ *  `shortage.being_picked`, общие случаи — `fulfillmentColumn.cases.json`). */
+export const countedOf = (board: Record<ColumnId, BoardCard[]>) => [
+  ...[...board.picking, ...board.waiting].flatMap((card) => card.requests),
+  ...board.toIssue.flatMap((card) => card.requests).filter(waitsAfterPortions)];
 
 export interface OpenPosition { name: string; qty: number; unit: string; absent: boolean; arrival: FulfillmentArrival | null }
 /** Позиции, которых КБ ещё не хватает: что осталось добрать (потребность минус резерв) и отмечено ли «нет на складе». */

@@ -444,7 +444,7 @@ export function KitScanStrip({ project, requests, busy, initialScan, reload, onD
   return <div ref={root} className="kit-scan-strip">{!onlyInitial && <KitScanNotes session={session} busy={busy} closedScan={closed ? closedScan : ""} />}</div>;
 }
 
-export function KitTable({ project, requests, found, lots, busy, canEdit, run, reload, onCancel, initialScan, onKb, steps = [], why, onDirty }: {
+export function KitTable({ project, requests, found, lots, busy, canEdit, run, reload, onCancel, initialScan, initialItem, onKb, steps = [], why, onDirty }: {
   project: string;
   requests: FulfillmentRequest[];
   found: FulfillmentFound;
@@ -466,6 +466,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   onDirty?: (dirty: boolean) => void;
   /** Скан с доски, который открыл это окно: строка ответа с «отменить» — здесь, а не под окном. */
   initialScan?: FulfillmentScanResult;
+  /** Позиция (`positionKey`), на которой открыли окно: строка выделена, таблица один раз прокручена к ней. */
+  initialItem?: string;
 }) {
   // Заявки страница отдаёт новым массивом на каждой отрисовке: строки и отметки пересчитываются только с новыми данными
   // (ответ «найдено» или версии заявок), иначе любая отрисовка снимала бы отметки кладовщика.
@@ -495,6 +497,14 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const [fixing, setFixing] = useState<{ pair: Pair; unit?: string } | null>(null);
   // Строка, чья раскладка по КБ видна под таблицей: последняя взятая или та, где кладовщик сейчас (фокус, щелчок).
   const [focusKey, setFocusKey] = useState<string | null>(null);
+  const pointed = useRef(initialItem);
+  useEffect(() => {
+    const row = pointed.current && rows.find((item) => positionKey(item.item) === pointed.current);
+    if (!row) return;
+    pointed.current = undefined;
+    setFocusKey(row.item.key);
+    document.querySelector<HTMLElement>(`[data-kit-item="${CSS.escape(row.item.key)}"]`)?.scrollIntoView?.({ block: "center" });
+  }, [rows]);
   // Блоки под строкой («Выбрать…», «Несколько ГРН…») ложатся в ВИДИМУЮ ширину рамки таблицы, а не в её прокручиваемую:
   // иначе «Доступно» и кнопки уезжают за край окна, когда КБ-столбцов много.
   const wrap = useRef<HTMLDivElement>(null);

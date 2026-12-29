@@ -1,0 +1,16 @@
+[
+  {"name": "новая, не тронута", "status": "Новая", "lines": [{}], "column": "notStarted", "counted": false},
+  {"name": "новая без строк", "status": "Новая", "lines": [], "column": "notStarted", "counted": false},
+  {"name": "новая, строка взята", "status": "Новая", "lines": [{"lot": true}, {}], "column": "picking", "counted": true},
+  {"name": "новая, есть не заведено", "status": "Новая", "lines": [{"off_book": true}, {}], "column": "picking", "counted": true},
+  {"name": "новая, всё нет на складе", "status": "Новая", "lines": [{"absent": true}, {"absent": true}], "column": "waiting", "counted": true},
+  {"name": "новая, нет на складе только одной", "status": "Новая", "lines": [{"absent": true}, {}], "column": "notStarted", "counted": false},
+  {"name": "набирается", "status": "Недоукомплектован", "lines": [{"lot": true}, {}], "column": "picking", "counted": true},
+  {"name": "набирается, остальное нет на складе", "status": "Недоукомплектован", "lines": [{"lot": true}, {"absent": true}], "column": "waiting", "counted": true},
+  {"name": "набирается, всё закрыто", "status": "Недоукомплектован", "lines": [{"lot": true}], "column": "picking", "counted": true},
+  {"name": "укомплектован", "status": "Укомплектован", "lines": [{"lot": true}], "column": "toIssue", "counted": false},
+  {"name": "готов к выдаче", "status": "Готов к выдаче", "lines": [{"lot": true}], "column": "toIssue", "counted": false},
+  {"name": "выдана частично, всё закрыто", "status": "Выдана частично", "lines": [{"lot": true}], "column": "toIssue", "counted": false},
+  {"name": "выдана частично, строка открыта", "status": "Выдана частично", "lines": [{"lot": true}, {}], "column": "toIssue", "counted": true},
+  {"name": "выдана частично, открытая нет на складе", "status": "Выдана частично", "lines": [{"lot": true}, {"absent": true}], "column": "toIssue", "counted": true}
+]
