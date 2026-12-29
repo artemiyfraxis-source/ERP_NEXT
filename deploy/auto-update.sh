@@ -30,13 +30,18 @@ here=$(cd "$(dirname "$0")" && pwd)
 server_lock 0 || exit 0
 state() { python3 "$here/serverstate.py" "$@"; }
 # A press of the button (`erp-update now`, update-request.sh) is for the run that takes it, within the hour: found later, after a decision
-# or by the night timer, it is no press any more.
+# or by the night timer, it is no press any more. A press made while this run is at work starts no second run (systemd merges it
+# into this one), so it is looked for again after the fetch and before the silent «nothing newer» exit.
 asked=""
-if [ -f "$ERP_HOME/update-now" ]; then
+take_press() {  # → 0 if a press was there to take
+  local age
+  [ -f "$ERP_HOME/update-now" ] || return 1
   age=$(($(date +%s) - $(stat -c %Y "$ERP_HOME/update-now")))
   rm -f "$ERP_HOME/update-now"
-  if [ "$age" -ge 0 ] && [ "$age" -le 3600 ]; then asked=1; fi
-fi
+  [ "$age" -ge 0 ] && [ "$age" -le 3600 ] || return 1
+  asked=1
+}
+take_press
 
 write_status() {  # kind reason retry
   python3 - "$status" "$1" "$2" "$3" <<'PY'
@@ -88,23 +93,31 @@ timeout_retry() {  # seconds git clone|fetch … → 0, or the code of the last 
   done
   return "$rc"
 }
-frc=0
-if [ ! -d "$src/.git" ]; then
-  rm -rf "$src"
-  timeout_retry 900 git clone -q --branch main "$REPO" "$src" || frc=1   # a failed clone reads «не достучался», as before
-fi
-if [ "$frc" -eq 0 ]; then timeout_retry 600 git -C "$src" fetch -q origin main; frc=$?; fi
-if [ "$frc" -ne 0 ]; then
-  if [ "$frc" -eq 124 ] || [ "$frc" -eq 137 ]; then
-    echo "загрузка с GitHub не уложилась в 10 минут, обновление прервано до изменений, следующий запуск повторит"
-    write_status fetch "загрузка с GitHub не уложилась в 10 минут" ""
-  else
-    write_status fetch "сервер не достучался до GitHub" ""
+fetch_main() {  # → full; a press taken on the way is answered about main as it is after that press: fetched once more
+  local frc
+  while :; do
+    frc=0
+    if [ ! -d "$src/.git" ]; then
+      rm -rf "$src"
+      timeout_retry 900 git clone -q --branch main "$REPO" "$src" || frc=1   # a failed clone reads «не достучался», as before
+    fi
+    if [ "$frc" -eq 0 ]; then timeout_retry 600 git -C "$src" fetch -q origin main; frc=$?; fi
+    # A failure too takes the press: the status written below is newer than it, and the button reads that at once.
+    take_press && [ "$frc" -eq 0 ] || break
+  done
+  if [ "$frc" -ne 0 ]; then
+    if [ "$frc" -eq 124 ] || [ "$frc" -eq 137 ]; then
+      echo "загрузка с GitHub не уложилась в 10 минут, обновление прервано до изменений, следующий запуск повторит"
+      write_status fetch "загрузка с GitHub не уложилась в 10 минут" ""
+    else
+      write_status fetch "сервер не достучался до GitHub" ""
+    fi
+    exit 1
   fi
-  exit 1
-fi
-[ -f "$status" ] && clear_status fetch
-full=$(git -C "$src" rev-parse origin/main)
+  [ -f "$status" ] && clear_status fetch
+  full=$(git -C "$src" rev-parse origin/main)
+}
+fetch_main
 current=$(cat "$ERP_HOME/app/REVISION" 2>/dev/null || echo none)
 # 2. Up to date (REVISION may be a short sha written by push.ps1).
 if [ -n "$current" ] && [ "${full#"$current"}" != "$full" ]; then
@@ -118,14 +131,19 @@ if [ -n "$current" ] && [ "${full#"$current"}" != "$full" ]; then
     if ! why=$(state healthy 2>&1); then
       write_status start "Версия $current установлена, но не работает: $why. Поставить её заново — кнопка «Обновить сервер»" ""; exit 1
     fi
-    [ -f "$status" ] && { clear_status update; clear_status start; }
-    state protect || true
-    echo "уже последняя версия: $current"; exit 0
+    if ! take_press; then   # pressed while the health check ran: answered below
+      [ -f "$status" ] && { clear_status update; clear_status start; }
+      state protect || true
+      echo "уже последняя версия: $current"; exit 0
+    fi
+    fetch_main
   fi
-  if state installed "уже установлена $current; новых миграций нет" "$current" ""; then
-    echo "уже последняя версия: $current"; exit 0
+  if [ "${full#"$current"}" != "$full" ]; then   # still nothing newer
+    if state installed "уже установлена $current; новых миграций нет" "$current" ""; then
+      echo "уже последняя версия: $current"; exit 0
+    fi
+    echo "версия $current на месте, но не работает — ставлю её заново"
   fi
-  echo "версия $current на месте, но не работает — ставлю её заново"
 fi
 
 # Retry budget for a failing commit: 3 scheduled runs; `erp-update now` ($ERP_HOME/update-now) always tries.
