@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KitsetAssembly } from "./api";
 import { DeadlineWindow, ReviewDefectsWindow, RunChangeWindow } from "./ProjectEditWindows";
 import { ProjectCloseDialog } from "./StageChangeDialog";
@@ -9,8 +9,12 @@ function json(body: unknown, status = 200) {
 }
 
 describe("project edit windows", () => {
+  // «Сегодня» — раньше сроков из теста (02.01 и 15.01.2027): прошедшая дата просит второе нажатие. Подменяется только Date.
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => {
     vi.restoreAllMocks();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-22T10:00:00+01:00"));
     vi.stubGlobal("fetch", vi.fn(async () => json({ card: {} })));
   });
 
