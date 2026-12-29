@@ -23,7 +23,7 @@ from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 import app.main  # noqa: F401 — вся схема
-from app.modules.fulfillment.api import _handing
+from app.modules.fulfillment.api import _guarded, _handing
 from app.modules.fulfillment.application import (
     BindLotCommand, ConcurrentFulfillmentUpdate, CreateFulfillmentCommand, HandOutCommand, HandOutItem, HoldKitReserveCommand,
     active_kit_reserves, bind_lot, create_fulfillment, hand_out, hold_kit_reserve, kit_requests_of,
@@ -543,3 +543,67 @@ def test_two_storekeepers_take_two_projects_whose_reserves_lie_on_each_others_lo
         assert taken["801К.1"] == {lots[0].id: Decimal("10"), lots[1].id: Decimal("5")}
     if who == "802 first":
         assert taken["802К.1"] == {lots[0].id: Decimal("15")}
+
+
+def test_two_picks_that_walk_two_lots_in_opposite_order_one_is_told_to_repeat(stand):
+    """801К.1 берёт КБ1 свой резерв на партии Б, потом КБ2 партию А, а 802К.1 — А, потом Б, и нажали разом: каждый держит то,
+    чего ждёт другой. База рвёт петлю: один взял всё, второму 409 «повторите» и ни одной записи; повтор проходит."""
+    lots = []
+    for grn, quantity in (("FRX.26.0000001", "10"), ("FRX.26.0000002", "15")):
+        item = StockLot.create(
+            warehouse="ЦАР", grn=grn, package="", name=ART, item_type="Провод", purpose="Склад", unit="м",
+            quantity=Decimal(quantity), storage_location="2A1", source_receiving_ids=(grn,), article=ART)
+        with stand.stock() as uow:
+            uow.warehouse.add(item)
+            uow.commit()
+        lots.append(item)
+    with stand.stock() as uow:
+        hold_kit_reserve(HoldKitReserveCommand(
+            project="801К.1", item_index="КБ1", article=ART, lot_id=lots[1].id, quantity=Decimal("5"), unit="м", actor=BY, now=NOW), uow)
+        uow.commit()
+    kits = [create_fulfillment(CreateFulfillmentCommand(
+        idempotency_key=f"{project}:{kb}", purpose=f"{project} · {kb} · Жгут", deadline=date(2027, 1, 15), actor=BY, now=NOW,
+        lines=(FulfillmentLine.create(article=ART, name=ART, unit="м", requirement=Decimal(need)),)), stand.stock())
+        for project, kb, need in (("801К.1", "КБ1", "5"), ("801К.1", "КБ2", "5"), ("802К.1", "КБ1", "15"))]
+    both_hold_one, walked = threading.Barrier(2), {"801К.1": [], "802К.1": []}
+
+    def press(project, paused):
+        class Paused(SqlAlchemyFulfillmentUnitOfWork):
+            """Первая партия записана в базу, вторая ещё нет — и так, пока второй кладовщик не там же."""
+
+            def __enter__(self):
+                super().__enter__()
+                add = self.warehouse.add
+
+                def held(lot):
+                    add(lot)
+                    walked[project].append(lot.id)
+                    if paused and len(walked[project]) == 1:
+                        self.session.flush()
+                        both_hold_one.wait(20)
+
+                self.warehouse.add = held
+                return self
+
+        versions = {kit.id: kit.version for kit in kits if kit.purpose.startswith(project)}
+        return _guarded(lambda: take_items(TakeItemsCommand(
+            project=project, items=(TakeItem(ART, ART, "м"),), versions=versions, actor=BY, now=NOW), Paused(stand.sessions)))
+
+    def reserved():
+        with stand.stock() as uow:
+            return (tuple(uow.warehouse.get(item.id).reserved for item in lots),
+                    [sum((line.reserved for line in uow.fulfillment.get(kit.id).lines), Decimal(0)) for kit in kits])
+
+    failed = dict(zip(walked, together(lambda: press("801К.1", True), lambda: press("802К.1", True))))
+
+    assert walked["801К.1"][:2] == [lots[1].id, lots[0].id] and walked["802К.1"][:2] == [lots[0].id, lots[1].id]
+    (lost,) = [project for project, error in failed.items() if error is not None]
+    assert isinstance(failed[lost], HTTPException), repr(failed[lost])
+    assert (failed[lost].status_code, failed[lost].detail) == (409, "Склад изменился — повторите")
+    if lost == "802К.1":  # победитель взял всё своё, от проигравшего — ни одной записи
+        assert reserved() == ((Decimal("5"), Decimal("5")), [Decimal("5"), Decimal("5"), Decimal("0")])
+    else:
+        assert reserved() == ((Decimal("10"), Decimal("10")), [Decimal("0"), Decimal("0"), Decimal("15")])
+
+    press(lost, False)
+    assert reserved() == ((Decimal("10"), Decimal("15")), [Decimal("5"), Decimal("5"), Decimal("15")])

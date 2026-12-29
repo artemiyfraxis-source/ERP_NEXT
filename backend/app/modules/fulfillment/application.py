@@ -1294,7 +1294,8 @@ def _fill_line_fifo(
     may still give, None — no limit) caps a lot below its ДОСТУПНО. → (request, need left uncovered, bindings).
 
     `stages` — ERP picks the lots («Взять», «Набрать найденное»), not a person: how much each gives is `own_first` over
-    these stages. The lots are still written in the order given, so the lock order of every pick stays as it was."""
+    these stages. A line writes its lots in the order given, but the next КБ may start from an earlier lot: two picks that
+    walk two lots in opposite order are a deadlock PostgreSQL breaks (`api._guarded` → 409 «повторите», nothing written)."""
     kb = kb_of(request.purpose)
     line = next(row for row in request.lines if row.id == line_id)
     need, target = line.requirement, line_id

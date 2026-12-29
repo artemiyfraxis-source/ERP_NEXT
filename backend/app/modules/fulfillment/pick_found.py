@@ -480,9 +480,10 @@ def bind_found(command: BindFoundCommand, uow: UnitOfWork) -> BindFoundResult:
             original = request
             for position in lines_of[request.id]:
                 lots_of_line = [current_lots[lot_id] for lot_id in position.exact_ids]
+                # Сначала партии, которые «найдено» посчитало этой строке: набирают часть КБ — остальным остаётся их.
                 request, short, filled = _fill_line_fifo(
-                    request, position.line_id, lots_of_line, current_lots, None, command.actor, command.now, uow,
-                    {"project": project, "pick": "found"}, [position.exact_ids],
+                    request, position.line_id, lots_of_line, current_lots, dict(_take_order(position, ())), command.actor,
+                    command.now, uow, {"project": project, "pick": "found"}, _take_stages(position),
                 )
                 bound.extend(filled)
                 if filled and short > 0:
@@ -586,6 +587,13 @@ def _take_order(
     return order
 
 
+def _take_stages(position: FoundPosition, pins: Sequence[tuple[UUID, Decimal | None]] = ()) -> list[list[UUID]]:
+    """Порядок `_take_order` для `own_first`: каждая закреплённая партия, потом показанные вместе, потом остальные."""
+    pinned = [lot_id for lot_id, _quantity in pins]
+    shown = [lot.lot_id for lot in position.lots if lot.lot_id not in pinned]
+    return [*([lot_id] for lot_id in pinned), shown, [lot_id for lot_id in position.exact_ids if lot_id not in (*pinned, *shown)]]
+
+
 def _refusal(position: FoundPosition) -> str:
     if position.group == PICKED:
         return "уже набрана"
@@ -657,7 +665,7 @@ def take_lines(command: TakeLinesCommand, uow: UnitOfWork) -> TakeLinesResult:
                             counted_for[lot.lot_id].append(item.kb)
             # Порядок записи (= блокировок строк партий в PostgreSQL): КБ по номеру → строки КБ по порядку → партии
             # строки (закреплённая, показанные, остальные по ГРН). «Взять» на весь заказ (`pick_items.take_items`) идёт
-            # позиция (по ключу) → КБ по номеру → партии по ГРН; встречная блокировка двух путей — 40P01, ответ 409
+            # позиция (по ключу) → КБ по номеру → партии КБ по ГРН; встречная блокировка двух путей — 40P01, ответ 409
             # «повторите», не записано ничего (`api._guarded`).
             for position in positions.values():  # КБ по порядку, как их считал «найдено»
                 if position.line_id not in picked_here:
@@ -671,13 +679,10 @@ def take_lines(command: TakeLinesCommand, uow: UnitOfWork) -> TakeLinesResult:
                     refuse(*key, order, position)
                     continue
                 request = saved.get(position.request_id, by_request[position.request_id])
-                pinned = [lot_id for lot_id, _quantity in command.pins.get(key, ())]
-                shown = [lot.lot_id for lot in position.lots if lot.lot_id not in pinned]
-                rest = [lot_id for lot_id in position.exact_ids if lot_id not in (*pinned, *shown)]
                 request, short, filled = _fill_line_fifo(
                     request, position.line_id, [current_lots[lot_id] for lot_id, _limit in order], current_lots,
                     {lot_id: limit for lot_id, limit in order}, command.actor, command.now, uow,
-                    {"project": project, "pick": "take"}, [*([lot_id] for lot_id in pinned), shown, rest],
+                    {"project": project, "pick": "take"}, _take_stages(position, command.pins.get(key, ())),
                 )
                 if not filled:
                     refuse(*key, "у партии нет доступного остатка — обновите экран", position)

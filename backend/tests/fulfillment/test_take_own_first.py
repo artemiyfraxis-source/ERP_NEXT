@@ -120,17 +120,25 @@ def test_the_projects_reserve_is_left_to_the_kb_that_has_no_own(env):
     assert held(client, MINE) == {"FRX.26.0000001": 10} and lacking(client) == {MINE: 0}
 
 
-def test_a_line_taken_alone_gets_the_lots_the_screen_showed_it(env):
-    """«Со склада» на второй партии экран посчитал КБ1, а КБ2 показал свободную первую — её «Взять» КБ2 и берёт."""
+@pytest.mark.parametrize("way", ["take-lines", "bind-found"])
+def test_a_kb_taken_alone_gets_the_lots_counted_for_it(env, way):
+    """Партия А — 5 свободно, Б — 5 «Со склада» и 5 свободно: «Со склада» посчитано КБ1, а КБ2 — партия А; карточка КБ2
+    («Набрать найденное» с доски) и её «Взять» берут А, а не Б."""
     client, factory, sessions = env
     order(client, f"{MINE} · КБ1 · Жгут", (ITEM, "Корпус", "5", "шт"))
     second = order(client, f"{MINE} · КБ2 · Жгут", (ITEM, "Корпус", "5", "шт"))
     lot(factory, "FRX.26.0000001", "5", article=ITEM, name="Корпус")
-    _cover(sessions, factory, lot(factory, "FRX.26.0000002", "5", article=ITEM, name="Корпус"), "5", project=MINE)
-    taken = client.post("/api/issues/take-lines", json={"versions": {second["id"]: second["version"]}, "lines": [
-        {"request_id": second["id"], "line_id": second["lines"][1]["id"]}]})
+    _cover(sessions, factory, lot(factory, "FRX.26.0000002", "10", article=ITEM, name="Корпус"), "5", project=MINE)
+    versions, line_id = {second["id"]: second["version"]}, second["lines"][1]["id"]
+    if way == "bind-found":
+        taken = client.post(f"/api/issues/projects/{MINE}/bind-found", json={"line_ids": [line_id], "versions": versions})
+    else:
+        taken = client.post("/api/issues/take-lines", json={"versions": versions, "lines": [
+            {"request_id": second["id"], "line_id": line_id}]})
     assert taken.status_code == 200, taken.text
     assert held(client, MINE) == {"FRX.26.0000001": 5}
+    assert pick(client, way, MINE).status_code == 200
+    assert held(client, MINE) == {"FRX.26.0000001": 5, "FRX.26.0000002": 5}
 
 
 def test_a_scanned_box_goes_first_and_the_rest_comes_from_the_own_reserve(env):
