@@ -2779,6 +2779,17 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
   .tcgen .gen-foot-sum { display: block; }
   .tcgen .gen-main { padding-bottom: 72px; }
 }
+/* Здесь листается вся страница, а не .workspace: отступа под строкой нет, и прилипает она к самому краю экрана. */
+@media (max-width: 720px) { .tcgen .gen-foot { bottom: 0; } }
+/* Телефон: действия — рядами: второстепенные сверху (удаление слева, своей ширины), главная последней, не поместилась в ряд — внизу во всю ширину.
+   Сводку «N операций · партия» здесь показывает шаг «Исходные данные». */
+@media (max-width: 640px) {
+  .tcgen .gen-foot { flex-wrap: wrap; gap: 6px 8px; padding: 8px; }
+  .tcgen .gen-foot > button { flex: 1 1 auto; min-height: 40px; margin: 0; padding-inline: 8px; font-size: 13px; white-space: nowrap; }
+  .tcgen .gen-foot > .danger { flex: 0 0 auto; margin-right: auto; }
+  .tcgen .gen-foot > .gen-status { flex: 1 0 100%; }
+  .tcgen .gen-foot > .gen-foot-sum { display: none; }
+}
 @media (pointer: coarse) {
   .tcgen .sel-hit { min-width: 40px; min-height: 40px; }
   .tcgen .drafts button, .tcgen .gen-foot > button { min-height: 40px; }
