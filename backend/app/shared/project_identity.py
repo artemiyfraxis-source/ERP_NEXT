@@ -60,6 +60,9 @@ def project_aliases(session: Session) -> tuple[dict[str, str], dict[str, str]]:
     return forward, backward
 
 
+Aliases = tuple[dict[str, str], dict[str, str]]  # `project_aliases`, read once by a caller that asks about many projects
+
+
 def _follow(edges: dict[str, str], value: str) -> str:
     seen = set()
     while value in edges:
@@ -70,18 +73,18 @@ def _follow(edges: dict[str, str], value: str) -> str:
     return value
 
 
-def stable_project_key(session: Session, value: str | None) -> str | None:
+def stable_project_key(session: Session, value: str | None, aliases: Aliases | None = None) -> str | None:
     if not value:
         return value
-    _, backward = project_aliases(session)
+    _, backward = aliases or project_aliases(session)
     key = normalize_project_number(value)
     return backward.get(key, key)
 
 
-def current_project_name(session: Session, value: str | None) -> str | None:
+def current_project_name(session: Session, value: str | None, aliases: Aliases | None = None) -> str | None:
     if not value:
         return value
-    forward, _ = project_aliases(session)
+    forward, _ = aliases or project_aliases(session)
     key = normalize_project_number(value)
     return _follow(forward, key) if key in forward else value
 

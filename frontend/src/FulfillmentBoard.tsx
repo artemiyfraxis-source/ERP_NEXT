@@ -9,7 +9,7 @@ import { Shortage, useShortage, type ShortageState } from "./FulfillmentShortage
 import type { ShortageLine } from "./fulfillmentShortageApi";
 import { shortageTable, type ShortageTable } from "./fulfillmentShortageModel";
 import {
-  absentPositions, arrivalLabel, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, dueTone, extraPositions, extraReason, foundPositions, kbList, kbName, kbRow, lastAbsentDay,
+  absentPositions, arrivalLabel, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, dueTone, extraPositions, extraReason, foundPositions, kbList, kbName, kbRow, lastAbsentDay, countedOf,
   mainOfExtra, openExtraFor, openPositions, overReportOf, kitTitle, waitsAfterPortions, PAGE_SIZE, dayOf, returnable, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, positionsText, progressOf, projectCancelled, requestMatches, columnOf, startGroup, START_GROUPS,
   type ChipId, type OpenPosition, type PieceRow, type BoardCard, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
@@ -418,10 +418,10 @@ function Strip({ info, empty, open }: { info: ColumnInfo; empty: string; open: (
 }
 
 /** Список недостающего в колонке «Ждёт поставки»: `table` — по отбору доски, `state` — ответ сервера. */
-interface Lacking { table: ShortageTable; state: ShortageState; phone: boolean; empty: string }
+interface Lacking { table: ShortageTable; state: ShortageState; phone: boolean; empty: string; filter: string }
 /** Пустая «Ждёт поставки»: «есть на складе» — только когда сервер это посчитал. */
 const nothingLacks = (info: ColumnInfo, state: ShortageState, picking: boolean) => (!picking || state.lines ? info.empty
-  : state.loading ? "Считаю, чего не хватает…" : "Заявок, которые ждут поставки целиком, нет.");
+  : state.loading ? "Считаю, чего не хватает…" : "Чего не хватает, не посчитано — обновите.");
 
 function Column({ info, cards, ctx, filtered, folded, toggle, fold: foldColumn, lacking }: {
   lacking?: Lacking;
@@ -446,7 +446,7 @@ function Column({ info, cards, ctx, filtered, folded, toggle, fold: foldColumn, 
     {/* Пустой стадии её правило говорит пояснение ниже — двумя строками об одном не пишем. */}
     {(cards.length > 0 || filtered) && !short && <div className="fb-hint muted">{info.hint}</div>}
     <div className="board-column-body">
-      {short && <Shortage table={lacking.table} phone={lacking.phone} busy={ctx.busy} open={ctx.openLine} />}
+      {short && <Shortage table={lacking.table} phone={lacking.phone} busy={ctx.busy} filter={lacking.filter} open={ctx.openLine} />}
       {lacking?.state.error && <div className="error-banner" role="alert"><FulfillmentErrorText text={lacking.state.error} /> <button type="button" className="secondary small" onClick={lacking.state.retry}>Повторить</button></div>}
       {short && cards.length > 0 && <div className="sh-sub">Ждут целиком</div>}
       {cards.length ? grouped() : !short && !lacking?.state.error && <div className="board-empty muted">{filtered ? "Ничего не найдено." : lacking?.empty ?? info.empty}{foldColumn && <button type="button" className="link-button fb-fold" onClick={foldColumn}>Свернуть</button>}</div>}
@@ -517,12 +517,14 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
       setBindError(`${card.title}: ${failureText(reason, "Не удалось набрать найденное")}`);
     } finally { setBindBusy(false); }
   }
-  // «Ждёт поставки»: чего не хватает заявкам «Набирается» и «Ждёт поставки» — считается по всей доске, показывается по отбору.
-  const picked = useMemo(() => [...fullBoard.picking, ...fullBoard.waiting].flatMap((card) => card.requests), [fullBoard]);
+  // «Ждёт поставки»: чего не хватает тем, кого набирают, — и выданным частично, у которых строки ещё открыты («Ещё не
+  // набрано»). Считается по всей доске, показывается по отбору.
+  const picked = useMemo(() => countedOf(fullBoard), [fullBoard]);
   const pickedStamp = useMemo(() => requestsStamp(picked), [picked]);
   const shortage = useShortage(loaded && picked.length > 0, pickedStamp);
   const lackingAll = useMemo(() => shortageTable(shortage.lines ?? [], picked, now), [shortage.lines, picked, now]);
-  const lackingShown = useMemo(() => shortageTable(shortage.lines ?? [], [...board.picking, ...board.waiting].flatMap((card) => card.requests), now), [shortage.lines, board, now]);
+  const lackingShown = useMemo(() => shortageTable(shortage.lines ?? [], countedOf(board), now), [shortage.lines, board, now]);
+  const filterText = [query.trim() && `поиск «${query.trim()}»`, chip && CHIPS.find((item) => item.id === chip)?.label, customer && `заказчик ${customer}`].filter(Boolean).join(", ");
   const ctx: Ctx = { ...actions, all: requests, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
   const toggle = (id: string) => setFolded((current) => ({ ...current, [id]: !current[id] }));
   // Ноутбук (K9): «Закрыто» занимало пятую часть экрана ради одной карточки — здесь это ссылка в строке отборов, колонка
@@ -543,7 +545,7 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
   const strip = (id: ColumnId) => anyWork && id !== "closed" && fullBoard[id].length === 0 && !(id === "waiting" && (lackingAll.rows.length > 0 || shortage.error));
   // Со списком колонка шире остальных: деталь, «Всего» и хотя бы два-три проекта видны без прокрутки.
   const small = useMedia("(max-width: 1180px)");
-  const wide = lackingShown.rows.length > 0 ? `minmax(300px, ${small ? "1.6" : "2"}fr)` : "";
+  const wide = lackingShown.rows.length > 0 ? `minmax(300px, ${small ? "1.8" : "2"}fr)` : "";
   const columns = phone ? COLUMNS.filter((info) => info.id === current) : closedShown ? COLUMNS : COLUMNS.filter((info) => info.id !== "closed");
   const grid = columns.map((info) => (!phone && strip(info.id) && !unfolded[info.id] ? "40px" : info.id === "closed" && !phone ? "minmax(124px, .8fr)" : info.id === "waiting" && wide ? wide : "minmax(150px, 1fr)")).join(" ");
   // Нет права набора — нет и поля скана: код, отсканированный мимо поиска, ищет заявку этой партии.
@@ -579,7 +581,7 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
           {columns.map((info) => !phone && strip(info.id) && !unfolded[info.id]
             ? <Strip key={info.id} info={info} empty={info.id === "waiting" ? nothingLacks(info, shortage, picked.length > 0) : info.empty} open={() => setUnfolded({ ...unfolded, [info.id]: true })} />
             : <Column key={info.id} info={info} cards={board[info.id]} ctx={ctx} filtered={filtered} folded={folded} toggle={toggle}
-              lacking={info.id === "waiting" ? { table: lackingShown, state: shortage, phone, empty: nothingLacks(info, shortage, picked.length > 0) } : undefined}
+              lacking={info.id === "waiting" ? { table: lackingShown, state: shortage, phone, empty: nothingLacks(info, shortage, picked.length > 0), filter: filterText } : undefined}
               fold={!phone && strip(info.id) ? () => setUnfolded({ ...unfolded, [info.id]: false }) : undefined} />)}
         </div>
       </>}

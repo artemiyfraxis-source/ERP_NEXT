@@ -3,25 +3,28 @@
 
 import json
 import random
+import re
 from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from itertools import combinations
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event
 
 from app.main import app
 from app.modules.fulfillment.domain import FulfillmentLine, FulfillmentRequest, FulfillmentStatus, LotSnapshot
-from app.modules.fulfillment.pick_found import _Holders
-from app.modules.fulfillment.shortage import being_picked, item_of, lacking
+from app.modules.fulfillment.domain import item_index_key
+from app.modules.fulfillment.shortage import being_picked, item_of, lacking, serve
+from app.modules.procurement.domain import project_key
 from app.modules.warehouse.domain import StockLot
 from app.shared.http_auth import Principal, authenticated_principal
 from tests.fulfillment.test_pick_api import KEEPER, env, lot, reserved_on  # noqa: F401
-from tests.fulfillment.test_pick_regressions import _cover
+from tests.fulfillment.test_pick_regressions import _cover, _hold
 
 ITEM = "XHP-4"
 CASES = json.loads((Path(__file__).parents[3] / "frontend/src/fulfillmentColumn.cases.json").read_text(encoding="utf-8"))
@@ -145,45 +148,94 @@ def test_the_number_of_queries_does_not_grow_with_the_requests(env):
 
     order(client, "728К.2 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"))
     lot(factory, "FRX.26.0000001", "3", article=ITEM, name="Корпус")
+    tolling(factory, "CSM.26.0000001", "728К.2", "3")
     one = queries()
     for index in range(8):
+        tolling(factory, f"CSM.26.00001{index:02d}", f"9{index}1К.1", "3")
         order(client, f"9{index}1К.1 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"), (f"PHR-{index}", "Корпус", "1", "шт"))
         lot(factory, f"FRX.26.00001{index:02d}", "3", article=f"PHR-{index}", name="Корпус")
     assert queries() == one <= 8
+
+
+def tolling(factory, grn: str, project: str, quantity: str) -> None:
+    """Давальческая партия `project`: подходит позиции, но выдаётся только своему проекту."""
+    owner = uuid4()
+    item = replace(StockLot.create(
+        warehouse="ЦАР", grn=grn, package="", name="Корпус", item_type="Комплектующие", purpose="Склад", unit="шт", quantity=Decimal(quantity),
+        storage_location="1F4", source_receiving_ids=(f"r-{grn}",), article=ITEM,
+    ), grn_contract_version=1, grn_id=uuid4(), grn_category="CSM", material_owner_id=owner, csm_project_id=project,
+        grn_context={"owner_id": str(owner), "customer_order": project, "transfer_document": "Акт 1"}, quality_state="RELEASED",
+        quality_version=1, quality_basis="Акт ВК", quality_decided_by=uuid4(), quality_decided_at=datetime(2026, 12, 1), expiry_required=False)
+    with factory() as uow:
+        uow.warehouse.add(item)
+        uow.commit()
+
+
+def test_a_tolling_lot_serves_its_own_project_only(env):
+    client, factory, _sessions = env
+    early = order(client, "901К.1 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"), deadline="2026-12-01")
+    order(client, "728К.2 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"))
+    tolling(factory, "CSM.26.0000001", "728К.2", "10")
+    assert shortage(client) == [(early["id"], ITEM, "", "10", "шт")]
 
 
 def _line(article: str, name: str, need: str = "1", unit: str = "шт") -> FulfillmentLine:
     return FulfillmentLine.create(article=article, name=name, unit=unit, requirement=Decimal(need))
 
 
-@pytest.mark.parametrize("left, right, same", [
-    (("XHP-4", "Корпус XHP-4", "шт"), ("xhp 4", "Колодка JST, 4 конт.", "Шт."), True),  # артикул — код, слова не важны
-    (("SMA-male", "Разъём SMA", "шт"), ("SMA-male", "Вилка SMA", "шт"), True),
-    (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод крас.", "м"), True),
-    (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод синий", "м"), False),
-    (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод", "м"), False),
-    (("XHP-4", "Корпус", "шт"), ("XHP-4", "Корпус", "м"), False),
-    (("ПВАМ", "Провод ПВАМ 0,5", "м"), ("ПВАМ", "Провод ПВАМ 0,75", "м"), False),
-    (("UL1007", "Провод UL1007 24AWG", "м"), ("UL1007", "Провод UL1007 26AWG", "м"), False),
-    (("ПВАМ 0,50", "Провод", "м"), ("ПВАМ 0,50", "Провод ПВАМ 0,5 мм²", "м"), True),
-    (("НВ4 2,5", "Провод", "м"), ("НВ4 25", "Провод", "м"), False),
-    (("", "Стяжка 100", "шт"), ("—", " стяжка  100 ", "шт"), True), (("", "Стяжка 100", "шт"), ("", "Стяжка 200", "шт"), False),
-])
+PAIRS = [
+    (("DIN912", "Винт M3x10", "шт"), ("DIN912", "Винт M4x12", "шт"), False), (("DIN912", "Винт M3x10", "шт"), ("din 912", "Болт М3×10", "Шт."), True),
+    (("DIN912", "Винт M3x10", "шт"), ("DIN912", "Винт M3х10", "шт"), True), (("DIN912", "Винт M3x10", "шт"), ("DIN912", "Винт M3 x 1,0", "шт"), False),
+    (("КММ", "Кабель 4x4", "м"), ("КММ", "Кабель 4", "м"), False), (("DIN912", "Винт M3x10", "шт"), ("DIN912", "Винт", "шт"), False),
+    (("ПВАМ", "Провод ПВАМ 0,5 мм2", "м"), ("ПВАМ", "Провод ПВАМ 0,5 мм²", "м"), True), (("ПВАМ", "Провод ПВАМ 0,5 мм^2", "м"), ("ПВАМ", "Провод ПВАМ 0.50мм2", "м"), True),
+    (("ПВАМ", "Провод ПВАМ 0,5", "м"), ("ПВАМ", "Провод ПВАМ 0,75", "м"), False), (("ПВАМ", "Провод ПВАМ 25 мм2", "м"), ("ПВАМ", "Провод ПВАМ 25 мм 2", "м"), False),
+    (("НВ-4 0,5", "Провод", "м"), ("НВ-4 0,50", "Провод", "м"), True), (("НВ–4 0,5", "Провод", "м"), ("нв4 0.5", "Провод монтажный", "м"), True),
+    (("НВ4 2,5", "Провод", "м"), ("НВ4 25", "Провод", "м"), False), (("НВ-4 5", "Провод", "м"), ("НВ-4 50", "Провод", "м"), False),
+    (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод крас.", "м"), True), (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод синий", "м"), False),
+    (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод", "м"), False), (("XHP-4", "Корпус", "шт"), ("XHP-4", "Корпус", "м"), False),
+    (("SMA-male", "Разъём SMA", "шт"), ("SMA-male", "Вилка SMA", "шт"), True), (("UL1007", "Провод UL1007 24AWG", "м"), ("UL1007", "Провод UL1007 26AWG", "м"), False),
+    (("", "Стяжка 100×2,5", "шт"), ("—", " стяжка  100 х 2,50 ", "шт"), True), (("", "Стяжка 100", "шт"), ("", "Стяжка 200", "шт"), False),
+    (("", "Стяжка 100", "шт"), ("", "Хомут 100", "шт"), False),
+]
+
+
+@pytest.mark.parametrize("left, right, same", PAIRS)
 def test_one_part_is_one_row_and_different_parts_are_never_summed(left, right, same):
     rows = [item_of(_line(article, name, unit=unit)) for article, name, unit in (left, right)]
     assert (rows[0] == rows[1]) is same, rows
 
 
+def _numbers(name: str) -> set[str]:
+    """Числа наименования своим способом: «мм2» / «мм²» убраны, «0,50» = «0,5», «3x10» — одно число размера."""
+    text = re.sub(r"мм(2(?!\d)|²|\^2)", "", name.lower().replace(",", ".").replace("×", "x").replace("х", "x"))
+    return {"x".join(format(Decimal(part).normalize(), "f") for part in found.split("x"))
+            for found in re.findall(r"\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)*", text)}
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_lines_whose_names_state_different_numbers_are_never_one_row(seed):
+    rng = random.Random(seed)
+    words = ("Винт", "M3x10", "М3х10", "M3×1,0", "M4x12", "0,5", "0.50", "0,75", "мм", "0,5мм2", "0,50мм²", "25мм^2", "4x4", "4", "24AWG", "красный")
+    lines = [_line(rng.choice(("DIN912", "ПВАМ", "нв-4 0,50", "НВ4 0.5", "—")), " ".join(rng.sample(words, rng.randint(1, 4))),
+                   unit=rng.choice(("шт", "м"))) for _ in range(120)]
+    rows = defaultdict(list)
+    for line in lines:
+        rows[item_of(line)].append(line)
+    assert any(len(group) > 1 for group in rows.values())
+    for group in rows.values():
+        assert len({frozenset(_numbers(line.name)) for line in group}) == 1, [line.name for line in group]
+
+
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
-def test_the_columns_are_the_boards(case):
-    """«Набирается» и «Ждёт поставки» сервера — те же, что у доски (`columnOf`)."""
+def test_the_counted_requests_are_the_boards(case):
+    """Заявки, которым есть чего ждать, — те же, что у доски (`columnOf`, `waitsAfterPortions`)."""
     held = LotSnapshot(uuid4(), "ЦАР", "FRX.26.0000001", "", "1F4")
     lines = tuple(replace(
         _line(ITEM, "Корпус"), off_book=line.get("off_book", False), absent_at=datetime(2026, 12, 1) if line.get("absent") else None,
         lot=held if line.get("lot") else None, reserved=Decimal("1") if line.get("lot") else Decimal("0"),
     ) for line in case["lines"])
     request = replace(_request("728К.2", 0, [_line(ITEM, "Корпус")]), status=FulfillmentStatus(case["status"]), lines=lines)
-    assert being_picked(request) is (case["column"] in ("picking", "waiting"))
+    assert being_picked(request) is case["counted"]
 
 
 def _request(project: str, day: int, lines) -> FulfillmentRequest:
@@ -193,36 +245,96 @@ def _request(project: str, day: int, lines) -> FulfillmentRequest:
         created_at=datetime(2026, 11, 1))
 
 
-@pytest.mark.parametrize("seed", range(20))
-def test_never_more_than_the_stock_has_and_all_of_it_is_accounted_for(seed):
-    """Отдано = остаток строк − не хватает; отдано не больше свободного; не хватает — значит свободного этой детали нет."""
+def _most(wants, capacity) -> Decimal:
+    """Сколько вообще можно раздать (теорема о минимальном разрезе, перебором): для любого набора строк — их потребность
+    или всё, откуда они могут взять."""
+    best = None
+    for size in range(len(wants) + 1):
+        for chosen in combinations(range(len(wants)), size):
+            pools = {pool for index in chosen for pool in wants[index][1]}
+            cut = sum((capacity[pool] for pool in pools), Decimal(0)) + sum(
+                (need for index, (need, _pools) in enumerate(wants) if index not in chosen), Decimal(0))
+            best = cut if best is None else min(best, cut)
+    return best
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_the_stock_is_served_in_full_and_the_earlier_first(seed):
+    """Кому какая партия подходит — как угодно: каждым первым k строкам вместе роздано столько, сколько им вообще можно
+    раздать; значит, ранний не уступает позднему, а всего не хватает как можно меньше."""
     rng = random.Random(seed)
-    parts = {"XHP-4": "Корпус", "PHR-6": "Корпус", "НВ-4 0,5": "Провод красный", "ТУТ 4/2": "Трубка"}
-    lots = [replace(StockLot.create(
-        warehouse="ЦАР", grn=f"FRX.26.{index:07d}", package="", name=parts[article], item_type="Комплектующие", purpose="Склад",
-        unit="шт", quantity=Decimal(rng.randint(1, 60)), storage_location="1F4", source_receiving_ids=(f"r{index}",), article=article,
-    )) for index, article in enumerate(rng.choices(list(parts), k=rng.randint(0, 8)))]
-    lots = [item.reserve(Decimal(rng.randint(1, int(item.balance)))) if rng.random() < .4 else item for item in lots]
-    requests = [_request(f"{700 + rng.randint(0, 4)}К.1", rng.randint(0, 3), [
-        replace(_line(article, parts[article], str(rng.randint(1, 50))), absent_at=datetime(2026, 12, 1) if rng.random() < .15 else None)
-        for article in rng.sample(list(parts), rng.randint(1, 4))]) for _ in range(rng.randint(1, 9))]
+    capacity = {("free", index): Decimal(rng.randint(0, 12)) for index in range(rng.randint(1, 5))}
+    wants = [(Decimal(rng.randint(1, 15)), rng.sample(list(capacity), rng.randint(0, len(capacity)))) for _ in range(rng.randint(1, 7))]
+    got = serve(wants, capacity)
+    assert all(0 <= given <= need for given, (need, _pools) in zip(got, wants))
+    for count in range(1, len(wants) + 1):
+        assert sum(got[:count]) == _most(wants[:count], capacity)
 
-    rows = lacking(requests, lots, _Holders(SimpleNamespace(), lots), lambda *_: True)
 
-    need, absent, short, free = (defaultdict(Decimal) for _ in range(4))
+@pytest.mark.parametrize("seed", range(40))
+def test_reserves_go_to_their_owner_and_everything_is_accounted_for(seed):
+    """Отдано не больше свободного и своих резервов; чужой резерв не достаётся никому; не хватает — наименьшее возможное."""
+    rng = random.Random(seed)
+    parts = {"XHP-4": "Корпус", "PHR-6": "Корпус", "НВ-4 0,5": "Провод красный"}
+    projects = ["700К.1", "701К.1", "702К.1"]
+    lots, covers, kits = [], {}, {}
+    for index, article in enumerate(rng.choices(list(parts), k=rng.randint(0, 6))):
+        item = StockLot.create(
+            warehouse="ЦАР", grn=f"FRX.26.{index:07d}", package="", name=parts[article], item_type="Комплектующие", purpose="Склад",
+            unit="шт", quantity=Decimal(rng.randint(1, 40)), storage_location="1F4", source_receiving_ids=(f"r{index}",), article=article)
+        for kind in ("cover", "kit", "somebody"):
+            amount = Decimal(rng.randint(0, 12))
+            if 0 < amount <= item.available and rng.random() < .6:
+                item = item.reserve(amount)
+                owner = project_key(rng.choice(projects))
+                if kind == "cover":
+                    covers[item.id, owner] = covers.get((item.id, owner), Decimal(0)) + amount
+                elif kind == "kit":
+                    kits[item.id, owner, item_index_key(rng.choice(["КБ1", "КБ2"]))] = amount
+        lots.append(item)
+    requests = [replace(request, purpose=f"{project} · {kb} · Жгут") for project in projects for kb in ("КБ1", "КБ2") if rng.random() < .6
+                for request in [_request(project, rng.randint(0, 3), [
+                    replace(_line(article, parts[article], str(rng.randint(1, 30))), absent_at=datetime(2026, 12, 1) if rng.random() < .1 else None)
+                    for article in rng.sample(list(parts), rng.randint(1, 2))])]]
+    requests.sort(key=lambda request: request.deadline)
+
+    rows = {row.line_id: row.quantity for row in lacking(requests, lots, SimpleNamespace(covers=covers, kit=kits), lambda *_: True)}
+
+    wants, capacity = [], {("free", item.id): item.available for item in lots}
+    capacity |= {("cover", *key): amount for key, amount in covers.items()} | {("kit", *key): amount for key, amount in kits.items()}
+    short = Decimal(0)
     for request in requests:
+        project, kb = project_key(request.purpose.split(" · ")[0]), item_index_key(request.purpose.split(" · ")[1])
         for line in request.lines:
-            (absent if line.absent else need)[line.article] += line.requirement
-    marked = {line.id for request in requests for line in request.lines if line.absent}
-    for row in rows:
-        if row.line_id not in marked:
-            short[row.article] += row.quantity
-    for item in lots:
-        free[item.article] += item.available
-    for article in parts:
-        given = need[article] - short[article]
-        assert 0 <= given <= free[article]
-        assert short[article] == max(need[article] - free[article], 0)
-    assert sum(row.quantity for row in rows) == sum(need.values()) + sum(absent.values()) - sum(
-        min(need[article], free[article]) for article in parts)
-    assert all(row.quantity > 0 for row in rows)
+            if line.absent:
+                assert rows[line.id] == line.requirement
+                continue
+            mine = [item.id for item in lots if item.article == line.article]
+            wants.append((line.requirement, [pool for pool in capacity if pool[1] in mine and pool[2:] in ((), (project,), (project, kb))]))
+            short += rows.get(line.id, Decimal(0))
+    need = sum((amount for amount, _pools in wants), Decimal(0))
+    assert need - short == _most(wants, capacity)
+    assert all(amount > 0 for amount in rows.values())
+
+
+def test_the_own_reserve_on_the_second_lot_is_used_before_the_free_stock_of_the_first(env):
+    """Резерв 728К.2 лежит на второй партии: первая, свободная, достаётся 901К.1, и не хватает никому."""
+    client, factory, sessions = env
+    order(client, "728К.2 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"), deadline="2026-12-01")
+    order(client, "901К.1 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"))
+    lot(factory, "FRX.26.0000001", "10", article=ITEM, name="Корпус")
+    _hold(factory, lot(factory, "FRX.26.0000002", "10", article=ITEM, name="Корпус").id, "КБ1", "10")
+    assert shortage(client) == []
+
+
+def test_a_kit_issued_in_part_still_waits_and_takes_stock_by_its_deadline(env):
+    """«Выдана частично», «Ещё не набрано»: открытые строки в списке, и партия достаётся ей, а не позднему проекту."""
+    client, factory, _sessions = env
+    early = order(client, "901К.1 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"), ("PHR-6", "Корпус", "5", "шт"), deadline="2026-12-01")
+    later = order(client, "728К.2 · КБ1 · Жгут", (ITEM, "Корпус", "10", "шт"))
+    with factory() as uow:
+        stored = uow.fulfillment.get(UUID(early["id"]))
+        uow.fulfillment.add(replace(stored, status=FulfillmentStatus.PARTLY_ISSUED, kb_quantity=4, pieces_issued=1, version=stored.version + 1))
+        uow.commit()
+    lot(factory, "FRX.26.0000001", "10", article=ITEM, name="Корпус")
+    assert shortage(client) == [(early["id"], "PHR-6", "", "5", "шт"), (later["id"], ITEM, "", "10", "шт")]

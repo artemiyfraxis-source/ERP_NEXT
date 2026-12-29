@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.shared.project_identity import stable_project_key, current_project_name, ProjectIdentityConflict
+from app.shared.project_identity import Aliases, stable_project_key, current_project_name, ProjectIdentityConflict
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime
@@ -632,16 +632,17 @@ def _project_covered(uow, lot: StockLot, project: str) -> Decimal:
     )
 
 
-def _stock_scope(lot: StockLot, project: str, uow) -> dict:
-    """CSM belongs to the accepted production project, never to customer-name text."""
+def _stock_scope(lot: StockLot, project: str, uow, aliases: Aliases | None = None) -> dict:
+    """CSM belongs to the accepted production project, never to customer-name text. `aliases` — the rename history a caller
+    with many lots and projects has already read."""
     if lot.grn_category != "CSM" or lot.grn_contract_version is None:
         return {}
     stable = project
     if hasattr(uow, "session"):
         try:
-            if project_key(current_project_name(uow.session, project)) != project_key(project):
+            if project_key(current_project_name(uow.session, project, aliases)) != project_key(project):
                 raise WarehouseValidationError("Давальческий материал: выберите актуальный проект, прежнее имя не допускается")
-            stable = stable_project_key(uow.session, project)
+            stable = stable_project_key(uow.session, project, aliases)
         except ProjectIdentityConflict as error:
             raise WarehouseValidationError("Неоднозначная история проекта давальческого материала") from error
     if not lot.csm_project_id or not project or project_key(stable) != project_key(lot.csm_project_id):
@@ -783,21 +784,21 @@ def _take_over_kit_reserves(
     return amount - left
 
 
-def _kit_lot_scope(lot: StockLot, project: str, uow, on_date: date) -> dict:
+def _kit_lot_scope(lot: StockLot, project: str, uow, on_date: date, aliases: Aliases | None = None) -> dict:
     """The one gate before a kit of `project` reserves from the lot: the place is issuable (no hold, quarantine or
     expired shelf life) and customer-supplied material belongs to this project. → the owner scope for `reserve`;
     raises `WarehouseValidationError` otherwise."""
-    scope = _stock_scope(lot, project, uow)
+    scope = _stock_scope(lot, project, uow, aliases)
     lot.assert_issuable(on_date=on_date)
     lot.assert_owner(**scope)
     return scope
 
 
-def kit_lot_refusal(lot: StockLot, project: str, uow, on_date: date) -> str | None:
+def kit_lot_refusal(lot: StockLot, project: str, uow, on_date: date, aliases: Aliases | None = None) -> str | None:
     """Why a kit of `project` may not reserve from the lot (the text `_reserve_for_kit` would refuse with), None — it
     may. «Найдено на складе», «Набрать найденное» and «Скан ГРН» skip such lots instead of failing on them."""
     try:
-        _kit_lot_scope(lot, project, uow, on_date)
+        _kit_lot_scope(lot, project, uow, on_date, aliases)
     except WarehouseValidationError as error:
         return str(error)
     return None

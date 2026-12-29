@@ -99,17 +99,58 @@ it("a request without a project opens its own window", async () => {
   expect(await screen.findByRole("dialog", { name: "REQ.26.0000001" })).toBeInTheDocument();
 });
 
-it("more than six projects: the first six by deadline and «ещё N», which opens in place", async () => {
-  const many = Array.from({ length: 9 }, (_, index) => kit(String(index + 1), `${index + 1}К.1`, `2026-12-${String(28 - index)}`, ["SMA"]));
-  serve(many, many.map((request) => lacks(request.id, "SMA", "1")));
+/** Ширина блока таблицы: jsdom раскладки не считает. */
+const width = (px: number) => vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("sh-wrap") ? px : 0; });
+const heads = async () => within(await table()).getAllByRole("columnheader").slice(2).map((cell) => (cell.firstChild as HTMLElement).textContent);
+const numbers = async () => within(await table()).getAllByRole("row").slice(1).map((row) => [...row.children].slice(1).map((cell) => Number.parseFloat(cell.textContent!.replace(",", ".")) || 0));
+
+it.each<[string, number, number]>([["the width is not known", 0, 6], ["1366", 396, 2], ["1920", 528, 4], ["2560", 748, 6]])(
+  "many projects (%s): the first by deadline, the rest is one last column «прочие», every row adds up; «ещё N» and «прочие» open them in place", async (_name, box, shown) => {
+    width(box);
+    const many = Array.from({ length: 9 }, (_, index) => kit(String(index + 1), `81${index}К.1`, `2026-12-${String(28 - index)}`, ["SMA", "PHR-6"]));
+    serve(many, many.flatMap((request, index) => [lacks(request.id, "SMA", String(index + 1.5)), ...(index < 2 ? [lacks(request.id, "PHR-6", "7")] : [])]));
+    render(<FulfillmentPage principal={principal} mode="all" />);
+    const all = many.map((request) => request.project).reverse();
+    expect(await heads()).toEqual([...all.slice(0, shown), "прочие"]);
+    const sums = async () => { for (const [total, ...cells] of await numbers()) expect(cells.reduce((sum, value) => sum + value, 0)).toBeCloseTo(total, 6); };
+    await sums();
+    expect(within(await table()).getByText(/^14/, { selector: "td.all" })).toHaveTextContent("14 шт"); // PHR-6 нужен двум последним — вся в «прочих»
+    expect((await numbers()).at(-1)!.at(-1)).toBe(14);
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(`^ещё ${9 - shown}.проект`) }));
+    expect(await heads()).toEqual(all);
+    await sums();
+    fireEvent.click(screen.getByRole("button", { name: "Свернуть проекты" }));
+    expect(await heads()).toHaveLength(shown + 1);
+    fireEvent.click(within(await table()).getByRole("button", { name: /^Прочие проекты: 14 шт, PHR-6/ }));
+    expect(await heads()).toEqual(all);
+    expect((await table()).parentElement).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+it("few projects that fit: no «прочие» and nothing to open", async () => {
+  width(396);
+  serve(two(), three);
   render(<FulfillmentPage principal={principal} mode="all" />);
-  const heads = async () => within(await table()).getAllByRole("columnheader").slice(2).map((cell) => cell.firstChild?.textContent);
-  expect(await heads()).toEqual(["9К.1", "8К.1", "7К.1", "6К.1", "5К.1", "4К.1"]);
-  expect(within(await table()).getByText(/^9/, { selector: "td.all" })).toHaveTextContent("9 шт");
-  fireEvent.click(screen.getByRole("button", { name: /^ещё 3.проекта$/ }));
-  expect(await heads()).toHaveLength(9);
-  fireEvent.click(screen.getByRole("button", { name: "Показать первые 6" }));
-  expect(await heads()).toHaveLength(6);
+  expect(await heads()).toEqual(["614К.1", "713К.4"]);
+  expect(screen.queryByRole("button", { name: /^ещё/ })).not.toBeInTheDocument();
+});
+
+it("the item is one line: article, then its name; the full text is in the title", async () => {
+  serve(two(), [lacks("1", "НВ-4 0,5", "5", { colour: "красный", name: "Провод НВ-4 0,5 красный", unit: "м" })]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  const cell = within(await table()).getByRole("rowheader");
+  expect(cell).toHaveAttribute("title", "НВ-4 0,5 · Провод НВ-4 0,5 красный");
+  expect(cell.querySelectorAll("small, br, div")).toHaveLength(0);
+  expect([cell.querySelector("b")?.textContent, cell.querySelector(".sh-name")?.textContent]).toEqual(["НВ-4 0,5", "Провод НВ-4 0,5 красный"]);
+});
+
+it("a kit issued in part whose lines are still open is in the list; one issued in part with nothing open is not", async () => {
+  const partly = kit("3", "708К.2", "2026-12-03", ["TNC"], { status: "Выдана частично", kb_quantity: 4, pieces_issued: 1 } as Partial<FulfillmentRequest>);
+  serve([...two(), partly], [lacks("3", "TNC", "4"), ...three]);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  expect(await heads()).toEqual(["614К.1", "708К.2", "713К.4"]);
+  fireEvent.click(within(await table()).getByRole("button", { name: /^708К\.2: не хватает 4 шт, TNC/ }));
+  expect(await screen.findByRole("dialog", { name: "708К.2" })).toBeInTheDocument();
 });
 
 it("«Копировать» puts the table on the clipboard and says so; a browser that refuses is said too", async () => {
@@ -123,6 +164,13 @@ it("«Копировать» puts the table on the clipboard and says so; a brow
   expect(written).toEqual(["Артикул\tНаименование\tЕд.\tВсего\t614К.1 (01.12)\t713К.4 (20.12)\nSMA\tДеталь SMA\tшт\t150\t70\t80\nPHR-6\tДеталь PHR-6\tшт\t20\t\t20"]);
   fireEvent.click(screen.getByRole("button", { name: "Копировать" }));
   expect(await screen.findByText("Браузер не дал скопировать")).toBeInTheDocument();
+  // Отбор включён — первой строкой, какой.
+  written.length = 0;
+  fireEvent.change(screen.getByRole("searchbox", { name: /Поиск по доске/ }), { target: { value: "614К.1" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Просрочено/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Копировать" }));
+  expect(await screen.findByText(/^Скопировано по отбору/)).toBeInTheDocument();
+  expect(written[0].split("\n")).toEqual(["Отбор: поиск «614К.1», Просрочено", "Артикул\tНаименование\tЕд.\tВсего\t614К.1 (01.12)", "SMA\tДеталь SMA\tшт\t70\t70"]);
 });
 
 it("the board's search narrows the list too; requests that wait entirely stay as cards under it", async () => {
@@ -149,7 +197,7 @@ it("nothing lacks — a strip that says so; not counted yet, refused or an old s
   serve(two(), []);
   answer = () => json({ detail: "Not Found" }, 404);
   const second = render(<FulfillmentPage principal={principal} mode="all" />);
-  await waitFor(() => expect(strip()).toHaveAttribute("title", "Пусто. Заявок, которые ждут поставки целиком, нет."));
+  await waitFor(() => expect(strip()).toHaveAttribute("title", "Пусто. Чего не хватает, не посчитано — обновите."));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   second.unmount();
 
@@ -178,4 +226,15 @@ it("phone: a list per item with «Всего» and project chips, the tab counts
   expect(within(await waiting()).queryByRole("table")).not.toBeInTheDocument();
   fireEvent.click(within(items[1]).getByRole("button", { name: /^713К\.4/ }));
   expect(await screen.findByRole("dialog", { name: "713К.4" })).toBeInTheDocument();
+});
+
+it.each([["no list", {}], ["a list of another shape", { lines: { SMA: 4 } }], ["nothing at all", null]])("an answer with %s is «не посчитано», never «всё есть на складе»", async (_name, body) => {
+  serve(two(), []);
+  answer = () => json(body);
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Чего не хватает, не посчитано — обновите.");
+  expect(await waiting()).not.toHaveTextContent("есть на складе");
+  answer = () => json({ lines: three });
+  fireEvent.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Повторить" }));
+  expect(await table()).toBeInTheDocument();
 });

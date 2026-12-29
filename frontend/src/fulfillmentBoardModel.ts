@@ -318,6 +318,12 @@ export function absentPositions(requests: FulfillmentRequest[]) {
 /** «Выдана частично», а часть строк ещё открыта (ждёт ГРН или «нет на складе»): комплект выдан не весь и добирается. */
 export const waitsAfterPortions = (request: FulfillmentRequest) => request.status === PARTLY && openLines(request).length > 0;
 
+/** Заявки, которым есть чего ждать: «Набирается», «Ждёт поставки» и выданные частично с открытыми строками (сервер —
+ *  `shortage.being_picked`, общие случаи — `fulfillmentColumn.cases.json`). */
+export const countedOf = (board: Record<ColumnId, BoardCard[]>) => [
+  ...[...board.picking, ...board.waiting].flatMap((card) => card.requests),
+  ...board.toIssue.flatMap((card) => card.requests).filter(waitsAfterPortions)];
+
 export interface OpenPosition { name: string; qty: number; unit: string; absent: boolean; arrival: FulfillmentArrival | null }
 /** Позиции, которых КБ ещё не хватает: что осталось добрать (потребность минус резерв) и отмечено ли «нет на складе». */
 export function openPositions(requests: FulfillmentRequest[]): OpenPosition[] {

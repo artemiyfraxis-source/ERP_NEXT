@@ -54,14 +54,38 @@ export function shortageTable(lines: readonly ShortageLine[], requests: readonly
   };
 }
 
+/** Сколько проекта строке не показано столбцом: «прочие». */
+export const restOf = (row: ShortageRow, hidden: readonly ShortageProject[]) => round(hidden.reduce((sum, project) => sum + (row.cells.get(project.key)?.quantity ?? 0), 0));
+
+const DIGIT = 7.4; // знак числа, 13 px
+const LETTER = 6.4; // знак номера проекта в заголовке, 12 px
+const PADDING = 12;
+export interface ShortageFit { shown: number; item: number; total: number; column: number }
+/** Что входит в блок шириной `box`: деталь — не меньше трети, «Всего», проекты; не все — последний столбец «прочие», чтобы
+    строка складывалась в «Всего» на глаз и вбок ничего не уезжало. `all` — все проекты, с прокруткой целыми столбцами:
+    число прижато вправо, и край блока отрезал бы ему хвост. Ширина не известна (0) — первые `PROJECTS_SHOWN`. */
+export function shortageFit(box: number, { projects, rows }: ShortageTable, all: boolean): ShortageFit {
+  const widest = (texts: string[], sign: number, from: number, to = 92) => Math.min(to, texts.reduce((most, text) => Math.max(most, Math.ceil(text.length * sign) + PADDING), from));
+  const total = widest(rows.map((row) => `${number(row.total)} ${row.unit}`), DIGIT, 64, 120);
+  const column = widest(rows.flatMap((row) => [...row.cells.values()].map((cell) => number(cell.quantity))), DIGIT, widest(projects.map((project) => project.title), LETTER, 50));
+  const least = Math.max(126, Math.floor(box * 0.34));
+  const cap = Math.min(projects.length, PROJECTS_SHOWN);
+  if (box <= 0) return { shown: all ? projects.length : cap, item: least, total, column };
+  const slots = Math.max(1, Math.floor((box - least - total) / column));
+  if (all) return { shown: projects.length, item: least, total, column: projects.length > slots ? Math.floor(((box - least - total) / slots) * 100) / 100 : column };
+  const shown = projects.length <= Math.min(slots, PROJECTS_SHOWN) ? projects.length : Math.min(cap, slots - 1);
+  return { shown, item: box - total - column * (shown + (shown < projects.length ? 1 : 0)), total, column };
+}
+
 const number = (value: number) => String(value).replace(".", ",");
 /** Перенос и табуляция в наименовании сломали бы строку таблицы. */
 const plain = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** «Копировать»: таблица через табуляцию, все проекты (и свёрнутые); чего проекту хватает — пустая ячейка. */
-export function shortageText({ projects, rows }: ShortageTable) {
+/** «Копировать»: таблица через табуляцию, все проекты (и свёрнутые); чего проекту хватает — пустая ячейка. На доске включён
+    отбор — первой строкой, какой: «Всего» тогда только по отобранным заявкам. */
+export function shortageText({ projects, rows }: ShortageTable, filter = "") {
   const head = ["Артикул", "Наименование", "Ед.", "Всего", ...projects.map((project) => (project.day ? `${project.title} (${formatDayMonth(project.day)})` : project.title))];
-  return [head, ...rows.map((row) => [plain(row.article), plain(row.name), row.unit, number(row.total),
+  return [...(filter ? [[`Отбор: ${plain(filter)}`]] : []), head, ...rows.map((row) => [plain(row.article), plain(row.name), row.unit, number(row.total),
     ...projects.map((project) => { const cell = row.cells.get(project.key); return cell ? number(cell.quantity) : ""; })])]
     .map((cells) => cells.join("\t")).join("\n");
 }
