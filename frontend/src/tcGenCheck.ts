@@ -94,6 +94,18 @@ export function wiringWarnings(gaps: WiringGaps, firstEnd?: string): Array<{ tex
   ];
 }
 
+/** Терминала нет в БД.ТЕР, а похожий есть (координатор 29.12.2026): значений от похожего форма не берёт — «НШВ 2.5-16» не «НШВ 25-16», — и говорит, что исправить. */
+const NO_TERMINAL = "Терминала нет в БД.ТЕР";
+const NO_TERMINAL_TEXT = /^«.+» нет в БД\.ТЕР, похож(?:е на «.+»|их строк несколько) — исправьте артикул$/;
+export function terminalWarnings(rows: Array<{ key?: string; asked: string; like: string[] }>): Array<{ text: string; label?: string }> {
+  return rows.map(({ key, asked, like }) => ({ text: checkId(`«${asked}» нет в БД.ТЕР, ${like.length === 1 ? `похоже на «${like[0]}»` : "похожих строк несколько"} — исправьте артикул`),
+    ...(key ? { label: `Терминал ${key}` } : {}) }));
+}
+function terminalItem(text: string, label?: string): CheckItem | null {
+  const own = checkId(text);
+  return NO_TERMINAL_TEXT.test(own) ? { id: own, level: "warn", title: NO_TERMINAL, text: `${own}.`, stored: own, ...(label ? { target: { kind: "field", label } as CheckTarget, fixLabel: "К форме" } : {}) } : null;
+}
+
 /** Строка о разводке по её тексту — в «Проверке» и на листе ЭТК одинаково; номер провода («1.2») — не десятичная дробь. */
 function wiringItem(text: string, id?: string): CheckItem | null {
   const found = WIRING_TEXT.exec(checkId(text));
@@ -117,6 +129,8 @@ export interface CheckInput {
   pinout?: Array<{ id: string; key: string; conn: string }>;
   /** Провода без контакта и двойной обжим с одним проводом (`wiringWarnings`). */
   wiring?: Array<{ text: string; id?: string }>;
+  /** Терминалы, которых нет в БД.ТЕР, хотя похожие есть (`terminalWarnings`). */
+  terminals?: Array<{ text: string; label?: string }>;
   unusedKit?: string[];
   canRemoveKit?: boolean;
   warnings?: string[];
@@ -247,6 +261,7 @@ export function collectChecks(input: CheckInput): CheckItem[] {
       target: { kind: "pinout", id: pinout[0].id }, fixLabel: "Проверить распиновку" });
   }
   (input.wiring || []).forEach((row) => { const item = wiringItem(row.text, row.id); if (item) items.push(item); });
+  (input.terminals || []).forEach((row) => { const item = terminalItem(row.text, row.label); if (item) items.push(item); });
   (input.unusedKit || []).forEach((line) => items.push({
     id: checkId(`Состав вне операций: ${line}`), level: "warn", title: "Состав не вошёл в операции",
     text: `${line} — монтажник его не получит.`,
@@ -382,7 +397,7 @@ export function openDocumentWarnings(document: unknown): CheckItem[] {
     if (!key || seen.has(key)) continue;
     seen.add(key);
     // Проверка экрана генератора, записанная в ЭТК (провод вне диапазона контакта) — так же, как в «Проверке».
-    const item = wiringItem(text) ?? (/вне диапазона терминала/.test(text) ? formWarning(text) : serverWarning(text, labels));
+    const item = wiringItem(text) ?? terminalItem(text) ?? (/вне диапазона терминала/.test(text) ? formWarning(text) : serverWarning(text, labels));
     // Неснимаемое принятием — открыто, даже если в ЭТК записано «принято» (сервер его так же не снимает).
     if (accepted[key] && !item.noAccept) continue;
     items.push({ id: key, level: "warn", title: item.title, text: item.text, ...(item.noAccept ? { noAccept: true } : {}) });

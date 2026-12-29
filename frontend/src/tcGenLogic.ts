@@ -20,7 +20,7 @@ import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCo
 import { bundleDiaMm, WIRE_MARK_TUBE_MARGIN_MM, laserMarkOf, laserPrintedKey, markerTubeName, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
 import { rowsForSection, rowSizes, sectionOf, wireRowFinder, type Section } from "./terSection";
-import { TERMINAL_KEY_MIN, terminalKey } from "./terminalKey";
+import { decimalKey, oneSpelling, TERMINAL_KEY_MIN, terminalKey } from "./terminalKey";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
 import { LUG_CRIMP_CARD, LUG_CRIMP_NAMES, lugArt, lugByArt, lugCrimpOf, lugTypes, type LugCrimp, type LugRec } from "./tcGenLugs";
 import { isTrunkSlot_, laceProblem_, laceTut_, laceTutPieces_, longNoNorm_, lengthUsable_, TUT_LONG_CODE_, trunkOps_, trunkWarnings_, type LaceState, type SleeveWords, type TrunkSleeve } from "./tcGenTrunk";
@@ -1408,6 +1408,9 @@ export function connDesignation_(label: string | null | undefined): string {
   const text = String(label || "").trim();
   return /^[XХ][A-ZА-ЯЁ]{0,3}\s?\d+(?:[.\-/]\d+)?$/i.test(text) ? text : "";
 }
+/** Прежнее, нестрогое сравнение артикулов терминала: ни дефисов, ни точек, ни запятых. Значений по нему не берут — «НШВ 2.5-16» и «НШВ 25-16» для него одно, — оно только
+ *  подсказывает, на что похож артикул, которого в базе нет (similarTerminals_). */
+const looseArt_ = (art: string) => normalizeArt_(oneSpelling(art)).replace(/,/g, "");
 export function normalizeArt_(art: string) {
   return String(art || "").toLowerCase().replace(/[\s./()_-]/g, "");
 }
@@ -1416,7 +1419,7 @@ export function normalizeArt_(art: string) {
 function sameArticle_<T extends TerRec>(rows: readonly T[], found: T, asked: string): T[] {
   const plain = (art: string) => art.toLowerCase().trim(), want = terminalKey(asked);
   const own = [found.article, found.articleBag].filter((art): art is string => !!terminalKey(art));
-  const name = plain(own.find((art) => terminalKey(art) === want) ?? own.find((art) => want.endsWith(terminalKey(art))) ?? own[0] ?? "");
+  const name = plain(own.find((art) => terminalKey(art) === want) ?? own.find((art) => want.endsWith(terminalKey(art))) ?? own.find((art) => decimalKey(asked).endsWith(decimalKey(art))) ?? own[0] ?? "");
   const same = rows.filter((row) => [row.article, row.articleBag].some((art) => !!art && plain(art) === name)), live = same.filter((row) => !row.archived);
   return live.length ? live : same;
 }
@@ -1808,28 +1811,69 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     return by.some((who) => who !== "hand") ? "machine" : by.length ? "hand" : "";
   }
 
-  function findTerRecord_(art: string | undefined): TerRec | null {
-    if (!art) return null;
+  const findTerRecord_ = (art: string | undefined): TerRec | null => terLookup_(art).row;
+  /** Строка БД.ТЕР по артикулу — как у карты на сервере (`find_terminal_records`): буква в букву, по ключу (terminalKey), без слова изготовителя; нет её — то же с любым знаком дроби
+   *  (decimalKey). `several` — под ключом действующие строки разных артикулов: чья нужна, не сказать, и не взята ни одна. */
+  function terLookup_(art: string | undefined): { row: TerRec | null; several: string[] } {
+    const known = terLookups_.get(art || "");
+    if (known) return known;
+    let found = terBy_(art, terminalKey);
+    if (!found.row && !found.several.length) found = terBy_(art, decimalKey);
+    terLookups_.set(art || "", found);
+    return found;
+  }
+  const terLookups_ = new Map<string, { row: TerRec | null; several: string[] }>();
+  function terBy_(art: string | undefined, keyOf: (article: string) => string): { row: TerRec | null; several: string[] } {
+    let several: string[] = [];
+    if (!art) return { row: null, several };
     const records = D.terRecords || [];
     // REEL or BAG article of one row (owner 12.10.2026); the stored spelling is kept, the match ignores it: the key is the server's (terminalKey.ts), and like there a live
     // row goes before an archived one.
-    const first = (same: (article: string) => boolean): TerRec | undefined => {
-      const rows = records.filter((r) => [r.article, r.articleBag].some((a) => !!a && same(a)));
-      return rows.find((r) => !r.archived) ?? rows[0];
+    const rowsBy = (same: (article: string) => boolean) => records.filter((r) => [r.article, r.articleBag].some((a) => !!a && same(a)));
+    const byKey = (key: string): TerRec | undefined => {
+      if (several.length || key.length < TERMINAL_KEY_MIN) return undefined;
+      const rows = rowsBy((a) => keyOf(a) === key), live = rows.filter((r) => !r.archived);
+      const names = (some: TerRec[]) => [...new Map(some.map((r) => [r.article.toLowerCase().trim(), r.article || r.articleBag || ""])).values()];
+      const apart = names(live).length > 1 ? names(live) : !live.length && keyOf === decimalKey && names(rows).length > 1 ? names(rows) : [];
+      if (apart.length) { several = apart; return undefined; }
+      return live[0] ?? rows[0];
     };
-    const byKey = (key: string) => (key.length >= TERMINAL_KEY_MIN ? first((a) => terminalKey(a) === key) : undefined);
-    const exact = String(art).toLowerCase().trim();
-    let found = first((a) => a.toLowerCase().trim() === exact) ?? byKey(terminalKey(art));
+    const exact = String(art).toLowerCase().trim(), same = rowsBy((a) => a.toLowerCase().trim() === exact);
+    let found: TerRec | undefined = same.find((r) => !r.archived) ?? same[0] ?? byKey(keyOf(art));
     if (!found) {
       const words = String(art).trim().split(/\s+/);
-      if (words.length > 1) found = byKey(terminalKey(words.slice(1).join(" ")));
+      if (words.length > 1) found = byKey(keyOf(words.slice(1).join(" ")));
     }
     if (!found && /\(\s*n\s*\)\s*$/i.test(art)) {
       // JST documents (N) on this contact as a reel quantity change only: https://www.jst.com/resources/faq/
-      const base = terminalKey(String(art).trim().replace(/^JST\s+/i, "").replace(/\(\s*n\s*\)\s*$/i, ""));
-      if (base === terminalKey("SYM-001T-P0.6")) found = byKey(base);
+      const base = keyOf(String(art).trim().replace(/^JST\s+/i, "").replace(/\(\s*n\s*\)\s*$/i, ""));
+      if (base === keyOf("SYM-001T-P0.6")) found = byKey(base);
     }
-    return found || null;
+    return { row: found || null, several };
+  }
+  /** Терминалы обжимных концов, которых в БД.ТЕР нет, а похожие по прежнему нестрогому сравнению есть (`like` — их артикулы; действующие, а нет таких — архивные): значений
+   *  такая строка не даёт — «Проверка» просит исправить артикул. */
+  function similarTerminals_(): Array<{ epId: string; key: string; asked: string; like: string[] }> {
+    if (S.tab !== "inter" && S.tab !== "complex") return [];
+    const seen = new Set<string>();
+    return S.endpoints.flatMap((ep) => {
+      const term = ep.method === "crimp" && ep.termId ? getCompById(ep.termId) : null, asked = (term?.art || term?.name || "").trim();
+      if (!asked || seen.has(asked)) return [];
+      seen.add(asked);
+      const like = similarTo_(asked);
+      return like.length ? [{ epId: ep.id, key: endKey_(ep), asked, like }] : [];
+    });
+  }
+  function similarTo_(asked: string): string[] {
+    const { row, several } = terLookup_(asked);
+    if (row || several.length) return several;
+    const words = asked.split(/\s+/), looks = [asked, ...(words.length > 1 ? [words.slice(1).join(" ")] : [])].map(looseArt_).filter((key) => key.length >= TERMINAL_KEY_MIN);
+    for (const key of looks) {
+      const hits = (D.terRecords || []).flatMap((r) => { const own = [r.article, r.articleBag].find((a) => !!a && looseArt_(a) === key); return own ? [{ own, archived: !!r.archived }] : []; });
+      const live = hits.filter((hit) => !hit.archived), names = new Map((live.length ? live : hits).map((hit) => [terminalKey(hit.own), hit.own]));
+      if (names.size) return [...names.values()];
+    }
+    return [];
   }
 
   // ── Строки базы для длины зачистки ──
@@ -7180,7 +7224,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_, sharedContacts_, wiringGaps_,
     getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, cableSimilarOf_, usbEnd_, usbCores_, solderStripText_, isUlMulticore_, wireScreened_, isCoaxWire_, shieldBundle_, shieldMethodOpen_, crimpCutEpBlock_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
-    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, stripTaker_, findTerRecord_, terRowsOf_, terStrips_, openStrip_, lugStrip_, endStripByHand_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
+    endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, stripTaker_, findTerRecord_, terLookup_, similarTerminals_, terRowsOf_, terStrips_, openStrip_, lugStrip_, endStripByHand_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,

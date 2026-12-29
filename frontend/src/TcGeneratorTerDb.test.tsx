@@ -155,7 +155,7 @@ it("L+ и L− в нормах терминала подсказывают, чт
 });
 
 /* Ключ терминала тот же, что у сервера (29.12.2026): строка, набранная другим тире или с русской буквой, есть — правится она; вопрос о новой — только когда по ключу нет ни одной. */
-it.each([["строка есть, в составе другое тире и русская буква", "SСZH–003T-P0.5", true], ["строки с таким ключом нет: дробь другая", "SCZH-003T-P05", false]])("«Добавить новую запись?» — %s", async (_name, art, exists) => {
+it.each([["строка есть, в составе другое тире и русская буква", "SСZH–003T-P0.5", true], ["в составе запятая, в базе точка", "SCZH-003T-P0,5", true], ["строки с таким ключом нет: дробь другая", "SCZH-003T-P05", false]])("«Добавить новую запись?» — %s", async (_name, art, exists) => {
   const { patches, ter } = mockApi(true), confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   ter.t1.terArticle = "SCZH-003T-P0.5";
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={{ ...kit, components: kit.components.map((c) => (c.id === "kit-1" ? { ...c, name: art, art } : c)) }} />);
@@ -169,4 +169,19 @@ it.each([["строка есть, в составе другое тире и р�
     expect(confirm).toHaveBeenCalledWith(`Артикула «${art}» нет в БД.ТЕР.\nДобавить новую запись?`);
     expect(patches).toEqual([]);
   }
+});
+
+it("похожая строка есть, а такой нет: значений не взято, «Проверка» просит исправить артикул, и строка уходит в ЭТК", async () => {
+  const { ter } = mockApi(true), onBuild = vi.fn().mockResolvedValue(true);
+  Object.assign(ter.t1, { terArticle: "SCZH-003T-P0.5", terLPlus: "4", terStrip: "2,5" });
+  render(<TcGenerator card={card} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={{ ...kit, components: kit.components.map((c) => (c.id === "kit-1" ? { ...c, name: "SCZH-003T-P05", art: "SCZH-003T-P05" } : c)) }} />);
+  const own = within(await screen.findByLabelText("Нормы терминала А1"));
+  expect([own.getByLabelText("L+"), own.getByLabelText("Аппликатор", { exact: false })].map((input) => (input as HTMLInputElement).value)).toEqual(["", ""]);
+  fireEvent.click(screen.getByRole("button", { name: "Проверить ЭТК" }));
+  const text = "«SCZH-003T-P05» нет в БД.ТЕР, похоже на «SCZH-003T-P0.5» — исправьте артикул";
+  const row = () => within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getAllByRole("listitem").filter((item) => item.textContent?.includes(text));
+  expect(row()).toHaveLength(1);
+  expect(within(row()[0]).getByRole("button", { name: "Принять как есть…" })).toBeInTheDocument();
+  fireEvent.click(within(row()[0]).getByRole("button", { name: "К форме" }));
+  expect(await screen.findByLabelText("Терминал А1")).toBeInTheDocument();
 });
