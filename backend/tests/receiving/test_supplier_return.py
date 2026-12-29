@@ -88,7 +88,9 @@ def inspection(fact: str = "10") -> InspectionInput:
 
 
 @pytest.fixture()
-def erp():
+def erp(monkeypatch):
+    # «Сегодня» склада — день NOW: партия из inspection() годна до 01.01.2027.
+    monkeypatch.setattr("app.modules.warehouse.domain.shop_today", lambda: NOW.date())
     engine = create_engine(
         "sqlite+pysqlite:///:memory:",
         connect_args={"check_same_thread": False},

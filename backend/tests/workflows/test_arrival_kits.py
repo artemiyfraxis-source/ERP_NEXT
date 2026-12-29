@@ -528,7 +528,9 @@ def test_the_purchase_names_the_project_and_its_kd_article(erp):
     assert lookup.source_of(uuid4()) is None
 
 
-def test_the_outbox_worker_binds_the_kit_right_after_the_warehouse_takes_the_delivery(erp):
+def test_the_outbox_worker_binds_the_kit_right_after_the_warehouse_takes_the_delivery(erp, monkeypatch):
+    # Часы воркера — NOW: партия из inspection() (test_supplier_return) годна до 01.01.2027.
+    monkeypatch.setattr("app.outbox_worker.shop_now", lambda: NOW)
     kb1 = kit(erp, f"{PROJECT} · КБ1 · Жгут", ("КД-1", "Разъём", "4"))
     place_delivery(erp, goal=PROJECT)
 
