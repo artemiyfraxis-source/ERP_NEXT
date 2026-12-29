@@ -90,17 +90,39 @@ cat > "$flaky/git" <<SH
 for arg; do
   [ "\$arg" = "\$FLAKY" ] || continue
   echo x >> "\$ERP_HOME/calls"
+  dest=\${!#}
+  [ "\$arg" != clone ] || [ ! -e "\$dest" ] || echo "\$dest" >> "\$ERP_HOME/leftover"
   [ "\$(wc -l < "\$ERP_HOME/calls")" -gt "\$FAILS" ] && break
+  [ "\$arg" != clone ] || { mkdir -p "\$dest/.git"; echo half > "\$dest/.git/partial"; }   # a clone cut off half way
   echo "ssh: connect to host github.com port 22: Connection timed out" >&2; exit "\${CODE:-128}"
 done
 exec "$(command -v git)" "\$@"
 SH
-chmod +x "$flaky/git"
+cat > "$flaky/timeout" <<SH
+#!/usr/bin/env bash
+echo "\$*" >> "\$ERP_HOME/timeout.log"
+exec "$(command -v timeout)" "\$@"
+SH
+chmod +x "$flaky/git" "$flaky/timeout"
+# A pause that also moves the script's clock: by the pause itself, or by $PASSES seconds (an attempt that took long).
+cat > "$work/clock.sh" <<'SH'
+sleep() { echo "$1" >> "$ERP_HOME/sleep.log"; SECONDS=$((SECONDS + ${PASSES:-$1})); }
+SH
 run_flaky() {  # subcommand failures [exit-code]
-  out=$(PATH="$flaky:$bin:$PATH" FLAKY=$1 FAILS=$2 CODE=${3:-128} ERP_GIT_REPO="$origin" bash "$repo/deploy/auto-update.sh" 2>&1); rc=$?
+  out=$(PATH="$flaky:$bin:$PATH" BASH_ENV="$work/clock.sh" FLAKY=$1 FAILS=$2 CODE=${3:-128} ERP_GIT_REPO="$origin" bash "$repo/deploy/auto-update.sh" 2>&1); rc=$?
 }
 counted() { [ "$(grep -c -- "$2" "$ERP_HOME/status/$3" 2>/dev/null)" = "$1" ]; }  # count pattern file-in-status
 pauses() { [ "$(tr '\n' ' ' < "$ERP_HOME/sleep.log")" = "$1 " ]; }
+# The seconds given to the attempts, in order, each within 10 of the expected (the real clock runs too); never 0 or less.
+given() {  # seconds…
+  local got want
+  mapfile -t got < <(awk '$1 == "-k" && $2 == 10 && / git / {print $3}' "$ERP_HOME/timeout.log")
+  [ "${#got[@]}" = "$#" ] || return 1
+  for want; do
+    [ "${got[0]}" -gt 0 ] && [ "${got[0]}" -le "$want" ] && [ "${got[0]}" -ge $((want - 10)) ] || return 1
+    got=("${got[@]:1}")
+  done
+}
 status_writes() { [ "$(grep -c 'update-status.json fetch ' "$ERP_HOME/python.log")" = "$1" ]; }
 # shellcheck disable=SC2016  # $ERP_HOME belongs to update.sh
 installs='touch "$ERP_HOME/updated"'
@@ -126,6 +148,8 @@ check "one status write" status_writes 1
 check "the status, without the address" status_is 's["reason"] == "сервер не достучался до GitHub" and "@" not in str(s)'
 check "four attempts in the log" counted 4 ' fetch, попытка ' fetch.log
 check "pauses of 10, 30 and 60 seconds" pauses "10 30 60"
+check "each attempt runs under timeout with what is left of 600 s" given 600 590 560 500
+check "it is the fetch that is bounded" grep -qE '^-k 10 [0-9]+ git -C .*/src fetch -q origin main$' "$ERP_HOME/timeout.log"
 check "nothing after the fetch ran" bash -c "[ ! -e '$ERP_HOME/updated' ] && [ ! -e '$ERP_HOME/app.new' ] && [ ! -e '$ERP_HOME/status/update-last.log' ]"
 
 case_name="every attempt runs out of time"
@@ -149,6 +173,25 @@ check "exit 1" [ "$rc" = 1 ]
 check "one status write" status_writes 1
 check "no fetch after a failed clone" counted 0 ' fetch, попытка ' fetch.log
 check "nothing is left of the clone" [ ! -e "$ERP_HOME/src" ]
+check "each half-made clone is gone before the next attempt" [ ! -e "$ERP_HOME/leftover" ]
+check "each clone attempt has what is left of 900 s" given 900 890 860 800
+
+case_name="little time is left for the second attempt"
+new_version tight "$installs"
+git clone -q "$origin" "$ERP_HOME/src"
+PASSES=580 run_flaky fetch 4
+check "exit 1" [ "$rc" = 1 ]
+check "the second attempt gets the remainder, and there is no third" given 600 20
+check "no pause longer than what is left" pauses "10"
+check "one status write" status_writes 1
+
+case_name="the time is gone after the pause"
+new_version spent "$installs"
+git clone -q "$origin" "$ERP_HOME/src"
+PASSES=700 run_flaky fetch 4
+check "exit 1" [ "$rc" = 1 ]
+check "no attempt with timeout 0 or less" given 600
+check "one status write" status_writes 1
 
 # --- update-request.sh -----------------------------------------------------------------------------------------------
 requests=$work/requests.git
