@@ -25,11 +25,13 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 import app.main  # noqa: F401 — вся схема
 from app.modules.fulfillment.api import _handing
 from app.modules.fulfillment.application import (
-    BindLotCommand, ConcurrentFulfillmentUpdate, CreateFulfillmentCommand, HandOutCommand, HandOutItem, active_kit_reserves, bind_lot,
-    create_fulfillment, hand_out, kit_requests_of,
+    BindLotCommand, ConcurrentFulfillmentUpdate, CreateFulfillmentCommand, HandOutCommand, HandOutItem, HoldKitReserveCommand,
+    active_kit_reserves, bind_lot, create_fulfillment, hand_out, hold_kit_reserve, kit_requests_of,
 )
 from app.modules.fulfillment.domain import FulfillmentLine, HandoutKind, Receiver
 from app.modules.fulfillment.infrastructure import FulfillmentKitReserveRow, SqlAlchemyFulfillmentUnitOfWork
+from app.modules.fulfillment.pick_found import BindFoundCommand, bind_found
+from app.modules.fulfillment.pick_items import TakeItem, TakeItemsCommand, take_items
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot, Kitset
 from app.modules.warehouse.domain import StockLot
@@ -487,3 +489,57 @@ def test_two_storekeepers_on_two_kits_with_the_same_lots_in_opposite_order(stand
 
     press(refused, stand.stock)
     written_off(first, second)
+
+
+@pytest.mark.parametrize("way", ["take-items", "bind-found"])
+@pytest.mark.parametrize("who", ["at once", "801 first", "802 first"])
+def test_two_storekeepers_take_two_projects_whose_reserves_lie_on_each_others_lots(stand, way, who):
+    """Обоим нужно по 15. Партия А: 10 свободно и 5 в резерве 802К.1, партия Б: 10 свободно и 5 в резерве 801К.1. Кто бы ни
+    нажал первым, каждый начинает со своего резерва, склада хватает обоим, и ни одна партия не держит больше, чем есть."""
+    lots = []
+    for grn, owner in (("FRX.26.0000001", "802К.1"), ("FRX.26.0000002", "801К.1")):
+        item = StockLot.create(
+            warehouse="ЦАР", grn=grn, package="", name=ART, item_type="Провод", purpose="Склад", unit="м",
+            quantity=Decimal("15"), storage_location="2A1", source_receiving_ids=(grn,), article=ART)
+        with stand.stock() as uow:
+            uow.warehouse.add(item)
+            uow.commit()
+        with stand.stock() as uow:
+            hold_kit_reserve(HoldKitReserveCommand(
+                project=owner, item_index="КБ1", article=ART, lot_id=item.id, quantity=Decimal("5"), unit="м", actor=BY, now=NOW), uow)
+            uow.commit()
+        lots.append(item)
+    kits = {project: create_fulfillment(CreateFulfillmentCommand(
+        idempotency_key=project, purpose=f"{project} · КБ1 · Жгут", deadline=date(2027, 1, 15), actor=BY, now=NOW,
+        lines=(FulfillmentLine.create(article=ART, name=ART, unit="м", requirement=Decimal("15")),)), stand.stock())
+        for project in ("801К.1", "802К.1")}
+
+    def press(project):
+        versions = {kits[project].id: kits[project].version}
+        if way == "bind-found":
+            return bind_found(BindFoundCommand(project=project, actor=BY, now=NOW, versions=versions), stand.stock())
+        return take_items(TakeItemsCommand(
+            project=project, items=(TakeItem(ART, ART, "м"),), versions=versions, actor=BY, now=NOW), stand.stock())
+
+    if who == "at once":
+        failed = dict(zip(kits, together(*(lambda project=project: press(project) for project in kits))))
+        assert None in failed.values(), failed
+        for project, error in failed.items():  # проигравший гонку получает «обновите экран» и жмёт ещё раз
+            if error is not None:
+                assert isinstance(error, (ConcurrentFulfillmentUpdate, StaleDataError, OperationalError)), repr(error)
+                press(project)
+    else:
+        for project in sorted(kits, reverse=who.startswith("802")):
+            press(project)
+
+    with stand.stock() as uow:
+        assert [uow.warehouse.get(item.id).reserved for item in lots] == [Decimal("15"), Decimal("15")]
+        assert not active_kit_reserves(uow, "801К.1") and not active_kit_reserves(uow, "802К.1")  # свой резерв ушёл в набор
+        taken = {project: {line.lot.lot_id: line.reserved for line in uow.fulfillment.get(kit.id).lines if line.lot}
+                 for project, kit in kits.items()}
+    assert all(sum(got.values()) == Decimal("15") for got in taken.values())
+    # Сначала свой резерв, дальше свободное по ГРН: 801К.1 — 5 из Б и 10 из А, 802К.1 — 5 из А и её же 10.
+    if who == "801 first":
+        assert taken["801К.1"] == {lots[0].id: Decimal("10"), lots[1].id: Decimal("5")}
+    if who == "802 first":
+        assert taken["802К.1"] == {lots[0].id: Decimal("15")}

@@ -10,7 +10,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import re
-from typing import Callable, Collection, Iterable, Protocol, Sequence
+from typing import Callable, Collection, Iterable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4, uuid5
 
 from app.modules.procurement.domain import StockCover, project_key
@@ -804,6 +804,49 @@ def kit_lot_refusal(lot: StockLot, project: str, uow, on_date: date, aliases: Al
     return None
 
 
+def _own_on_lots(uow, lots: Sequence[StockLot], purpose: str) -> tuple[dict[UUID, Decimal], dict[UUID, Decimal]]:
+    """What the kit of `purpose` holds on each of the lots: (the techcard reserves of its own КБ, its project's «Со склада»
+    covers) — `kit_held_on_lot` of many lots in one read of each."""
+    project, kb = project_of(purpose), kb_of(purpose)
+    ids = [lot.id for lot in lots if lot.reserved > 0]
+    kit: dict[UUID, Decimal] = {}
+    covered: dict[UUID, Decimal] = {}
+    if not project or not ids:
+        return kit, covered
+    reserves, covers = getattr(uow, "kit_reserves", None), getattr(uow, "stock_covers", None)
+    for reserve in reserves.active_on_lots(ids) if reserves is not None and kb else ():
+        if _serves_kit(reserve, project, kb):
+            kit[reserve.lot_id] = kit.get(reserve.lot_id, Decimal("0")) + reserve.quantity
+    for cover in covers.active_on_lots(ids) if covers is not None else ():
+        if cover.serves_project(project):
+            covered[cover.lot_id] = covered.get(cover.lot_id, Decimal("0")) + cover.quantity
+    return kit, covered
+
+
+def own_first(
+    need: Decimal, stages: Sequence[Sequence[UUID]], pools: Sequence[Mapping[UUID, Decimal]],
+    limits: Mapping[UUID, Decimal] | None = None,
+) -> dict[UUID, Decimal]:
+    """How much an automatic pick takes from each lot (29.12.2026): what is the kit's own first, over ALL the lots of a
+    stage — `pools` in order: the КБ's techcard reserve (nobody else may take it), the project's covers (its other КБ may),
+    then ДОСТУПНО (everybody may) — each pool in the order of the lots, so the free stock still goes by ГРН. Else a free
+    lot was taken while the own reserve lay idle on the next one, and another project was told «не хватает» though stock
+    covered both. Usually one stage, all the lots; a lot a scan named and the lots the screen showed come as earlier
+    stages and give all they can before the rest. `limits` — the most a lot may give."""
+    plan: dict[UUID, Decimal] = {}
+    for stage in stages:
+        for pool in pools:
+            for lot_id in stage:
+                had = plan.get(lot_id, Decimal("0"))
+                part = min(need, max(pool.get(lot_id, Decimal("0")), Decimal("0")))
+                if limits is not None:
+                    part = min(part, limits.get(lot_id, Decimal("0")) - had)
+                if part > 0:
+                    plan[lot_id] = had + part
+                    need -= part
+    return plan
+
+
 def _reserve_for_kit(
     request: FulfillmentRequest,
     lot: StockLot,
@@ -812,10 +855,12 @@ def _reserve_for_kit(
     now: datetime,
     uow: UnitOfWork,
     taken_over: list[TakenReserve] | None = None,
+    kit_first: bool = False,
 ) -> tuple[Decimal, StockLot]:
     """How much of `wanted` the kit gets from the lot: the project's «Со склада» reserve first, then the techcard
     reserve of its own project + КБ, then ДОСТУПНО. → (given, the lot to save). `taken_over` collects the reserves
-    that changed holder."""
+    that changed holder. `kit_first` (an automatic pick, `own_first`) — the КБ's techcard reserve before the project's:
+    the other КБ of the project may still need the latter."""
     scope = _kit_lot_scope(lot, project_of(request.purpose), uow, now.date())
     covers = _project_covers(uow, lot, request.purpose)
     reserves = _kit_reserves(uow, lot, request.purpose)
@@ -824,8 +869,10 @@ def _reserve_for_kit(
     give = min(wanted, max(lot.available, Decimal("0")) + held)
     if give <= 0:
         return Decimal("0"), lot
-    taken = _take_over_covers(covers, give, request, lot, actor, now, uow, taken_over)
-    taken += _take_over_kit_reserves(reserves, give - taken, request, lot, actor, now, uow, taken_over)
+    taken = Decimal("0")
+    steps = ((_take_over_covers, covers), (_take_over_kit_reserves, reserves))
+    for take_over, own in reversed(steps) if kit_first else steps:
+        taken += take_over(own, give - taken, request, lot, actor, now, uow, taken_over)
     rest = give - taken
     # Even a pure transfer of an existing reserve must CAS against a concurrent quality decision.
     return give, (lot.reserve(rest, **scope, on_date=now.date()) if rest > 0
@@ -1239,14 +1286,22 @@ def _fill_line_fifo(
     now: datetime,
     uow: UnitOfWork,
     details: dict,
+    stages: Sequence[Sequence[UUID]] | None = None,
 ) -> tuple[FulfillmentRequest, Decimal, list[ProjectBinding]]:
     """One waiting line takes what the lots give, in the order given (`_reserve_for_kit`: the project's covers, then
     the КБ's techcard reserve, then ДОСТУПНО). A lot that falls short splits the line and the next lot takes the
     remainder. `current_lots` holds each lot as reserved so far in this transaction; `budget` (lot id → the most it
-    may still give, None — no limit) caps a lot below its ДОСТУПНО. → (request, need left uncovered, bindings)."""
+    may still give, None — no limit) caps a lot below its ДОСТУПНО. → (request, need left uncovered, bindings).
+
+    `stages` — ERP picks the lots («Взять», «Набрать найденное»), not a person: how much each gives is `own_first` over
+    these stages. The lots are still written in the order given, so the lock order of every pick stays as it was."""
     kb = kb_of(request.purpose)
     line = next(row for row in request.lines if row.id == line_id)
     need, target = line.requirement, line_id
+    if stages is not None:
+        fitting = [current_lots[lot.id] for lot in lots if not unit_mismatch(current_lots[lot.id].unit, line.unit)]
+        budget = own_first(need, stages, (
+            *_own_on_lots(uow, fitting, request.purpose), {lot.id: lot.available for lot in fitting}), budget)
     bound: list[ProjectBinding] = []
     for candidate in lots:
         if need <= 0:
@@ -1259,7 +1314,7 @@ def _fill_line_fifo(
         if wanted <= 0:
             continue
         taken: list[TakenReserve] = []
-        give, reserved_lot = _reserve_for_kit(request, lot, wanted, actor, now, uow, taken)
+        give, reserved_lot = _reserve_for_kit(request, lot, wanted, actor, now, uow, taken, kit_first=stages is not None)
         if give <= 0:
             continue
         before = {row.id for row in request.lines}
@@ -1405,7 +1460,7 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
                     continue
                 request, need, filled = _fill_line_fifo(
                     request, line_id, lots, current_lots, None, command.actor, command.now, uow,
-                    {"project": command.project},
+                    {"project": command.project}, [lot_ids] if command.scan_id is not None else None,
                 )
                 bound.extend(filled)
                 short += need

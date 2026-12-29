@@ -92,11 +92,13 @@ def name_numbers(name: object) -> frozenset[str]:
 
 
 def item_of(line: FulfillmentLine) -> str:
-    """Одна деталь — одна строка списка, правило одно на всё: равны артикул, единица, цвет и набор чисел в наименовании.
-    «DIN912 / Винт M3x10» и «DIN912 / Винт M4x12» — разные, «ПВАМ 0,5 мм2» и «ПВАМ 0,50 мм²» — одна. Без артикула — ещё и
+    """Одна деталь — одна строка списка, правило одно на всё: равны артикул, единица, цвет и числа наименования, которых нет
+    в артикуле. «DIN912 / Винт M3x10» и «DIN912 / Винт M4x12» — разные; «ПВАМ 0,50 / Провод» и «ПВАМ 0,50 / Провод ПВАМ
+    0,5 мм²» — одна: 0,5 уже сказал артикул. Артикул без цифр («SMA», «—») деталь не называет, поэтому равно и
     наименование целиком. Лишняя строка в списке заметна, а сложенные разные детали — нет."""
     code = _spelling(_written(line.article)) if compact(line.article) else ""
-    return "|".join((code, "" if code else " ".join(_written(line.name).split()), " ".join(sorted(name_numbers(line.name))),
+    name = "" if re.search(r"\d", code) else " ".join(_written(line.name).split())
+    return "|".join((code, name, " ".join(sorted(name_numbers(line.name) - name_numbers(line.article))),
                      unit_key(line.unit), colour_text(text_colours(line.article, line.name))))
 
 

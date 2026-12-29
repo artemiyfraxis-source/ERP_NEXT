@@ -193,9 +193,14 @@ PAIRS = [
     (("НВ4 2,5", "Провод", "м"), ("НВ4 25", "Провод", "м"), False), (("НВ-4 5", "Провод", "м"), ("НВ-4 50", "Провод", "м"), False),
     (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод крас.", "м"), True), (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод синий", "м"), False),
     (("НВ-4 0,5", "Провод красный", "м"), ("НВ-4 0,5", "Провод", "м"), False), (("XHP-4", "Корпус", "шт"), ("XHP-4", "Корпус", "м"), False),
-    (("SMA-male", "Разъём SMA", "шт"), ("SMA-male", "Вилка SMA", "шт"), True), (("UL1007", "Провод UL1007 24AWG", "м"), ("UL1007", "Провод UL1007 26AWG", "м"), False),
+    (("SMA-male", "Разъём SMA", "шт"), ("SMA-male", "Вилка SMA", "шт"), False), (("UL1007", "Провод UL1007 24AWG", "м"), ("UL1007", "Провод UL1007 26AWG", "м"), False),
     (("", "Стяжка 100×2,5", "шт"), ("—", " стяжка  100 х 2,50 ", "шт"), True), (("", "Стяжка 100", "шт"), ("", "Стяжка 200", "шт"), False),
     (("", "Стяжка 100", "шт"), ("", "Хомут 100", "шт"), False),
+    # Число, которое уже сказал артикул, деталей не различает; артикул без цифр — различает наименование целиком.
+    (("ПВАМ 0,50", "Провод", "м"), ("ПВАМ 0,50", "Провод ПВАМ 0,5 мм²", "м"), True), (("XHP-4", "Корпус XHP-4", "шт"), ("XHP-4", "Корпус JST", "шт"), True),
+    (("ПВАМ 0,50", "Провод 0,5", "м"), ("ПВАМ 0,50", "Провод 0,75", "м"), False), (("DIN912 M3", "Винт M3x10", "шт"), ("DIN912 M3", "Винт M3", "шт"), False),
+    (("SMA", "Вилка SMA", "шт"), ("SMA", "Розетка SMA", "шт"), False), (("SMA", "Вилка  SMA", "шт"), ("sma", "вилка SMA", "шт"), True),
+    (("SMA", "Вилка SMA", "шт"), ("SMA", "SMA", "шт"), False),
 ]
 
 
@@ -213,17 +218,20 @@ def _numbers(name: str) -> set[str]:
 
 
 @pytest.mark.parametrize("seed", range(10))
-def test_lines_whose_names_state_different_numbers_are_never_one_row(seed):
+def test_lines_whose_distinguishing_data_differ_are_never_one_row(seed):
+    """Различают: единица, числа наименования сверх артикула, а у артикула без цифр — и слова наименования."""
     rng = random.Random(seed)
-    words = ("Винт", "M3x10", "М3х10", "M3×1,0", "M4x12", "0,5", "0.50", "0,75", "мм", "0,5мм2", "0,50мм²", "25мм^2", "4x4", "4", "24AWG", "красный")
-    lines = [_line(rng.choice(("DIN912", "ПВАМ", "нв-4 0,50", "НВ4 0.5", "—")), " ".join(rng.sample(words, rng.randint(1, 4))),
+    words = ("Винт", "M3x10", "М3х10", "M3×1,0", "M4x12", "0,5", "0.50", "0,75", "мм", "0,5мм2", "0,50мм²", "25мм^2", "4x4", "4", "24AWG", "красный", "Вилка", "Розетка")
+    lines = [_line(rng.choice(("DIN912", "ПВАМ", "SMA", "нв-4 0,50", "НВ4 0.5", "—")), " ".join(rng.sample(words, rng.randint(1, 4))),
                    unit=rng.choice(("шт", "м"))) for _ in range(120)]
     rows = defaultdict(list)
     for line in lines:
         rows[item_of(line)].append(line)
     assert any(len(group) > 1 for group in rows.values())
     for group in rows.values():
-        assert len({frozenset(_numbers(line.name)) for line in group}) == 1, [line.name for line in group]
+        told = {(line.unit, "красн" in line.name, frozenset(_numbers(line.name) - _numbers(line.article)),
+                 () if _numbers(line.article) else tuple(re.findall("винт|вилка|розетка", line.name.lower()))) for line in group}
+        assert len(told) == 1, [(line.article, line.name) for line in group]
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
