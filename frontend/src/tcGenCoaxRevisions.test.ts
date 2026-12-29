@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { genSnapshot, restoreCoaxFromConfig, restoreFromSnapshot, snapshotFromConfig } from "./genBuildState";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { coaxLengthProblem, coaxReseedPatch, fakraEndsFromBom_, initState, makeGen, withCoaxVswrFromConfig, type GenData, type GenState } from "./tcGenLogic";
+import { readDraft, writeDraft, type GenDraft } from "./genDraft";
+import { emptyManual } from "./manualLogic";
 import { coaxMarksFromName, coaxSerialProductFromName } from "./tcGenMarks";
 import erpLibrary from "../../backend/data/techcard-library-erp.json";
 
@@ -50,9 +52,9 @@ describe("drawing revision in the KB name", () => {
     expect(labels("Датчик X1-4")).toEqual([["A", "Датчик X1-4"]]);
     expect(labels("Датчик - левый → Узел Б")).toEqual([["A", "Датчик - левый"], ["B", "Узел Б"]]);
     expect(labels("Датчик 7 - Узел Б - верх")).toEqual([["A", "Датчик 7"], ["B", "Узел Б - верх"]]);
-    for (const length of ["1500мм", "1500 мм", "- 1500мм", "L=1500 мм"]) expect(labels(`Датчик 7 - Узел 2 ${length}`)).toEqual([["A", "Датчик 7"], ["B", "Узел 2"]]);
+    for (const length of ["1500мм", "1500 мм", "- 1500мм", "L=1500 мм", "1,5 м", "1.5м", "- 1,5 м", "(1500мм)"]) expect(labels(`Датчик 7 - Узел 2 ${length}`)).toEqual([["A", "Датчик 7"], ["B", "Узел 2"]]);
     expect(labels("- Датчик 7", true)).toEqual([["A", "Датчик 7"], ["B", "Датчик 7"]]);
-    expect(labels("", true)).toEqual([]);
+    expect(labels("Датчик 7 → Узел X4M")).toEqual([["A", "Датчик 7"], ["B", "Узел X4M"]]);
   });
 
   it("a length, a cable type and a word are no drawing", () => {
@@ -93,6 +95,35 @@ describe("a new FAKRA / HFM card", () => {
     expect(makeGen(D, S).coaxInfo("A").text).toBe(`⚠ «${NEW_HFM}» нет в БД.КОАКС — добавьте ниже`);
     expect(built(D, S).error).toBe(coaxLengthProblem(S.coax));
     expect(built(D, S).error).toContain("припуски L+");
+  });
+
+  it("no end names in the KB: the length is never a label, the card asks for the label texts", () => {
+    for (const tail of ["", " 1500мм", " - 1500мм", " – 1500 мм", " 1,5 м", " 1.5м", " - 1,5 м", " L=1500мм"]) {
+      const D = data(ends(NEW_HFM, 2), `Кабельная сборка 200002/AB${tail}`), S = initState(D);
+      S.coax.finishedLengthFrom = "user"; if (!S.coax.finishedLength) S.coax.finishedLength = "1500";
+      expect(S.coax.marks!.map((mark) => [mark.place, mark.text])).toEqual([["middle", "FRX.999Т.200002/AB.{№}"], ["A", ""], ["B", ""]]);
+      expect(built(D, S).error).toBe("Задайте надписи и места этикеток: не ближе 100 мм от разъёма.");
+      S.coax.marks = S.coax.marks!.map((mark) => mark.text ? mark : { ...mark, text: "Датчик 7" });
+      expect(built(D, S).error).toBe("");
+      expect(coaxMarksFromName(`200002/AB${tail}`).map((mark) => mark.place)).toEqual(["middle"]); // обычный коакс и один конец FAKRA — как были
+    }
+  });
+
+  it.each([["1", 1], ["2", 2], ["4", 4], ["", 4]] as const)("channel count «%s» in БД.КОАКС: %i cable(s)", (channels, cables) => {
+    const refs = (count: string): BatchRefs => ({ ...REFS, coax: [row(NEW_HFM, "27", count ? { "Количество каналов": count } : {})] });
+    const assumed = "Числа каналов в БД.КОАКС нет, взято 4 — сверьте с КД.";
+    const D = data(ends(NEW_HFM, 2), NAME, refs(channels)), S = initState(D); S.coax.finishedLengthFrom = "user";
+    const count = (at: GenData, of: GenState) => [makeGen(at, of).coaxCables_(), makeGen(at, of).getActiveOps()[0].units, built(at, of).warnings.includes(assumed)];
+    expect(S.coax.cables).toBe(cables);
+    expect(count(D, S)).toEqual([cables, cables, !channels]);
+    // Число внесли в справочник, когда форма уже открыта: берётся оно, а не записанное в форме.
+    const blank = data(ends(NEW_HFM, 2), NAME, refs("")), open = initState(blank); open.coax.finishedLengthFrom = "user";
+    expect(count(D, open)).toEqual([cables, cables, !channels]);
+    // Форма, взятая из старой карты без числа кабелей, — то же правило.
+    const copied = { ...open, coax: { ...open.coax, cables: undefined } };
+    expect(count(D, copied)).toEqual([cables, cables, !channels]);
+    // Числа в справочнике нет — технолог ставит своё.
+    if (!channels) expect(count(D, { ...open, coax: { ...open.coax, cables: 2 } }).slice(0, 2)).toEqual([2, 2]);
   });
 
   it("one name goes on both FAKRA ends; a cable with one such end keeps it on end A", () => {
@@ -137,6 +168,30 @@ describe("a card built before keeps its choice", () => {
     // Карта старше настройки «Контроль КСВН»: режима нет — и не появляется.
     const { vswrControl: _none, ...coax } = config.coax as Record<string, unknown>;
     expect(withCoaxVswrFromConfig(restoreCoaxFromConfig(initState(D), { ...config, coax }), { ...config, coax }).coax.vswrMode).toBeUndefined();
+  });
+
+  it("a saved form older than the VSWR setting stays without a mode, and its operations stay", () => {
+    const D = data(ends(STRAIGHT, 2)), { vswrMode: _mode, vswrEvery: _every, ...coax } = issued(D).coax, S: GenState = { ...issued(D), coax };
+    const config = makeGen(D, S).buildConfig();
+    expect(config.coax).not.toHaveProperty("vswrControl");
+    const snap = snapshotFromConfig(JSON.parse(JSON.stringify({ gen_state: genSnapshot(D.components, S, {}, {}) })))!;
+    expect(snap.S.coax.vswrMode).toBeUndefined();
+    // Так открывают карту форма и «Пересобрать»: режима нет в снимке — берётся из сборки.
+    const back = withCoaxVswrFromConfig(restoreFromSnapshot(D.components, initState(D), snap).S, config);
+    expect(back.coax.vswrMode).toBeUndefined();
+    const again = makeGen(D, back).buildConfig();
+    expect(again.coax).not.toHaveProperty("vswrControl");
+    expect(again.ops).toEqual(config.ops);
+    expect((again.ops as Array<{ type: string }>).some((op) => op.type === "coaxVswr")).toBe(true);
+  });
+
+  it("a FAKRA draft with «трубка» keeps it, in the old format and in the new one", () => {
+    const D = data(ends(STRAIGHT, 2)), S = initState(D), form: GenDraft = { S: { ...S, coax: { ...S.coax, markMaterial: "tube", vswrMode: "all" } }, manual: emptyManual(), terEdits: {}, coaxAdd: {}, complexTopology: undefined, accepted: {} };
+    const base: GenDraft = { ...form, S };
+    expect(base.S.coax).toMatchObject({ markMaterial: "tape", vswrMode: "none" });
+    const { fakraTwoEnds: _new, ...before } = form.S.coax;
+    for (const saved of [writeDraft(form), form, { ...form, S: { ...form.S, coax: before } }])
+      expect(readDraft(base, JSON.parse(JSON.stringify(saved))).S.coax).toMatchObject({ markMaterial: "tube", vswrMode: "all" });
   });
 
   it("an HFM card saved as one cable does not become four", () => {

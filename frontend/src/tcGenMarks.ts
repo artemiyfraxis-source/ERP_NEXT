@@ -545,18 +545,18 @@ export function sumCoaxMaterial<T extends { art?: string; name?: string; unit?: 
 }
 
 /** The last assembly article identifies the cable, the first may identify the drawing. The rest names the ends: «Датчик 7 → Узел Б» or, without an arrow, «Датчик 7 - Узел Б» —
- *  the first dash with spaces around it, never a hyphen inside a name («X1-4»); the cable length at the end is no part of a name. `bothEnds` — one name for the whole cable goes on
- *  both ends (a FAKRA cable with two of them); else it stays on end A. */
+ *  the first dash with spaces around it, never a hyphen inside a name («X1-4»); the cable length at the end («1500мм», «1,5 м») is no part of a name. `bothEnds` — a FAKRA cable with
+ *  two such ends: one name goes on both, and an end without a name gets an empty label, which the form asks to fill in; else one name stays on end A. */
 export function coaxMarksFromName(name: string, project = "", bothEnds = false): CoaxMark[] {
   const article = revisedArticles(name).at(-1);
   if (!article) return [];
-  const rest = name.slice(article.end).trim().replace(/^[-–—]\s*/, "").replace(/(?:\s+[-–—])?\s+(?:L\s*=\s*)?\d+(?:[.,]\d+)?\s*(?:мм|mm)\.?$/i, "");
+  const rest = name.slice(article.end).trim().replace(/^[-–—]\s*/, "").replace(/(?:^|[\s,;(]+)(?:[-–—]\s+)?(?:[LlДд]\s*=\s*)?\d+(?:[.,]\d+)?\s*(?:[мМ]{2}|[mM]{2}|м|m)\.?\)?$/, "");
   const dash = /\s+[-–—]\s+/.exec(rest), split = rest.includes("→") ? rest.split(/\s*→\s*/) : dash ? [rest.slice(0, dash.index), rest.slice(dash.index + dash[0].length)] : [rest];
   const from = split[0], to = split.length > 1 ? split[1] : bothEnds ? from : "";
   return [
     { text: project.trim() ? `FRX.${project.trim().replace(/\.+$/, "")}.${article.text}.{№}` : `${article.text}, дата, № монтажника`, place: "middle", minMm: 100 },
-    ...(from ? [{ text: from, place: "A" as const, minMm: 100 }] : []),
-    ...(to ? [{ text: to, place: "B" as const, minMm: 100 }] : []),
+    ...(from || bothEnds ? [{ text: from, place: "A" as const, minMm: 100 }] : []),
+    ...(to || bothEnds ? [{ text: to, place: "B" as const, minMm: 100 }] : []),
   ];
 }
 

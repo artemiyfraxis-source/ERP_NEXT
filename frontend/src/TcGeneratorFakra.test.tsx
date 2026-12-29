@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { TcGenerator } from "./TcGenerator";
+import { resetGeneratorRefs, TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
 import { genSnapshot, restoreFromSnapshot, restoreCoaxFromConfig, snapshotFromConfig } from "./genBuildState";
 import { initState, makeGen, coaxFromFields, type GenData } from "./tcGenLogic";
@@ -64,7 +64,7 @@ beforeEach(() => {
     return json({ items: [], records: [], columns: [] });
   });
 });
-afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => { vi.restoreAllMocks(); localStorage.clear(); resetGeneratorRefs(); });
 
 function mount(savedCard = card, savedKit = kit) {
   const onConfig = vi.fn(), onBuild = vi.fn().mockResolvedValue(true);
@@ -201,6 +201,48 @@ it("opens a saved legacy FAKRA config without a snapshot at its original cut len
   expect(latest().coax.cableLength).toBe(4800);
   expect(latest().ops[0].opKey).toBe("coaxCut");
   expect(latest().ops).toEqual(saved.ops);
+});
+
+it("settings copied from an old card do not lift the stop for a kit with more than two FAKRA ends", async () => {
+  const S = initState(data), { fakraTwoEnds: _new, ...old } = S.coax;
+  const issued = { ...card, id: "40000000-0000-0000-0000-0000000000aa", project: "999Т.", status: "Выдана", revision: 3,
+    document: { operations: [], build_config: { mode: "coax", gen_state: genSnapshot(data.components, { ...S, coax: { ...old, markMaterial: "tube" } }, {}, {}) } } } as unknown as ProjectTechcard;
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [{ ...issued, document: null }] });
+    return path.endsWith(issued.id) ? json(issued) : answer(input, init);
+  });
+  const main = kit.components.find((row) => /^59K13O/i.test(row.art))!.id;
+  const harness = { ...kit, components: kit.components.map((row) => row.id === main ? { ...row, qty: 3 } : row) };
+  const { onBuild } = mount(card, harness); await ready();
+  fireEvent.click(await screen.findByRole("button", { name: "Взять настройки из 999Т. КБ1" }));
+  expect(await screen.findByText(/^Настройки взяты из 999Т\. КБ1/)).toBeInTheDocument();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  pressBuild();
+  expect(onBuild).not.toHaveBeenCalled();
+  expect(checkList()).toHaveTextContent("В этой КБ больше двух концов FAKRA — это жгут: в составе их 4");
+});
+
+it("the number of cables follows the channel count of БД.КОАКС and is typed only without it", async () => {
+  const hfm = { ...kit, components: [{ id: "hfm", type: "Разъем", art: "AMK12D-1M4Z5-Z", name: "HFM", qty: 2, kd: "" }, ...kit.components.filter((row) => row.type !== "Разъем")] };
+  let channels = "";
+  const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.startsWith("/api/references/tech-operations?") && new URLSearchParams(path.split("?")[1]).get("tab") === "coax")
+      return json({ records: [{ id: "h", fields: { ...fields[0], "Артикул": "AMK12D-1M4Z5-Z", ...(channels ? { "Количество каналов": channels } : {}) } }] });
+    return answer(input, init);
+  });
+  const first = mount(card, hfm); await ready();
+  expect(screen.getByLabelText("Кабелей в сборке")).toHaveValue("4");
+  change("Кабелей в сборке", "3");
+  expect(first.latest().ops[0].units).toBe(3);
+  first.unmount(); localStorage.clear(); serverDraft = null; resetGeneratorRefs(); channels = "2";
+  const second = mount(card, hfm); await ready();
+  expect(screen.getByLabelText("Кабелей в сборке")).toHaveValue("2");
+  expect(screen.getByLabelText("Кабелей в сборке")).toBeDisabled();
+  expect(second.latest().ops[0].units).toBe(2);
 });
 
 it("keeps BOM tape out of print-operation consumption", async () => {
