@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>«Ждёт поставки»: чего не хватает набираемым КБ — макет</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/productionIntake.css">
+<link rel="stylesheet" href="../../../frontend/src/fulfillmentBoard.css">
+<link rel="stylesheet" href="../../../frontend/src/fulfillmentBoardStages.css">
+<style>
+body { margin: 0; }
+.shell { display: grid; grid-template-columns: 240px minmax(0, 1fr); min-height: 100vh; }
+.side { border-right: 1px solid var(--border); background: var(--card); padding: 24px 20px; font-size: 14px; color: var(--muted-foreground); }
+.side b { display: block; margin-bottom: 24px; color: var(--foreground); font-size: 18px; letter-spacing: 1px; }
+.side span { display: block; padding: 8px 0; } .side .on { color: var(--primary); font-weight: 600; }
+main { padding: 28px 34px; min-width: 0; }
+h1 { margin: 0 0 14px; font-size: 22px; }
+@media (max-width: 1100px) { .shell { grid-template-columns: minmax(0, 1fr); } .side { display: none; } main { padding: 16px 18px; } }
+@media (max-width: 640px) { main { padding: 12px; } h1 { font-size: 18px; } }
+
+/* --- новое: список внутри колонки --- */
+.sh { container-type: inline-size; display: grid; gap: 6px; }
+.sh-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; font-size: 13px; }
+.sh-head b { font-weight: 600; } .sh-head small { display: block; color: var(--muted-foreground); font-size: 12px; }
+.sh-frame { position: relative; min-width: 0; }
+.sh-frame.more::after { content: ""; position: absolute; inset: 1px 1px 1px auto; width: 20px; border-radius: 0 8px 8px 0; background: linear-gradient(to right, transparent, color-mix(in srgb, var(--foreground) 14%, transparent)); pointer-events: none; }
+.sh-wrap { --sh-item: clamp(118px, 36cqw, 380px); --sh-total: 74px; overflow: auto; max-height: min(62vh, 720px); border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.sh-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.sh-table :is(th, td) { box-sizing: border-box; height: 30px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--card); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sh-table tbody tr:last-child > * { border-bottom: 0; }
+.sh-table thead th { position: sticky; top: 0; z-index: 2; height: 38px; background: var(--table-head); color: var(--table-head-fg); font-size: 12px; font-weight: 600; line-height: 1.25; }
+.sh-table thead small { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
+.sh-table thead small.late { color: var(--tone-danger); font-weight: 600; }
+.sh-table .it { position: sticky; left: 0; z-index: 1; width: var(--sh-item); min-width: var(--sh-item); max-width: var(--sh-item); padding-block: 4px; text-align: left; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; font-weight: 400; }
+.sh-table .it b { font-family: var(--font-mono); font-weight: 600; }
+.sh-table .it .nm { color: var(--muted-foreground); }
+.sh-table .it.only .nm { color: var(--foreground); }
+.sh-table .it .cl { display: none; }
+@container (max-width: 520px) { .sh-table .it:not(.only) .nm { display: none; } .sh-table .it .cl { display: inline; } }
+.sh-table .all { position: sticky; left: var(--sh-item); z-index: 1; width: var(--sh-total); min-width: var(--sh-total); font-weight: 600; box-shadow: inset -1px 0 var(--border); }
+.sh-table .all i { font-style: normal; font-weight: 400; color: var(--muted-foreground); }
+.sh-table thead :is(.it, .all) { z-index: 3; }
+.sh-table td.p { padding: 0; } .sh-table :is(th, td):not(.it, .all) { min-width: 54px; }
+.sh-table td.none { padding: 0 8px; color: var(--muted-foreground); }
+.sh-go { width: 100%; min-height: 29px; padding: 0 8px; border: 0; background: transparent; color: inherit; font: inherit; text-align: right; cursor: pointer; }
+.sh-go:hover { background: color-mix(in srgb, var(--primary) 12%, var(--card)); color: var(--primary); }
+.sh-more { justify-self: start; padding: 2px 4px; border: 0; background: transparent; color: var(--primary); font: inherit; font-size: 13px; cursor: pointer; }
+.sh-sub { padding: 8px 4px 0; font-size: 13px; font-weight: 600; }
+.sh-list { display: none; }
+@media (max-width: 640px) {
+  .sh-wrap, .sh-more { display: none; }
+  .sh-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+  .sh-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 14px; }
+  .sh-list .nm { color: var(--muted-foreground); } .sh-list .t { font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .sh-list > li > span:first-child b { font-family: var(--font-mono); } .sh-list .cl { display: none; }
+  .sh-list div { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+  .sh-chip { min-height: 40px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font: inherit; font-size: 13px; font-variant-numeric: tabular-nums; }
+    .sh-chip span { color: var(--muted-foreground); }
+}
+</style></head><body><div class="shell"><aside class="side"><b>FRAXIS</b><span>Главная</span><span>Приёмка</span><span>Склад</span><span class="on">Комплектация и выдача</span><span>Приёмка с производства</span></aside><main id="app"></main></div>
+<script>
+const P = [["614К.1", "24.12", 1], ["708К.2", "28.12", 1], ["713К.4", "05.01"], ["728К.2", "09.01"], ["733К.", "12.01"], ["741К.1", "14.01"], ["745К.3", "16.01"], ["750К.", "19.01"], ["752К.2", "20.01"], ["755К.1", "22.01"], ["760К.4", "26.01"], ["762К.", "02.02"]];
+const BASE = [
+  ["НВ-4 0,5", "красный", "Провод НВ-4 0,5 мм² красный", "м", [120, 0, 260]], ["НВ-4 0,5", "синий", "Провод НВ-4 0,5 мм² синий", "м", [0, 90, 0]], ["ТУТ 4/2", "чёрный", "Трубка ТУТ 4/2 чёрная", "м", [6, 0, 4.5]],
+  ["SMA-male", "", "Разъём SMA вилка под RG-316", "шт", [70, 50, 80]], ["PHR-6", "", "Корпус JST PHR-6", "шт", [0, 100, 20]], ["SPH-002T-P0.5S", "", "Терминал JST PH", "шт", [0, 60, 40]], ["480699-0", "", "Корпус Molex 4 конт.", "шт", [24, 0, 0]], ["", "", "Стяжка кабельная 100×2,5", "шт", [0, 0, 12]]];
+const LONG = [["CONSMA007-R178-MIL", "", "Разъём коаксиальный SMA (вилка) прямой под кабель RG-178, обжим, золочёный контакт", "шт", [40, 20, 10]], ["", "", "Кабель коаксиальный РК 50-2-29 с двойным экраном, бухта 100 м, оболочка ФЭП коричневая", "м", [0, 210, 35]],
+  ["2РМТ42КПН50Г2В1В", "", "Вилка кабельная 2РМТ с патрубком и сеткой", "шт", [2, 0, 1]], ["МГТФ 0,35", "жёлто-зелёный", "Провод МГТФ 0,35 мм² жёлто-зелёный", "м", [12, 0, 48]]];
+const state = new URLSearchParams(location.search).get("state") || "many";
+const open = new URLSearchParams(location.search).get("open");
+let rows = state === "long" ? LONG : state === "none" ? [] : state === "one" ? BASE.map((r) => [...r.slice(0, 4), [r[4][0] || r[4][1]]]).slice(0, 5) : BASE;
+let projects = state === "one" ? [P[2]] : P.slice(0, 3);
+if (state === "wide") { projects = P; rows = BASE.map((r, i) => [...r.slice(0, 4), P.map((_, k) => ((i * 7 + k * 5) % 4 ? 0 : 10 * (((i + 1) * (k + 3)) % 13 + 1)))]); }
+const f = (n) => String(n).replace(".", ","); const sum = (a) => a.reduce((s, x) => s + x, 0);
+const shown = state === "wide" && !open ? projects.slice(0, 6) : projects;
+const item = (r) => `${r[0] ? `<b>${r[0]}</b> ` : ""}${r[1] ? `<span class="cl">${r[1]}</span> ` : ""}<span class="nm">${r[2]}</span>`;
+const plural = (n, a) => n % 10 === 1 && n % 100 !== 11 ? a[0] : n % 10 > 1 && n % 10 < 5 && (n % 100 < 12 || n % 100 > 14) ? a[1] : a[2];
+const table = !rows.length ? `<div class="board-empty muted">Всё, что набирается, есть на складе.</div>` : `<div class="sh"><div class="sh-head"><span><b>Не хватает: ${rows.length} ${plural(rows.length, ["позиция", "позиции", "позиций"])}</b><small>склад делится между проектами по сроку</small></span><button class="secondary small">Копировать</button></div>
+<div class="sh-frame"><div class="sh-wrap"><table class="sh-table"><thead><tr><th class="it">Позиция</th><th class="all">Всего</th>${shown.map((p) => `<th title="Срок заявки ${p[1]}">${p[0]}<small class="${p[2] ? "late" : ""}">${p[1]}</small></th>`).join("")}</tr></thead><tbody>
+${rows.map((r) => `<tr><th class="it${r[0] ? "" : " only"}" title="${r[0]} ${r[2]}">${item(r)}</th><td class="all">${f(sum(r[4]))} <i>${r[3]}</i></td>${shown.map((_, k) => r[4][k] ? `<td class="p"><button class="sh-go">${f(r[4][k])}</button></td>` : `<td class="none">—</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>
+${projects.length > 6 ? `<button class="sh-more">${open ? "Показать первые 6 проектов" : `ещё ${projects.length - 6} проектов`}</button>` : ""}
+<ul class="sh-list">${rows.map((r) => `<li><span>${item(r)}</span><span class="t">${f(sum(r[4]))} ${r[3]}</span><div>${projects.map((p, k) => r[4][k] ? `<button class="sh-chip"><span>${p[0]}</span> <b>${f(r[4][k])}</b></button>` : "").join("")}</div></li>`).join("")}</ul></div>`;
+const card = (title, due, late, body, act) => `<article class="board-card"><div class="board-card-head"><button class="board-card-title"><strong>${title}</strong></button><span class="fb-due${late ? " late" : ""}">срок ${due}</span></div>${body}<div class="card-act"><button class="board-card-act primary">${act}</button></div></article>`;
+const prog = (a, b) => `<div class="fb-progress">набрано <b>${a}</b> из ${b} поз.</div><div class="fb-bar"><span class="fb-bar-done" style="width:${a / b * 100}%"></span></div>`;
+const pick = (kb, a, b, w) => `<table class="kb-list"><tr><td class="kb">${kb}</td><td class="n">${a}/${b}</td><td class="st"><span class="pill warn">ждут ГРН ${w}</span></td></tr></table>`;
+const waiting = state === "none" || state === "one" ? "" : card("699К.3 · КБ1", "22.12", 1, prog(7, 9) + `<div class="todo danger"><span class="todo-who">Не хватает · отметка 27.12</span><div class="fb-lack"><span class="nm">Разъём TNC розетка</span><span class="n">12 шт</span><span class="fb-lack-eta known">приход ~04.01</span></div></div>`, "Проверить приход…");
+const phone = innerWidth <= 640, laptop = innerWidth <= 1500;
+const cols = [
+  ["Не начата", "1", "2 КБ", "сначала — просроченные и срочные", card("621К.2 · КБ1, КБ2", "15.01", 0, `<div class="board-card-kb">2 КБ · 9 поз.</div>`, "Набрать…")],
+  ["Набирается", "3", "5 КБ", "что-то набрано, что-то ещё нет", card("614К.1 · КБ2", "24.12", 1, prog(4, 9) + pick("КБ2", 4, 9, 5), "Продолжить набор…") + card("708К.2 · КБ1", "28.12", 1, prog(3, 8) + pick("КБ1", 3, 8, 5), "Продолжить набор…") + card("713К.4 · 3 КБ", "05.01", 0, prog(11, 21) + pick("КБ1", 4, 7, 3), "Продолжить набор…")],
+  ["Ждёт поставки", waiting ? "1" : "0", waiting ? "1 КБ" : "", "", table + (waiting ? `<div class="sh-sub">Ждут целиком</div>${waiting}` : "")],
+  ["К выдаче", "1", "1 КБ", "собрано или выдано частично", card("705К.1 · КБ1", "30.12", 0, `<div class="fb-start">цех с <b>30.12</b></div>`, "Выдать в цех…")],
+  ["Закрыто", "2", "2 КБ", "за 30 дней", ""]].filter((_, i) => phone ? i === 2 : !laptop || i < 4);
+const w = rows.length ? (innerWidth <= 1180 ? "minmax(300px, 1.6fr)" : "minmax(300px, 2fr)") : "minmax(150px, 1fr)";
+const grid = phone ? "minmax(0, 1fr)" : cols.map((c) => c[0] === "Ждёт поставки" ? w : c[0] === "Закрыто" ? "minmax(124px, .8fr)" : "minmax(150px, 1fr)").join(" ");
+document.getElementById("app").innerHTML = `<h1>Комплектация и выдача</h1><div class="board fb" data-mode="all"><div class="board-tools"><input class="board-search" placeholder="Проект, КБ, артикул — или скан ГРН"><button class="board-chip">Просрочено <b>3</b></button>${phone ? "" : `<button class="board-chip">Ждут поставки <b>1</b></button>`}</div>
+${phone ? `<div class="seg-tabs fb-stage-tabs">${["Не начата", "Набирается", "Ждёт поставки", "К выдаче", "Закрыто"].map((t, i) => `<button class="${i === 2 ? "on" : ""}">${t} <b>${[1, 3, waiting ? 1 : 0, 1, 2][i]}</b></button>`).join("")}</div>` : ""}
+<div class="board-columns fb-columns fb-stages" style="--fb-grid:${grid}">${cols.map((c) => `<section class="board-column"><header class="board-column-head"><h2>${c[0]}</h2><span class="board-count">${c[1]}<span class="muted">${c[2] ? ` · ${c[2]}` : ""}</span></span></header>${c[3] ? `<div class="fb-hint muted">${c[3]}</div>` : ""}<div class="board-column-body">${c[4]}</div></section>`).join("")}</div></div>`;
+for (const box of document.querySelectorAll('.sh-wrap')) { const sync = () => box.parentElement.classList.toggle('more', box.scrollLeft + box.clientWidth < box.scrollWidth - 2); box.onscroll = sync; sync(); }
+</script></body></html>

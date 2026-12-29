@@ -45,6 +45,7 @@ function serve(requests: FulfillmentRequest[]) {
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.includes("/candidates")) return json({ positions: [] });
+    if (path === "/api/issues/shortage") return json({ lines: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 }
@@ -345,7 +346,7 @@ it("an empty stage is a strip that opens to its rule and folds back; «Ждёт 
   const first = render(<FulfillmentPage principal={principal} mode="all" />);
   await screen.findByRole("button", { name: /^Открыть 1К\.1/ });
   fireEvent.click(within(column("Ждёт поставки")).getByRole("button", { name: "Ждёт поставки 0" }));
-  expect(within(column("Ждёт поставки")).getByText(/Здесь будут заявки, где всё оставшееся отмечено «нет на складе»\./)).toBeInTheDocument();
+  expect(within(column("Ждёт поставки")).getByText(/Всё, что набирается, есть на складе\./)).toBeInTheDocument();
   fireEvent.click(within(column("Ждёт поставки")).getByRole("button", { name: "Свернуть" }));
   expect(within(column("Ждёт поставки")).getByRole("button", { name: "Ждёт поставки 0" })).toBeInTheDocument();
   first.unmount();
@@ -401,7 +402,7 @@ it("phone: one stage at a time under tabs; a search that empties the chosen stag
   // Открывается первая стадия, где есть работа.
   expect(screen.getAllByRole("region").map((region) => region.getAttribute("aria-label"))).toEqual(["Набирается"]);
   fireEvent.click(within(tabs).getByRole("tab", { name: "Ждёт поставки 0" }));
-  expect(column("Ждёт поставки")).toHaveTextContent("Здесь будут заявки");
+  await waitFor(() => expect(column("Ждёт поставки")).toHaveTextContent("Всё, что набирается, есть на складе."));
   fireEvent.click(within(tabs).getByRole("tab", { name: "К выдаче 1" }));
   expect(within(column("К выдаче")).getByRole("button", { name: /^Открыть 2К\.1/ })).toBeInTheDocument();
   fireEvent.change(screen.getByRole("searchbox", { name: "Поиск по доске или скан ГРН" }), { target: { value: "1К.1" } });

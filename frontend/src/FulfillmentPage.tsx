@@ -234,7 +234,7 @@ function saveView(view: "tiles" | "table") {
   }
 }
 
-type Win = { project: string; requestId: string; tab?: string; scan?: FulfillmentScanResult };
+type Win = { project: string; requestId: string; tab?: string; scan?: FulfillmentScanResult; item?: string };
 
 export function FulfillmentPage({ principal, mode }: { principal: Principal; mode?: "all" }) {
   const returnState = useState<{ ids: string[] } | null>(null);
@@ -531,6 +531,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     confirmOver: (_card, list) => setPortionWin({ kind: "over", ids: list.map((request) => request.id) }),
     archive: () => { setWin(null); setArchive(true); },
     openRequest,
+    openLine: (request, line) => (projectOf(request) ? setWin({ project: projectOf(request), requestId: request.id, item: linePositionKey(line) }) : openRequest(request)),
     giveBack: (_card, list) => setReturnWin({ ids: list.map((request) => request.id) }),
     returnToStock: (_card, list) => setStockWin({ ids: list.map((request) => request.id) }),
     // Скан ГРН в поле доски: партия встала в резерв — открыть проект, где её ждали; ответ с «отменить» — в окне.
@@ -646,7 +647,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {win.project
           ? <ProjectPanel key={`${win.project}:${win.tab ?? ""}`} project={win.project} requests={winProject} gone={winGone} onClose={() => setWin(null)} onDirty={setWinDirty}
-            initialTab={win.tab} initialScan={win.scan} busyId={busy} {...cardProps} />
+            initialTab={win.tab} initialScan={win.scan} initialItem={win.item} busyId={busy} {...cardProps} />
           : <><FulfillmentCard key={`${winRequest!.id}:${winRequest!.version}`} request={winRequest!} bare busy={busy === winRequest!.id} {...cardProps} />
             {canEdit && <LooseScan onScan={(code) => setError(`${code}: в резерв не встала — у этой заявки нет проекта. Возьмите партию в строке позиции или закройте окно и сканируйте на доске.`)} />}</>}
       </PageWindow>}
@@ -713,7 +714,7 @@ type CardProps = {
 
 /* portalIssueProject: requests are created one per КБ; the project card glues them on reading — «Весь заказ» (every
    position across the КБ, picked / needed per КБ) and a tab per КБ with the ordinary request card. */
-function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initialTab, initialScan, reload, ...cardProps }: CardProps & {
+function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initialTab, initialScan, initialItem, reload, ...cardProps }: CardProps & {
   project: string;
   requests: FulfillmentRequest[];
   gone: FulfillmentRequest[];
@@ -724,6 +725,8 @@ function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initi
   initialTab?: string;
   /** Скан с доски, открывший окно: его ответ с «отменить» — в поле набора. */
   initialScan?: FulfillmentScanResult;
+  /** Позиция, на которой открыть таблицу «Весь заказ» (клик по числу в «Ждёт поставки»). */
+  initialItem?: string;
 }) {
   const [tab, setTab] = useState(initialTab ?? "all");
   const current = requests.find((request) => request.id === tab);
@@ -818,7 +821,7 @@ function ProjectPanel({ project, requests, gone, onClose, busyId, onDirty, initi
       ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} stateInHead={requests.length === 1} busy={busyId === current.id} {...cardProps}
         foundPositions={foundByLine} foundLoading={foundLoading} />
       : canBulk
-        ? found ? <KitTable project={project} requests={requests} found={found} lots={cardProps.lots} busy={Boolean(busyId)} canEdit={canBulk} initialScan={initialScan}
+        ? found ? <KitTable project={project} requests={requests} found={found} lots={cardProps.lots} busy={Boolean(busyId)} canEdit={canBulk} initialScan={initialScan} initialItem={initialItem}
             run={(operation) => void cardProps.mutate(`project:${project}`, operation)} reload={reload} onCancel={onClose}
             onKb={setTab} steps={steps} why={why} onDirty={onDirty} />
           : <>{foundError

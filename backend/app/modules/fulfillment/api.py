@@ -118,6 +118,7 @@ from .pick_items import (
     take_message,
 )
 from .pick_scan import PickScanRefused, PickScanResult, UndoPickCommand, undo_pick
+from .shortage import shortage
 
 
 router = APIRouter(prefix="/api/issues", tags=["fulfillment"])
@@ -1103,6 +1104,22 @@ def projects_found(
         }
         for project, positions in found.items()
     }}
+
+
+@router.get("/shortage")
+def kits_shortage(
+    _principal: Annotated[Principal, Depends(fulfillment_view_principal)],
+    now: Annotated[datetime, Depends(shop_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Ждёт поставки» доски: чего не хватает набираемым КБ всех проектов (`shortage`) — по строке на недостающую строку
+    заявки, заявки по сроку. `item` — одна деталь во всех заявках: по нему доска складывает строки. Только чтение."""
+    with uow_factory() as uow:
+        rows = shortage(uow, now.date())
+    return {"lines": [{
+        "request_id": str(row.request_id), "line_id": str(row.line_id), "item": row.item, "article": row.article,
+        "name": row.name, "colour": row.colour, "unit": row.unit, "quantity": _number(row.quantity),
+    } for row in rows]}
 
 
 @router.get("/projects/{project}/found")

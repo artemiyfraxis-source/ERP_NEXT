@@ -5,6 +5,9 @@ import type { FulfillmentHandout, FulfillmentRequest, FulfillmentScanResult } fr
 import { formatDay, formatDayMonth } from "./format";
 import { issuable, partlyIssuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
+import { Shortage, useShortage, type ShortageState } from "./FulfillmentShortage";
+import type { ShortageLine } from "./fulfillmentShortageApi";
+import { shortageTable, type ShortageTable } from "./fulfillmentShortageModel";
 import {
   absentPositions, arrivalLabel, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, dueTone, extraPositions, extraReason, foundPositions, kbList, kbName, kbRow, lastAbsentDay,
   mainOfExtra, openExtraFor, openPositions, overReportOf, kitTitle, waitsAfterPortions, PAGE_SIZE, dayOf, returnable, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, positionsText, progressOf, projectCancelled, requestMatches, columnOf, startGroup, START_GROUPS,
@@ -72,6 +75,8 @@ export interface BoardActions {
   returnToStock: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   /** Окно проекта на вкладке одной заявки (ссылка между довыдачей и её КБ). */
   openRequest: (request: FulfillmentRequest) => void;
+  /** Окно набора заявки на позиции строки («Ждёт поставки», клик по числу проекта). */
+  openLine: (request: FulfillmentRequest, line: Pick<ShortageLine, "article" | "name" | "unit">) => void;
   /** «Выдать в цех…»: одна КБ — сразу окно выдачи (кому, что спишется), несколько — выбор КБ в окне проекта. */
   issueWhole: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   /** Скан ГРН в поле доски прошёл: открыть проект, куда встала партия (с ответом и «отменить» в окне); false — окно не
@@ -406,13 +411,20 @@ function Group({ id, title, tone, cards, ctx, folded, toggle }: {
 }
 
 /** Пустая стадия — узкая полоса (обход 26.12, KIT-20): место уходит колонкам с работой; нажали — колонка с пояснением. */
-function Strip({ info, open }: { info: ColumnInfo; open: () => void }) {
+function Strip({ info, empty, open }: { info: ColumnInfo; empty: string; open: () => void }) {
   return <section className="board-column fb-strip" data-column={info.id} aria-label={info.title}>
-    <button type="button" aria-expanded="false" title={`Пусто. ${info.empty}`} onClick={open}>{info.title} <b>0</b></button>
+    <button type="button" aria-expanded="false" title={`Пусто. ${empty}`} onClick={open}>{info.title} <b>0</b></button>
   </section>;
 }
 
-function Column({ info, cards, ctx, filtered, folded, toggle, fold: foldColumn }: {
+/** Список недостающего в колонке «Ждёт поставки»: `table` — по отбору доски, `state` — ответ сервера. */
+interface Lacking { table: ShortageTable; state: ShortageState; phone: boolean; empty: string }
+/** Пустая «Ждёт поставки»: «есть на складе» — только когда сервер это посчитал. */
+const nothingLacks = (info: ColumnInfo, state: ShortageState, picking: boolean) => (!picking || state.lines ? info.empty
+  : state.loading ? "Считаю, чего не хватает…" : "Заявок, которые ждут поставки целиком, нет.");
+
+function Column({ info, cards, ctx, filtered, folded, toggle, fold: foldColumn, lacking }: {
+  lacking?: Lacking;
   info: ColumnInfo; cards: BoardCard[]; ctx: Ctx; filtered: boolean; folded: Record<string, boolean>; toggle: (id: string) => void; fold?: () => void;
 }) {
   const kbs = cards.reduce((sum, card) => sum + card.requests.length, 0);
@@ -425,15 +437,19 @@ function Column({ info, cards, ctx, filtered, folded, toggle, fold: foldColumn }
     }
     return <Cards cards={cards} ctx={ctx} />;
   };
+  const short = lacking !== undefined && lacking.table.rows.length > 0;
   return <section className={`board-column${info.context ? " is-context" : ""}`} data-column={info.id} aria-label={info.title}>
     <header className="board-column-head">
       <h2>{info.title}</h2>
-      <span className="board-count">{cards.length}<span className="muted"> · {kbs} КБ</span></span>
+      {(!short || cards.length > 0) && <span className="board-count">{cards.length}<span className="muted"> · {kbs} КБ</span></span>}
     </header>
     {/* Пустой стадии её правило говорит пояснение ниже — двумя строками об одном не пишем. */}
-    {(cards.length > 0 || filtered) && <div className="fb-hint muted">{info.hint}</div>}
+    {(cards.length > 0 || filtered) && !short && <div className="fb-hint muted">{info.hint}</div>}
     <div className="board-column-body">
-      {cards.length ? grouped() : <div className="board-empty muted">{filtered ? "Ничего не найдено." : info.empty}{foldColumn && <button type="button" className="link-button fb-fold" onClick={foldColumn}>Свернуть</button>}</div>}
+      {short && <Shortage table={lacking.table} phone={lacking.phone} busy={ctx.busy} open={ctx.openLine} />}
+      {lacking?.state.error && <div className="error-banner" role="alert"><FulfillmentErrorText text={lacking.state.error} /> <button type="button" className="secondary small" onClick={lacking.state.retry}>Повторить</button></div>}
+      {short && cards.length > 0 && <div className="sh-sub">Ждут целиком</div>}
+      {cards.length ? grouped() : !short && !lacking?.state.error && <div className="board-empty muted">{filtered ? "Ничего не найдено." : lacking?.empty ?? info.empty}{foldColumn && <button type="button" className="link-button fb-fold" onClick={foldColumn}>Свернуть</button>}</div>}
       {info.id === "closed" && <button type="button" className="board-journal link-button" onClick={ctx.archive}>Старше 30 дней — в архиве</button>}
     </div>
   </section>;
@@ -501,6 +517,12 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
       setBindError(`${card.title}: ${failureText(reason, "Не удалось набрать найденное")}`);
     } finally { setBindBusy(false); }
   }
+  // «Ждёт поставки»: чего не хватает заявкам «Набирается» и «Ждёт поставки» — считается по всей доске, показывается по отбору.
+  const picked = useMemo(() => [...fullBoard.picking, ...fullBoard.waiting].flatMap((card) => card.requests), [fullBoard]);
+  const pickedStamp = useMemo(() => requestsStamp(picked), [picked]);
+  const shortage = useShortage(loaded && picked.length > 0, pickedStamp);
+  const lackingAll = useMemo(() => shortageTable(shortage.lines ?? [], picked, now), [shortage.lines, picked, now]);
+  const lackingShown = useMemo(() => shortageTable(shortage.lines ?? [], [...board.picking, ...board.waiting].flatMap((card) => card.requests), now), [shortage.lines, board, now]);
   const ctx: Ctx = { ...actions, all: requests, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
   const toggle = (id: string) => setFolded((current) => ({ ...current, [id]: !current[id] }));
   // Ноутбук (K9): «Закрыто» занимало пятую часть экрана ради одной карточки — здесь это ссылка в строке отборов, колонка
@@ -518,9 +540,12 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
   // Пуста вся стадия, а не её отбор: поиск колонок не сворачивает. Доска без работы вовсе — колонки с пояснениями.
   const [unfolded, setUnfolded] = useState<Partial<Record<ColumnId, boolean>>>({});
   const anyWork = COLUMNS.some((info) => !info.context && fullBoard[info.id].length > 0);
-  const strip = (id: ColumnId) => anyWork && id !== "closed" && fullBoard[id].length === 0;
+  const strip = (id: ColumnId) => anyWork && id !== "closed" && fullBoard[id].length === 0 && !(id === "waiting" && (lackingAll.rows.length > 0 || shortage.error));
+  // Со списком колонка шире остальных: деталь, «Всего» и хотя бы два-три проекта видны без прокрутки.
+  const small = useMedia("(max-width: 1180px)");
+  const wide = lackingShown.rows.length > 0 ? `minmax(300px, ${small ? "1.6" : "2"}fr)` : "";
   const columns = phone ? COLUMNS.filter((info) => info.id === current) : closedShown ? COLUMNS : COLUMNS.filter((info) => info.id !== "closed");
-  const grid = columns.map((info) => (!phone && strip(info.id) && !unfolded[info.id] ? "40px" : info.id === "closed" && !phone ? "minmax(124px, .8fr)" : "minmax(150px, 1fr)")).join(" ");
+  const grid = columns.map((info) => (!phone && strip(info.id) && !unfolded[info.id] ? "40px" : info.id === "closed" && !phone ? "minmax(124px, .8fr)" : info.id === "waiting" && wide ? wide : "minmax(150px, 1fr)")).join(" ");
   // Нет права набора — нет и поля скана: код, отсканированный мимо поиска, ищет заявку этой партии.
   useScanAnywhere((code) => setQuery(latinKeys(code)), !canEdit);
   // Скан из открытого «⋯» приходит в поле как набран и отправляет форму: в русской раскладке партия находится по латинским
@@ -549,11 +574,12 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
     {!loaded ? <div className="empty">Загружаю…</div>
       : <>
         {phone && <div className="seg-tabs fb-stage-tabs" role="tablist" aria-label="Стадия">{COLUMNS.map((info) => <button key={info.id} type="button" role="tab" aria-selected={current === info.id}
-          className={current === info.id ? "on" : undefined} onClick={() => setStage({ id: info.id, of: filterKey })}>{info.title} <b>{board[info.id].length}</b></button>)}</div>}
+          className={current === info.id ? "on" : undefined} onClick={() => setStage({ id: info.id, of: filterKey })}>{info.title} <b>{info.id === "waiting" && lackingShown.rows.length > 0 ? `${lackingShown.rows.length} поз.` : board[info.id].length}</b></button>)}</div>}
         <div className="board-columns fb-columns fb-stages" style={{ "--fb-grid": grid } as React.CSSProperties}>
           {columns.map((info) => !phone && strip(info.id) && !unfolded[info.id]
-            ? <Strip key={info.id} info={info} open={() => setUnfolded({ ...unfolded, [info.id]: true })} />
+            ? <Strip key={info.id} info={info} empty={info.id === "waiting" ? nothingLacks(info, shortage, picked.length > 0) : info.empty} open={() => setUnfolded({ ...unfolded, [info.id]: true })} />
             : <Column key={info.id} info={info} cards={board[info.id]} ctx={ctx} filtered={filtered} folded={folded} toggle={toggle}
+              lacking={info.id === "waiting" ? { table: lackingShown, state: shortage, phone, empty: nothingLacks(info, shortage, picked.length > 0) } : undefined}
               fold={!phone && strip(info.id) ? () => setUnfolded({ ...unfolded, [info.id]: false }) : undefined} />)}
         </div>
       </>}
