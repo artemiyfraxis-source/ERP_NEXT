@@ -111,7 +111,7 @@ def test_label_and_cover_criteria_without_protection():
     config["coax"]["markProtect"] = False
     label = _op(_build(config), "INS_MARK_LABEL")
     [check] = _controls(label)
-    assert check["tolerance"] == ("средняя — L/2 = 2400 ±50 мм от конца сборки (принято технологом по умолчанию "
+    assert check["tolerance"] == ("средняя — L/2 = 2400 ±50 мм от торца разъёма А (принято технологом по умолчанию "
                                   "04.12.2026); концевые — не ближе 100 мм от разъёма; СТО ФРАК-001-2026, раздел 4.6")
     assert "ТУТ" not in " ".join(step["text"] for step in label["card"]["steps"])
 

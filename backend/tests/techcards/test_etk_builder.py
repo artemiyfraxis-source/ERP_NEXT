@@ -470,7 +470,7 @@ def test_one_side_cut_crimp_ignores_side_b_norms_and_keeps_its_etk():
     cut = before["operations"][0]
     assert cut["connector"] == "обжим"
     assert [row["norm"] for row in cut["components"] if row["unit"] == "Шт."] == ["400"]
-    assert cut["result"][0]["name"] == "НВ4 0,2 160мм, обжатый терминал SXH-001T-P0.6N"
+    assert cut["result"][0]["name"] == "НВ4 0,2 160мм, обжатый терминал SXH-001T-P0.6N (сторона А)"  # side В is mounted apart
 
 
 def test_drawing_cut_length_with_end_allowances_reaches_the_etk_unchanged():

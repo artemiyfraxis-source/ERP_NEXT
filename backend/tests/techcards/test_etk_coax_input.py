@@ -97,7 +97,7 @@ def test_every_coax_operation_hands_on_its_semi_finished_cable_and_the_next_one_
     assert strip_a["result"][0]["name"] == "Кабель RG316 1010 мм, конец А разделан под MMCX-Male RG316"
     assert strip_b["result"][0]["name"] == "Кабель RG316 1010 мм, концы разделаны: А — под MMCX-Male RG316, В — под N-111L"
     assert pin_a["result"][0]["name"] == "Кабель RG316 1010 мм с припаянным центральным контактом на стороне А"
-    assert pin_b["result"][0]["name"] == "Кабель RG316 1010 мм с припаянными центральными контактами"
+    assert pin_b["result"][0]["name"] == "Кабель RG316 1010 мм с припаянными центральными контактами (А и В)"
     assert housing_b["result"][0]["name"] == (
         "Кабель RG316 1010 мм с корпусами MMCX-Male RG316 (А) и N-111L (В); ТУТ и втулки экрана надеты, не обжаты")
     assert shield["result"][0]["name"] == (

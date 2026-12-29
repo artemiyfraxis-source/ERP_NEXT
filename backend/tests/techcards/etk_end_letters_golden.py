@@ -5,7 +5,9 @@ change. Re-take the digests ONLY from there, never from the branch under test (t
     git worktree add ../etk-golden <main SHA before the change>
     copy this file and both fixtures (etk-end-letters-golden.json, template-write-back-main.json) into its backend/tests/techcards/
     cd ../etk-golden/backend && .venv/Scripts/python -m tests.techcards.etk_end_letters_golden
-and copy the fixtures back; review the diff of the digests."""
+and copy the fixtures back; review the diff of the digests.
+An INTENDED change of the texts (29.12.2026, the end in the result names) re-takes only the digests it moves, after the
+documents of main and of the branch were compared path by path; say it in the fixture's `_comment`."""
 
 from __future__ import annotations
 
