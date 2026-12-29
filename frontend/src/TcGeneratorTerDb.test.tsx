@@ -185,3 +185,19 @@ it("похожая строка есть, а такой нет: значений
   fireEvent.click(within(row()[0]).getByRole("button", { name: "К форме" }));
   expect(await screen.findByLabelText("Терминал А1")).toBeInTheDocument();
 });
+
+it("артикул записан в базе двумя действующими строками: «Записать в БД» не пишет и называет обе", async () => {
+  const twin = { ...PICO, terArticle: "SCZH–003T-P0.5" }, { patches, ter } = mockApi(true, twin), confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  ter.t1.terArticle = "SCZH-003T-P0.5";
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={{ ...kit, components: kit.components.map((c) => (c.id === "kit-1" ? { ...c, name: "SCZH 003T-P0.5", art: "SCZH 003T-P0.5" } : c)) }} />);
+  fireEvent.change(within(await screen.findByLabelText("Нормы терминала А1")).getByLabelText("L−"), { target: { value: "3" } });
+  fireEvent.click(norms("А1").getByRole("button", { name: "Записать в БД" }));
+  const text = "«SCZH 003T-P0.5»: в БД.ТЕР один и тот же артикул записан несколькими строками: «SCZH-003T-P0.5», «SCZH–003T-P0.5» — оставьте одну действующую.";
+  expect(await norms("А1").findByRole("alert")).toHaveTextContent(text);
+  expect([patches, confirm.mock.calls]).toEqual([[], []]);
+  fireEvent.click(screen.getByRole("button", { name: "Проверить ЭТК" }));
+  const row = within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getAllByRole("listitem").find((item) => item.textContent?.includes(text))!;
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  fireEvent.click(within(row).getByRole("button", { name: "Открыть терминал…" }));
+  expect(open.mock.calls[0][0]).toContain(`tab=ter&q=${encodeURIComponent("SCZH-003T-P0.5")}`);
+});

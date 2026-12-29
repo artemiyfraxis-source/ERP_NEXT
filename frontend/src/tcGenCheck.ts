@@ -98,10 +98,11 @@ export function wiringWarnings(gaps: WiringGaps, firstEnd?: string): Array<{ tex
 const NO_TERMINAL = "Терминала нет в БД.ТЕР";
 const NO_TERMINAL_TEXT = /^«.+» нет в БД\.ТЕР, похож(?:е на «.+»|их строк несколько) — исправьте артикул$/;
 const SEVERAL_ROWS = "Несколько строк терминала в БД.ТЕР";
-const SEVERAL_ROWS_TEXT = /^«.+»: в БД\.ТЕР под одним ключом несколько строк: «.+» — оставьте одну действующую$/;
-/** Под ключом артикула — действующие строки разных артикулов: одни слова для строки «Проверки» и для «Записать в БД». */
+const SEVERAL_ROWS_TEXT = /^«.+»: в БД\.ТЕР один и тот же артикул записан несколькими строками: «.+» — оставьте одну действующую$/;
+/** Под ключом артикула — действующие строки разных артикулов: одни слова для строки «Проверки», листа ЭТК и «Записать в БД».
+ *  «Открыть терминал…» ищет первый из них: поиск справочника (searchText.ts) тире, букву-двойника и знак дроби не различает и показывает все строки. */
 export const severalRowsText = (asked: string, several: string[]) =>
-  checkId(`«${asked}»: в БД.ТЕР под одним ключом несколько строк: ${several.slice(0, 6).map((own) => `«${own}»`).join(", ")}${several.length > 6 ? ` и ещё ${several.length - 6}, последняя «${several[several.length - 1]}»` : ""} — оставьте одну действующую`);
+  checkId(`«${asked}»: в БД.ТЕР один и тот же артикул записан несколькими строками: ${several.slice(0, 6).map((own) => `«${own}»`).join(", ")}${several.length > 6 ? ` и ещё ${several.length - 6}, последняя «${several[several.length - 1]}»` : ""} — оставьте одну действующую`);
 export function terminalWarnings(rows: Array<{ key?: string; asked: string; like: string[]; several?: string[] }>): Array<{ text: string; label?: string; art?: string }> {
   return rows.map(({ key, asked, like, several }) => (several?.length ? { text: severalRowsText(asked, several), art: several[0] }
     : { text: checkId(`«${asked}» нет в БД.ТЕР, ${like.length === 1 ? `похоже на «${like[0]}»` : "похожих строк несколько"} — исправьте артикул`), ...(key ? { label: `Терминал ${key}` } : {}) }));

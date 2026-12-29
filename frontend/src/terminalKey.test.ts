@@ -4,6 +4,7 @@ import server from "./__fixtures__/terminalKeys.json";
 import { decimalKey, oneSpelling, terminalKey } from "./terminalKey";
 import { initState, makeGen, normalizeArt_, terFromFields, updateEndpoint, type GenData, type TerRec } from "./tcGenLogic";
 import { collectChecks, openDocumentWarnings, terminalWarnings } from "./tcGenCheck";
+import { searchRows } from "./searchText";
 import { pairsFromSeries, pickTerminals } from "./terminalPick";
 
 /* Ключ терминала у генератора и у сервера — один. Ответы сервера — в __fixtures__/terminalKeys.json (пишет и сверяет backend/tests/references/terminal_key_cases.py). */
@@ -111,9 +112,15 @@ describe("артикулы зеркала БД.ТЕР, набранные по-�
     expect([like("НВИ 15-3", "НВИ 1.5-3*")[0].text, like("НВИ 15-3", "НВИ 1.5-3*", "НВИ 1,5/3")[0].text]).toEqual(["«НВИ 15-3» нет в БД.ТЕР, похоже на «НВИ 1.5-3» — исправьте артикул", "«НВИ 15-3» нет в БД.ТЕР, похоже на «НВИ 1,5/3» — исправьте артикул"]);
     expect([like("НВИ 1,5-3", "НВИ 1.5-3"), like("Нет такого", "НВИ 1.5-3")]).toEqual([[], []]);
     // Артикул в базе есть, но под его ключом две действующие строки: значений нет, названы обе — и правят базу, а не состав.
-    expect(like("SCZH 003T-P0.5", "SCZH-003T-P0.5", "SCZH–003T-P0.5")).toEqual([{ text: "«SCZH 003T-P0.5»: в БД.ТЕР под одним ключом несколько строк: «SCZH-003T-P0.5», «SCZH–003T-P0.5» — оставьте одну действующую", art: "SCZH-003T-P0.5" }]);
+    expect(like("SCZH 003T-P0.5", "SCZH-003T-P0.5", "SCZH–003T-P0.5")).toEqual([{ text: "«SCZH 003T-P0.5»: в БД.ТЕР один и тот же артикул записан несколькими строками: «SCZH-003T-P0.5», «SCZH–003T-P0.5» — оставьте одну действующую", art: "SCZH-003T-P0.5" }]);
     const several = collectChecks({ terminals: like("SCZH 003T-P0.5", "SCZH-003T-P0.5", "SCZH–003T-P0.5") })[0];
     expect([several.title, several.fixLabel, several.target, openDocumentWarnings({ warnings: [several.stored] })[0].title]).toEqual(["Несколько строк терминала в БД.ТЕР", "Открыть терминал…", { kind: "terminal", art: "SCZH-003T-P0.5" }, "Несколько строк терминала в БД.ТЕР"]);
+    expect(openDocumentWarnings({ warnings: [several.stored] })[0].text).toBe(several.text);
+    // «Открыть терминал…» ищет первый артикул — справочник показывает и двойника, чем бы они ни отличались.
+    for (const twin of [..."‐‑‒–—−"].map((dash) => `SCZH${dash}003T-P0.5`).concat("SСZH-003T-Р0.5", "SCZH_003T/P0.5")) {
+      const [{ art }] = like("SCZH 003T-P0.5", "SCZH-003T-P0.5", twin), rows = ["SCZH-003T-P0.5", twin, "SCZH-002T-P0.5"];
+      expect(searchRows(rows, (own) => [own], art!)).toEqual(rows.slice(0, 2));
+    }
     const [{ text }] = like("НВИ 15-3", "НВИ 1.5-3");
     expect(openDocumentWarnings({ warnings: [text] })).toEqual([{ id: text, level: "warn", title: "Терминала нет в БД.ТЕР", text: `${text}.` }]);
   });
