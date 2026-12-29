@@ -131,8 +131,8 @@ const FAKRA_BOMS: Record<string, BatchBom> = {
 };
 const fakraCase = (key: string, cutStrip: boolean): Case => {
   const D = generatorData(refsFromRecords(FAKRA_REFS), FAKRA_BOMS[key]);
-  const S = initState(D);
-  return { D, S: { ...S, coax: { ...S.coax, fakraCutStrip: cutStrip } } };
+  const S = initState(D); // выбор выданных тогда карт: метки на трубке, КСВН у каждой (новая карта с 29.12 — лента, без КСВН)
+  return { D, S: { ...S, coax: { ...S.coax, fakraCutStrip: cutStrip, markMaterial: "tube", vswrMode: "all" } } };
 };
 
 // ── Доработка давальческого изделия: зачистка и лужение обоих концов ──

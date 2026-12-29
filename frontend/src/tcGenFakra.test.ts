@@ -20,9 +20,11 @@ const withoutShrinkMaterials = (config: unknown) => JSON.parse(JSON.stringify(co
 function initState(D: GenData): GenState {
   const state = seededState(D);
   const { fakraCutStrip: _f, lengthBasis: _b, finishedLength: _l, finishedLengthFrom: _from, lPlusA: _a, lPlusB: _c,
-    markMaterial: _m, markProtect: _p, marks: _s, connColor: _cc, ...coax } = state.coax;
-  return { ...state, coax };
+    markMaterial: _m, markProtect: _p, marks: _s, connColor: _cc, fakraTwoEnds: _t, ...coax } = state.coax;
+  return { ...state, coax: { ...coax, vswrMode: "all" } };
 }
+/** The choices of a FAKRA card seeded before 29.12: labels on the marking tube, every item to VSWR. A new card starts with tape and no VSWR. */
+const seededThen = (D: GenData): GenState => { const S = seededState(D); return { ...S, coax: { ...S.coax, markMaterial: "tube", vswrMode: "all" } }; };
 function autoConfig(D: GenData) {
   let state = initState(D);
   for (let i = 0; i < 10; i++) {
@@ -440,7 +442,8 @@ describe("FAKRA flow 16.11", () => {
     expect(tubes.coax).not.toHaveProperty("tutLengths");
   });
   it.each(["КБ1", "КБ2"])("%s seeds finished length, three explicit labels and the BOM colour", (kb) => {
-    const data = freshData(kb), state = seededState(data), gen = makeGen(data, state);
+    const data = freshData(kb), seeded = seededState(data), state = { ...seeded, coax: { ...seeded.coax, vswrMode: "all" as const } }, gen = makeGen(data, state);
+    expect(seeded.coax.vswrMode).toBe("none");
     expect(state.coax).toMatchObject({ lengthBasis: "finished", finishedLength: "4800", lPlusA: "30", lPlusB: "25", markMaterial: "tape", markProtect: true });
     expect(coaxCutLength(state.coax)).toBe(4855);
     expect(seededConfig(data).error).toContain("подтвердите длину готового изделия");
@@ -637,7 +640,7 @@ describe("multi-channel coax quantities", () => {
   it.each([2, 4, 6])("counts %i cables from references, preserving housing and connector kit counts", (channels) => {
     const data = batchAData(KB3);
     data.coaxRecords = data.coaxRecords.map((record) => ({ ...record, channels }));
-    const state = seededState(data);
+    const state = seededThen(data);
     const gen = makeGen(data, state);
     const ops = gen.getActiveOps();
     expect(ops[0].units! * 15).toBe(channels * 15);
@@ -658,13 +661,13 @@ describe("multi-channel coax quantities", () => {
   });
 
   it("counts cable labels separately from a label on the complete assembly", () => {
-    const data = batchAData(KB3), state = seededState(data);
+    const data = batchAData(KB3), state = seededThen(data);
     state.coax.marks![0].scope = "assembly";
     expect(makeGen(data, state).getActiveOps().find((op) => op.type === "coaxCutTut")?.units).toBe(9);
   });
 
   it("applies the same cable counts to a generic multi-channel connector", () => {
-    const data = batchAData(KB3), state = seededState(data);
+    const data = batchAData(KB3), state = seededThen(data);
     state.coax.sideA = { art: "GEN-2", name: "Двухканальный разъём" };
     state.coax.sideB = { art: "GEN-2", name: "Двухканальный разъём" };
     state.coax.cables = 2;
@@ -706,7 +709,7 @@ describe("coax batch A contract", () => {
     });
   });
   it.each([KB3, KB28])("$index strips both ends at cut and uses exact end recipes", (bom) => {
-    const data = batchAData(bom), state = seededState(data), gen = makeGen(data, state);
+    const data = batchAData(bom), state = seededThen(data), gen = makeGen(data, state);
     const ops = gen.getActiveOps();
     expect(ops[0]).toMatchObject({ opKey: "coaxFakraCutStrip", stripSides: ["A", "B"], units: bom === KB3 ? 4 : 1 });
     expect(ops.filter((op) => op.type === "coaxStrip")).toEqual([]);
@@ -744,7 +747,7 @@ describe("coax batch A contract", () => {
     const b = { ...KB3, index: "КБ4", components: [c("Разъем", "AMK11D-1M4Z5-Z", 1), c("Разъем", "AMK11D-1M4Z5-Z", 1),
       c("ТУТ", "ТУТ 4/2мм, прозрачная", "0,09"), c("ТУТ", "ТУТ 4/2мм, прозрачная", "0.09"),
       c("Маркировка", "Маркировка", 1.5), c("Маркировка", "Маркировка", 1.5), c("Кабель", "RTK 031", 5)] };
-    const data = batchAData(b), state = seededState(data), before = JSON.stringify(data.components);
+    const data = batchAData(b), state = seededThen(data), before = JSON.stringify(data.components);
     expect(state.coax.tutLen).toBe("60");
     expect(makeGen(data, state).getActiveOps().find((op) => op.opKey === "coaxCutTut")?.units).toBe(12);
     data.components.push(c("Материал", "Лента Vell VL-S641", 0.18));
@@ -798,7 +801,7 @@ describe("coax batch A contract", () => {
 });
 
 it.each([KB3, KB28])("$index matches the shared batch A ETK fixture", (bom) => {
-  const data = batchAData(bom), state = seededState(data); state.coax.finishedLengthFrom = "user";
+  const data = batchAData(bom), state = seededThen(data); state.coax.finishedLengthFrom = "user";
   const cfg = makeGen(data, state).buildConfig() as any;
   const expected = structuredClone(batchAConfigs.find((item) => item.kb === bom.index)!.config) as any;
   expected.ops = [...expected.ops.filter((op: any) => op.type !== "coaxConnColor"), ...expected.ops.filter((op: any) => op.type === "coaxConnColor")];
