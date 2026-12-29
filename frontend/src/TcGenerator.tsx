@@ -739,13 +739,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     if (!copyOffer) return;
     if (copyOverEdits && !window.confirm(`В форме уже есть ваши правки. Настройки из ${copyName} заменят всё введённое. Заменить?`)) return;
     const config = copyOffer.from.document?.build_config;
-    const back0 = restoreFromSnapshot(components, initState(D), copyOffer.snap);
+    const seed = initState(D), back0 = restoreFromSnapshot(components, seed, copyOffer.snap);
     // Настройки чужой карты в новую — новая сборка: правила 17.12.
     const back = { ...back0, S: convertRules_(back0.S) };
     // Те же шаги, что при открытии собранной карты со снимком формы: контроль КСВН и ОТК — из сборки источника.
     const taken = withOtkFromConfig(copyOffer.snap.S.coax?.vswrMode ? back.S : withCoaxVswrFromConfig(back.S, config), config);
     // «Почему КСВН не проверяется» — решение по той карте: режим берётся, причина — нет.
-    const { vswrReason: _reason, ...coax } = taken.coax, form = { ...taken, coax };
+    const { vswrReason: _reason, ...coax } = taken.coax, form = { ...taken, coax: { ...coax, fakraTwoEnds: seed.coax.fakraTwoEnds } }; // «это жгут» — о составе новой карты
     setManual(emptyManual()); setComplexTopology(undefined); setAccepted({}); setFailure(null);
     setS(ensureSeparateLengths(form)); setTerEdits(back.terEdits); setCoaxAdd(back.coaxAdd); setStep("input");
     setStatus({ text: "", error: false });
@@ -2622,8 +2622,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <DrawingButton busy={drawBusy} exists={drawingExists} problem={configDrawingProblem(config)} onBuild={() => void buildDrawing(config)} /></div>
       <DrawingNoteView note={drawNote} index={card.item_index} onOpen={onOpenDrawing} />
       <div className="opt-grid">
-        {S.coax.cables && S.coax.cables > 1 && <Field label="Кабелей" className="short"><NumInput integer min={1} aria-label="Кабелей в сборке" value={S.coax.cables}
-          onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, cables: Math.max(1, parseInt(event.target.value, 10) || 1) } }))} /></Field>}
+        {/* Новая карта FAKRA / HFM: поле видно всегда; стёрто — числа в форме нет (coaxCables_ возьмёт своё), а не «1». */}
+        {(S.coax.fakraTwoEnds || (S.coax.cables && S.coax.cables > 1)) && <Field label="Кабелей" className="short"><NumInput integer min={1} aria-label="Кабелей в сборке" value={S.coax.fakraTwoEnds ? gen.coaxCables_() : S.coax.cables}
+          disabled={!!S.coax.fakraTwoEnds && gen.hfmChannels_() > 0} title={S.coax.fakraTwoEnds && gen.hfmChannels_() > 0 ? "число каналов из БД.КОАКС" : undefined}
+          onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, cables: parseInt(event.target.value, 10) || (current.coax.fakraTwoEnds ? undefined : 1) } }))} /></Field>}
         <CoaxLength coax={S.coax} onChange={setCoax} endB={endRu("B")} />
         <CoaxCableCardField cards={D.coaxCards || []} cable={gen.coaxBomCableComp_()} chosen={S.coax.cableCard}
           onChange={(cableCard) => setCoax({ cableCard })} />

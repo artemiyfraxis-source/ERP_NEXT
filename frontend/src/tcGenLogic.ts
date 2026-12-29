@@ -236,14 +236,16 @@ export type CoaxSide = { art: string; name: string; kind?: FakraKind; parts?: Fa
 /** Главные детали концов FAKRA / HFM по артикулу (регистр и дефисы не важны: состав пишет «59K13o»). Семейства
  *  Rosenberger 59K…, 59Z…, AMK…/AMZ… и Amphenol 2FA1…; корпус, уплотнитель и крышка идут к концу своего вида. */
 export const FAKRA_MAIN_RE_: ReadonlyArray<readonly [RegExp, FakraKind]> = [
-  [/^59K13O/i, "straight"], [/^59K25H/i, "angled"], [/^2FA1-/i, "bulkhead"], [/^AMK11D/i, "hfm"],
+  [/^59K13O/i, "straight"], [/^59K25H/i, "angled"], [/^2FA1-/i, "bulkhead"], [/^AMK1[12]D/i, "hfm"],
 ];
+/** Кабелей у четверного HFM (AMK11D, AMK12D). */
+const HFM_CABLES_ = 4;
 const FAKRA_PART_RE_: ReadonlyArray<readonly [RegExp, FakraPart["role"], FakraKind]> = [
   [/^59Z163-003/i, "housing", "straight"], [/^59K14B/i, "seal", "straight"], [/^59Z163-000/i, "cap", "straight"],
   [/^59Z006/i, "housing", "angled"], [/^AMZ025/i, "housing", "hfm"],
 ];
 export type FakraEnds = { ends: Array<NonNullable<CoaxSide>>; extra: number; orphans: string[] } | null;
-/** Концы FAKRA/HFM из строк «Разъём» состава: главная деталь (59K13O / 59K25H / 2FA1 / AMK11D) × количество = столько
+/** Концы FAKRA/HFM из строк «Разъём» состава: главная деталь (59K13O / 59K25H / 2FA1 / AMK11D, AMK12D) × количество = столько
  *  концов; корпус, уплотнитель и крышка делятся поровну между концами своего вида. Порядок концов — как в составе; qty 2 —
  *  оба конца. null — в составе нет главной детали (обычный коакс). */
 export function fakraEndsFromBom_(rows: Array<{ art: string; name: string; qty: number | string }>): FakraEnds {
@@ -467,6 +469,8 @@ export type GenState = {
   coax: {
     /** Absent in saved state: legacy recipe and cut length. New pure FAKRA seeds opt in. */
     fakraCutStrip?: boolean;
+    /** FAKRA / HFM: a cable has two ends — a kit with more is a harness and stops the card (fakraHarnessProblem_). Seeded in new cards; absent in saved ones: they keep the warning. */
+    fakraTwoEnds?: boolean;
     lengthBasis?: "finished" | "cut"; finishedLength?: string; lPlusA?: string; lPlusB?: string;
     finishedLengthFrom?: "name" | "calc" | "bom" | "user";
     markMaterial?: "tape" | "tube"; markProtect?: boolean; marks?: CoaxMark[];
@@ -513,9 +517,9 @@ export type GenState = {
   opOrder: string[];
 };
 
-/** Restore before overlaying a saved coax form on a fresh seed. Missing fields mean the old recipe. */
+/** Restore before overlaying a saved coax form on a fresh seed. Missing fields mean the old recipe; no `cables` in a saved form is one cable — never the four a fresh HFM seed assumes. */
 export function restoreCoaxState(seed: GenState["coax"], saved: Partial<GenState["coax"]>): GenState["coax"] {
-  return { ...seed, ...saved, fakraCutStrip: saved.fakraCutStrip, lengthBasis: saved.lengthBasis,
+  return { ...seed, ...saved, fakraCutStrip: saved.fakraCutStrip, fakraTwoEnds: saved.fakraTwoEnds, cables: saved.cables ?? (seed.fakraTwoEnds ? undefined : seed.cables), lengthBasis: saved.lengthBasis,
     finishedLength: saved.finishedLength, finishedLengthFrom: saved.finishedLengthFrom, lPlusA: saved.lPlusA, lPlusB: saved.lPlusB,
     markMaterial: saved.markMaterial, markProtect: saved.markProtect, marks: saved.marks, connColor: saved.connColor };
 }
@@ -524,19 +528,22 @@ export function restoreCoaxState(seed: GenState["coax"], saved: Partial<GenState
 export function coaxReseedPatch(D: GenData, S: GenState): Partial<GenState["coax"]> {
   const g = makeGen(D, S), defaults = coaxMarkDefaults(D.components);
   const info = (pattern: RegExp) => String(Object.entries(D.assemblyInfo || {}).find(([key]) => pattern.test(key))?.[1] || "");
-  const marks = coaxMarksFromName(info(/наименование/i), D.projectNo || info(/проект/i));
+  const fakra = [S.coax.sideA, S.coax.sideB].some((end) => !!end?.kind);
+  // FAKRA / HFM labels are printed on the tape of the marker (owner 16.11): it is no row of the kit, so the kit does not have to name it.
+  const markMaterial = fakra ? "tape" as const : defaults.markMaterial;
+  const marks = coaxMarksFromName(info(/наименование/i), D.projectNo || info(/проект/i), !!S.coax.sideA?.kind && !!S.coax.sideB?.kind);
   const allowance = (end: CoaxSide) => end ? g.matchCoaxRec_(end.art, "", "")?.lPlus || "" : "0";
   const cable = g.coaxBomCableComp_();
   const nameLength = g.asmLenFromName_(), calcLength = cable ? g.calcCutLengths_([cable])[cable.id] : 0;
   const finished = nameLength || calcLength || (cable ? Math.round(qtyNum(cable) * 1000 / g.coaxCables_()) : 0);
-  const tube = defaults.markMaterial === "tape" ? defaults.protect : sumCoaxMaterial(D.components, g.bomTut_() ?? undefined);
+  const tube = markMaterial === "tape" ? defaults.protect : sumCoaxMaterial(D.components, g.bomTut_() ?? undefined);
   // A marking tube's piece length is the technologist's: an existing value stays (fresh seed and later reseed agree);
   // only clear protective TUT over tape labels and an empty field are computed from the BOM metres.
-  const keepTube = defaults.markMaterial !== "tape" && parseDecimal_(S.coax.tutLen) > 0;
+  const keepTube = markMaterial !== "tape" && parseDecimal_(S.coax.tutLen) > 0;
   const tubeLength = keepTube ? parseDecimal_(S.coax.tutLen) : tube ? qtyNum(tube) * 1000 / (marks.length || g.coaxFakraMarks_() / g.coaxCables_()) : 0;
-  return { fakraCutStrip: [S.coax.sideA, S.coax.sideB].some((end) => !!end?.kind),
+  return { fakraCutStrip: fakra,
     lengthBasis: "finished", finishedLength: String(finished || ""), finishedLengthFrom: nameLength ? "name" : calcLength ? "calc" : "bom",
-    lPlusA: allowance(S.coax.sideA), lPlusB: allowance(S.coax.sideB), markMaterial: defaults.markMaterial,
+    lPlusA: allowance(S.coax.sideA), lPlusB: allowance(S.coax.sideB), markMaterial,
     markProtect: defaults.markProtect, marks, tutLen: tubeLength > 0 ? String(Math.round(tubeLength * 1e6) / 1e6) : "",
     connColor: defaults.connColor };
 }
@@ -3574,7 +3581,11 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     .filter((c) => /разъ[её]м|соед|conn/i.test(c.type || ""))
     .map((c) => ({ art: c.art || c.name || "", name: c.name || "", qty: c.qty })));
   const isFakra_ = () => !!S.coax.sideA?.kind;
-  const coaxCables_ = () => Math.max(1, Math.round(S.coax.cables || 1),
+  /** Число каналов HFM из БД.КОАКС у концов карты; 0 — концов HFM нет или в справочнике числа нет. */
+  const hfmChannels_ = () => Math.max(0, ...(["A", "B"] as const).map((side) => (S.coax[side === "A" ? "sideA" : "sideB"]?.kind === "hfm" && coaxRecForSide_(side)?.channels) || 0));
+  const newHfm_ = () => !!S.coax.fakraTwoEnds && [S.coax.sideA, S.coax.sideB].some((end) => end?.kind === "hfm");
+  // Новая карта HFM: число справочника — как есть, и меньше записанного в форме; нет его ни там, ни в форме — четыре. Прежние карты: большее из двух, как собраны.
+  const coaxCables_ = () => (newHfm_() && hfmChannels_()) || Math.max(1, Math.round(S.coax.cables || (newHfm_() ? HFM_CABLES_ : 1)),
     ...(["A", "B"] as const).map((side) => coaxRecForSide_(side)?.channels || 1));
   const coaxBomTtk_ = () => {
     const first = comps().find((x) => /ттк/i.test(`${x.type || ""} ${x.name || ""}`));
@@ -6854,6 +6865,11 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
       || spec.markMaterial === "tape" || spec.protective || spec.connColor || spec.type === "coaxPinCrimp") && !templateIdFor(spec))
       .map((spec) => `Нет специализированной карты ${spec.tmplHint} для операции «${spec.label}» — создание сборки остановлено.`).join("\n");
   }
+  /** Больше двух концов FAKRA / HFM в составе новой карты: одного кабеля из них не собрать, а длина в карте была бы суммой всех. */
+  function fakraHarnessProblem_(): string {
+    const fk = S.tab === "coax" && S.coax.fakraTwoEnds ? coaxFakra_() : null;
+    return fk?.extra ? `В этой КБ больше двух концов FAKRA — это жгут: в составе их ${fk.ends.length + fk.extra}, а карта собирает один кабель с двумя концами. Разделите КБ по кабелям или уберите из состава повтор строк.` : "";
+  }
   /** FAKRA/HFM: лишние концы, детали без главной, метки по умолчанию, длина кабеля HFM и нерешённая герметизация. */
   function fakraWarnings_(): string[] {
     const w: string[] = [];
@@ -6862,6 +6878,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     (fk?.orphans || []).forEach((art) => w.push(`Деталь «${art}» без своего разъёма в составе — в операции не вошла.`));
     getActiveOpsFakra_().filter((spec) => !spec.side && !pickTemplateForOp_(spec)).forEach((spec) => w.push(`Нет карты операции «${spec.label}» в библиотеке — операции не будет в «Создать».`));
     if (S.coax.tutEnabled && bomTut_() && !comps().some((x) => /маркировк/i.test(x.type || ""))) w.push("В составе нет строки «Маркировка» — ТУТ под метки нарезан на 3 по КД, сверьте.");
+    if (newHfm_() && !hfmChannels_()) w.push(`Числа каналов в БД.КОАКС нет, взято ${coaxCables_()} — сверьте с КД.`);
     if (coaxCables_() > 1) w.push(`Кабелей ${coaxCables_()}: длина одного — метраж состава, делённый на ${coaxCables_()}; сверьте с КД.`);
     if (getActiveOpsFakra_().some((spec) => spec.noTooling)) w.push("Оснастка установки уплотнителя и крышки прямого FAKRA не определена: требуется инструкция MA_59V111.");
     return w;
@@ -7170,6 +7187,8 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     if (problems.length) return { cfg: {} as Record<string, unknown>, error: problems.join("\n"), warnings: [] as string[] };
     const numberProblem = numberFieldProblem_();
     if (numberProblem) return { cfg: {}, error: numberProblem.error, field: numberProblem.field, ...(numberProblem.fieldKey ? { fieldKey: numberProblem.fieldKey } : {}), warnings: [] };
+    const harnessProblem = fakraHarnessProblem_();
+    if (harnessProblem) return { cfg: {} as Record<string, unknown>, error: harnessProblem, warnings: [] as string[] };
     if (S.tab === "coax" && S.coax.connColor && S.coax.connColor.method !== "none" && !S.coax.connColor.color.trim()) {
       return { cfg: {} as Record<string, unknown>, error: coaxMarkDefaults(comps()).conflict
         ? "В составе несколько цветов маркера-краски — выберите цвет." : "Укажите цвет маркировки разъёмов.", warnings: [] as string[] };
@@ -7228,7 +7247,7 @@ export function makeGen(D: GenData, S: GenState, opts: { oldLetters?: boolean } 
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, stripTaker_, findTerRecord_, terLookup_, similarTerminals_, terRowsOf_, terStrips_, openStrip_, lugStrip_, endStripByHand_, lugTooEarly_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
-    twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
+    twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, hfmChannels_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
     endName_, fieldText_, coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
     wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, solderTutPick_, rulesDiff_, newRules_, designationWarnings_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
@@ -7358,9 +7377,10 @@ export function initState(D: GenData, base: GenState = emptyState()): GenState {
     const fk = g.coaxFakra_();
     const sideA: CoaxSide = fk ? fk.ends[0] ?? null : cs[0] ? { art: cs[0].art, name: cs[0].name } : null;
     const sideB: CoaxSide = fk ? fk.ends[1] ?? null : cs.length >= 2 ? { art: cs[1].art, name: cs[1].name } : null;
-    S = { ...S, coax: { ...S.coax, sideA, sideB, tutEnabled: !!g.bomTut_(), stripB: false } };
+    S = { ...S, coax: { ...S.coax, sideA, sideB, tutEnabled: !!g.bomTut_(), stripB: false, ...(fk ? { fakraTwoEnds: true } : {}) } };
+    // У HFM число пишется в форму и единицей: пустое поле новой карты значит «неизвестно» — четыре (coaxCables_).
     const cables = makeGen(D, S).coaxCables_();
-    if (cables > 1) S = { ...S, coax: { ...S.coax, cables } };
+    if (cables > 1 || [sideA, sideB].some((end) => end?.kind === "hfm")) S = { ...S, coax: { ...S.coax, cables } };
     const g2 = makeGen(D, S);
     if (!S.coax.len && g2.asmLenFromName_() > 0) {
       const lp = (s: CoaxSide) => {
@@ -7385,7 +7405,8 @@ export function initState(D: GenData, base: GenState = emptyState()): GenState {
     if (fk) S = fakraSeed_(D, S);
     if (fk) {
       const patch = coaxReseedPatch(D, S);
-      S = { ...S, coax: { ...S.coax, ...patch, ...(patch.markMaterial !== "tape" ? { tutLen: S.coax.tutLen } : {}) } };
+      // КСВН у FAKRA / HFM не проверяют — к ВАЦ нет переходников (владелец 19.11). Только засев новой карты: у собранной режим свой.
+      S = { ...S, coax: { ...S.coax, ...patch, vswrMode: "none", ...(patch.markMaterial !== "tape" ? { tutLen: S.coax.tutLen } : {}) } };
     }
     const color = coaxMarkDefaults(D.components).connColor;
     if (color.method !== "none") S = { ...S, coax: { ...S.coax, connColor: color } };

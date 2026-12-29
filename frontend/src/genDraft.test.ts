@@ -44,7 +44,7 @@ describe("fields the form writes by leaving them out", () => {
     const old = readDraft(base, stored(bare())), kept = FIELDS.filter((field) => at(old, field) !== undefined);
     // Убирает сама форма · номер на изделии, который форма карты без снимка теряла · новый рецепт коаксиала — как было (restoreCoaxState) · причина — только у «Не проверять».
     const removed = ["S.branchSide", "S.topology", "S.coaxLenFrom", "S.jacketShrink", "coax.labelProfile", "manual.extra", "manual.kdDropped", "manual.kdVersion"], lost = ["coax.serialMark", "coax.serialProduct", "coax.markTubeLen"],
-      recipe = ["fakraCutStrip", "lengthBasis", "finishedLength", "finishedLengthFrom", "lPlusA", "lPlusB", "markMaterial", "markProtect", "marks", "connColor"].map((key) => `coax.${key}`);
+      recipe = ["fakraCutStrip", "fakraTwoEnds", "cables", "lengthBasis", "finishedLength", "finishedLengthFrom", "lPlusA", "lPlusB", "markMaterial", "markProtect", "marks", "connColor"].map((key) => `coax.${key}`);
     expect(FIELDS.filter((field) => !kept.includes(field)).sort()).toEqual([...removed, ...lost, ...recipe, "coax.vswrReason"].sort());
     for (const field of kept) expect([field, at(old, field)]).toEqual([field, at(base, field)]);
   });
