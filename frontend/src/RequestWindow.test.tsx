@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RequestsPage } from "./RequestsPage";
 import { RequestWindow, quantityText } from "./RequestWindow";
 import { auditDetails, auditEventName } from "./auditLabels";
@@ -60,7 +60,9 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
-afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
+// «Сегодня» — до срока закупки из `row` (28.12.2026): подпись срочности считается от него. Подменяется только Date.
+beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-12-22T10:00:00+01:00")); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); window.localStorage.clear(); });
 
 function mine(rows: RequestListRow[], handle?: (path: string, init?: RequestInit) => Response | undefined) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
