@@ -6,7 +6,7 @@ import { genSnapshot, restoreFromSnapshot, restoreCoaxFromConfig, snapshotFromCo
 import { initState, makeGen, coaxFromFields, type GenData } from "./tcGenLogic";
 import * as genLogic from "./tcGenLogic";
 import { buildMark, draftKey } from "./useGeneratorDraft";
-import { backToInput, checkList, pressBuild } from "./test/pressBuild";
+import { backToInput, checkList, pressBuild, toCheck } from "./test/pressBuild";
 import configs from "./__fixtures__/fakra1116Configs.json";
 import library from "../../backend/data/techcard-library-erp.json";
 
@@ -238,6 +238,22 @@ it("the number of cables follows the channel count of БД.КОАКС and is typ
   expect(screen.getByLabelText("Кабелей в сборке")).toHaveValue("4");
   change("Кабелей в сборке", "3");
   expect(first.latest().ops[0].units).toBe(3);
+  // Стёрли и набрали своё: поле на месте, единица сама не встаёт. Стёрли и вышли — снова четыре, с предупреждением.
+  const field = () => screen.getByLabelText("Кабелей в сборке"), assumed = /Числа каналов в БД\.КОАКС нет, взято 4 — сверьте с КД/;
+  fireEvent.focus(field()); change("Кабелей в сборке", "");
+  expect(field()).toHaveValue("");
+  change("Кабелей в сборке", "2"); fireEvent.blur(field());
+  expect(field()).toHaveValue("2");
+  expect(first.latest().ops[0].units).toBe(2);
+  fireEvent.focus(field()); change("Кабелей в сборке", "1"); fireEvent.blur(field());
+  expect(field()).toHaveValue("1");
+  expect(first.latest().ops[0].units).toBe(1);
+  fireEvent.focus(field()); change("Кабелей в сборке", ""); fireEvent.blur(field());
+  expect(field()).toHaveValue("4");
+  expect(first.latest().ops[0].units).toBe(4);
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить L" }));
+  toCheck();
+  expect(checkList()).toHaveTextContent(assumed);
   first.unmount(); localStorage.clear(); serverDraft = null; resetGeneratorRefs(); channels = "2";
   const second = mount(card, hfm); await ready();
   expect(screen.getByLabelText("Кабелей в сборке")).toHaveValue("2");
