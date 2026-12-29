@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { techcardsApi } from "./api";
-import { latinArt, normalizeTerminalArt, pairsFromSeries, type TerminalPairs } from "./terminalPick";
+import { latinArt, normalizeHousingArt, pairsFromSeries, type TerminalPairs } from "./terminalPick";
 
 /* Пары «корпус → терминалы» базы разъёмов (connector-series по артикулу корпуса) — для выбора терминала в «Сложной
    сборке» (terminalPick.ts). Нет базы или серии — пар нет, терминал ищется по составу и БД.ТЕР. */
@@ -24,7 +24,7 @@ export function useTerminalPairs(arts: string[]): TerminalPairs {
   useEffect(() => {
     let alive = true;
     const list = key ? key.split("\n") : [];
-    void Promise.all(list.map(async (art) => [normalizeTerminalArt(art), await pairsOf(art)] as const))
+    void Promise.all(list.map(async (art) => [normalizeHousingArt(art), await pairsOf(art)] as const))
       .then((items) => { if (alive) setPairs(Object.fromEntries(items.filter(([, terms]) => terms.length))); });
     return () => { alive = false; };
   }, [key]);

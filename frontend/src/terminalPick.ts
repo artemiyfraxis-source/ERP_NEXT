@@ -13,8 +13,9 @@
  * Не нашлось однозначного — терминал не выбирается (лучше «— нет —», чем чужой терминал).
  */
 import type { Comp, Gen, GenState } from "./tcGenLogic";
+import { oneSpelling, terminalKey } from "./terminalKey";
 
-/** Пары базы разъёмов: нормализованный артикул корпуса → нормализованные артикулы его терминалов. */
+/** Пары базы разъёмов: нормализованный артикул корпуса (`normalizeHousingArt`) → ключи его терминалов (`terminalKey`). */
 export type TerminalPairs = Record<string, string[]>;
 
 /** Кириллица, набранная вместо латиницы в артикуле («SМR-02V-B» с русской М), — латиницей; артикул без латиницы как есть. */
@@ -23,7 +24,8 @@ export function latinArt(art: string): string {
   const s = String(art || "");
   return /[A-Za-z]/.test(s) ? s.replace(/[АВЕКМНОРСТХУавекмнорстху]/g, (ch) => TWINS[ch.toUpperCase()] ?? ch) : s;
 }
-const norm = (art: string) => latinArt(art).toUpperCase().replace(/[\s./()_-]/g, "");
+/** Корпус и начала артикулов из «Series»: сравниваются по началу («SMR» — все SMR-…), поэтому без меток дробей ключа терминала. */
+const norm = (art: string) => oneSpelling(art).toUpperCase().replace(/[\s./()_-]/g, "");
 const qtyOf = (c: Comp) => Number(String(c.qty).replace(",", ".")) || 0;
 
 /** Число контактов корпуса по артикулу: «SMR-04V-B» → 4, «I-DS1071-SCB02X3» → 6 (2 ряда × 3), «XHP-3» → 3,
@@ -107,7 +109,7 @@ export function pickTerminals(gen: Gen, S: GenState, pairs?: TerminalPairs): Rec
     return new Set([...String(f.terSeries || "").split(/[,;]/), String(f.terComponent || "")].map(norm).filter(Boolean));
   };
   const explicit = (g: Group, t: Comp) => {
-    const tn = norm(t.art || t.name);
+    const tn = terminalKey(t.art || t.name);
     if (g.arts.some((art) => (pairs?.[norm(art)] || []).includes(tn))) return true;
     const series = seriesOf(t);
     // «Series» БД.ТЕР — начала артикулов корпусов: «SMR, SYP», «I-DS1071-SCB01, I-DS1071-SCB02», «SM» (вся серия SM).
@@ -158,7 +160,7 @@ export function pickTerminals(gen: Gen, S: GenState, pairs?: TerminalPairs): Rec
  *  корпуса (`match.terminals` / `match.housing.terminals`). Формат ответа не тот — пар нет. */
 export function pairsFromSeries(article: string, answer: unknown): string[] {
   const read = (list: unknown) => (Array.isArray(list) ? list : []).map((item) => (typeof item === "string" ? item : (item as { article?: unknown })?.article))
-    .filter((a): a is string => typeof a === "string" && !!a.trim()).map(norm);
+    .filter((a): a is string => typeof a === "string" && !!a.trim()).map(terminalKey);
   const data = answer as { match?: { series?: string | null; terminals?: unknown; housing?: { terminals?: unknown } } | null; series?: Array<{ id?: string; terminals?: unknown; contacts?: unknown }> } | null;
   const match = data?.match;
   if (!match) return [];
@@ -168,4 +170,4 @@ export function pairsFromSeries(article: string, answer: unknown): string[] {
   return series ? [...new Set([...read(series.terminals), ...read(series.contacts)])] : [];
 }
 
-export const normalizeTerminalArt = norm;
+export const normalizeHousingArt = norm;

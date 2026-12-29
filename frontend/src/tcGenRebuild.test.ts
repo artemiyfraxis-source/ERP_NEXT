@@ -297,6 +297,19 @@ describe("провод без контакта и двойной обжим с �
   });
 });
 
+describe("терминал, похожий на строку базы (29.12)", () => {
+  it("пересборка не берёт от похожей строки ничего и называет её теми же словами, что форма; по другому знаку дроби — находит", () => {
+    const bom = kit(), D = data(), made = (art: string) => ({ ...bom, components: bom.components.map((c) => (c.id === "kit-1" ? { ...c, art } : c)) });
+    const S: GenState = { ...switchGenTab(initState(D), "inter"), wires: [{ idx: 0, compId: "kit-0", length: 180, qty: 1 }], nextWireIdx: 1, mark: false, markRows: [] };
+    const form = S.endpoints.reduce((state, ep) => updateEndpoint(D, state, ep.id, { connId: "kit-2", termId: "kit-1", termAuto: false, method: "crimp", otp: true }), S);
+    const issued = (kitNow: KitsetBom) => { const now = generatorData(refsFromRecords(refs), kitNow as never); return replay(card({ ...formConfig(now, form)!, gen_state: genSnapshot(now.components, form, {}, {}) }), kitNow); };
+    const strip = (result: RebuildResult) => ((result.config!.ops as Row[]).find((op) => /^cutWire/.test(String(op.type)))!.strip as Row).lenA, said = (result: RebuildResult) => result.warnings.filter((text) => /нет в БД\.ТЕР, похож/.test(text));
+    const [close, comma, own] = ["SXH-001T-P06", "SXH-001T-P0,6", "SXH-001T-P0.6"].map((art) => issued(made(art)));
+    expect([strip(close), said(close)]).toEqual(["", ["«SXH-001T-P06» нет в БД.ТЕР, похоже на «SXH-001T-P0.6» — исправьте артикул"]]);
+    expect([strip(comma), said(comma), strip(own), said(own)]).toEqual(["2,5", [], "2,5", []]);
+  });
+});
+
 describe("одна длина станку (23.12)", () => {
   /** «SXH-001T-P0.6» с длиной `strip`: в базе одна строка этого артикула или несколько (`rows`). */
   const base = (strip: string, rows = 1): RebuildRefs => ({ ...refs,

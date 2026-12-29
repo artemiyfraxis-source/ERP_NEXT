@@ -197,13 +197,14 @@ def generator_refs(techcards_factory: Callable[[], Any], references_factory: Cal
             # «В архив» (L15b): пакет собирает ЭТК по артикулам набора — архивная запись находится, как раньше, после
             # действующих (при одном ключе находится действующая: `resolvable_records`). Выбора из баз у пакета нет.
             # Терминал форма берёт первый с таким артикулом, а артикул архивного бывает артикулом BAG действующего (0276):
-            # архивные идут последними (`live_first`), пока их нет — порядок базы.
+            # архивные идут последними (`live_first`), пока их нет — порядок базы, и несут отметку: у действующей строки бывает архивный двойник с другим
+            # тире, и без отметки генератор видит под одним ключом две строки разных артикулов и не берёт ни одной.
             shelved = archived_record_reasons(uow)
             for tab in tabs:
                 # БД.ТЕР — лист целиком, как его читает форма (`family=true`): «Терминалы» и «Наконечники» (миграция 0165).
                 bases = TERMINAL_TABS if tab == "ter" else TechOperationTab(tab)
                 records = (live_first if tab == "ter" else resolvable_records)(uow.tech_operations.list(tab=bases, query="", limit=5000), shelved)
-                tabs[tab] = ([{"id": str(item.id), "fields": item.fields} for item in records] if tab == "ter"
+                tabs[tab] = ([{"id": str(item.id), "fields": item.fields, **({"archived": True} if item.id in shelved else {})} for item in records] if tab == "ter"
                              else [item.fields for item in records])
             archived = set(archived_operation_codes(uow))
             tabs["kab_coax"] = coax_dia_rows(uow)

@@ -1616,6 +1616,29 @@ def test_a_generated_card_takes_the_live_row_of_an_article_that_an_archived_one_
     assert generated() == alone
 
 
+def test_a_generated_card_takes_the_live_row_beside_its_archived_twin_with_another_dash(shop, node):
+    """«SCZH–003T-P0.5» went to the archive for «SCZH-003T-P0.5» (0286): one key, two articles, and the kit writes a third way. The batch marks the archived row, so the card has the
+    numbers of the live one. Rows without any mark — another caller — give the first row in their order, never none: a card without them has a wrong cut length and no word of it."""
+    def terminal(article: str, plus: str) -> TechOperationRecord:
+        return TechOperationRecord(id=uuid4(), tab=TechOperationTab.TERMINAL, display_text=article, normalized_search=article.casefold(), source_sheet="", sort_key=article, fields={
+            "terArticle": article, "terStrip": "2,5", "terStep": "2,50", "terLPlus": plus, "terLMinus": "2"})
+    components = (KitComponent(RED["art"], type="Провод", name=RED["name"], per_unit=Decimal("0.3")), KitComponent("SCZH 003T-P0.5", type="Терминал", name="Контакт пробный", per_unit=Decimal(2)),
+                  KitComponent("ПР-2F", type="Соед", name="Розетка пробная", per_unit=Decimal(2)))
+    assembly = KitAssembly("КБ1", "Жгут пробный 300мм", Decimal(60), components, calc_ops=())
+    kitset = Kitset(project="100К.", customer="", calc_source="", assemblies=(assembly,), updated_at=T0, updated_by="т", created_at=T0)
+    plant(shop.sessions, terminal("SCZH-003T-P0.5", "11"))
+    plant(shop.sessions, terminal("SCZH–003T-P0.5", "99"), archived="дубль")
+    refs = techcards_all.generator_refs(shop.techcards, shop.references)
+    twins = [(row["fields"]["terArticle"], row.get("archived")) for row in refs["ter"] if "003T" in row["fields"]["terArticle"]]
+    assert twins == [("SCZH-003T-P0.5", None), ("SCZH–003T-P0.5", True)]  # the mark, as in a rebuild (`form_references`); the live row first
+
+    def lengths(refs: dict[str, Any]) -> tuple[str, set[int]]:
+        [made] = node({"refs": refs, "items": [{"key": "1", "bom": tool.form_bom(opened(shop), None)(kitset, assembly)}]})["items"]
+        return made["error"], {wire["length"] for wire in made["config"]["wires"]}
+    unmarked = {**refs, "ter": [{name: value for name, value in row.items() if name != "archived"} for row in refs["ter"]]}
+    assert [lengths(given) for given in (refs, tool.form_references(opened(shop)), unmarked)] == [("", {300 + 11 + 11})] * 3
+
+
 def test_a_time_typed_at_the_second_end_comes_back_from_the_real_form(shop, node):
     """Rules 7 name that end «Б1», the form stamps the time by its name from before them («В1»), and so does the rebuild. A stamp of
     another operation takes the time off — then the card is held."""

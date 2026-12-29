@@ -94,3 +94,14 @@ it("batch: an archived operation is never chosen for a new card; a card that alr
   expect(ids(unsure)).not.toContain("cut");
   expect(unsure.warnings.join(" ")).toContain("с архивом она не сопоставляется");
 });
+
+it("a live terminal and its archived twin under one key: the live row is taken; rows without any mark give the first one, as before, and never none", () => {
+  const twin = (terArticle: string, terLPlus: string, archived?: boolean): BatchRefs["ter"][number] => ({ id: terArticle, fields: { terArticle, terLPlus, terStep: "2.50", terApplicator: "S12" }, ...(archived === undefined ? {} : { archived }) });
+  const typed: KitsetBom = { ...kit, components: kit.components.map((c) => (c.id === "kit-1" ? { ...c, art: "SCZH 003T-P0.5" } : c)) };
+  const length = (...ter: BatchRefs["ter"]) => { const [made] = runBatch({ refs: { ...refs, ter }, items: [{ key: "1", bom: typed }] }).items; return [made.error, (made.config!.wires as Array<{ length: number }>)[0].length]; };
+  const live = twin("SCZH-003T-P0.5", "5"), dash = "SCZH–003T-P0.5";
+  expect([length(live, twin(dash, "9", true)), length(twin(dash, "9", true), live)]).toEqual([["", 160], ["", 160]]);
+  expect([length(live, twin(dash, "9")), length(twin(dash, "9"), live)]).toEqual([["", 160], ["", 168]]);
+  // Архивные известны, а действующих две — чья нужна, не сказать: ни одной, и форма говорит об этом строкой «Проверки».
+  expect(length(live, twin(dash, "9"), twin("X-1", "1", true))).toEqual(["", 150]);
+});

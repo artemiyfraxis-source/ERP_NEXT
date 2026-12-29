@@ -34,8 +34,9 @@ type Fields = Record<string, string>;
 export type BatchRefs = {
   templates: Array<{ id: string; title: string; category: string }>;
   op: Fields[];
-  /** БД.ТЕР; `ter_kind` "lug" — наконечник (tcGenLugs.lugRecordsOf). */
-  ter: Array<{ id: string; fields: Fields; ter_kind?: string }>;
+  /** БД.ТЕР; `ter_kind` "lug" — наконечник (tcGenLugs.lugRecordsOf); `archived` — строка в архиве: действующая с тем же ключом берётся раньше неё, как в форме.
+   *  Отметки нет ни у одной строки (сервер её не прислал или архивных нет) — `terUnmarked`. */
+  ter: Array<{ id: string; fields: Fields; ter_kind?: string; archived?: boolean }>;
   coax: Fields[];
   wire_dia: Fields[];
   kab_coax: Fields[];
@@ -61,14 +62,15 @@ export type BatchInput = { refs: BatchRefs; items: Array<{ key: string; bom: Bat
 /** `hold` — ЭТК собрать черновиком и не выдавать: причина для отчёта (обход 08.12 — пакет выдавал ЭТК без контактов). */
 export type BatchResult = { key: string; config: Record<string, unknown> | null; error: string; warnings: string[]; hold?: string };
 
-type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "cableRecords" | "lugRecords"> & { archived: ArchivedSet };
+type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "cableRecords" | "lugRecords" | "terUnmarked"> & { archived: ArchivedSet };
 
 /** loadRefs (TcGenerator.tsx) над уже прочитанными записями. */
 export function refsFromRecords(refs: BatchRefs): Refs {
   return {
     templates: refs.templates.map((item): Tmpl => ({ id: item.id, title: item.title, category: item.category })),
     ops: refs.op.map(opFromFields),
-    terRecords: refs.ter.map((record) => terFromFields(record.id, record.fields)).filter((record) => record.article),
+    terRecords: refs.ter.map((record) => ({ ...terFromFields(record.id, record.fields), ...(record.archived ? { archived: true } : {}) })).filter((record) => record.article),
+    ...(refs.ter.some((record) => record.archived !== undefined) ? {} : { terUnmarked: true as const }),
     coaxRecords: refs.coax.map(coaxFromFields),
     wireDia: wireDiaFromRecords(refs.wire_dia),
     coaxCableDia: coaxDiaFromRecords(refs.kab_coax),
