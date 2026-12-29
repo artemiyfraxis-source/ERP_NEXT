@@ -273,7 +273,7 @@ it("uses an explicit generated coax route in the preview instead of deriving a r
       { key: "marked", name: "Кабель с метками и деталями", ops: [4, 5, 6, 7] },
       { key: "a", name: "Сторона А собрана", ops: [8, 9, 10, 11, 12] },
       { key: "b", name: "Сторона В собрана", ops: [13, 14, 15, 16, 17] },
-      { key: "final", name: config.assemblyName, final: true, ops: [18, 19, 20] },
+      { key: "final", name: config.assemblyName, final: true, ops: [18, 19] },
     ],
     edges: [{ from: "prep", to: "marked", per_unit: 1 }, { from: "marked", to: "a", per_unit: 1 },
       { from: "a", to: "b", per_unit: 1 }, { from: "b", to: "final", per_unit: 1 }],
