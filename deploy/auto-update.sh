@@ -131,12 +131,10 @@ if [ -n "$current" ] && [ "${full#"$current"}" != "$full" ]; then
     if ! why=$(state healthy 2>&1); then
       write_status start "Версия $current установлена, но не работает: $why. Поставить её заново — кнопка «Обновить сервер»" ""; exit 1
     fi
-    if ! take_press; then   # pressed while the health check ran: answered below
-      [ -f "$status" ] && { clear_status update; clear_status start; }
-      state protect || true
-      echo "уже последняя версия: $current"; exit 0
-    fi
-    fetch_main
+    [ -f "$status" ] && { clear_status update; clear_status start; }
+    state protect || true
+    take_press || { echo "уже последняя версия: $current"; exit 0; }   # the last thing before leaving
+    fetch_main   # pressed meanwhile: answered below
   fi
   if [ "${full#"$current"}" != "$full" ]; then   # still nothing newer
     if state installed "уже установлена $current; новых миграций нет" "$current" ""; then
