@@ -295,7 +295,7 @@ def test_the_batch_generator_gets_prov_with_the_cable_list_of_each_row(real_base
 
 
 def test_the_batch_generator_gets_the_terminals_in_the_order_of_the_base_while_none_is_archived(real_base):
-    """The archived ones go last (`live_first`); with none of them the payload of the form is what it was, byte for byte."""
+    """The archived ones go last (`live_first`) and are marked, as in a rebuild; with none of them the payload of the form is what it was, byte for byte."""
     refs = generator_refs(_Techcards, real_base.factory)
     with real_base.factory() as uow:
         rows = uow.tech_operations.list(tab=TERMINAL_TABS, query="", limit=5000)
@@ -306,7 +306,7 @@ def test_the_batch_generator_gets_the_terminals_in_the_order_of_the_base_while_n
     as_listed = [{"id": str(row.id), "fields": row.fields} for row in rows]
     assert len(rows) > 500 and json.dumps(refs["ter"], ensure_ascii=False) == json.dumps(as_listed, ensure_ascii=False)
     after = generator_refs(_Techcards, real_base.factory)
-    assert after["ter"] == [row for row in as_listed if row["id"] not in archived] + [row for row in as_listed if row["id"] in archived]
+    assert after["ter"] == [row for row in as_listed if row["id"] not in archived] + [{**row, "archived": True} for row in as_listed if row["id"] in archived]
     assert {name: rows for name, rows in after.items() if name != "ter"} == {name: rows for name, rows in refs.items() if name != "ter"}
 
 

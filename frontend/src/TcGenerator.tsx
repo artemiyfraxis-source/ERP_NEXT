@@ -162,7 +162,7 @@ import { formConfig, rulesFromConfig, restorable, restoreCheck, restoreDistance,
 import { readDraft, writeDraft } from "./genDraft";
 import { GeneratorDraftNote, useGeneratorDraft } from "./useGeneratorDraft";
 import { GenChanges, GenCheckList, GenSteps, GenWindowHead, IssueWarningsWindow, type GenStep } from "./GenCheck";
-import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, wiringWarnings, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
+import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, severalRowsText, terminalWarnings, wiringWarnings, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
 import { formatServerMoment } from "./serverTime";
 import { useOwnTimers } from "./ownTimers";
 import { PageWindow } from "./PageWindow";
@@ -1218,7 +1218,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const note = (text: string, error: boolean, busy = false) => setTerNotes((current) => ({ ...current, [ep.id]: { text, error, busy } }));
     const problem = terEditProblem(edits);
     if (problem) { note(problem, true); return; }
-    const created = !rec?.id;
+    const created = !rec?.id, { several } = gen.terLookup_(article);
+    if (several.length) { note(`${severalRowsText(article, several)}.`, true); return; }
     if (created && !window.confirm(`Артикула «${article}» нет в БД.ТЕР.\nДобавить новую запись?`)) return;
     note("Записываю в БД.ТЕР…", false, true);
     try {
@@ -1925,6 +1926,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     manualProblem: manualTab ? manualProblem(manual, finalName) || undefined : undefined,
     pinout: reworkTab ? [] : pinOpenEnds.map((end) => ({ id: end.id, key: end.name ?? end.key, conn: end.conn })),
     wiring: manualTab ? [] : wiringWarnings(wiringGaps, pinEnds.find((end) => end.wires.some((w) => wiringGaps.loose.some((row) => row.idx === w.idx)))?.id ?? pinEnds[0]?.id),
+    terminals: manualTab ? [] : terminalWarnings(gen.similarTerminals_()),
     unusedKit: formCheck?.error || !formCheck ? [] : kitOutside(formCheck),
     canRemoveKit: !!kitEdit,
     warnings: formCheck && !formCheck.error ? formCheck.warnings : [],
