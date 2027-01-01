@@ -125,6 +125,135 @@ def test_failed_fetch_status_carries_fresh_finished_at(tmp_path: Path) -> None:
     assert finished >= before
 
 
+def _pressed_meanwhile(tmp_path: Path, *, hook: str) -> tuple[Path, Path, dict[str, str]]:
+    """A server with the installed version in main and the clone made; `hook` runs while the script is at work."""
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    _git(origin, "init", "-q", "-b", "main")
+    (origin / "f.txt").write_text("x", encoding="utf-8")
+    _git(origin, "add", "f.txt")
+    _git(origin, "commit", "-q", "-m", "c1")
+    home = tmp_path / "erp"
+    (home / "config").mkdir(parents=True)
+    (home / "config" / "github-deploy-key").write_text("k", encoding="utf-8")
+    env = {**_server(tmp_path, home, _git(origin, "rev-parse", "--short=7", "HEAD")), "ERP_GIT_REPO": origin.as_posix(),
+           "ORIGIN": origin.as_posix()}
+    _git(tmp_path, "clone", "-q", origin.as_posix(), (home / "src").as_posix())
+    Path(env["BASH_ENV"]).write_text(hook, encoding="utf-8", newline="\n")
+    return home, origin, env
+
+
+def _run(env: dict[str, str]) -> subprocess.CompletedProcess:
+    return subprocess.run([BASH, str(SCRIPT)], env=env, capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+
+# The first fetch finds no repository; during the pause the button is pressed and GitHub is back.
+PRESS_IN_THE_PAUSE = 'sleep() { mv "$ORIGIN.off" "$ORIGIN"; touch "$ERP_HOME/update-now"; }\n'
+
+
+def test_press_between_fetch_attempts_is_answered_by_the_same_run(tmp_path: Path) -> None:
+    home, origin, env = _pressed_meanwhile(tmp_path, hook=PRESS_IN_THE_PAUSE)
+    origin.rename(f"{origin}.off")
+    proc = _run(env)
+    assert proc.returncode == 0, proc.stderr
+    assert "попытка 1 из 4 не удалась" in proc.stdout
+    assert json.loads((home / "status" / "update-result.json").read_text(encoding="utf-8"))["ok"] is True
+    assert not (home / "update-now").exists()
+
+
+def test_press_during_a_fetch_that_fails_is_answered_by_the_status(tmp_path: Path) -> None:
+    home, origin, env = _pressed_meanwhile(tmp_path, hook='sleep() { touch "$ERP_HOME/update-now"; }\n')
+    origin.rename(f"{origin}.off")
+    before = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    proc = _run(env)
+    assert proc.returncode == 1
+    status = json.loads((home / "status" / "update-status.json").read_text(encoding="utf-8"))
+    assert status["kind"] == "fetch"
+    assert status["finished_at"] >= before.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert not (home / "update-now").exists()  # answered: not left for a later run
+
+
+def _press_during_health_check(tmp_path: Path, then: str = "") -> None:
+    """The python3 shim runs serverstate.py; on `healthy` the button is pressed first."""
+    shim = tmp_path / "shims" / "python3"
+    line = 'case "$*" in *"serverstate.py healthy") touch "$ERP_HOME/update-now"; ' + then + ' :;; esac\n'
+    shim.write_text(shim.read_text(encoding="utf-8").replace("#!/bin/sh\n", "#!/bin/sh\n" + line), encoding="utf-8",
+                    newline="\n")
+
+
+def test_press_during_the_health_check_gets_an_answer(tmp_path: Path) -> None:
+    home, _, env = _pressed_meanwhile(tmp_path, hook="")
+    _press_during_health_check(tmp_path)
+    proc = _run(env)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads((home / "status" / "update-result.json").read_text(encoding="utf-8"))["ok"] is True
+    assert not (home / "update-now").exists()
+
+
+def test_press_for_a_version_merged_meanwhile_installs_it(tmp_path: Path) -> None:
+    home, origin, env = _pressed_meanwhile(tmp_path, hook="")
+    (origin / "deploy").mkdir()
+    (origin / "deploy" / "update.sh").write_text('touch "$ERP_HOME/updated"\n', encoding="utf-8", newline="\n")
+    _git(origin, "checkout", "-q", "-b", "next")
+    _git(origin, "add", "deploy/update.sh")
+    _git(origin, "commit", "-q", "-m", "c2")
+    merged = _git(origin, "rev-parse", "HEAD")
+    _git(origin, "checkout", "-q", "main")
+    _press_during_health_check(tmp_path, then='git -C "$ORIGIN" update-ref refs/heads/main ' + merged + ";")
+    proc = _run(env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (home / "updated").exists()
+    assert not (home / "status" / "update-result.json").exists()  # update.sh writes it, not «уже установлена»
+
+
+def _press_during_the_first_fetch(then: str = ":") -> str:
+    """The button is pressed while a fetch that succeeds is at work; `then` happens to GitHub at the same time."""
+    return ('sleep() { :; }\n'
+            'timeout() {\n'
+            '  command timeout "$@"; local rc=$?\n'
+            '  case "$*" in *" fetch "*)\n'
+            '    echo x >> "$ERP_HOME/fetches"\n'
+            f'    [ -e "$ERP_HOME/pressed" ] || {{ : > "$ERP_HOME/pressed"; touch "$ERP_HOME/update-now"; {then}; }} ;;\n'
+            '  esac\n'
+            '  return $rc\n'
+            '}\n')
+
+
+def test_press_during_a_successful_fetch_fetches_again_and_is_answered(tmp_path: Path) -> None:
+    home, _, env = _pressed_meanwhile(tmp_path, hook=_press_during_the_first_fetch())
+    proc = _run(env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (home / "fetches").read_text(encoding="utf-8").split() == ["x", "x"]
+    assert json.loads((home / "status" / "update-result.json").read_text(encoding="utf-8"))["ok"] is True
+    assert not (home / "update-now").exists()
+
+
+def test_second_fetch_failing_installs_nothing_of_the_first(tmp_path: Path) -> None:
+    home, origin, env = _pressed_meanwhile(tmp_path, hook=_press_during_the_first_fetch('mv "$ORIGIN" "$ORIGIN.off"'))
+    (origin / "deploy").mkdir()  # main is ahead: the first fetch brings a version to install
+    (origin / "deploy" / "update.sh").write_text('touch "$ERP_HOME/updated"\n', encoding="utf-8", newline="\n")
+    _git(origin, "add", "deploy/update.sh")
+    _git(origin, "commit", "-q", "-m", "c2")
+    proc = _run(env)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert json.loads((home / "status" / "update-status.json").read_text(encoding="utf-8"))["kind"] == "fetch"
+    assert not (home / "updated").exists() and not (home / "app.new").exists()
+    assert not (home / "status" / "update-result.json").exists()
+    assert not (home / "update-now").exists()
+
+
+def test_press_at_the_very_end_of_the_silent_exit_is_taken(tmp_path: Path) -> None:
+    home, _, env = _pressed_meanwhile(tmp_path, hook="")
+    shim = tmp_path / "shims" / "python3"  # the last serverstate.py call before the exit
+    line = 'case "$*" in *"serverstate.py protect") touch "$ERP_HOME/update-now";; esac\n'
+    shim.write_text(shim.read_text(encoding="utf-8").replace("#!/bin/sh\n", "#!/bin/sh\n" + line), encoding="utf-8",
+                    newline="\n")
+    proc = _run(env)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert json.loads((home / "status" / "update-result.json").read_text(encoding="utf-8"))["ok"] is True
+    assert not (home / "update-now").exists()
+
+
 def test_workflow_wait_step_reads_update_status() -> None:
     text = (SCRIPT.parents[1] / ".github" / "workflows" / "update-server.yml").read_text(encoding="utf-8")
     assert "/update-status.json" in text and "select(.ok == false)" in text and "finished_at" in text
