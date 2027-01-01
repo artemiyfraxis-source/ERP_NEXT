@@ -31,7 +31,7 @@ from uuid import UUID
 from app.modules.procurement.domain import project_key
 from app.modules.warehouse.domain import StockLot
 from app.shared.article_match import compact, fold
-from app.shared.colours import colour_text, text_colours
+from app.shared.colours import colour_text, is_colour, text_colours
 from app.shared.project_identity import ProjectIdentityConflict, project_aliases
 from app.shared.units import unit_key
 
@@ -74,30 +74,56 @@ def being_picked(request: FulfillmentRequest) -> bool:
         line.absent for line in opened)
 
 
-_SQUARE = re.compile(r"(?<![a-zа-я])(mm)(?:\s?\^\s?2|\s?²|2(?!\d))")  # «мм2», «мм²», «мм^2» после `fold` — единица, а не число
+_SQUARE = re.compile(r"(?<![a-zа-я])mm(?:\s?\^\s?2|\s?²|2(?!\d))")  # «мм2», «мм²», «мм^2» после `fold`
 _SIZE = re.compile(r"(?<=\d)\s?[x×]\s?(?=\d)")
 _ZEROS = re.compile(r"(\d+)\.(\d*?)0+(?!\d)")
-_NUMBERS = re.compile(r"\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)*")
+_DASH = re.compile("[\u2010-\u2015\u2212]")
+_UNIT_OF_ARTICLE = re.compile(r"\0 (?:mm²|mm|m|шt)(?!\S)")  # единица сразу за артикулом: «ПВАМ 0,5 мм²»
 
 
 def _written(text: object) -> str:
-    """Одно написание: регистр и двойники букв, запятая — точка, «0,50» — «0.5», «мм²» — «мм», «×» и русская «х» — «x»."""
-    folded = _SIZE.sub("x", _SQUARE.sub(r"\1", re.sub(r"(?<=\d)(?=mm)", " ", fold(text).replace("мм", "mm"))))
-    return _ZEROS.sub(lambda found: f"{found[1]}.{found[2]}" if found[2] else found[1], folded)
+    """Одно написание: регистр, ё и двойники букв, пробелы и тире, запятая — точка, «0,50» — «0.5», «мм2» — «мм²», «×» и
+    русская «х» — «x». «м» и «мм», «4x4» и «4» остаются разными."""
+    folded = re.sub(r"(?<=\d)(?=mm)", " ", _DASH.sub("-", fold(text)).replace("мм", "mm"))
+    folded = _ZEROS.sub(lambda found: f"{found[1]}.{found[2]}" if found[2] else found[1], _SIZE.sub("x", _SQUARE.sub("mm²", folded)))
+    return " ".join(re.sub(r"[.;](?!\d)", " ", folded).split())
 
 
-def name_numbers(name: object) -> frozenset[str]:
-    """Числа наименования: «Винт M3x10» — {3x10}, «ПВАМ 0,50 мм²» — {0.5}."""
-    return frozenset(str(found).lstrip("0") or "0" for found in _NUMBERS.findall(_written(name)))
+def _without_colour(text: object, colours: frozenset[str]) -> str:
+    """Без слов, которые называют только цвет строки: он и так часть ключа. Цветов несколько — слова остаются: какой из них
+    где, ключ не помнит. «сер.» — ещё и «серия», остаётся."""
+    return re.sub(r"[^\s,;]+", lambda word: "" if len(colours) == 1 and is_colour(word[0]) and text_colours(word[0]) == colours
+                  and fold(word[0]).strip(".") != fold("сер") else word[0], str(text or ""))
+
+
+def _article_in_name(article: str) -> re.Pattern[str] | None:
+    """Весь артикул отдельным словом; пробелы и дефисы внутри него — как угодно («НВ-4 0,5» = «НВ4 0.5»)."""
+    parts = re.findall(r"[a-zа-я]+|\d+(?:\.\d+)?|[^\s\-]", article)
+    if not compact(article):
+        return None
+    pattern = re.escape(parts[0])
+    for before, part in zip(parts, parts[1:]):
+        pattern += (r"[\s\-]+" if before[-1].isdigit() and part[0].isdigit() else r"[\s\-]*") + re.escape(part)
+    return re.compile(rf"(?<!\S){pattern}(?!\S)")
+
+
+def rest_of_name(line: FulfillmentLine) -> str:
+    """Что наименование говорит сверх артикула и цвета: «ПВАМ 0,50 / Провод ПВАМ 0,5 мм² красный» → «провод», «DIN912 / Винт
+    M3x10» → «винт m3x10». Единица уходит только вместе с артикулом, за которым стоит: «5 м» и «5 мм» — разное."""
+    colours = text_colours(line.article, line.name)
+    name = _written(_without_colour(line.name, colours))
+    article = _article_in_name(_written(_without_colour(line.article, colours)))
+    if article is not None:
+        name = _UNIT_OF_ARTICLE.sub("\0", article.sub("\0", name)).replace("\0", " ")
+    return " ".join(name.split())
 
 
 def item_of(line: FulfillmentLine) -> str:
-    """Одна деталь — одна строка списка, правило одно на всё: равны артикул, единица, цвет и набор чисел в наименовании.
-    «DIN912 / Винт M3x10» и «DIN912 / Винт M4x12» — разные, «ПВАМ 0,5 мм2» и «ПВАМ 0,50 мм²» — одна. Без артикула — ещё и
-    наименование целиком. Лишняя строка в списке заметна, а сложенные разные детали — нет."""
+    """Одна деталь — одна строка списка, правило одно на всё: равны артикул, единица, цвет и остаток наименования
+    (`rest_of_name`). Лишняя строка в списке заметна, а сложенные разные детали — нет, поэтому догадок здесь нет: разные
+    слова — разные строки («XHP-4 / Корпус XHP-4» и «XHP-4 / Корпус JST» — две)."""
     code = _spelling(_written(line.article)) if compact(line.article) else ""
-    return "|".join((code, "" if code else " ".join(_written(line.name).split()), " ".join(sorted(name_numbers(line.name))),
-                     unit_key(line.unit), colour_text(text_colours(line.article, line.name))))
+    return "|".join((code, rest_of_name(line), unit_key(line.unit), colour_text(text_colours(line.article, line.name))))
 
 
 def _by_deadline(request: FulfillmentRequest) -> tuple:

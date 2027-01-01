@@ -19,7 +19,7 @@ from uuid import UUID
 from app.modules.warehouse.domain import StockLot
 from app.shared.print_sheet import PrintSheet
 
-from .application import _natural_key, picked_text
+from .application import _natural_key, own_first, picked_text
 from .domain import FulfillmentLine, FulfillmentRequest, plural, portion_group_key, shown_quantity, unit_mismatch
 from .pick_found import FOUND, SIMILAR, FoundLot, FoundPosition
 
@@ -127,11 +127,15 @@ class _Sheet:
             self._short(line, quantity, why)
 
     def _offered(self, line: FulfillmentLine, offer: FoundPosition) -> bool:
-        """Партии, которые предлагает «Взять»: все точные по ГРН — сколько из каждой осталось после строк выше; похожая —
-        первая, с «проверьте». False — брать неоткуда (предложенное уже отдано строке выше)."""
+        """Партии, которые предлагает «Взять»: сколько из какой оно возьмёт (`offer.lots`, сначала свой резерв), дальше все
+        точные по ГРН — что осталось после строк выше; похожая — первая, с «проверьте». False — брать неоткуда
+        (предложенное уже отдано строке выше)."""
         need = line.requirement
+        left = {lot.lot_id: self._left(lot) for lot in offer.exact_lots}
+        shown = {lot.lot_id: lot.take for lot in offer.lots} if offer.group == FOUND else {}
+        parts = own_first(need, [tuple(left)], (shown, left), left)
         for lot in offer.exact_lots:
-            give = min(need, self._left(lot))
+            give = parts.get(lot.lot_id, ZERO)
             if give > 0:
                 self._offer_row(line, lot, lot.grn, give, give)
                 need -= give

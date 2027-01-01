@@ -3,7 +3,8 @@
 
 Позиция проекта — одинаковые артикул, наименование и единица (`unit_key`) во всех КБ. Одно действие над позицией
 резервирует партии всем КБ, которые её ещё ждут: КБ по порядку номеров (КБ1, КБ2 … КБ10, без КБ — последней; так же
-доска перечисляет КБ проекта и так же идёт `bind_project_lots` / скан ГРН), внутри КБ — её ждущие строки, партии по ГРН.
+доска перечисляет КБ проекта и так же идёт `bind_project_lots` / скан ГРН), внутри КБ — её ждущие строки, партии:
+сначала со своим резервом, потом свободные по ГРН (`own_first`).
 Каждая строка получает своё ровно тем же `_fill_line_fifo`, что «Взять» строки КБ или выбор партии строке: те же правила
 резерва (`_reserve_for_kit`: «Со склада» проекта, резерв техкарты своей КБ, ДОСТУПНО), то же расщепление строки на
 взятую часть и ждущий остаток, тот же журнал привязок. Модель данных не меняется: заявка на КБ, строка, резерв партии.
@@ -137,7 +138,7 @@ def _items(
     matches: _Matches, on_date: date, positions: Sequence[FoundPosition], closed: Sequence[FulfillmentRequest] = (),
 ) -> list[FoundItem]:
     """Позиции проекта одной строкой: строки всех КБ с тем же ключом, КБ по порядку (`requests` уже в нём). `take` —
-    раскладка точных партий по ждущим строкам в этом порядке на общем бюджете (как `_reserve_for_kit`). `closed` — КБ,
+    раскладка точных партий по ждущим строкам в этом порядке на общем бюджете (`own_first`). `closed` — КБ,
     которые уже не набирают (полка выдачи, выданные): они входят в «нужно» и «взято», но не ждут и ничего не берут."""
     refused: dict[UUID, bool] = {}
 
@@ -179,19 +180,12 @@ def _items(
         for request, line in waiting_pairs:
             kb = kb_of(request.purpose)
             kb_key = item_index_key(kb) if kb else ""
-            need = line.requirement
-            for lot in lots:
-                if need <= 0:
-                    break
-                free = budget.free(lot.id, kb_key)
-                free_first.setdefault(lot.id, free)
-                give = min(need, free)
-                if give <= 0:
-                    continue
+            for lot_id, give in budget.plan(lots, kb_key, line.requirement).items():
+                lot = by_id[lot_id]
+                free_first.setdefault(lot.id, budget.free(lot.id, kb_key))
                 budget.take(lot.id, kb_key, give)
                 takes[lot.id] = takes.get(lot.id, ZERO) + give
                 kb_take[request.id] = kb_take.get(request.id, ZERO) + give
-                need -= give
         kbs: dict[UUID, ItemKb] = {}
         for request, line in open_pairs:
             current = kbs.get(request.id) or ItemKb(request_id=request.id, kb=kb_of(request.purpose), need=ZERO,
@@ -432,9 +426,9 @@ def take_items(command: TakeItemsCommand, uow: UnitOfWork) -> TakeItemsResult:
 
     Порядок записи (= порядок блокировок строк партий в PostgreSQL): позиции по ключу `item_key` (артикул, наименование,
     единица), а не в порядке экрана; внутри позиции — КБ по номеру, строки КБ по порядку, партии: выбранная, затем по ГРН
-    (`_lot_order`). Два «Взять» на весь заказ берут общие партии в одном порядке и не ждут друг друга по кругу;
-    «Взять» по КБ (`take_lines`) идёт КБ → строка → партии по ГРН — при встречной блокировке с ним PostgreSQL снимает
-    одного (40P01), ответ — 409 «повторите», не записано ничего."""
+    (`_lot_order`). Одного порядка партий на всю позицию нет: КБ1 берёт свой резерв на партии Б раньше, чем КБ2 — А. Два
+    «Взять», которые идут по партиям навстречу (и встреча с `take_lines`, `bind_found`), — взаимная блокировка: PostgreSQL
+    снимает одного (40P01), ответ — 409 «повторите», не записано ничего."""
     project = str(command.project or "").strip()
     if not project:
         raise FulfillmentValidationError("Не выбран проект")
@@ -500,6 +494,7 @@ def take_items(command: TakeItemsCommand, uow: UnitOfWork) -> TakeItemsResult:
                 order += [lot for lot in exact if lot.id != item.lot_id]
             if not order:
                 raise FulfillmentValidationError(f"«{label}»: на складе нет точной партии — выберите партию")
+            stages = [[lot.id for lot in order if (lot.id == item.lot_id) is first] for first in (True, False)]
             bound: list[ProjectBinding] = []
             short: dict[str, Decimal] = {}
             for request_id, line_id in targets:
@@ -507,6 +502,7 @@ def take_items(command: TakeItemsCommand, uow: UnitOfWork) -> TakeItemsResult:
                 request, left, filled = _fill_line_fifo(
                     request, line_id, [current_lots[lot.id] for lot in order], current_lots, None,
                     command.actor, command.now, uow, {"project": project, "pick": "item"},
+                    None if item.only_lot else stages,
                 )
                 saved[request_id] = request
                 bound.extend(filled)

@@ -5,9 +5,9 @@
 найденное» действительно возьмёт: точное совпадение (тот же артикул или наименование = артикул партии), та же единица
 (`same_unit`), партия выдаётся (`kit_lot_refusal`: не на удержании, не в карантине, срок годности не истёк, давальческое —
 только своего проекта), и строке хватает того, что даст ей `_reserve_for_kit`: ДОСТУПНО плюс «Со склада» её проекта
-плюс резерв техкарты ЕЁ КБ — резерв техкарты другой КБ этой строке не свободен. Строки идут КБ по порядку, партии по
-ГРН — как резервирует `_fill_line_fifo`, и найденная строка забирает свою часть у строк после неё. Короткая партия,
-другая единица, другой цвет или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но
+плюс резерв техкарты ЕЁ КБ — резерв техкарты другой КБ этой строке не свободен. Строки идут КБ по порядку, партии —
+сначала со своим резервом, потом свободные по ГРН (`own_first`), и найденная строка забирает свою часть у строк после
+неё. Короткая партия, другая единица, другой цвет или нечёткое совпадение — «похоже»: такую позицию кладовщик подбирает сам. Партия есть, но
 строке из неё не достанется ничего (вся уже взята, занята, не выдаётся) — `nothing_to_take`: выбирать нечего, а кто её держит, говорит
 `note` («вся партия уже взята в этот заказ», обход 26.12).
 
@@ -37,6 +37,7 @@ from .application import (
     _fill_line_fifo,
     _natural_key,
     kit_lot_refusal,
+    own_first,
     refuse_duplicate_kits,
 )
 from .domain import (
@@ -155,8 +156,9 @@ class _Holders:
 
 
 class _Budget:
-    """Сколько каждая строка проекта ещё может взять из партии, так же как `_reserve_for_kit`: сначала «Со склада»
-    проекта, потом резерв техкарты своей КБ, потом ДОСТУПНО (общее для всех КБ). `take` списывает взятое строкой."""
+    """Сколько каждая строка проекта ещё может взять из партий, так же как «Взять» (`own_first`): сначала своё на всех
+    партиях — резерв техкарты своей КБ, «Со склада» проекта, — потом ДОСТУПНО по ГРН. `plan` — сколько из какой партии,
+    `take` списывает взятое строкой."""
 
     def __init__(self, lots: Mapping[UUID, StockLot], holders: _Holders, project: str):
         self.key = project_key(project)
@@ -168,8 +170,12 @@ class _Budget:
         return (self.available.get(lot_id, ZERO) + self.covers.get(lot_id, ZERO)
                 + (self.kit.get((lot_id, kb), ZERO) if kb else ZERO))
 
+    def plan(self, lots: Sequence[StockLot], kb: str, need: Decimal) -> dict[UUID, Decimal]:
+        kit = {lot.id: self.kit.get((lot.id, kb), ZERO) for lot in lots} if kb else {}
+        return own_first(need, [[lot.id for lot in lots]], (kit, self.covers, self.available))
+
     def take(self, lot_id: UUID, kb: str, amount: Decimal) -> None:
-        for pool, key in ((self.covers, lot_id), (self.kit, (lot_id, kb)), (self.available, lot_id)):
+        for pool, key in ((self.kit, (lot_id, kb)), (self.covers, lot_id), (self.available, lot_id)):
             if amount <= 0:
                 return
             if pool is self.kit and not kb:
@@ -300,21 +306,17 @@ def _project_positions(
                 (lot for lot in pool_exact if same_lot_unit(lot, line) and free_here(lot)), key=_lot_order,
             )
             if exact and sum((budget.free(lot.id, kb_key) for lot in exact), ZERO) >= line.requirement:
-                need, taken = line.requirement, []
+                taken, plan = [], budget.plan(exact, kb_key, line.requirement)
                 every = tuple(_found_lot(lot, budget.free(lot.id, kb_key), match=item.match_of.get(lot.id)) for lot in exact)
                 for lot in exact:
-                    if need <= 0:
-                        break
-                    free = budget.free(lot.id, kb_key)
-                    give = min(need, free)
+                    give = plan.get(lot.id, ZERO)
                     if give <= 0:
                         continue
-                    taken.append(_found_lot(lot, free, give, item.match_of.get(lot.id)))
+                    taken.append(_found_lot(lot, budget.free(lot.id, kb_key), give, item.match_of.get(lot.id)))
                     budget.take(lot.id, kb_key, give)
                     names = counted.setdefault(lot.id, [])
                     if (kb or request.number) not in names:
                         names.append(kb or request.number)
-                    need -= give
                 result.append(FoundPosition(
                     **base, group=FOUND, lots=tuple(taken), exact_ids=tuple(lot.id for lot in exact), exact_lots=every,
                     match=taken[0].match if taken else "",
@@ -478,9 +480,10 @@ def bind_found(command: BindFoundCommand, uow: UnitOfWork) -> BindFoundResult:
             original = request
             for position in lines_of[request.id]:
                 lots_of_line = [current_lots[lot_id] for lot_id in position.exact_ids]
+                # Сначала партии, которые «найдено» посчитало этой строке: набирают часть КБ — остальным остаётся их.
                 request, short, filled = _fill_line_fifo(
-                    request, position.line_id, lots_of_line, current_lots, None, command.actor, command.now, uow,
-                    {"project": project, "pick": "found"},
+                    request, position.line_id, lots_of_line, current_lots, dict(_take_order(position, ())), command.actor,
+                    command.now, uow, {"project": project, "pick": "found"}, _take_stages(position),
                 )
                 bound.extend(filled)
                 if filled and short > 0:
@@ -584,6 +587,13 @@ def _take_order(
     return order
 
 
+def _take_stages(position: FoundPosition, pins: Sequence[tuple[UUID, Decimal | None]] = ()) -> list[list[UUID]]:
+    """Порядок `_take_order` для `own_first`: каждая закреплённая партия, потом показанные вместе, потом остальные."""
+    pinned = [lot_id for lot_id, _quantity in pins]
+    shown = [lot.lot_id for lot in position.lots if lot.lot_id not in pinned]
+    return [*([lot_id] for lot_id in pinned), shown, [lot_id for lot_id in position.exact_ids if lot_id not in (*pinned, *shown)]]
+
+
 def _refusal(position: FoundPosition) -> str:
     if position.group == PICKED:
         return "уже набрана"
@@ -655,7 +665,7 @@ def take_lines(command: TakeLinesCommand, uow: UnitOfWork) -> TakeLinesResult:
                             counted_for[lot.lot_id].append(item.kb)
             # Порядок записи (= блокировок строк партий в PostgreSQL): КБ по номеру → строки КБ по порядку → партии
             # строки (закреплённая, показанные, остальные по ГРН). «Взять» на весь заказ (`pick_items.take_items`) идёт
-            # позиция (по ключу) → КБ по номеру → партии по ГРН; встречная блокировка двух путей — 40P01, ответ 409
+            # позиция (по ключу) → КБ по номеру → партии КБ по ГРН; встречная блокировка двух путей — 40P01, ответ 409
             # «повторите», не записано ничего (`api._guarded`).
             for position in positions.values():  # КБ по порядку, как их считал «найдено»
                 if position.line_id not in picked_here:
@@ -672,7 +682,7 @@ def take_lines(command: TakeLinesCommand, uow: UnitOfWork) -> TakeLinesResult:
                 request, short, filled = _fill_line_fifo(
                     request, position.line_id, [current_lots[lot_id] for lot_id, _limit in order], current_lots,
                     {lot_id: limit for lot_id, limit in order}, command.actor, command.now, uow,
-                    {"project": project, "pick": "take"},
+                    {"project": project, "pick": "take"}, _take_stages(position, command.pins.get(key, ())),
                 )
                 if not filled:
                     refuse(*key, "у партии нет доступного остатка — обновите экран", position)
